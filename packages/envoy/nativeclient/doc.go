@@ -43,7 +43,8 @@
 //   - It answers a gap that it has shown before with Handled.
 //   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
 //     no new one.
-//   - It gives End a deadline where its program has to be gone sooner than the session's own bound.
+//   - It gives End the time at which its program has to be gone as a deadline. Without one the session
+//     takes its own bound.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
 //   - It names the native path for an agent only in a build whose library carries both parts of session

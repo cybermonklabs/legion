@@ -35,8 +35,8 @@ import (
 // for the first time. It doubles up to HeartbeatMost. PutOff is the pause after the host's last
 // answer for a role, before the first item that it has put off comes again.
 //
-// End is how long an end, or a release, waits for the host's answers and their receipts, and Farewell how long an
-// end then waits for the answer to the session's last heartbeat.
+// End is how long a release, or an end whose ctx has no deadline, waits for the host's answers and their receipts.
+// Farewell is the longest wait of an end for the answer to the session's last heartbeat.
 type Times struct {
 	Repeat, RepeatMost                        time.Duration
 	PauseLeast                                time.Duration
@@ -525,9 +525,9 @@ func (s *Session) roleEnded(h *holder) {
 // Each answer counts while the roles' bound allows it, even after a later look has gone out. A newly found
 // epoch gets its own receipt wait, shortened to fit the ending. An end can take its whole bound for that.
 //
-// It ends within Times.End and Times.Farewell together, or by the deadline of ctx where that is sooner. The
-// goodbye keeps a share of that time, since without it the agent's next session waits until this one no longer
-// counts as live. If the connection comes back only in that share, the receipts and the releases get half of it.
+// It ends by the deadline of ctx, or within Times.End and Times.Farewell together where ctx has none. The goodbye
+// keeps a share of that time, since without it the agent's next session waits until this one no longer counts as
+// live. If the connection comes back only in that share, the receipts and the releases get half of it.
 // It ends in Close, so no method of the host may call it, and one that does not return holds it up beyond every
 // bound.
 //
@@ -535,15 +535,17 @@ func (s *Session) roleEnded(h *holder) {
 // ctx shortens the first one, and the goodbye keeps its share of what is left. A later one changes nothing.
 func (s *Session) End(ctx context.Context) {
 	now, wait, farewell := s.clock.Now(), s.times.End, s.times.Farewell
-	if by, ok := ctx.Deadline(); ok {
+	by, named := ctx.Deadline()
+	if named {
 		left := by.Sub(now)
 		farewell = min(farewell, left/2)
-		wait = min(wait, left-farewell)
+		wait = left - farewell
 	}
-	until, by := now.Add(wait), now.Add(wait+farewell)
+	until := now.Add(wait)
+	by = until.Add(farewell)
 	s.mu.Lock()
 	first := !s.ending
-	shorter := !first && by.Before(s.endsBy)
+	shorter := !first && named && by.Before(s.endsBy)
 	if first || shorter {
 		if first || until.Before(s.rolesUntil) {
 			s.rolesUntil = until

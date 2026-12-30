@@ -198,8 +198,9 @@ func TestASecondEndWaitsForTheFirst(t *testing.T) {
 		{name: "without a deadline", comes: time.Second, lasts: 4 * time.Second, says: 4*time.Second - 2*lag, reads: true},
 		{name: "with a shorter deadline", first: 20 * time.Second, second: time.Second, comes: time.Second, silent: true, lasts: time.Second, says: 500 * time.Millisecond},
 		{name: "with a shorter deadline than the library's own", second: time.Second, comes: time.Second, silent: true, lasts: time.Second, says: 500 * time.Millisecond},
-		{name: "with a shorter deadline once the goodbye has no answer", first: 20 * time.Second, second: time.Second, comes: 11 * time.Second, silent: true, lasts: time.Second, says: -time.Second},
+		{name: "with a shorter deadline once the goodbye has no answer", first: 20 * time.Second, second: time.Second, comes: 16 * time.Second, silent: true, lasts: time.Second, says: -time.Second},
 		{name: "with a longer deadline", first: 8 * time.Second, second: time.Minute, comes: time.Second, silent: true, lasts: 7 * time.Second, says: 3 * time.Second},
+		{name: "without a deadline, and the first has a minute", first: time.Minute, comes: time.Second, lasts: 20 * time.Second, says: 20*time.Second - 2*lag, reads: true},
 		{name: "without a deadline while nobody answers", first: 8 * time.Second, comes: time.Second, silent: true, lasts: 7 * time.Second, says: 3 * time.Second},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -233,6 +234,67 @@ func TestASecondEndWaitsForTheFirst(t *testing.T) {
 					t.Fatal("no goodbye goes out")
 				}
 				pushWithin(t, "the first goodbye goes", said[0].At.Sub(asked), run.says-lag, run.says+lag)
+			})
+		})
+	}
+}
+
+func TestCase_E1_TheHostGivesMoreTimeThanTheLibrarysOwn(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name        string
+		bound       time.Duration
+		treats      func(q request, n int) *treatment
+		starts      func(r *rig)
+		least, most time.Duration
+		isFree      bool
+	}{
+		{
+			name: "a message is with the host for 15 seconds", bound: 20 * time.Second,
+			starts: func(r *rig) {
+				time.AfterFunc(14*time.Second, func() { endHandlesAll(r, r.host.open(reviewer)) })
+			},
+			least: 14 * time.Second, most: 15 * time.Second,
+		},
+		{
+			name: "the release is told to wait for 12 seconds", bound: time.Minute,
+			treats: func(q request, n int) *treatment {
+				if q.Verb == native.RoleCallVerbRelease && n == 1 {
+					return &treatment{answer: unavailable(q.Verb, 12*time.Second)}
+				}
+				return nil
+			},
+			starts: func(r *rig) {
+				endHandlesAll(r, r.host.open(reviewer))
+				after(time.Second)
+				r.Release(reviewer)
+				after(2 * lag)
+			},
+			least: 12 * time.Second, most: 15*time.Second + 4*lag, isFree: true,
+		},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				r.svc.store(reviewer, "one")
+				r.svc.treat = run.treats
+				r.start(t)
+				after(time.Second)
+				run.starts(r)
+				ctx, cancel := bounded(t, run.bound)
+				defer cancel()
+				begun := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the end takes", time.Since(begun), run.least-2*lag, run.most)
+				goodbyeGoesLast(t, r, begun, run.most)
+				if unread := r.svc.unread(reviewer); unread != 0 {
+					t.Errorf("%d messages are unread after the end", unread)
+				}
+				if l := r.svc.leaseOf(reviewer); l.free != run.isFree {
+					t.Errorf("the lease is %+v, want it free %t", l, run.isFree)
+				}
 			})
 		})
 	}
@@ -2973,7 +3035,7 @@ func TestCase_E5_ASlowReceiptKeepsAReleaseBeforeTheGoodbye(t *testing.T) {
 						}
 						after(time.Second)
 						goodbye := min(5*time.Second, bound/2)
-						roles := min(10*time.Second, bound-goodbye)
+						roles := bound - goodbye
 						backAt := roles + goodbye/10
 						go func() {
 							time.Sleep(backAt)

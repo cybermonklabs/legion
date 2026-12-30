@@ -753,6 +753,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A claim that went out can win until it is settled (`search.go`): by its own answer, by a look at the holder that went out ten seconds after it, or by a look that names an epoch no answer had named, where it is the only claim that can have won it.
   A new epoch belongs to one of the claims that were out when the look went, so it settles the last of them only once the others have had their answers, and not because the others have grown old.
   From the moment at which the host ends the session no claim goes out, also none that was only waiting for its turn.
+  The bound of that end is the host's, also where it is longer than the library's own, and a second end can only bring it forward: the goodbye keeps its share, or the session would count as live for minutes after its program is gone.
   A refused claim that went out before the question whose answer last told of the holder, or before a higher epoch was known, says nothing of the holder.
   A wish of the host ends with a definite answer to its own claim, or to the look that stands for a claim by force without an answer, and never with the word `lost` alone.
   A refusal that says nothing of the holder is such an answer too, and so is a `held` for an epoch that has ended, where the library has asked for the holder since: the wish then ends with the hold or the holder that the library knows, and if it knows of neither, one more claim goes (`serveWish` in `holder.go`).
