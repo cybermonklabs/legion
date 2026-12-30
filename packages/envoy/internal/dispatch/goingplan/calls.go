@@ -243,8 +243,12 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 		return Call{}, err
 	}
 	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed}
-	if call.Body != nil {
-		if translated.Body, err = json.Marshal(call.Body); err != nil {
+	if call.Body != nil || operation.BodyRequired {
+		body := call.Body
+		if body == nil {
+			body = map[string]any{}
+		}
+		if translated.Body, err = json.Marshal(body); err != nil {
 			return Call{}, err
 		}
 	}
