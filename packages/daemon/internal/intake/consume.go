@@ -302,7 +302,7 @@ func privateSubject(project, subject string) string {
 }
 
 func intakeSubject(project, subject string) string {
-	return strings.TrimPrefix(subject, privateSubject(project, ""))
+	return subject[max(strings.Index(subject, "notifications."), 0):]
 }
 
 func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
