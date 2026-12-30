@@ -23,7 +23,6 @@ import {
   pageMutedText,
   pageQuietText,
   pressClearance,
-  pressClearanceAbove,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
@@ -397,7 +396,7 @@ function ItemControls({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only note which of these controls the focus is on and whether the reader pressed it, so they need no role of their own.
     <div
-      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance} ${pressClearanceAbove}`}
+      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance}`}
       onClick={hear}
       onFocus={(event) => {
         if (held.current?.control === event.target) return;
