@@ -164,8 +164,8 @@ func TestCopiesMatchTheFork(t *testing.T) {
 			exact := strings.HasPrefix(local, "internal/fork/")
 			ours := declarations(t, local, nil, exact)
 			theirs := declarations(t, filepath.Join(root, upstream), forkRenames[local], exact)
-			if len(ours) == 0 {
-				t.Fatalf("%s declares nothing", local)
+			if len(ours) == 1 {
+				t.Fatalf("%s declares nothing beyond its file header", local)
 			}
 			for name, decl := range ours {
 				if theirs[name] == "" {
