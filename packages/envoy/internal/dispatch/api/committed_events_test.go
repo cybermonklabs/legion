@@ -81,6 +81,23 @@ func requireWrite(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
+func refuseEventsAtCommit(t *testing.T, database *store.Store, holding string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(`
+		create function refuse_marked_event() returns trigger language plpgsql as $$
+		begin
+			if new.payload::text ilike '%%%s%%' then
+				raise exception 'the test refuses this event at its commit';
+			end if;
+			return new;
+		end $$;
+		create constraint trigger refuse_marked_event after insert on events
+			deferrable initially deferred for each row execute function refuse_marked_event();
+	`, holding)); err != nil {
+		t.Fatalf("install the commit's refusal: %v", err)
+	}
+}
+
 // Every event an API write commits is counted once under its type: after writes that commit events
 // of at least ten types, each type's count equals the rows it gained in the events table. A write
 // whose commit fails after it appended its event (a deferred trigger refuses the comment at commit)
@@ -101,19 +118,7 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 		t.Fatalf("subscribe to the second server's relay: %v", err)
 	}
 	defer subscription.cancel()
-	if _, err := database.Pool.Exec(ctx, `
-		create function refuse_marked_comment() returns trigger language plpgsql as $$
-		begin
-			if new.payload::text ilike '%refused at its commit%' then
-				raise exception 'the test refuses this event at its commit';
-			end if;
-			return new;
-		end $$;
-		create constraint trigger refuse_marked_comment after insert on events
-			deferrable initially deferred for each row execute function refuse_marked_comment();
-	`); err != nil {
-		t.Fatalf("install the commit's refusal: %v", err)
-	}
+	refuseEventsAtCommit(t, database, "refused at its commit")
 	before := eventTypeRows(t, database)
 
 	key := createPlainIssue(t, handler, "COUNT")

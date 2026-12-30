@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -29,6 +30,12 @@ var _ = declareRow(func(s *server) routeRow {
 			runReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
+
+// An import may declare a wait on a person in the same transaction.
+type taskImportWithWait struct {
+	workflowstore.TaskWorkflowImportReceipt
+	declared model.Event
+}
 
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[workflowstore.TaskWorkflowImport](r)
@@ -66,12 +73,19 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
+		var declared *model.Event
 		if input.PersonWait != nil {
-			if err := s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
+			if declared, err = s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
 				return nil, false, err
 			}
 		}
-		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts)
+		if err := settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts); err != nil {
+			return nil, false, err
+		}
+		if declared != nil {
+			return taskImportWithWait{answer, *declared}, true, nil
+		}
+		return answer, true, nil
 	})
 }
 
@@ -96,38 +110,40 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	return assertPlanDependencyGraph(ctx, tx, &candidate)
 }
 
-func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
+func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) (*model.Event, error) {
 	id, err := runReportUUID("person_wait.id", wait.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	askID, err := runReportUUID("person_wait.ask_id", wait.AskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ask, err := readWorkflowAsk(ctx, tx, issue, askID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if wait.AskRevision < 1 || wait.AskRevision > ask.Revision {
-		return workflowstore.ErrTaskStale
+		return nil, workflowstore.ErrTaskStale
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from workflow_people_waits
 		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
-		return err
+		return nil, err
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(issue).event("workflow.wait.declared", ask.Author,
 		map[string]any{"wait_id": id, "ask_id": askID, "ask_revision": wait.AskRevision}))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	wait.AskID = askID
-	_, err = workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID)
-	return err
+	if _, err := workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID); err != nil {
+		return nil, err
+	}
+	return &event, nil
 }
 
 func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, imported []workflowstore.TaskImportAttempt) error {
