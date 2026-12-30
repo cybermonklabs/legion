@@ -13,7 +13,7 @@ body: |-
   `publish-failure` alarm counts, now says that an exception was lost, so a stop of NATS alone no
   longer raises it for exceptions. The lines `legion wake report not published; retrying until the
   bus takes it` and `legion wake report dropped: too many are already retrying` are gone. An
-  exception now carries a message id of its own, so one sent again is stored once. The listener no
+  exception keeps its message id however often it is sent, so it is stored once. The listener no
   longer ends itself after 10 minutes without a NATS connection, and ERROR `self-health
   disconnected failure threshold exceeded; terminating for restart` is gone: it reconnects for as
   long as it takes, and a restart would lose what it keeps. The health check of

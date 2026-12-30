@@ -62,7 +62,12 @@ func publishTestException(client *bus.Client, item contracts.Envelope, reason, r
 	if err != nil {
 		return err
 	}
-	return client.Publish(exception)
+	if client.UsesCoreTransport(exception.Topic) {
+		return client.Publish(exception)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
+	defer cancel()
+	return storeException(ctx, clock.Real(), client, exception)
 }
 
 func publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
