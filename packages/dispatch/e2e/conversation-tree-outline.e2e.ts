@@ -336,13 +336,9 @@ async function openPickUnder(page: Page, width: number, height: number, above = 
   return field;
 }
 
-for (const [width, height] of [
-  [390, 800],
-  [800, 900],
-  [1440, 900],
-] as const) {
+for (const [width, height, again] of Array.from({ length: 24 }, (_, n) => [390, 800, n] as const)) {
   // SLOW(>=2s): one page load; a line written under a requirement, with the [[ list opened in it.
-  test(`tree-pick-float at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
+  test(`tree-pick-float ${again} at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
     page,
   }) => {
     const field = await openPickUnder(page, width, height);
