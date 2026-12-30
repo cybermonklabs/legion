@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -197,7 +198,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	broker.Count(registry)
 	counted := func(want int) {
 		t.Helper()
-		if text := string(registry.Text(events.CommittedMetric)); !strings.Contains(text, fmt.Sprintf("%s{type=\"%s\"} %d\n", events.CommittedMetric, DeployWrittenEventType, want)) {
+		if text := string(registry.Text(events.CommittedMetric)); !strings.Contains(text, fmt.Sprintf("%s{type=\"%s\"} %d\n", events.CommittedMetric, model.DeployWrittenEventType, want)) {
 			t.Fatalf("committed deploy.written count = %s; want %d", text, want)
 		}
 	}
@@ -217,7 +218,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	}
 	read := func() []written {
 		t.Helper()
-		rows, err := pool.Query(ctx, `select project_key, payload, notify from events where type = $1 order by id`, DeployWrittenEventType)
+		rows, err := pool.Query(ctx, `select project_key, payload, notify from events where type = $1 order by id`, model.DeployWrittenEventType)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -278,6 +279,10 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		t.Fatalf("record the route's deploy = created %v, %v; want a new row", created, err)
 	}
 	appended(0, first)
+	payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/deploy.written-writer-route-unversioned.json", map[string]any{
+		"id": first.ID, "commit": route.Commit, "deployed_at": route.DeployedAt, "recorded_at": first.RecordedAt,
+		"recorded_by": map[string]string{"kind": "user", "id": "alice"},
+	})
 	if _, created, err := RecordDeploy(ctx, pool, broker, route); err != nil || created {
 		t.Fatalf("record the route's deploy again = created %v, %v; want the stored row", created, err)
 	}
@@ -305,6 +310,10 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 with its deploy time %s kept", rerun, run.ID, base.Add(3*time.Hour))
 	}
 	appended(4, rerun)
+	payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/deploy.written-writer-delivery-run.json", map[string]any{
+		"id": rerun.ID, "repo": deliveryRepo, "program": rerun.Program, "commit": rerun.Commit, "deployed_at": rerun.DeployedAt,
+		"run_id": 300, "url": rerun.URL, "recorded_at": rerun.RecordedAt,
+	})
 	if recorded, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || recorded != 0 {
 		t.Fatalf("a pass with nothing new = %d, %v, want 0", recorded, err)
 	}

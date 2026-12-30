@@ -704,7 +704,7 @@ func SeededUpdateAsStoredForTest(markdown string, stored []byte) ([]byte, error)
 // seededUpdateForTest encodes markdown's seed into doc, its blocks taking ids in order where ids
 // is not nil.
 func seededUpdateForTest(markdown string, doc *crdt.Doc, ids []string) ([]byte, error) {
-	seeded, _, err := seedRendering(markdown)
+	seeded, _, err := seedRendering(markdown, notInTransaction)
 	if err != nil {
 		return nil, err
 	}
