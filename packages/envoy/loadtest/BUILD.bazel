@@ -1270,16 +1270,12 @@ go_test(
         "copy_fixture_test.go",
         "copy_indexes_test.go",
         "copy_multiply_test.go",
-        "copy_newer_schema_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_texts_test.go",
         "testmain_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]) + ["//packages/envoy/cmd/dispatch-seed"],
+    data = ["//packages/envoy/cmd/dispatch-seed"],
     embed = [":loadtest_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
@@ -1460,6 +1456,7 @@ go_test(
         "copy_complete_test.go",
         "copy_guard_test.go",
         "copy_image_migrated_test.go",
+        "copy_newer_schema_test.go",
         "copy_refusals_test.go",
         "copy_schema_contract_test.go",
         "copy_search_counts_test.go",
@@ -1468,7 +1465,6 @@ go_test(
         "recall_guard_test.go",
         "testmain_test.go",
     ],
-    data = ["testdata/newer-schema/20261218171510_priority_members_event_hour.up.sql"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -1543,14 +1539,9 @@ go_test(
     name = "loadtest_copy_private_paths_test",
     size = "small",
     srcs = [
-        "copy_newer_schema_test.go",
         "copy_private_paths_test.go",
         "testmain_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
@@ -1598,10 +1589,7 @@ go_test(
         "testmain_test.go",
         "version_delta_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]) + ["//packages/envoy:go_tree"],
+    data = ["//packages/envoy:go_tree"],
     deadline = 300,
     embed = [":loadtest_lib"],
     services = ["postgres"],
@@ -1755,10 +1743,6 @@ go_test(
         "copy_workflow_test.go",
         "testmain_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
@@ -2141,15 +2125,11 @@ go_test(
     size = "small",
     srcs = [
         "copy_fill_fixture_test.go",
-        "copy_newer_schema_test.go",
         "copy_rule_declarations_test.go",
         "copy_rule_inventory_test.go",
         "testmain_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]) + ["testdata/fillcompat/f860341/database.sql.gz"],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -2268,10 +2248,7 @@ go_test(
         "server_source_test.go",
         "testmain_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]) + ["//packages/envoy:go_tree"],
+    data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
@@ -2333,17 +2310,12 @@ go_test(
     size = "small",
     srcs = [
         "copy_empty_columns_test.go",
-        "copy_newer_schema_test.go",
         "copy_source_test.go",
         "copy_step_order_test.go",
         "copy_test_target_test.go",
         "testmain_test.go",
         "version_delta_test.go",
     ],
-    data = glob([
-        "testdata/newer-schema/*",
-        "testdata/person-answers/*",
-    ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [

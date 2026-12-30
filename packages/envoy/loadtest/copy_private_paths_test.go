@@ -68,7 +68,7 @@ func sameName(name string) string { return name }
 // everywhere but in a path that stays.
 func TestAPrivateFilePathIsReplacedInEveryColumnThatNamesIt(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	for _, stmt := range []string{
@@ -198,7 +198,7 @@ func TestASnapshotOfAnUnknownFormStopsTheScrub(t *testing.T) {
 // project's texts are as they were.
 func TestAFilePathWithNoReplacementStopsTheCopyBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	var public []string
@@ -414,7 +414,7 @@ func TestAClippedTitleNamesTheCopiedFile(t *testing.T) {
 // moves the table's time columns, and leaves a row that holds none.
 func TestTheCopyMovesTheTimesOfMissingFacts(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, stmt := range []string{
 		copyProgressDDL,
@@ -456,7 +456,7 @@ func TestTheCopyMovesTheTimesOfMissingFacts(t *testing.T) {
 // merge window's lower case. The server joins the two without case, so the copy does too.
 func TestAPrivatePullRequestIsPrivateUnderAnySpellingOfItsRepository(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	writeFilePathRows(t, ctx, database,
@@ -482,7 +482,7 @@ func TestAPrivatePullRequestIsPrivateUnderAnySpellingOfItsRepository(t *testing.
 // their paths and their texts, and keeps those of a public issue's pull request.
 func TestAnAuthorOnlyIssuesPullRequestIsPrivate(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	writeFilePathRows(t, ctx, database,
@@ -527,7 +527,7 @@ func TestAnAuthorOnlyIssuesPullRequestIsPrivate(t *testing.T) {
 // and gives no replaced path a second replacement.
 func TestAScrubThatStopsAfterThePathsKeepsTheirNames(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	writeFilePathRows(t, ctx, database,
@@ -567,7 +567,7 @@ func TestAScrubThatStopsAfterThePathsKeepsTheirNames(t *testing.T) {
 // path and pattern.
 func TestAPrivateLoginIsReplacedAsAnOwnerAndAsAReviewer(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	writeFilePathRows(t, ctx, database,
@@ -605,7 +605,7 @@ func TestAPrivateLoginIsReplacedAsAnOwnerAndAsAReviewer(t *testing.T) {
 // server reads as a file of .github/workflows. Both take the names that the checks map gives them.
 func TestTheDeliverySettingsNameTheCopiedWorkflowFiles(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	writeFilePathRows(t, ctx, database,
@@ -638,7 +638,7 @@ func TestTheCopyJudgesOwnersByTheKeysItWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFilePathProjects(t, ctx, database)
 	writeFilePathRows(t, ctx, database,

@@ -47,7 +47,7 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved. The display trees it holds are the ones the server's fill stores for the copy's
-// texts, and no other. It copies the newest of copySchemas, which holds each table and column that
+// texts, and no other. It copies this branch's schema, which holds each table and column that
 // a rule names. The source's server stops before the planting, since the settlement of a document
 // deletes rows of it. Before the copy each marker is read back from a private row, and no row that
 // the copy's rule of private words counts as public holds one, since such a row keeps the word in
@@ -57,7 +57,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if copyReservedKindsHere(t) {
 		return
 	}
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	handler, stop := newStoppableCopyTestServer(t, database)
 	t.Cleanup(stop)

@@ -77,7 +77,7 @@ func TestTheCopyRefusesUnclassifiedLiveColumnsBeforeWriting(t *testing.T) {
 			writeSmallCopySource(t, database, "COL", 1)
 			opts := copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
 			if image {
-				applyCopyBehaviorMigration(t, database)
+				addNewerSchema(t, database)
 				installSupportedCopyLedger(t, database, 0)
 				opts = imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
 				opts.Multiple = 2
@@ -118,7 +118,7 @@ func TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks(t *testing.T) {
 			writeSmallCopySource(t, database, "GONE", 1)
 			opts := copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
 			if image {
-				applyCopyBehaviorMigration(t, database)
+				addNewerSchema(t, database)
 				installSupportedCopyLedger(t, database, 0)
 				opts = imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
 				opts.Multiple = 2
