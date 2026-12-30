@@ -16,9 +16,11 @@ import {
   createNamedVersion,
   createProject,
   dashboardOrigin,
+  deleteArtifact,
   documentBase,
   editArtifact,
   getArtifactText,
+  listIssueArtifacts,
   requestApproval,
   reviewArtifact,
   uploadIssueFile,
@@ -34,7 +36,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { navigateInApp } from "./sends";
+import { navigateInApp, pasteFile } from "./sends";
 import { expandedState } from "./settled";
 import {
   expect,
@@ -346,6 +348,76 @@ test("an upload over a document carries the token the page read, and says what a
   expect((await getArtifactText(notes.artifact.id)).markdown).toBe(
     "# Review notes\n\nThe reviewer rewrote these notes.\n"
   );
+});
+
+// SLOW(>=2s): the artifacts tab loads, a file is staged and its document is deleted under it.
+test("an upload over a document a delete took says to press Upload again, and that stores it", async ({
+  page,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A delete under an upload" });
+  const made = await createIssueArtifact(issue.key, { content: "", name: "notes.md" });
+  const stored = async () => (await listIssueArtifacts(issue.key)).map(({ id }) => id);
+  await page.goto(`/issues/${issue.key}`);
+  await openArtifacts(page, false);
+  const read = page.waitForResponse(
+    (answer) =>
+      answer.request().method() === "GET" &&
+      new URL(answer.url()).pathname.endsWith("/artifacts/notes.md/text")
+  );
+  await page.getByLabel("Upload artifact").setInputFiles(await notesFile(testInfo));
+  expect((await read).status(), "the page read the base it would replace").toBe(200);
+
+  await deleteArtifact(made.artifact.id);
+  expect(await stored(), "the delete took the document").not.toContain(made.artifact.id);
+  const others = (await stored()).length;
+
+  await confirmUpload(page);
+  await expect(page.getByRole("alert")).toHaveText(
+    'Press Upload again. "notes.md" has no token for an upload to name: ' +
+      "send it again naming no token"
+  );
+
+  await confirmUpload(page);
+  await expect(page.getByRole("button", { exact: true, name: "Cancel" })).toHaveCount(0);
+  await expect(page.getByTestId("artifact-notes-md")).toContainText("1 version");
+  expect(await stored(), "one document stored").toHaveLength(others + 1);
+});
+
+// SLOW(>=2s): two tabs of the issue load, and an upload is refused in each.
+test("a long word in an upload's refusal stays inside its line on a phone's width", async ({
+  page,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A long refusal" });
+  const word = "x".repeat(400);
+  await page.setViewportSize({ height: 844, width: 390 });
+  await page.route(`**/api/v1/issues/${issue.key}/artifacts`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ json: { code: "PRECONDITION_FAILED", error: word }, status: 409 })
+      : route.fallback()
+  );
+  const alert = page.getByRole("alert").filter({ hasText: word });
+  const expectInside = async () => {
+    await expect(alert).toBeVisible();
+    const [line, words] = await alert.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [node.getBoundingClientRect().right, range.getBoundingClientRect().right];
+    });
+    expect(words).toBeLessThanOrEqual(line + 1);
+    expect(line).toBeLessThanOrEqual(390);
+  };
+
+  await page.goto(`/issues/${issue.key}`);
+  await page.getByRole("tab", { name: "Artifacts" }).click();
+  await page.getByLabel("Upload artifact").setInputFiles(await diagramFile(testInfo));
+  await confirmUpload(page);
+  await expectInside();
+
+  await page.getByRole("tab", { exact: true, name: "Conversation" }).click();
+  await pasteFile(page.getByRole("textbox", { name: "Comment" }), "data.md", "bytes");
+  await expectInside();
 });
 
 // SLOW(>=2s): the document loads while the version picker stays open.
