@@ -1974,7 +1974,7 @@ _CROSS_BUILD_PHASES = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "readonly"} if suffix == "_store" else {}),
+        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "read-write"} if suffix == "_store" else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
