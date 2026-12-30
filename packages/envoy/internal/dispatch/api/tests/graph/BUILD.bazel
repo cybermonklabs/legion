@@ -57,6 +57,7 @@ go_test(
         "responds_to_test.go",
         "tree_order_test.go",
         "under_test.go",
+        "under_turn_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/graph/graph_test.tsv",  # keep
