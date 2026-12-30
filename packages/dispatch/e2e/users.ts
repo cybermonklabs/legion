@@ -26,7 +26,12 @@ export async function signIn(
       throw devSignInError(login, response.status(), await response.text());
     }
   });
-  if (conversation === "today") await keepTodaysConversation(context, login);
+  if (conversation === "today") {
+    await keepTodaysConversation(
+      context,
+      harnessSignIn === "oidc" ? verifiedPersonOf(login).email : login
+    );
+  }
 }
 
 export async function asUser(
@@ -64,6 +69,7 @@ export async function withAlice(
 
 export async function asPlainHttpUser(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await browser.newContext();
+  await keepTodaysConversation(context, login);
   const page = await context.newPage();
   const landed = await measured("sign-in", () => page.goto(devSignInPath(login)));
   const signInResponse = (await landed?.request().redirectedFrom()?.response()) ?? landed;
