@@ -572,39 +572,62 @@ in the broker's own database, and rows that are there stay.
   that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
-  `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
-  with a minute unless the URL sets another time. A pooler on the way has to pass all three.
+  `search_path` and `default_transaction_isolation`. A pooler on the way has to pass both.
 - **A dead connection** gives up its place in the broker when a login on it gets no answer: within 2
   seconds where nobody answers at the database's address, and else within 15, as behind a proxy to
   the database that runs beside the broker. One that nobody
   uses, one whose statement runs long and one whose statement never arrived, the broker's machine
   finds out within 25 seconds, since the other machine's kernel no longer answers it. Behind such a
   proxy, only the proxy can find that out.
-- **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
-  to be read there is refused. A broker that has not read the database since its start admits the
-  operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
+- **While that database is away** the copies that serve go on handing out secrets and tokens. A login
+  that has to be read there is refused. A copy that has not read the database since its start admits
+  the operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
   refuses a service as `login_database_unread`. A session's path is read before that, so a session is
   refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. Each try gives
-  up a connection that does not answer for 5 seconds, and the next one takes a new connection. A start
-  waits for two such tries before it takes the database for one that is away, since a single silence
-  can be a dead connection: 12 seconds at most.
+  up a connection that does not answer for 5 seconds, and the next one takes a new connection. A copy
+  that starts in that time waits first, as the next points say.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path`, `project_list` or `label_key` is the login's own database, and under `token` the broker's.
 - **Where a release changes these tables**, or makes them at the first start with a database, the
   copies that serve go on letting everybody in. The new copy sends each change to the server as one
   query, with its record and its commit, so no table stays locked while the server waits for a
   connection. A change that does not get its table at once lets the logins go first and tries again
-  after a moment. While the database says that a change is due and another copy serves, the new copy
-  stays away from the hub, and `GET /healthz` answers `503 LOGIN_LEVEL_PENDING`, so a rollout keeps the
-  older copies. Where no other copy serves, or the database gives no answer, it joins the hub: it is
-  healthy, lets the operator alone in, and makes the change as soon as it can, without a restart. That
-  another copy serves is what the table `login_copies` says: each copy that lets logins in writes the
-  time there every 3 seconds, and one that has not for 10 seconds counts as gone.
-- **Go through the release that first makes `login_copies` before a later one that changes an old
-  table.** A stack that skips it makes both changes in one start, and its new copy cannot know whether
-  an older one serves, since older releases never write there. So it stays away from the hub until both
-  changes are made. If something holds the old table for that long, it gives up after 3 minutes, takes
-  itself for the only copy and joins. Where nobody else serves, the operator is kept out until then.
+  after a moment.
+- **A new copy waits for its tables while another copy serves.** It stays away from the hub, and
+  `GET /healthz` answers `503 LOGIN_LEVEL_PENDING`, until the tables are as its release needs them. A
+  copy without `BROKER_NATS_URLS` waits too, since its tokens would name no mail path. So a rollout keeps the older
+  copies, and one whose setting names a wrong address stops there. That another copy serves is what the
+  table `policy_replicas` in the broker's own database says. A copy counts there from the first time
+  that it is ready until it drains, at its own address (the scheme and host of `BROKER_PUBLIC_URL`),
+  while its profile generation is the one in force. "Serves" does not say that it is healthy now. A
+  copy that is killed counts for up to 15 seconds more.
+- **A new copy goes on without its tables** once `policy_replicas` has shown no other such copy for one
+  minute, whether that table can be read or not. The minute starts with the copy, or with the last
+  answer that showed another one. The copy then lets the operator in, gives out secrets while the
+  broker's own database answers, and refuses the sessions that reach it. It makes the change as soon as
+  it can, without a restart. Where the tables stand in the broker's own database, a new copy starts only
+  once they are changed.
+- **The price, while a new copy cannot get its tables:** it waits, so each copy that restarts leaves
+  fewer that give out secrets, down to one. An address where no other copy serves gives out none for one
+  minute, or for up to 75 seconds if the last one ended without a drain.
+- **Four limits.** Each matters only while a new copy cannot get its tables, since something else holds
+  one or their database gives no answer:
+  - *The profile generation.* A new generation waits until every address has a copy that is ready. So a
+    release that raises it can keep an address without a running copy from giving out secrets for that
+    time. Raise it in a release that does not change these tables, and not while their database is
+    away. Where one release has to do both, as the one that brings this rule does, take that release
+    first, and name a database for the login after it.
+  - *Another address.* A copy does not see the copies at another one. When a second address starts at
+    the hub, or `BROKER_PUBLIC_URL` changes, the new copy goes on after the minute and refuses its share
+    of the sessions. Do that only when no change of these tables is due.
+  - *A rollout in that time does not end by itself,* whatever the release changes. The way out is to
+    stop the older copies. At least one new copy then goes on after a minute, and the others wait for
+    it. This matters most where a release changes the auth service's key at the hub: the hub then
+    refuses the older copies, they still count as serving, and the operator cannot sign in until they
+    are stopped.
+  - *No record for a minute.* While the broker's own database gives no answer, no running copy can write
+    into `policy_replicas`. After a minute the new copy goes on, and refuses its share of the sessions
+    until it has its tables.
 - **A change that waits** has a line `the NATS login's database` with `state` `migrating` in the log, and
   none with `ready` after it. Each try that did not get its lock writes a line that begins `pgmigrate:`
   and names the sessions that hold it. End the one that does not end by itself with
@@ -613,8 +636,8 @@ in the broker's own database, and rows that are there stay.
   server ends its transaction after a minute.
 - **A database that another build wrote to** stops the start, as the broker's own does, where it records
   another file for a version that this release has. A later version that this release does not have stops
-  nothing, so a stack can go back to an older release. Where the database is reached only after the
-  start went on without it, such a refusal is only in the log, and the hub admits the operator alone.
+  nothing, so a stack can go back to an older release. Where the copy went on while the database gave no
+  answer, such a refusal is only in the log: the copy runs on, and the hub admits the operator alone.
 
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:
@@ -724,7 +747,13 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    operator and the services are. The tool gets 503 `try_again` to each request, and so does the
    operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
-   The login's own database is restored into a new instance, once the old one is closed. Each pod that
+   The login's own database is restored into a new instance, once the old one is closed.
+   If that database is already away, the rollout with `restore` of step 1 does not end. Do not wait for
+   it: the copies get `restore` together with the new address.
+   If the old database cannot be closed, give every copy an address at which nothing listens, and then
+   stop the older copies by hand: the rollout waits for them otherwise. Nobody gets secrets for up to 75
+   seconds. Then at least one new copy serves, and the others wait until they get the new address. Go on
+   only once a new copy serves and no older one runs. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
    the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is

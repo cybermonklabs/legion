@@ -1,0 +1,15 @@
+# nats-session-path-login-held-back-once-a-change-is-due: a database that has said that a change is due and then gives no answer does not count as away, so a copy that is alone never goes on.
+# package: ./cmd/cipherd/
+# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy/5-the-database-gives-no-answer-after-a-change-is-due-and-nobody-else-serves
+--- a/packages/envoy/cmd/cipherd/login_database.go
++++ b/packages/envoy/cmd/cipherd/login_database.go
+@@ -162,6 +162,9 @@
+ 	if logindb.AwaitTurn(waiting, anotherServes) != nil {
+ 		return
+ 	}
++	if l.unread.Load() == nil && l.Answers(waiting) != nil {
++		return
++	}
+ 	l.goOn()
+ 	asking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+ 	defer cancel()

@@ -1,0 +1,16 @@
+# nats-session-path-login-minute-counts-from-the-start: the minute counts from the start of the copy, whoever serves.
+# package: ./internal/cipher/logindb/
+# must fail: TestACopyAwaitsItsTurnForAMinuteAfterTheLastWordOfAnother/another-one-serves-and-then-none
+# must fail: TestACopyAwaitsItsTurnForAMinuteAfterTheLastWordOfAnother/an-older-one-serves-with-failures-in-between
+# must fail: TestACopyAwaitsItsTurnForAMinuteAfterTheLastWordOfAnother/another-one-is-silent-for-less-than-a-minute
+--- a/packages/envoy/internal/cipher/logindb/turn.go
++++ b/packages/envoy/internal/cipher/logindb/turn.go
+@@ -41,7 +41,7 @@
+ 		case err != nil:
+ 			reason = "nobody says whether another copy serves"
+ 		case serves:
+-			seen, reason = time.Now(), "another copy serves"
++			reason = "another copy serves"
+ 		}
+ 		if reason != told {
+ 			slog.Info("the NATS login's database", "state", "waiting", "reason", reason)
