@@ -81,6 +81,31 @@ for (const key of ["Space", "Enter"]) {
   });
 }
 
+test("the row of a menu with the focus is the highlighted row after the rows change, also when it goes away itself", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const menu = page.getByRole("menu", { name: "Rows" });
+  const change = (...rows: string[]) =>
+    page.evaluate((detail) => window.dispatchEvent(new CustomEvent("menu-rows", { detail })), rows);
+  const expectRow = async (name: string) => {
+    await expect(menu.getByRole("menuitem", { exact: true, name })).toBeFocused();
+    await expect(menu.locator("[data-highlighted]")).toHaveText([name]);
+  };
+  await activate(button(page, "Rows"));
+  await expectRow("Read");
+  await change("View", "Done", "Read", "Mute", "Last");
+  await expectRow("Read");
+  await page.keyboard.press("ArrowDown");
+  await expectRow("Mute");
+  await change("View", "Done", "Read", "Last");
+  await expectRow("Last");
+  await change("View", "Done", "Read");
+  await expectRow("Read");
+  await page.keyboard.press("Home");
+  await expectRow("View");
+});
+
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
     test("menu keys", async ({ page }) => {
