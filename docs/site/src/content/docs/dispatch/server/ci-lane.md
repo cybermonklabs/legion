@@ -198,16 +198,32 @@ A server with a GitHub App and NATS that starts while the lane is not active, is
 
 ## Rolling Dispatch back or forward
 
-Before you roll Dispatch back to the release before this one:
+The release before this one has the CI polling loops, and reads CI from what they ask GitHub until its own `ci-lane serve`, and from the CI record after it.
+It does not read a hold written after a cover (`ci_lane_head_kind_holds`), so it could take a head that this release holds as whole.
+It reads the covers and the holds of the newest activation alone, so a new activation keeps it from the ones this release wrote.
+
+To roll Dispatch back to the release before this one:
 
 1. Let any running `envoy-dispatch ci-backfill` Job end, then wait until the CI intake has applied every answer it published: the intake's `dispatch-ci-notifications` consumer of the `ENVOY_NOTIFICATIONS` stream holds no message it has not delivered (`num_pending` 0) and none it has delivered and not acknowledged (`num_ack_pending` 0), since a cover the intake has fetched and not yet applied counts too.
    Read both with the NATS CLI, as Dispatch's NATS user: `nats consumer info ENVOY_NOTIFICATIONS dispatch-ci-notifications --json | jq '{num_pending, num_ack_pending}'`; its text form names them `Unprocessed Messages` and `Outstanding Acks`.
    A cover still queued could otherwise be applied by the other build, which records covers its own way.
 
-2. Suspend the CI lane (`ci-lane suspend --generation <N> --id <id>`).
-   The release before ignores a hold written after a cover, so it must serve no CI from a record this release's holds and covers describe.
+2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+   The suspension also ends the serving of the record in the release before, so its loops run from its first start.
+   From here until step 3 is complete, every check CI proves reads unread, and the merge bot merges nothing that such a check decides.
 
-After the rollback, record a fresh activation (`ci-lane activate`), run the release before's full backfill for it, and only then run its `ci-lane serve`.
+3. Roll Dispatch back.
+
+4. Once every Dispatch replica runs the release before, set `ENVOY_CI_VERIFY=on` on every listener, so that a listener has those loops verify a head before it announces the head's checks.
+   A listener of a release that no longer has that setting goes back to its own release before first.
+
+5. Record a fresh activation with the next generation, as steps 2 and 3 of [Recovery](#recovery) say, and run the release before's full backfill for it until it records its completion.
+   The loops go on serving while it runs.
+
+6. Set `ENVOY_CI_VERIFY` off on every listener, and right after that run the release before's `ci-lane serve --generation <N>` for the new activation.
+   Serving stops the loops, so a listener that still waits for them announces no head's checks.
+
+Never run the release before's `ci-lane serve` before step 5 is complete.
 
 Before you roll forward to this release, do the same first step: let any running backfill end and wait until the consumer's `num_pending` and `num_ack_pending` are both 0, since a queued cover could be applied by the other build.
 
