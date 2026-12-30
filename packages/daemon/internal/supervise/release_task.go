@@ -7,8 +7,9 @@ import (
 )
 
 const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. If you cannot push work you want to keep there, save it on a new recovery branch from a separate checkout. " +
-	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref. " +
-	"When `LEGION_LATTICE_SERVER` is set, push from the Lattice workspace with `jj git push --remote origin --bookmark <branch>`."
+	"Record the repository, full branch ref and exact GitHub commit on the Dispatch task. In a Git checkout with the same origin, fetch the exact recovery branch there as an origin tracking ref. " +
+	"When `LEGION_LATTICE_SERVER` is set, run `jj lattice publish --branch <branch> --expect-git-head <head> -r <revision>`. " +
+	"Read the lease head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`. Use `absent` for a new branch. Record the GitHub head the publish prints."
 
 func ReleaseTask(round string, deletesAt time.Time) string {
 	at := deletesAt.UTC().Format(time.RFC3339)

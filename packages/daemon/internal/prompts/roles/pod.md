@@ -51,22 +51,30 @@
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
 - **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. A base merge alone does not restart a task. The role that makes the merge runs again at the merge head each check the merge can reach, carries the other passes with their earlier head and reason, and records the results for its assigned merge or implementation task. A base merge alone is no reason to remove a queue entry, and a queued head takes one only for a conflict. The merger takes an entry out only when its head must change, when `git merge-tree` shows it conflicts with the base's tip, or to enter it again as the merging task directs. An architect takes one out to close its pull request.
 - **One delivery push per round.** Batch fixes. Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose, unless the repository's guidance names a check for them. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
-  When `LEGION_LATTICE_SERVER` is set, push from the task's workspace with `jj git push --remote origin --bookmark <branch>` or `jj git push --remote origin --change <revision>`.
+  When `LEGION_LATTICE_SERVER` is set, publish from the task's workspace with `jj lattice publish --branch <branch> --expect-git-head <head> -r <revision>`.
+  Read the lease head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`, or use the head printed by the last publish if you expect it to still be the tip.
+  Use `absent` to create a new branch.
 
 - **Recovery push.** When you cannot safely save work you want to keep on the assigned branch and have permission to push a recovery branch, save it before your turn ends. Use a separate checkout from a commit already pushed to the task's repository. Apply only your own changes. Leave the assigned copy, inherited edits and existing refs alone. Keep the task's permissions and approvals. Use your own credentials and the normal push hooks.
-  Confirm that `origin` has one push destination and that it is the task's repository. Choose a new branch outside `legion/`.
+  Choose a new branch outside `legion/`.
+  In a Git checkout, confirm that `origin` has one push destination and that it is the task's repository.
   In a Git checkout, run `git push --porcelain --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>` and check that Git reports `*` for a new ref.
-  In a Lattice checkout, run `jj git push --remote origin --named <branch>=<commit>` from the separate checkout holding the recovery commit.
+  In a Lattice workspace, use a separate working copy linked to the issue's Lattice repository and run `jj lattice publish --branch <branch> --expect-git-head absent -r <commit>`.
   If the ref already exists, including when Git reports it up to date, choose another name.
-  Record the repository, full ref `refs/heads/<branch>` and exact commit on the Dispatch task. A delegated worker gives these details to its caller to record. Verify that the remote ref points to the recorded commit. If `$LEGION_WORKSPACE` has the same origin, fetch the exact ref there with `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:<branch>'`.
-  If you pushed from a Lattice checkout, record the GitHub commit ID from `jj lattice map-ids --from native <commit>` and use it to verify the remote ref.
+  Record the repository, full ref `refs/heads/<branch>` and exact GitHub commit on the Dispatch task.
+  A delegated worker gives these details to its caller to record.
+  Verify the remote ref with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`.
+  For a Git checkout whose `origin` is that repository, fetch the exact ref into `$LEGION_WORKSPACE` with `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:<branch>'`.
+  For a Lattice publish, record the GitHub commit printed by `jj lattice publish`.
   A later workspace read can clear the hold when that ref reaches the unchanged original commit and no other work remains.
   You may discard your own unpublished work that you choose to abandon.
   Before removing the original unpublished changes you want to keep, compare them with the verified, recorded recovery commit and confirm it fully preserves them.
   For a Jujutsu change with no bookmark or descendants, use `jj -R <original-workspace> abandon -r <original-commit>` after checking that exact commit.
   Leave mixed, inherited or uncertain work in place and report it to the architect, who decides.
   The hold ends when a later read finds no unpushed work.
-  After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
+  After replacement, fetch that ref separately in a Git checkout or run `jj lattice fetch` once the server imports that branch.
+  Verify the exact GitHub commit from the record.
+  Keep the recovery branch out of the pull request, review and handoff.
 
 - **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.
 
@@ -92,7 +100,9 @@
 - **Issue dependencies.** If other issues block yours when you declare a wait, Legion also wakes you when the last of those dependencies clears. Check the current inputs before continuing. A merge into an intermediate branch does not deliver a whole issue. <!-- task_by_command: no -->
 - **Issue dependencies.** Check the current inputs before continuing. A merge into an intermediate branch does not deliver a whole issue. <!-- task_by_command: yes -->
 - **GitHub App budget.** The hourly App budget is shared. Fetch the commits you need into the clone with one `git fetch`. Read files, trees, blobs, commits, compares and pull request diffs from the clone by commit hash, never through GitHub's API. Find objects there with `git cat-file` or `git rev-parse <commit>:<path>`. Follow **CI reads** below for Actions runs and jobs. Batch PR reads in GraphQL. Read lists 100 a page.
-  In a Lattice workspace, fetch GitHub branches with `jj git fetch --remote origin` and inspect them with `jj log`, `jj file show` and `jj diff`. Use `legion review-read` for the recorded review head and base.
+  In a Lattice workspace, run `jj lattice fetch` and inspect imported branches as `@lattice` bookmarks with `jj log`, `jj file show` and `jj diff`.
+  Use `legion review-read` for the recorded review head and base.
+  Name the repository with `-R <owner>/<name>` when `gh` needs it and name the published branch with `--head <branch>` when creating a pull request.
   GraphQL calls include `gh api graphql` and the `gh pr`, `gh issue` and `gh repo view` commands.
   Send GraphQL calls one at a time, in scripts and parallel tool calls too: start each only after the previous one returns.
   Each subagent sends its own GraphQL calls one at a time.
@@ -192,18 +202,21 @@
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly. Do not rebuild it.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
-  - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
-- **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace in your brief's `Working copy:` line. Its `origin` uses the deployment's configured repository route.
+  - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a Git write in a Git checkout, run `jj git import`.
+- **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace in your brief's `Working copy:` line. A Git checkout's `origin` uses the deployment's configured repository route.
   1. If your brief gives a working-copy command, run it before fetching the branch. If it shows `<revision>`, resolve it as the brief says. Use its `--base` and `--merged-head` command for a next change.
-  2. If Legion does not support the brief's command, use its fallback.
+  2. If the working-copy command fails in a Lattice workspace, report the error and follow “Manual branch recovery” below.
+     If Legion does not support the brief's command in a Git checkout, use its fallback.
      For a next change, follow the remedy it prints. Switch to a newer Legion binary if it tells you to.
      If the preparation command or its fallback fails without a remedy, report the error to the architect and follow “Manual branch recovery” below.
      For a new issue branch with no `--from` support, run `git ls-remote --exit-code --heads origin refs/heads/<branch>`.
      Exit 0 means the branch exists. Exit 2 means you must create it with `gh api --method POST repos/<owner>/<repo>/git/refs -f ref=refs/heads/<branch> -f sha=<revision>`.
      For any other exit, report the error and follow “Manual branch recovery”.
-  3. Fetch the exact branch: `jj -R <workspace> git fetch --remote origin --branch 'exact:<branch>'`.
-  4. Compare the local bookmark, the fetched head and every parent of `@`.
-     Use `exactly(heads(@- | bookmarks(exact:"<branch>") | remote_bookmarks(exact:"<branch>", exact:"origin")), 1)` for `<start>`.
+  3. In a Git checkout, fetch the exact branch with `jj -R <workspace> git fetch --remote origin --branch 'exact:<branch>'`.
+     In a Lattice workspace, run `jj -R <workspace> lattice fetch`. Read the current branch head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`.
+     Resolve that head with `jj -R <workspace> lattice map-ids --from git <head>`. If you published it from this issue's repository, you can also use its matching native commit in `$LEGION_WORKSPACE/.jj/repo/legion-published/<head>`.
+  4. Compare the local bookmark, the verified remote head and every parent of `@`.
+     For `<start>`, use `exactly(heads(@- | bookmarks(exact:"<branch>") | <verified-remote-revision>), 1)`. In a Git checkout use `remote_bookmarks(exact:"<branch>", exact:"origin")` as `<verified-remote-revision>`. In Lattice use the resolved native commit.
      It selects the sole newest comparable head and retains local commits when they are ahead.
      A fetch or selection refusal stops delivery commits and merges. Preserve the assigned branch and its unpushed work, including edits inside `@`.
      Give the architect the output, known branch heads and every parent of `@`. Say which heads you could not verify.

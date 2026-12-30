@@ -18,13 +18,14 @@ func TestWorkspaceInitLattice(t *testing.T) {
 	t.Parallel()
 	const server = "https://lattice.example.test:443"
 	for _, tc := range []struct {
-		name            string
-		exit            int
-		present, branch bool
+		name                      string
+		exit                      int
+		present, branch, imported bool
 	}{
 		{name: "restores before running jj"},
-		{name: "initializes only when there is no saved head", exit: 3, branch: true},
-		{name: "initializes on the default line when origin has no issue branch", exit: 3},
+		{name: "starts at the imported issue branch", exit: 3, branch: true, imported: true},
+		{name: "refuses an issue branch that GitHub has and Lattice has not imported", exit: 3, branch: true},
+		{name: "starts at the default line when GitHub has no issue branch", exit: 3},
 		{name: "fails on another restore error", exit: 1},
 		{name: "updates an existing workspace", present: true},
 	} {
@@ -70,6 +71,8 @@ func TestWorkspaceInitLattice(t *testing.T) {
 						t.Fatalf("init destination = %s, want staging beside %s", stage, path)
 					}
 					makeRepo(stage)
+				case args[0] == "jj" && slices.Contains(args, "list") && slices.Contains(args, `exact:"legion/DEMO-1"`) && tc.imported:
+					return workspace.Result{Stdout: "lattice|1|0|0|" + strings.Repeat("b", 64) + "|\n"}
 				case slices.Contains(args, "ls-remote") && tc.branch:
 					return workspace.Result{Stdout: strings.Repeat("a", 40) + "\trefs/heads/legion/DEMO-1\n"}
 				}
@@ -89,6 +92,15 @@ func TestWorkspaceInitLattice(t *testing.T) {
 				}
 				return
 			}
+			if tc.branch && !tc.imported {
+				if code == 0 || !strings.Contains(stderr.String(), "legion/DEMO-1") || !strings.Contains(stderr.String(), "imports it") {
+					t.Fatalf("unimported issue branch: exit %d, commands %q, stderr %q", code, calls, &stderr)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("unimported issue branch installed a workspace: %v", err)
+				}
+				return
+			}
 			if code != 0 {
 				t.Fatalf("workspace-init: exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 			}
@@ -102,21 +114,26 @@ func TestWorkspaceInitLattice(t *testing.T) {
 					t.Fatalf("existing workspace commands = %q", calls)
 				}
 			case tc.exit == 3:
-				want := [][]string{
-					restore,
-					{"jj", "lattice", "init", "--server", server, "--repo", "acme/widgets", "--ca-file", "/etc/lattice/ca.crt", "--token-file", "/var/run/secrets/lattice/token", stage},
-					{"jj", "git", "remote", "add", "origin", "https://github.com/acme/widgets", "-R", stage},
-					{"git", "ls-remote", "https://github.com/acme/widgets", "refs/heads/legion/DEMO-1"},
+				if !slices.Equal(calls[0], restore) || len(calls) < 4 ||
+					!slices.Equal(calls[1][:3], []string{"jj", "lattice", "init"}) ||
+					!slices.Equal(calls[2], []string{"jj", "lattice", "fetch", "-R", stage}) {
+					t.Fatalf("fresh workspace did not restore, initialize and fetch Lattice in order: %q", calls)
 				}
-				if tc.branch {
-					want = append(want,
-						[]string{"jj", "git", "fetch", "--remote", "origin", "--branch", `exact:"legion/DEMO-1"`, "-R", stage},
-						[]string{"jj", "bookmark", "track", `"legion/DEMO-1"@origin`, "-R", stage},
-						[]string{"jj", "new", `"legion/DEMO-1"`, "-R", stage},
-					)
+				var checkedGitHub, tracked, started bool
+				for _, call := range calls {
+					if slices.Equal(call[:min(len(call), 2)], []string{"jj", "git"}) {
+						t.Fatalf("a Git-backed jj command ran: %q", call)
+					}
+					checkedGitHub = checkedGitHub || slices.Equal(call, []string{"git", "ls-remote", "https://github.com/acme/widgets", "refs/heads/legion/DEMO-1"})
+					tracked = tracked || slices.Equal(call, []string{"jj", "bookmark", "track", `"legion/DEMO-1"@lattice`, "-R", stage})
+					revision := `"main"@lattice`
+					if tc.imported {
+						revision = "commit_id(" + strings.Repeat("b", 64) + ")"
+					}
+					started = started || slices.Equal(call, []string{"jj", "new", revision, "-R", stage})
 				}
-				if !slices.EqualFunc(calls, append(want, fsmonitor), slices.Equal[[]string]) {
-					t.Fatalf("fresh workspace commands = %q, want %q", calls, append(want, fsmonitor))
+				if checkedGitHub == tc.imported || tracked != tc.imported || !started {
+					t.Fatalf("wrong fresh workspace start for imported=%t: %q", tc.imported, calls)
 				}
 			default:
 				if len(calls) != 2 || !slices.Equal(calls[0], restore) {

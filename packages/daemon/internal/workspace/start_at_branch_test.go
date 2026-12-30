@@ -33,15 +33,13 @@ func TestLatticeWorkingCopyCreatesTheTaskBranchWithoutAGitCheckout(t *testing.T)
 	var pushed []string
 	run := func(args ...string) (string, error) {
 		switch {
-		case slices.Contains(args, "remote") && slices.Contains(args, "list"):
-			return "origin https://github.com/acme/widgets\n", nil
 		case slices.Equal(args, []string{"git", "ls-remote", "https://github.com/acme/widgets", "refs/heads/" + branch}):
 			return "", nil
 		case slices.Contains(args, "exactly(commit_id("+id+"), 1)"):
 			return id, nil
-		case slices.Contains(args, "push"):
+		case slices.Contains(args, "lattice") && slices.Contains(args, "publish"):
 			pushed = slices.Clone(args)
-			return "", nil
+			return strings.Repeat("b", 40) + "\n", nil
 		default:
 			return "", fmt.Errorf("unexpected command %q", args)
 		}
@@ -50,7 +48,7 @@ func TestLatticeWorkingCopyCreatesTheTaskBranchWithoutAGitCheckout(t *testing.T)
 	if _, err := start.Prepare(run, nil, "git", "jj", dir); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"jj", "git", "push", "--remote", "origin", "--named", branch + "=commit_id(" + id + ")", "--ignore-working-copy", "-R", dir}
+	want := []string{"jj", "lattice", "publish", "--branch", branch, "--expect-git-head", "absent", "-r", "commit_id(" + id + ")", "--ignore-working-copy", "-R", dir}
 	if !slices.Equal(pushed, want) {
 		t.Fatalf("push command = %q, want %q", pushed, want)
 	}

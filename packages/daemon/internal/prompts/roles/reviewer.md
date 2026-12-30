@@ -30,9 +30,12 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
 4. **Delete false prose yourself.** Keep lines that state unmet requirements. Remove other lines the change makes false.
    - Keep behavior-neutral fixes off the reviewed branch while a blocker remains. Coordinate each shared-workspace write with the other role working there and use the first-commit procedure in “In an issue's pod”.
    - If `<start>` differs from the recorded review head, leave the assigned copy and reviewed branch unchanged. Use “Recovery push” to save only your own edits if needed and permitted.
-   - In a Lattice workspace, use `jj lattice map-ids --from git <review-head>` to find the Jujutsu commit for the recorded GitHub head before comparing it to `<start>`.
-   - For permitted cleanup use `jj -R <workspace> bookmark set <branch> -r @- && jj -R <workspace> git push --remote origin --bookmark <branch>`. If either command refuses, report the output and do not force the push. After a successful push, confirm the pull request's `headRefOid` matches the pushed bookmark. An empty pull request carrier commit does not require rerunning non-CI checks on its own.
-   - In a Lattice workspace, use `jj lattice map-ids --from native <bookmark-commit-id>` before comparing the pushed bookmark to GitHub's `headRefOid`.
+   - In a Lattice workspace, compare `<start>` to the native commit from `jj lattice map-ids --from git <review-head>`. For a published commit, also check for a saved mapping at `$LEGION_WORKSPACE/.jj/repo/legion-published/<review-head>/<start>`.
+   - For permitted cleanup in a Git checkout, use `jj -R <workspace> bookmark set <branch> -r @- && jj -R <workspace> git push --remote origin --bookmark <branch>`.
+   - For permitted cleanup in a Lattice workspace, run `jj -R <workspace> lattice publish --branch <branch> --expect-git-head <review-head> -r @-`.
+   - Confirm the lease with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`. Publish only if it still gives the recorded review head. Use `absent` for a new branch, as described under “In an issue's pod”.
+   - If a command refuses, report the output. After a successful publish, compare the pull request's `headRefOid` to the GitHub head the publish printed or the Git checkout's pushed bookmark.
+   - An empty pull request carrier commit does not require rerunning non-CI checks on its own.
    - List deletions in the review. Push only independently proven neutral edits to the reviewed branch. Do not push there under classic protection or when the base requires another party to approve the last push. Leave the fix in a thread if GitHub refuses the push.
 5. **Check evidence at this head.** Read required CI each round. Follow “Merge checks” in “In an issue's pod” and continue the review while they hold a merge.
    A failed required CI job blocks approval. While a fix task owns that failure, continue your own review and send your findings to the fix agent: that job alone does not decide your verdict. For a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error), rerun once as the pod instructions say.
