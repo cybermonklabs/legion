@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -187,7 +188,7 @@ func (c *Conversation) serve(ctx context.Context) error {
 	defer func() { _ = conn.Close() }()
 	if !conn.Steers() {
 		// Steer asks the launcher whether a message may start a turn now. A message must not start one unasked.
-		return acpclient.ErrNoSteering
+		return fmt.Errorf("the agent gets no messages of Envoy and is not listed there: %w", acpclient.ErrNoSteering)
 	}
 	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
 	if err != nil {

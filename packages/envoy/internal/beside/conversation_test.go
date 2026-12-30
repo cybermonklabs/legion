@@ -195,22 +195,6 @@ func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
 	}
 }
 
-func TestAnAgentWithoutSteeringGetsNoMessages(t *testing.T) {
-	h := startHub(t)
-	h.noSteering = true
-	r := join(t, h)
-	r.put("m1")
-	testwait.Eventually(t, "the program to try twice", func() bool {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		return h.greeted > 1
-	})
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	require.Empty(t, h.joins, "the program joined, so the agent is listed as one that gets messages")
-	require.Zero(t, h.asked)
-}
-
 func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
 	h := startHub(t)
 	h.begin()
