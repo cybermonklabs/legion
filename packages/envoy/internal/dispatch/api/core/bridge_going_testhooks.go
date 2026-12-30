@@ -67,7 +67,7 @@ const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
 
-var GoingEndReasonForTest = goingEndReason
+var GoingEndReasonForTest = GoingEndReason
 
 type GoingGrantEndedForTest = GoingGrantEnded
 

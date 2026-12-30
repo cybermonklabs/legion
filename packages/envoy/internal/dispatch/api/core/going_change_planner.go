@@ -346,7 +346,7 @@ func changeEnding(err error) (state, reason string) {
 }
 
 func goingEndKnown(code string) bool {
-	_, known := goingEndReason(code)
+	_, known := GoingEndReason(code)
 	return known
 }
 

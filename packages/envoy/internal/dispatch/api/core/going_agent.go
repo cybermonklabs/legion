@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
 	"net"
 	"os"
 
@@ -381,13 +382,13 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	var err error
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
-		reason, known := goingEndReason(refusal.Reason)
+		reason, known := GoingEndReason(refusal.Reason)
 		if !known {
-			reason, _ = goingEndReason(refusal.Code)
+			reason, _ = GoingEndReason(refusal.Code)
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
-		reason, _ := goingEndReason(refusal.Code)
+		reason, _ := GoingEndReason(refusal.Code)
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
 	case agentwire.CodeSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
@@ -457,9 +458,9 @@ func goingFramesValid(frames []agentwire.Frame) bool {
 	return true
 }
 
-const goingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
+const GoingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
 
-var goingEndWords = map[string]string{
+var GoingEndWords = map[string]string{
 	agentwire.CodeCallFailed:       "the agent could not finish this run",
 	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
 	agentwire.CodeCallBudget:       "this run made every model call it may make",
@@ -473,14 +474,16 @@ var goingEndWords = map[string]string{
 	goingAgentKilled:               "the work on this run stopped",
 }
 
-func goingEndReason(code string) (string, bool) {
-	switch code {
-	case "":
+var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded}
+
+func GoingEndReason(code string) (string, bool) {
+	switch {
+	case code == "":
 		return "", true
-	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded:
+	case slices.Contains(GoingGrantEndCodes, code):
 		return GoingGrantEnded{Reason: code}.Error(), true
 	}
-	words, known := goingEndWords[code]
+	words, known := GoingEndWords[code]
 	if !known {
 		return "", false
 	}
@@ -511,9 +514,9 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
-	reason, known := goingEndReason(req.Reason)
+	reason, known := GoingEndReason(req.Reason)
 	if !known {
-		reason = goingEndUnknown
+		reason = GoingEndUnknown
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
 		State: req.State, Reason: reason, Offers: req.Offers,

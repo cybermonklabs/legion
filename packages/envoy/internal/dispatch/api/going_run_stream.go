@@ -2,10 +2,11 @@ package api
 
 import (
 	"context"
-
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,7 @@ const (
 	goingRunStreamIdle   = 5 * time.Minute
 	goingRunStreamCheck  = 15 * time.Second
 	goingStoppedByPerson = "STOPPED: its person stopped it"
+	goingEndFrame        = "end"
 )
 
 func NewGoingRunEventSignal() *core.GoingRunEventSignal {
@@ -235,6 +237,18 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
+func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	id, caller, ok := s.callGoingRun(w, r)
+	if !ok {
+		return false
+	}
+	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		core.WriteJSON(w, http.StatusOK, answer)
+	}
+	return false
+}
+
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
@@ -279,7 +293,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		if len(frames) > 0 {
-			readable, err := s.readableGoingFrames(r, caller, run.Words, frames)
+			readable, err := s.readableGoingFrames(r, caller, id, run.Words, frames)
 			if err != nil {
 				return false
 			}
@@ -320,7 +334,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, typed string, frames []goingrun.Frame) ([]goingrun.Frame, error) {
+func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, id, typed string, frames []goingrun.Frame) ([]goingrun.Frame, error) {
 	caller, err := s.goingStreamCaller(r, admitted)
 	if err != nil {
 		return nil, err
@@ -329,9 +343,20 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 	if err != nil {
 		return nil, err
 	}
+	unread := false
+	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
+		if unread, err = reader.InputsHidden(r.Context(), id); err != nil {
+			return nil, err
+		}
+	}
 	texts := make([]string, len(frames))
-	for at, frame := range frames {
-		if texts[at], err = core.GoingFrameWords(frame.Data); err != nil {
+	for at := range frames {
+		if frames[at].Name == goingEndFrame {
+			if frames[at], err = goingKnownEnd(frames[at]); err != nil {
+				return nil, err
+			}
+		}
+		if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
 			return nil, err
 		}
 	}
@@ -341,7 +366,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 	}
 	readable := make([]goingrun.Frame, 0, len(frames))
 	for at, frame := range frames {
-		if !goingrun.KnownFrame(frame.Name) {
+		if !goingrun.KnownFrame(frame.Name) || (unread && goingrun.WorkerFrame(frame.Name)) {
 			continue
 		}
 		if hides[at] {
@@ -357,6 +382,24 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 		readable = append(readable, frame)
 	}
 	return readable, nil
+}
+
+func goingKnownEnd(frame goingrun.Frame) (goingrun.Frame, error) {
+	var held map[string]json.RawMessage
+	if err := json.Unmarshal(frame.Data, &held); err != nil {
+		return frame, err
+	}
+	var reason string
+	if json.Unmarshal(held["reason"], &reason) != nil || reason == "" || goingReasonDispatchWrote(reason) {
+		return frame, nil
+	}
+	held["reason"], _ = json.Marshal(core.GoingEndUnknown)
+	data, err := json.Marshal(held)
+	if err != nil {
+		return frame, err
+	}
+	frame.Data = data
+	return frame, nil
 }
 
 func (s *server) goingStreamCaller(r *http.Request, admitted model.Actor) (model.Actor, error) {
