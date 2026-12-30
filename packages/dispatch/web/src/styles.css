@@ -649,12 +649,12 @@ html[data-issue-page-drawn]
 
 .dispatch-doc .mark-insert {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
-  border-bottom: 2px solid var(--color-mark-insert);
+  border-bottom: 2px solid var(--color-page-passed);
 }
 
 .dispatch-doc .mark-delete {
   background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
-  color: var(--color-mark-delete-ink);
+  color: var(--color-ink-muted-strong);
   text-decoration: line-through;
 }
 

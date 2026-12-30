@@ -19,7 +19,7 @@
  * context, so a paragraph's margins still collapse through its list or quote, which a container
  * query would stop, since a query container starts a formatting context of its own.
  *
- * A list keeps its own 24px of padding, so its item's containing block is the list's content box,
+ * A list keeps its own 1.5em of padding, so its item's containing block is the list's content box,
  * whose width does not depend on the gate: an item with no room steps back over that padding with
  * a negative margin, and its marker stands in the indent of the level that holds it. A quote with
  * no room steps back over its 4px bar and 16px padding, which then lie over the bar and padding of
@@ -34,7 +34,8 @@
 }
 
 .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
-  margin-left: clamp(-24px, calc((100% - var(--proof-level-room)) * 1000), 0px);
+  /* design-allow spacing: the step back is the indent of the list in `lib.css`. */
+  margin-left: clamp(-1.5em, calc((100% - var(--proof-level-room)) * 1000), 0px);
 }
 
 .milkdown .editor blockquote:not(:where(.not-prose, .not-prose *)) {

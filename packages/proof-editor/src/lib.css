@@ -160,12 +160,18 @@
 
 span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
-  border-bottom: 2px solid var(--color-mark-insert);
+  border-bottom: 2px solid var(--color-page-passed);
 }
 
 span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   text-decoration: line-through;
-  color: var(--color-mark-delete-ink);
+  color: var(--color-ink-muted-strong);
+}
+
+span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]):not(
+  :has(.mark-delete)
+) {
+  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
 }
 
 /* Default Theme Typography */
@@ -191,7 +197,8 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
 .milkdown ul,
 .milkdown ol {
   margin-bottom: 16px;
-  padding-left: 24px;
+  /* design-allow spacing: a list's numbers grow with the text, and so must their indent. */
+  padding-left: 1.5em;
 }
 .milkdown li {
   margin-bottom: 4px;
@@ -304,7 +311,7 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
 }
 .milkdown hr {
   border: none;
-  border-top: 1px solid var(--color-prose-hr);
+  border-top: 1px solid var(--color-border-choice);
   margin: 32px 0;
 }
 
