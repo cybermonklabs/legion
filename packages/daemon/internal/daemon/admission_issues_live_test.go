@@ -123,13 +123,6 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		admittedAt := time.Now().UTC()
-		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: r.root, Index: 0, AdmittedAt: admittedAt}); err != nil {
-			return err
-		}
-		if err := r.records.ReleaseSlotForWait(ctx, tx, r.root, admittedAt); err != nil {
-			return err
-		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
 			Issue: r.root, ArtifactID: "spec-" + r.root, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
