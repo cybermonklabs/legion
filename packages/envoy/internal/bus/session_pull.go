@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 type SessionAcker interface {
@@ -24,23 +24,23 @@ type SessionAcker interface {
 }
 
 type SessionMessage struct {
-	Subject   string
-	Header    nats.Header
-	Data      []byte
-	StreamSeq uint64
-	Delivered uint64
-	StoredAt  time.Time
+	Subject     string
+	Header      nats.Header
+	Data        []byte
+	StreamSeq   uint64
+	ConsumerSeq uint64
+	Delivered   uint64
+	StoredAt    time.Time
 	SessionAcker
 }
 
 const (
-	sessionPullBatch           = SessionConsumerMaxAckPending
-	sessionPullExpires         = 30 * time.Second
-	sessionPullHeartbeat       = 15 * time.Second
-	SessionPullDrainWait       = time.Second
-	sessionPullFlushBound      = 10 * time.Second
-	sessionPullDrainPoll       = 10 * time.Millisecond
-	sessionPullDroppedLogEvery = time.Minute
+	sessionPullBatch      = SessionConsumerMaxAckPending
+	sessionPullExpires    = 30 * time.Second
+	sessionPullHeartbeat  = 15 * time.Second
+	SessionPullDrainWait  = time.Second
+	sessionPullFlushBound = 10 * time.Second
+	sessionPullDrainPoll  = 10 * time.Millisecond
 )
 
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
@@ -50,31 +50,30 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 var errSessionPullLateConfirmation = errors.New("the inbox drain was not confirmed before nats.go's initial flush bound")
 
 type SessionPull struct {
-	watch                             connWatch
-	sub                               *nats.Subscription
-	sessionID, name, next, inbox, ack string
-	request                           []byte
-	logger                            *slog.Logger
-	remaining                         int
-	heartbeat                         time.Duration
-	clock                             clock.Clock
-	wake                              chan struct{}
-	beforeWait                        func()
-	detachMu                          sync.Mutex
-	detachInitiated                   chan struct{}
-	detachConfirmed                   bool
-	detachDone                        bool
-	detachReconnects                  uint64
-	detachBegan                       time.Time
-	detachErr                         error
+	watch                        connWatch
+	sub                          *nats.Subscription
+	sessionID, name, next, inbox string
+	own                          *natsconn.OwnDeliveries
+	request                      []byte
+	logger                       *slog.Logger
+	remaining                    int
+	heartbeat                    time.Duration
+	clock                        clock.Clock
+	wake                         chan struct{}
+	beforeWait                   func()
+	detachMu                     sync.Mutex
+	detachInitiated              chan struct{}
+	detachConfirmed              bool
+	detachDone                   bool
+	detachReconnects             uint64
+	detachBegan                  time.Time
+	detachErr                    error
 
-	mu              sync.Mutex
-	queue           []*nats.Msg
-	heard           time.Time
-	heardServer     time.Time
-	serverHeard     bool
-	droppedLoggedAt time.Time
-	droppedHeld     int
+	mu          sync.Mutex
+	queue       []*nats.Msg
+	heard       time.Time
+	heardServer time.Time
+	serverHeard bool
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -197,13 +196,14 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
-		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
+		request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
 	}
 	if observer != nil {
 		p.origin, _ = PullOriginOf(ctx)
 	}
+	p.own = natsconn.NewOwnDeliveries(Stream, name, s.logger.With(slog.String("session_id", sessionID)), p.clock)
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
 	}
@@ -216,9 +216,10 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 
 func (p *SessionPull) receive(msg *nats.Msg) {
 	status, _ := pullStatus(msg)
-	if status == "" && !strings.HasPrefix(msg.Reply, p.ack) {
-		p.drop(msg)
-		return
+	if status == "" {
+		if _, own := p.own.Of(msg); !own {
+			return
+		}
 	}
 	p.mu.Lock()
 	p.heard = p.clock.Now()
@@ -230,24 +231,6 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	select {
 	case p.wake <- struct{}{}:
 	default:
-	}
-}
-
-func (p *SessionPull) drop(msg *nats.Msg) {
-	now := p.clock.Now()
-	p.mu.Lock()
-	logLine := p.droppedLoggedAt.IsZero() || now.Sub(p.droppedLoggedAt) >= sessionPullDroppedLogEvery
-	held := p.droppedHeld
-	if logLine {
-		p.droppedLoggedAt, p.droppedHeld = now, 0
-	} else {
-		p.droppedHeld++
-	}
-	p.mu.Unlock()
-	if logLine {
-		p.logger.Warn("session consumer pull dropped a message its consumer did not deliver: its reply is not the consumer's acknowledgement subject",
-			slog.String("session_id", p.sessionID), slog.String("consumer", p.name), slog.String("reply", msg.Reply),
-			slog.Int("held", held))
 	}
 }
 
@@ -444,6 +427,7 @@ func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
 		Header:       msg.Header,
 		Data:         msg.Data,
 		StreamSeq:    meta.Sequence.Stream,
+		ConsumerSeq:  meta.Sequence.Consumer,
 		Delivered:    meta.NumDelivered,
 		StoredAt:     meta.Timestamp,
 		SessionAcker: sessionAck{msg},

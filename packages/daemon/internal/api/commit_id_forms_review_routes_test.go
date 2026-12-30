@@ -38,6 +38,7 @@ func TestCommitIDFormsRetainedReviewRoutesTakeTheWholeHeadOfEitherWidth(t *testi
 			if width == 64 {
 				wrong = append(wrong, head[:40])
 			}
+			wantBody := "Reviewed the whole head.\n\n" + reviewFooter("ses_reviewer_"+issue, head, 1)
 			var requests, posted atomic.Int64
 			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
@@ -52,8 +53,8 @@ func TestCommitIDFormsRetainedReviewRoutesTakeTheWholeHeadOfEitherWidth(t *testi
 						Event string `json:"event"`
 						Body  string `json:"body"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != head || body.Event != "COMMENT" || body.Body != "Reviewed the whole head." {
-						t.Errorf("GitHub review request = %+v, %v; want a comment at the whole %d-digit head %s", body, err, width, head)
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != head || body.Event != "COMMENT" || body.Body != wantBody {
+						t.Errorf("GitHub review request = %+v, %v, want a comment at the whole %d-digit head %s with body %q", body, err, width, head, wantBody)
 					}
 					posted.Add(1)
 					fmt.Fprintf(w, `{"id":4203,"user":{"login":"legion-reviewer[bot]"},"body":%q,"state":"COMMENTED","commit_id":%q,"submitted_at":"2026-12-28T00:00:00Z"}`, body.Body, body.Head)
