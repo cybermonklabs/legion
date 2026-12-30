@@ -510,6 +510,43 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	}
 }
 
+// A consumer that is gone has no floor to read again, so the start is saved before the record's
+// write can fail. Control: a start saved after that write, which leaves the next restart none.
+func TestARestartWhoseConsumerIsGoneKeepsItsStartWhenItsRecordCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_gone_unrecorded"
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	done := publishStored(t, owner, filters[0], "done")
+	pull := pullSession(t, consumers, session)
+	if err := next(t, pull).Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckFloor(t, consumers, session, done)
+	held := holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+	consumers.SetRequeueHold(func(context.Context) error {
+		return owner.JS().DeleteConsumer(Stream, fixedName(t, session))
+	})
+	unwritten := errors.New("the resume record was not written")
+	setRecordFault(consumers, func(string) error { return unwritten })
+	if start, err := consumers.RestartAtFloor(ctx, session, filters); !errors.Is(err, unwritten) {
+		t.Fatalf("UNKNOWN: RestartAtFloor of a consumer removed under it, whose record cannot be written = %+v, %v; want that failure", start, err)
+	}
+	setRecordFault(consumers, nil)
+	consumers.SetRequeueHold(nil)
+
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil || !start.Created || start.StartSeq != held {
+		t.Fatalf("the next RestartAtFloor = %+v, %v; want the consumer created at the unconfirmed message %d", start, err, held)
+	}
+	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, which the removed consumer still owed")
+}
+
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
