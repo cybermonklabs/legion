@@ -143,6 +143,21 @@ func newLostProjectRigOn(t *testing.T, database *store.Store, noticeLost bool, o
 	return rig
 }
 
+func (rig *lostProjectRig) holdRelay(t *testing.T) (hold, resume func()) {
+	t.Helper()
+	var held atomic.Bool
+	resumed := make(chan struct{})
+	resume = sync.OnceFunc(func() { close(resumed) })
+	t.Cleanup(resume)
+	*core.EventStreamRelayAroundPageForTest(*api.ServerEventRelayForTest(rig.Served)) = func() func() {
+		if held.Load() {
+			<-resumed
+		}
+		return nil
+	}
+	return func() { held.Store(true) }, resume
+}
+
 func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTest(rig.Served).Events }
 
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
@@ -248,29 +263,20 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				rig := prepared(t, noticeLost)
-				var held atomic.Bool
-				resumed := make(chan struct{})
-				resume := sync.OnceFunc(func() { close(resumed) })
-				defer resume()
-				*core.EventStreamRelayAroundPageForTest(*api.ServerEventRelayForTest(rig.Served)) = func() func() {
-					if held.Load() {
-						<-resumed
-					}
-					return nil
-				}
-				reader, other := rig.open(t, bob), rig.open(t, carol)
+				hold, resume := rig.holdRelay(t)
+				reader, other, keeps := rig.open(t, bob), rig.open(t, carol), rig.open(t, "alice")
 				first := apitest.EventHead(t, rig.Database)
-				for _, page := range []*feedPage{reader, other} {
+				for _, page := range []*feedPage{reader, other, keeps} {
 					page.subscribe(t, nil)
 				}
 				before := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
-				for _, page := range []*feedPage{reader, other} {
+				for _, page := range []*feedPage{reader, other, keeps} {
 					if got := page.through(t, before); !slices.Equal(got, []int64{before}) {
 						t.Fatalf("a page got the events %v after %d, want %d", got, first, before)
 					}
 					page.forget()
 				}
-				held.Store(true)
+				hold()
 				tc.lost(t, rig)
 				if noticeLost {
 					rig.passAccessRefresh(t)
@@ -284,13 +290,14 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 				reader.through(t, last)
 				other.through(t, last)
+				keeps.through(t, last)
 				lost := map[bool]int{true: 1}
-				for login, page := range map[string]*feedPage{bob: reader, carol: other} {
-					if want := lost[login == bob || tc.everyone]; page.ends != want || page.rereads != want {
+				for login, page := range map[string]*feedPage{bob: reader, carol: other, "alice": keeps} {
+					if want := lost[login == bob || login == carol && tc.everyone]; page.ends != want || page.rereads != want {
 						t.Errorf("%s's subscription ended %d times and told the page %d times to read again, want %d of each",
 							login, page.ends, page.rereads, want)
 					}
-					if page.names("VAULT") {
+					if login != "alice" && page.names("VAULT") {
 						t.Errorf("a frame that %s got after the loss names VAULT: %s", login, page.frames)
 					}
 				}
@@ -349,6 +356,27 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a page opened before the relay reaches the loss", func(t *testing.T) {
+		t.Parallel()
+		rig := newLostProjectRig(t, false)
+		hold, resume := rig.holdRelay(t)
+		keeps := rig.open(t, "alice")
+		keeps.subscribe(t, nil)
+		hold()
+		rig.hideVault(t)
+		page := rig.open(t, bob)
+		page.subscribe(t, nil)
+		resume()
+		last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+		page.through(t, last)
+		if page.ends != 0 || page.rereads != 1 || page.names("VAULT") {
+			t.Errorf("the subscription ended %d times, told the page %d times to read again and named VAULT: %t, want no end, once and never",
+				page.ends, page.rereads, page.names("VAULT"))
+		}
+		if keeps.through(t, last); !keeps.names("VAULT") {
+			t.Errorf("the page of a reader of VAULT got no event of the loss: %s", keeps.frames)
+		}
+	})
 	t.Run("a project made and hidden while the page was away", func(t *testing.T) {
 		t.Parallel()
 		rig := newLostProjectRig(t, false)

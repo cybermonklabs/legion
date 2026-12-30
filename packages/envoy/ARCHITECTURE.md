@@ -791,12 +791,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The view reads its reader again before it sends an event that can take a project away, since the database's notice of the change can come later or never.
   That read keeps the epoch of the reader before it, so the notice still makes the view send again what it left out.
   A page that was away learns of the loss from the event log at its resume.
+  The log can hold a loss that the relay has not reached, so each start keeps the losses that the log held then, and such an event ends nothing when it arrives.
   A group's change does not record whom it took out, so a resume across one tells each reader outside the group to read all again.
   No event records when a person's limit began, so a limited member's page reads all again at each resume.
   The access notice of the database can get lost, so each process with an open socket also asks every five seconds whether anything is restricted, and if so each socket reads its reader again (`internal/dispatch/api/socket_access_refresh.go`).
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.
-  An event of an agent's conversation, of a reader's mark on it or of an agent's own file goes by that agent (`session_content_visible`), and an event that names neither a project nor an agent goes only to a full member who sees every project.
+  An event of an agent's conversation, or of a person's mark on an agent, goes by that agent (`session_content_visible`), and an event that names neither a project nor an agent goes only to a full member who sees every project.
   One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
   The replay and the catch-up read and count their events as the server, and leave out what the reader may not see only after that, so a hidden newest event costs a reader none of the older ones.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -104,6 +105,13 @@ func (rig *privacyRig) hideOpenAgent(t *testing.T) {
 	rig.passAccessRefresh(t)
 }
 
+func (rig *privacyRig) changeAccess(t *testing.T, change func(*testing.T, *privacyRig)) {
+	t.Helper()
+	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
+	change(t, rig)
+	testwait.Receive(t, "the end of the access that the open sockets hold", epoch)
+}
+
 func (rig *privacyRig) append(t *testing.T, event model.Event) int64 {
 	t.Helper()
 	event.Actor = model.Actor{Kind: "user", ID: "alice"}
@@ -147,18 +155,7 @@ type writtenEvent struct {
 	hidden bool
 }
 
-func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
-	t.Helper()
-	file := func(agent string) *string {
-		var id string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `
-			insert into artifacts (session_id, slug, name, kind, created_by)
-			values ($1, 'photo-png', 'photo.png', 'image', '{"kind":"user","id":"alice"}') returning id::text
-		`, agent).Scan(&id); err != nil {
-			t.Fatalf("store a file of %s: %v", agent, err)
-		}
-		return &id
-	}
+func (rig *privacyRig) everyKind() []writtenEvent {
 	open, vault := &rig.public, &rig.vault
 	return []writtenEvent{
 		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: map[string]any{"body": "hello"}}, false},
@@ -173,8 +170,6 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), false},
 		{"a mark on a hidden agent", model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: bob, SessionID: vaultAgent}}, true},
 		{"a mark on a public agent", model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: carol, SessionID: openAgent}}, false},
-		{"a file of a hidden agent", model.Event{ArtifactID: file(vaultAgent), Type: "artifact.created", Payload: map[string]any{"name": vaultWords}}, true},
-		{"a file of a public agent", model.Event{ArtifactID: file(openAgent), Type: "artifact.created", Payload: map[string]any{"name": "photo.png"}}, false},
 		{"an event of no known project", model.Event{Type: "priority.updated", Payload: model.PriorityEventPayload{ID: "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a11", Change: "created"}}, true},
 	}
 }
@@ -195,7 +190,7 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			}
 			names := map[int64]string{}
 			want := map[string][]int64{}
-			for _, written := range rig.everyKind(t) {
+			for _, written := range rig.everyKind() {
 				id := rig.append(t, written.event)
 				names[id] = written.name
 				want[bob] = append(want[bob], id)
@@ -247,10 +242,8 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 		keeps       bool
 		ends        int
 	}{
-		{name: "the reader is taken off the project", login: bob, event: comment, ends: 1, change: func(t *testing.T, rig *privacyRig) {
-			rig.unlist(t, bob)
-			rig.passAccessRefresh(t)
-		}},
+		{name: "the reader is taken off the project", login: bob, event: comment, ends: 1,
+			change: func(t *testing.T, rig *privacyRig) { rig.unlist(t, bob) }},
 		{name: "the agent begins to work on a hidden project", login: carol, event: conversation,
 			change: func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) }},
 		{name: "the agent begins to work on a project of the reader", login: bob, event: conversation, keeps: true,
@@ -261,11 +254,12 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 			rig := newPrivacyRig(t, nil)
 			page := rig.open(t, tc.login)
 			page.subscribe(t, nil)
+			page.forget()
 			rig.held.Hold(t)
 			want := []int64{apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)}
 			queued := rig.append(t, tc.event(rig))
 			rig.awaitOneQueued(t)
-			tc.change(t, rig)
+			rig.changeAccess(t, tc.change)
 			rig.held.Release()
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 			if tc.keeps {
@@ -364,7 +358,7 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			rig.source.Publish(tc.agent, agentstream.Frame(first))
 			rig.source.Publish(tc.agent, agentstream.Frame(vaultFrame))
 			rig.awaitOneQueued(t)
-			tc.change(t, rig)
+			rig.changeAccess(t, tc.change)
 			if !tc.keeps {
 				apitest.WaitUntil(t, "the view to leave the agent's frames", func() bool { return rig.source.Viewers(tc.agent) == 0 })
 			}
@@ -447,7 +441,7 @@ func TestAPageAsksNothingMoreWhileEverythingIsPublic(t *testing.T) {
 	page.subscribe(t, nil)
 	from := statements.Count()
 	var want []int64
-	for _, written := range rig.everyKind(t) {
+	for _, written := range rig.everyKind() {
 		want = append(want, rig.append(t, written.event))
 	}
 	if got := page.through(t, want[len(want)-1]); !slices.Equal(got, want) {
