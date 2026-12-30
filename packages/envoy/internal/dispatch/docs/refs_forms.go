@@ -230,6 +230,9 @@ func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 	documents := 0
 rows:
 	for index, source := range owed {
+		if budget > 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
 		switch source.Kind {
 		case "comment", "ask", "message":
 			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
