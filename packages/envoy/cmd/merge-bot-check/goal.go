@@ -1,13 +1,13 @@
 package main
 
 import (
+	"archive/zip"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"slices"
@@ -357,7 +357,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, *r.Actions, r.MainCacheWorkflow, r.MainCacheJob)
+			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, *r.Actions, r.MainCacheWorkflow, r.MainCacheJob, landing.staging)
 			if err != nil {
 				if ctx.Err() != nil || !knownFailedCI(land.Evidence, *r.Actions) {
 					return err
@@ -633,10 +633,13 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo, workflow, name s
 		match := &mainBazelContext{Run: run.ID, Workflow: workflow, Job: name}
 		var unread []error
 		for _, artifact := range artifacts {
-			file, err := c.goalBazelEvidence(ctx, repo, run, artifact)
+			file, err := c.goalBazelEvidence(ctx, repo, run, artifact, stagingRead{}, "", true)
 			if err != nil {
 				unread = append(unread, err)
 				continue
+			}
+			if file.Infrastructure != "" {
+				unread = append(unread, fmt.Errorf("%s: %s", artifact, file.Infrastructure))
 			}
 			for _, target := range file.Targets {
 				if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
@@ -682,7 +685,7 @@ func goalCIFailure(run workflowRun, j *job, buildStep string) (bool, error) {
 	}
 }
 
-func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun, name string) (*mergebot.FailedTargetsFile, error) {
+func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun, name string, staging stagingRead, job string, mainCache bool) (*mergebot.FailedTargetsFile, error) {
 	artifacts, err := c.artifacts(ctx, repo, run.ID)
 	if err != nil {
 		return nil, err
@@ -705,28 +708,63 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
 	}
 	var file *mergebot.FailedTargetsFile
-	err = c.visitBazelBEP(ctx, repo, *found, func(reader io.Reader) error {
+	if mainCache {
+		job = "main-cache"
+	}
+	err = c.artifactArchive(ctx, repo, *found, func(archive *zip.Reader) error {
+		var latest workflowRun
+		if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {
+			return err
+		}
+		if latest.Attempt != run.Attempt {
+			return fmt.Errorf("attempt %d was current after reading %s; need attempt %d", latest.Attempt, found.Name, run.Attempt)
+		}
+		if latest.ID != run.ID || latest.HeadSHA != run.HeadSHA || latest.Event != run.Event {
+			return fmt.Errorf("workflow run changed identity after reading %s", found.Name)
+		}
+		scope := mergebotgithub.BazelArchiveRun{
+			ID:    fmt.Sprintf("%s/%d/%d/%s", repo, run.ID, run.Attempt, job),
+			Event: latest.Event, HeadSHA: latest.HeadSHA, BaseSHA: staging.BaseSHA, StagingHeadSHA: staging.SHA,
+			MainCache: mainCache,
+		}
+		if len(latest.PullRequests) == 1 {
+			scope.PullRequest = latest.PullRequests[0].Number
+		}
 		var err error
-		file, err = mergebot.FailedTargetsFromBEP(reader)
+		file, err = scope.FailedTargets(archive, func(number int) (string, error) {
+			pr, err := c.pullRequest(ctx, repo, number)
+			return pr.Base, err
+		}, func(sha string) ([]string, error) {
+			var commit struct {
+				SHA     string `json:"sha"`
+				Parents []struct {
+					SHA string `json:"sha"`
+				} `json:"parents"`
+			}
+			if err := c.get(ctx, fmt.Sprintf("/repos/%s/git/commits/%s", repo, sha), &commit); err != nil {
+				return nil, err
+			}
+			if commit.SHA != sha {
+				return nil, fmt.Errorf("GitHub returned commit %q for %s", commit.SHA, sha)
+			}
+			parents := make([]string, len(commit.Parents))
+			for i, parent := range commit.Parents {
+				parents[i] = parent.SHA
+			}
+			return parents, nil
+		})
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%s/%s: %w", found.Name, runner.BazelBEPFile, err)
+		return nil, fmt.Errorf("%s: %w", found.Name, err)
 	}
 	if file == nil {
-		return nil, fmt.Errorf("%s/%s names no failed Bazel test", found.Name, runner.BazelBEPFile)
-	}
-	var latest workflowRun
-	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {
-		return nil, err
-	}
-	if latest.Attempt != run.Attempt {
-		return nil, fmt.Errorf("attempt %d was current after reading %s; need attempt %d", latest.Attempt, found.Name, run.Attempt)
+		return nil, fmt.Errorf("%s names no failed Bazel target", found.Name)
 	}
 	return file, nil
 }
 
-func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions mergebot.StagingConfig, mainCacheWorkflow, mainCacheJob string) (runEvidence, error) {
+func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions mergebot.StagingConfig, mainCacheWorkflow, mainCacheJob string, staging stagingRead) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run), &latest); err != nil {
@@ -760,11 +798,16 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
 		if failed {
-			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact)
+			staged := staging.ID != "" || staging.SHA != "" || staging.BaseSHA != ""
+			if staged && (staging.SHA == "" || e.Run.Event != mergebot.StagingRunEvent || e.Run.HeadSHA != staging.SHA) {
+				return e, fmt.Errorf("evidence run %d job %s disagrees with staging head %q", run, ci.Name, staging.SHA)
+			}
+			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact, staging, actions.SingleJob, false)
 			if err != nil {
 				return e, fmt.Errorf("evidence run %d job %s: %w", run, ci.Name, err)
 			}
 			e.FailedTargets[strconv.FormatInt(ci.ID, 10)] = file
+			e.BazelReadError = file.Infrastructure
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
 				e.MainCI, err = c.mainBazelContext(ctx, repo, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {

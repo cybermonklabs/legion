@@ -140,7 +140,9 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		return err
 	}
 	reads := mergebotgithub.New(client).WithStagingConfig(*o.actions).ForStaging(nil)
-	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{ID: o.run, Attempt: o.attempt, Completed: true, Conclusion: run.Conclusion})
+	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{
+		ID: o.run, Attempt: o.attempt, HeadSHA: staging.SHA, BaseSHA: staging.BaseSHA, Completed: true, Conclusion: run.Conclusion,
+	})
 	if err != nil {
 		return err
 	}

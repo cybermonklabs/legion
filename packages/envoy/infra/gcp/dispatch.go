@@ -249,9 +249,12 @@ type DispatchArgs struct {
 
 	AllowedNamespaces []string `pulumi:"allowedNamespaces,optional"`
 
-	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
-	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
-	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+	AzureEmbedEndpoint           pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
+	AzureEmbedDeployment         pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
+	AzureEmbedHedgeDeployment    pulumi.StringInput `pulumi:"azureEmbedHedgeDeployment,optional"`
+	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
+	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
+	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
@@ -571,6 +574,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
 		}
 	}
+	if args.AzureEmbedKeepWarmInterval != nil && bus.HoldsSeed(*args.AzureEmbedKeepWarmInterval) {
+		return "azureEmbedKeepWarmInterval", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -748,10 +754,11 @@ func (s dispatchSettings) serverURL() string {
 }
 
 type dispatchAzure struct {
-	embedder        bool
-	key, keyless    bool
-	tokensPerMinute int
-	audience        string
+	embedder         bool
+	key, keyless     bool
+	tokensPerMinute  int
+	audience         string
+	keepWarmInterval string
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
@@ -787,6 +794,9 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	if !azure.embedder {
 		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "every azureEmbed input configures the Azure embedder, which the endpoint turns on", []dispatchInput{
 			{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+			{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+			{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+			{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 			{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 			{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		}); err != nil {
@@ -808,6 +818,13 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	}
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
+	if args.AzureEmbedKeepWarmInterval != nil {
+		interval, err := newDispatchKeepWarmInterval(*args.AzureEmbedKeepWarmInterval)
+		if err != nil {
+			return dispatchAzure{}, err
+		}
+		azure.keepWarmInterval = interval
+	}
 	return azure, nil
 }
 
@@ -893,6 +910,19 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	}
 	answerer.model = *args.ChatModel
 	return answerer, nil
+}
+
+const dispatchKeepWarmIntervalMin = time.Second
+
+func newDispatchKeepWarmInterval(raw string) (string, error) {
+	if raw == "" {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval is empty; leave it unset, or set it to 0, for no keep-warm")
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < 0 || (value > 0 && value < dispatchKeepWarmIntervalMin) {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval %q is not a Go duration of at least %s, such as 45s, or 0 for no keep-warm", raw, dispatchKeepWarmIntervalMin)
+	}
+	return raw, nil
 }
 
 type dispatchRollingUpdate struct {
@@ -1051,6 +1081,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"allowedNamespaces", len(args.AllowedNamespaces) > 0},
 		{"azureEmbedEndpoint", args.AzureEmbedEndpoint != nil},
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+		{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+		{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		{"azureTenantId", args.AzureTenantId != nil},

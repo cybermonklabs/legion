@@ -138,6 +138,8 @@ const FOCUSABLE = [
   "Edit",
   "Reject",
   "More",
+  "Approve",
+  "Decline",
   "Title",
   "Key",
   "Summary",
@@ -208,8 +210,48 @@ for (const width of [1440, 390]) {
   });
 }
 
+const radioRows = (page: Page) =>
+  page
+    .getByTestId("radio-list")
+    .locator("label")
+    .evaluateAll((rows) => {
+      const list = rows[0]?.parentElement?.getBoundingClientRect();
+      return rows.map((row, index) => {
+        const box = row.getBoundingClientRect();
+        const above = rows[index - 1]?.getBoundingClientRect().bottom ?? list?.top;
+        return {
+          fills: box.width === list?.width,
+          gap: box.top - (above ?? 0),
+          height: box.height,
+        };
+      });
+    });
+
+for (const [width, height] of [
+  [390, 36],
+  [1440, 28],
+] as const) {
+  test(`a list of radios has rows of ${height} px over its whole width at ${width}`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const row = { fills: true, gap: 0, height };
+    expect(await radioRows(page)).toEqual([row, row]);
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const width of [390, 1440]) {
+    test(`a list of radios has rows of 44 px and no gap at ${width}`, async ({ page }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const row = { fills: true, gap: 0, height: 44 };
+      expect(await radioRows(page)).toEqual([row, row]);
+    });
+  }
 
   test("a touch screen keeps 28 px faces at 1440 and 44 px targets", async ({ page }) => {
     await open(page, 1440);
@@ -329,6 +371,33 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await expect(high).toBeFocused();
 });
 
+test("a tick leaves the checkbox of a table row where it stands, with the tick in its middle", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+  const place = () =>
+    box.evaluate((node) => {
+      const row = node.closest("tr")?.getBoundingClientRect();
+      const { height, top } = node.getBoundingClientRect();
+      return { height, inRow: top - (row?.top ?? Number.NaN), rowHeight: row?.height };
+    });
+  const empty = await place();
+  await box.click();
+  await expect(box).toBeChecked();
+  expect(await place()).toEqual(empty);
+  const offCentre = await box.evaluate((node) => {
+    const tick = node.querySelector("svg")?.getBoundingClientRect();
+    const own = node.getBoundingClientRect();
+    if (tick === undefined) return null;
+    return [
+      tick.left + tick.width / 2 - (own.left + own.width / 2),
+      tick.top + tick.height / 2 - (own.top + own.height / 2),
+    ].map((off) => Math.abs(off) < 0.01);
+  });
+  expect(offCentre).toEqual([true, true]);
+});
+
 async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
   if (browserName !== "chromium") {
     await page.keyboard.press(`${held}+Enter`);
@@ -405,6 +474,27 @@ test("a checkbox, radio and switch wrap a label wider than their line at 390 px"
   }
 });
 
+for (const scheme of SCHEMES) {
+  test(`a success-outline and a danger-outline button draw a line and words in their colour in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Approve", "success"],
+      ["Decline", "danger"],
+    ] as const) {
+      const button = page.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS(
+        "border-top-color",
+        roles[`callout-${role}-line`] ?? "no such role"
+      );
+      await expect(button).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+}
+
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");
@@ -427,6 +517,20 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Merge" })).toHaveAccessibleDescription(
     "Checks have not passed"
   );
+});
+
+test("Enter held on a button presses it once, and Space once when it goes up", async ({ page }) => {
+  await open(page, 1440);
+  const presses = page.getByRole("status");
+  await page.getByRole("button", { name: "Accept" }).focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(presses).toHaveText("Presses: 1");
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(presses).toHaveText("Presses: 2");
+  await page.keyboard.press("Enter");
+  await expect(presses).toHaveText("Presses: 3");
 });
 
 test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({

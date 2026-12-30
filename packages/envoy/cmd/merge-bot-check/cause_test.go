@@ -133,6 +133,62 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	if replay := run(t.Context(), []string{"cause", "--from-file", record}, &stdout, &stderr); replay != 0 || stdout.String() != want {
 		t.Fatalf("replay exit %d, %s%s; want the verdict %q", replay, &stdout, &stderr, want)
 	}
+	t.Run("one-job archive names a different staging base", func(t *testing.T) {
+		var archive bytes.Buffer
+		z := zip.NewWriter(&archive)
+		stream, err := z.Create("bep.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprintln(stream, `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=`+incidentMember+`"]}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprint(stream, strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, incidentHead, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts, err := z.Create("oom-kills.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprint(counts, `{"vmstat":{"before":4,"after":4}}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var auditURL string
+		audit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case stagingRunPath:
+				fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"event":"push","run_attempt":1}`, incidentRun, incidentHead)
+			case stagingRunPath + "/attempts/1/jobs":
+				fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":1,"name":"ci","head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, incidentHead, auditURL+repoPath+"/check-runs/1")
+			case stagingRunPath + "/artifacts":
+				fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":903,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x","workflow_run":{"id":%d,"head_sha":%q}}]}`, archive.Len(), sha256.Sum256(archive.Bytes()), incidentRun, incidentHead)
+			case repoPath + "/actions/artifacts/903/zip":
+				http.Redirect(w, req, auditURL+"/reader.zip", http.StatusFound)
+			case "/reader.zip":
+				_, _ = w.Write(archive.Bytes())
+			case "/api/v2/merge-bot/staging":
+				fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d}]}]}`, incidentStaging, incidentHead, incidentBase, incidentMember, incidentRun)
+			default:
+				server.Config.Handler.ServeHTTP(w, req)
+			}
+		}))
+		defer audit.Close()
+		auditURL = audit.URL
+		t.Setenv("DISPATCH_URL", auditURL)
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", auditURL,
+			"--actions-config", writeAuditActions(t, `{"workflow":"verify-change.yml","verdictJob":"Summary verdict","singleJob":"ci","failedTargetsStep":"Evaluate the shard","buildStep":"Build and test"}`),
+			"--run", fmt.Sprint(incidentRun), "--members", "12269@" + incidentMember}, &stdout, &stderr)
+		if code == 0 || !strings.Contains(stdout.String(), "//tools/tagged-tests:ci_acceptance_failure") ||
+			!strings.Contains(stdout.String()+stderr.String(), "different comparison bases") {
+			t.Fatalf("wrong staging base: exit %d\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+		}
+	})
 }
 
 func TestCauseRefusesUnrecordedRerun(t *testing.T) {

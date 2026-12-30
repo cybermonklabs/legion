@@ -223,7 +223,7 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 		targets      []CauseTarget
 		tests        []string
 	}{
-		{name: "complete", stream: stream + bazelLastEvent, verdict: "splits", targets: []CauseTarget{{Label: "//:uses_bad", Status: "FAILED_TO_BUILD"}}, tests: []string{"//:uses_bad"}},
+		{name: "complete", stream: stream + bazelLastEvent, verdict: "splits", targets: []CauseTarget{{Label: "//:uses_bad", Status: "FAILED_TO_BUILD", Log: "compile failed"}}, tests: []string{"//:uses_bad"}},
 		{name: "cut after finish", stream: stream, verdict: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

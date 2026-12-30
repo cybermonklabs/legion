@@ -67,7 +67,7 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 			}))
 			defer server.Close()
 			client := apiClient{http: server.Client(), github: server.URL}
-			e, err := client.evidence(t.Context(), "acme/widgets", 201, *fixtureActions(t), "", "")
+			e, err := client.evidence(t.Context(), "acme/widgets", 201, *fixtureActions(t), "", "", stagingRead{})
 			switch {
 			case tc.err != "":
 				if err == nil || err.Error() != tc.err || slices.ContainsFunc(paths, func(p string) bool { return strings.Contains(p, "/attempts/") }) {
@@ -96,7 +96,7 @@ func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
 	}))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	if _, err := client.evidence(t.Context(), "acme/widgets", 201, *fixtureActions(t), "", ""); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
+	if _, err := client.evidence(t.Context(), "acme/widgets", 201, *fixtureActions(t), "", "", stagingRead{}); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
 		t.Fatalf("evidence of a run with no run_attempt: %v; want an error naming it", err)
 	}
 }
@@ -232,7 +232,7 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
 	actions := mergebot.StagingConfig{Workflow: "group-tests.yml", VerdictJob: "decide group", SingleJob: "single runner"}
-	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, actions, "", "")
+	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, actions, "", "", stagingRead{})
 	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
 		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
 		t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
@@ -448,7 +448,7 @@ func TestGoalReadsOneJobBazelEvidence(t *testing.T) {
 			server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", tc.jobs, tc.artifacts, tc.entries...)
 			defer server.Close()
 			c := &apiClient{http: server.Client(), github: server.URL}
-			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "", "")
+			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "", "", stagingRead{})
 			if err == nil || !strings.Contains(err.Error(), "job ci") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("evidence = %+v, error = %v; want job ci and %q", e, err, tc.want)
 			}
@@ -517,7 +517,7 @@ func TestGoalAttributesOneJobFailedTargetWithoutInventingAnInputKey(t *testing.T
 	server := oneJobFailedTestServer(t)
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "", "")
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "", "", stagingRead{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 	}))
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "", "")
+	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "", "", stagingRead{})
 	if err == nil || !strings.Contains(err.Error(), "attempt 2") || len(got.FailedTargets) != 0 {
 		t.Fatalf("evidence = %+v, error = %v; want a refusal to attribute a replaced artifact", got, err)
 	}
@@ -581,7 +581,7 @@ func TestGoalDoesNotReadAnAmbiguousCIJobLayout(t *testing.T) {
 	server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", jobs, "")
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "", "")
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "", "", stagingRead{})
 	if err == nil || !strings.Contains(err.Error(), "not the only job") || len(e.Jobs) != 2 {
 		t.Fatalf("evidence = %+v, error = %v; want an ambiguous ci layout error", e, err)
 	}
