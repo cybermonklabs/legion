@@ -1,0 +1,15 @@
+# nats-moment-of-the-sessions: the setting takes a moment on the sessions.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_moment_of_the_sessions
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_moment_of_the_way_back_of_the_sessions
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -117,7 +117,7 @@
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %s twice", KindsVariable, kind)
+ 		}
+ 		if timed {
+-			if kind == KindSession {
++			if kind == "" {
+ 				return Kinds{}, fmt.Errorf("natslayout: %s names %q, and %s takes no moment", KindsVariable, text, KindSession)
+ 			}
+ 			moment, word.until = strings.CutPrefix(moment, untilPrefix)
