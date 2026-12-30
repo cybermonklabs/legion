@@ -102,6 +102,32 @@ var AskRewriteBoundForTest = AskRewriteBound
 
 type AsksWaitingCountForTest = AsksWaitingCount
 
+const AuthBrokerTokenForTest = authBrokerToken
+
+const AuthCookieForTest = authCookie
+
+type AuthCredentialForTest = authCredential
+
+const AuthIAPForTest = authIAP
+
+const AuthNoneForTest = authNone
+
+const AuthPersonalTokenForTest = authPersonalToken
+
+const AuthServiceTokenForTest = authServiceToken
+
+const AuthSharedTokenForTest = authSharedToken
+
+type AuthTimeForTest = AuthTime
+
+func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
+
+func AuthTimeObservedForTest(v *AuthTime) bool { return v.observed }
+
+var AuthTimeOfForTest = AuthTimeOf
+
+func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
+
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
 type AuthorityWhereForTest = AuthorityWhereForAPI
@@ -467,7 +493,15 @@ var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
-var FootnoteParseOfForTest = footnoteParseOf
+func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+	if err != nil {
+		panic(err)
+	}
+	return parse
+}
+
+var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -483,6 +517,8 @@ type GoingGrantFieldsForTest struct {
 }
 
 const GoingGrantSignInForTest = GoingGrantSignIn
+
+var GoingMutationForTest = GoingMutation
 
 func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
 
@@ -514,6 +550,8 @@ func HubGenerationP0ForTest(v *hubGeneration) map[string]struct{} { return v.p0 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
 func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
+
+func HubGenerationWakeFreshnessForTest(v *hubGeneration) chan struct{} { return v.wakeFreshness }
 
 type HubTimerForTest = HubTimer
 
@@ -699,6 +737,8 @@ type MyReviewsReadForTest = MyReviewsRead
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
+
+var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
@@ -909,6 +949,8 @@ var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
 
+const PersonMarksLockNamespaceForTest = personMarksLockNamespace
+
 type PersonNodeForTest = PersonNode
 
 const PersonNodeTitleRunesForTest = personNodeTitleRunes
@@ -934,6 +976,8 @@ const PrioritySideDropForTest = prioritySideDrop
 const PrioritySideKeepForTest = prioritySideKeep
 
 const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
+
+var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
 
 const ProjectPathArtifactForTest = ProjectPathArtifactForAPI
 
@@ -1088,6 +1132,8 @@ type RequestKeyClaimFieldsForTest struct {
 type RequestKeyClaimForTest = RequestKeyClaim
 
 type RequestKeyClaimKeyForTest = RequestKeyClaimKey
+
+var RequestWithViewerForTest = RequestWithViewer
 
 const ResolutionAttemptsForTest = ResolutionAttempts
 
