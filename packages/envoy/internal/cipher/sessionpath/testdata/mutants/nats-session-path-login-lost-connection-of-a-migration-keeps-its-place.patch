@@ -1,0 +1,13 @@
+# nats-session-path-login-lost-connection-of-a-migration-keeps-its-place: the connection that a migration lost keeps its place in the auth service's own pool for 15 seconds, and a stop of the copy waits for it.
+# package: ./internal/cipher/logindb/
+# must fail: TestAMigrationsLostConnectionGivesItsPlaceUpAtOnce
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -428,7 +428,6 @@
+ 	if conn.Conn().IsClosed() {
+ 		// pgx waits up to 15 seconds for the server's end of a connection that it gave up, and the pool keeps its place
+ 		// that long.
+-		_ = conn.Conn().PgConn().Conn().Close()
+ 		conn.Release()
+ 		return
+ 	}
