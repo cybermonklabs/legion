@@ -388,11 +388,11 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		return model.IssueSteps{}, err
 	}
 	versions := plans[key].Versions
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
-	if err != nil {
+	if err := core.RedactVisiblePlanVersions(ctx, q, versions); err != nil {
 		return model.IssueSteps{}, err
 	}
-	if err := redactVisiblePlans(ctx, q, versions[max(0, len(versions)-1):]); err != nil {
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
+	if err != nil {
 		return model.IssueSteps{}, err
 	}
 	read := core.IssueStepTasks(key, versions, steps)

@@ -920,17 +920,6 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	return read, nil
 }
 
-func redactVisiblePlans(ctx context.Context, q store.Queryer, plans []workflowstore.MadePlan) error {
-	var tasks []*workflowstore.PlanTask
-	for i := range plans {
-		for j := range plans[i].Plan.Tasks {
-			tasks = append(tasks, &plans[i].Plan.Tasks[j])
-		}
-	}
-	_, err := core.RedactVisiblePlanReferences(ctx, q, tasks)
-	return err
-}
-
 const projectPlansLimitMax = 100
 
 func parsePlansWindow(query url.Values) (workflowstore.Window, error) {

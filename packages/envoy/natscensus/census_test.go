@@ -2,6 +2,7 @@ package natscensus
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -91,7 +92,7 @@ func TestTheCensusDecodesTheCapturedAccountGraph(t *testing.T) {
 	t.Parallel()
 	a, err := decodeAnswer(captured(t, "accountz-account.json"))
 	require.NoError(t, err)
-	graph, err := decodeAccountGraph("n-1", a)
+	graph, err := decodeAccountGraph("n-1", "ALPHA", a)
 	require.NoError(t, err)
 	require.Equal(t, "n-1", graph.Server)
 	require.Equal(t, "ALPHA", graph.Account)
@@ -134,7 +135,7 @@ func TestTheCensusRefusesAMappingItCannotDecodeStrictly(t *testing.T) {
 				data["account_detail"].(map[string]any)["mappings"] = map[string]any{"orders.*": []any{row.dest}}
 			}))
 			require.NoError(t, err)
-			_, err = decodeAccountGraph("n-1", a)
+			_, err = decodeAccountGraph("n-1", "ALPHA", a)
 			require.Error(t, err)
 		})
 	}
@@ -173,4 +174,25 @@ func TestAnErrorAnswerRefusesAsNoSilentServer(t *testing.T) {
 	_, err = decodeAccountList(a)
 	require.ErrorIs(t, err, ErrPartial)
 	require.NotErrorIs(t, err, ErrServerSilent)
+}
+
+// The refusals of several servers are all named. They count as a silence only where each is one, so that
+// a caller which asks silent servers again does not ask for another refusal's sake.
+func TestTheRefusalsOfSeveralServersAreOneSilenceOnlyWhereEachIsSilent(t *testing.T) {
+	t.Parallel()
+	quiet := func(name string) error { return silent{fmt.Errorf("%w: %q did not answer", ErrPartial, name)} }
+	loud := fmt.Errorf("%w: %q answered twice", ErrPartial, "n-2")
+	require.NoError(t, refusalOf([]error{nil, nil}))
+
+	err := refusalOf([]error{quiet("n-1"), nil, quiet("n-3")})
+	require.ErrorIs(t, err, ErrServerSilent)
+	require.ErrorContains(t, err, `"n-1"`)
+	require.ErrorContains(t, err, `"n-3"`)
+
+	err = refusalOf([]error{quiet("n-1"), loud, quiet("n-3")})
+	require.ErrorIs(t, err, ErrPartial)
+	require.NotErrorIs(t, err, ErrServerSilent)
+	for _, name := range []string{`"n-1"`, `"n-2"`, `"n-3"`} {
+		require.ErrorContains(t, err, name)
+	}
 }
