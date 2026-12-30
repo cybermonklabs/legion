@@ -484,12 +484,25 @@ function withLinks(was: unknown, added: readonly string[]): readonly unknown[] {
   return [...held, ...added.filter((url) => !urls.includes(url)).map((url) => ({ url }))];
 }
 
+function placeOf(row: PlanRow, edited: Values): Values | undefined {
+  const args = valuesOf(row.arguments);
+  if (!("before" in args) && !("after" in args)) return undefined;
+  const held = valuesOf(valuesOf(row.after).rank);
+  const place: Record<string, unknown> = {};
+  for (const side of ["before", "after"]) {
+    const value = edited[side] ?? held[side] ?? args[side];
+    if (typeof value === "string") place[side] = value;
+  }
+  return place;
+}
+
 export function shownAfter(row: PlanRow, edits: FieldEdits | undefined): Values {
   const after = valuesOf(row.after);
-  const values = editedArguments(row, edits);
-  if (values === undefined) return after;
+  const values = editedArguments(row, edits) ?? {};
+  const place = placeOf(row, values);
+  const shown: Record<string, unknown> =
+    place === undefined ? { ...after } : { ...after, rank: place };
   const before = valuesOf(row.before);
-  const shown: Record<string, unknown> = { ...after };
   for (const [field, value] of Object.entries(values)) {
     const items = strings(value) ?? [];
     if (field === "labels_add") {
@@ -502,9 +515,11 @@ export function shownAfter(row: PlanRow, edits: FieldEdits | undefined): Values 
       shown.advances = { ...valuesOf(after.advances), ids: items };
     } else if (field === "external_links") {
       shown.external_links = withLinks(before.external_links, items);
-    } else if (field === "before" || field === "after") {
-      shown.rank = { [field]: value };
-    } else if (field in after || row.fields?.includes(field) === true) {
+    } else if (
+      field !== "before" &&
+      field !== "after" &&
+      (field in after || row.fields?.includes(field) === true)
+    ) {
       shown[field] = value;
     }
   }

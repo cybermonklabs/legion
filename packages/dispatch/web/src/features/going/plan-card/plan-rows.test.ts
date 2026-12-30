@@ -456,3 +456,45 @@ test("an order row says above or below which issue, and an edited place shows on
     "Order:  → Below DEMO-2",
   ]);
 });
+
+test("an order row between two issues names both, as proposed, with one side edited, and once carried out", () => {
+  const between = planRow(0, {
+    after: { rank: { after: "DEMO-8", before: "DEMO-7" } },
+    arguments: { after: "DEMO-8", before: "DEMO-7", issue: "DEMO-15" },
+    before: { rank: "h0" },
+    fields: ["rank"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(between).changes).toEqual(["Order:  → Above DEMO-7 and below DEMO-8"]);
+  expect(shown(between, [between], { 0: { after: "DEMO-10" } }).changes).toEqual([
+    "Order:  → Above DEMO-7 and below DEMO-10",
+  ]);
+  expect(shown(between, [between], { 0: { after: "DEMO-10", before: "DEMO-9" } }).changes).toEqual([
+    "Order:  → Above DEMO-9 and below DEMO-10",
+  ]);
+  expect(shown({ ...between, after: { rank: "g0" }, state: "done" }).changes).toEqual([
+    "Order:  → Above DEMO-7 and below DEMO-8",
+  ]);
+});
+
+test("a components row shows where the components come from once that changes, and the reason for none", () => {
+  const listed = planRow(0, {
+    after: { components: { ids: ["web"], mode: "explicit" } },
+    arguments: { components: { ids: ["web"], mode: "explicit" }, issue: "DEMO-15" },
+    before: { components: { ids: ["old"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(listed).changes).toEqual(["Components: old → web"]);
+  expect(shown(listed, [listed], { 0: { components_mode: "inherit" } }).changes).toEqual([
+    "Components: old → Inherited",
+  ]);
+  expect(
+    shown(listed, [listed], { 0: { components_mode: "none", components_reason: "Process work" } })
+      .changes
+  ).toEqual(["Components: old → None — Process work"]);
+  const inherited = { components: { mode: "inherit" } };
+  expect(
+    shown({ ...listed, after: inherited, arguments: { ...inherited, issue: "DEMO-15" } }).changes
+  ).toEqual(["Components: old → Inherited"]);
+});
