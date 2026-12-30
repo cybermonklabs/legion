@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Three repairs of asks that earlier releases wrote are gone, since no such ask is left: the pass
+  that marked an ask and its followers with their node (`envoy-dispatch backfill-graph-store` and
+  the decisions step), the restoration of a decided ask's wording (the background repair
+  `restore-decided-wordings`), and the asks' part of `envoy-dispatch backfill-anchor-blocks`,
+  whose report no longer has an `asks` count.
+time: 2026-12-28T08:31:00Z
+custom:
+  Issue: INFRA-8427
