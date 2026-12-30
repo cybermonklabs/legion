@@ -93,7 +93,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				name := strings.NewReplacer(" ", "-", "'", "", ",", "").Replace(row.name)
 				route, mux := probeRoute(t, declaring(row.form), name, writesCode(row.wrote))
 				response := apitest.TokenRequest(t, mux, http.MethodGet, "/api/v2/probe-"+name, nil, "agent-token", "")
-				takeHeldV2RefusalsOf(http.MethodGet, "/api/v2/probe-"+name)
+				testserver.TakeHeldV2RefusalsOf(http.MethodGet, "/api/v2/probe-"+name)
 				if response.Code != row.status {
 					t.Errorf("the probe answered %d %s, want its handler's own %d: a violation changes no answer", response.Code, response.Body.String(), row.status)
 				}
@@ -134,7 +134,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, writesCode(layer.wrote)))
 				response := httptest.NewRecorder()
 				mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/probe-"+name, nil))
-				takeHeldV2RefusalsOf(route.Method, route.Pattern)
+				testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
 				got := takeRoutePolicyViolations(route.Method + " " + route.Pattern)
 				var want []apirefusal.Violation
 				if layer.violate {

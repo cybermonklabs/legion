@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -24,9 +25,29 @@ func replayedAnswer(form apirefusal.Form, status int, stored []byte, kept *apire
 		return stored, false, nil
 	}
 	code, _ := apicode.ByName(parsed.Code)
-	restated, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, stored)
+	restated, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, withProblemInvocationSteps(stored))
 	if err != nil {
 		return stored, false, nil
 	}
 	return restated, true, nil
+}
+
+func withProblemInvocationSteps(stored []byte) []byte {
+	members, err := apirefusal.ObjectMembers(stored)
+	if err != nil {
+		return stored
+	}
+	plain, problem := apirefusal.InvocationStepsMember(apirefusal.V2), apirefusal.InvocationStepsMember(apirefusal.V2Problem)
+	held := slices.ContainsFunc(members, func(member apirefusal.Member) bool { return member.Name == problem })
+	restated := make([]apirefusal.Member, 0, len(members))
+	for _, member := range members {
+		if member.Name == plain {
+			if held {
+				continue
+			}
+			member.Name, held = problem, true
+		}
+		restated = append(restated, member)
+	}
+	return apirefusal.JoinMembers(restated)
 }

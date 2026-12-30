@@ -1541,9 +1541,9 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 			return nil, err
 		}
 	}
-	stepped := facts.V2 && facts.Keyed && !facts.Problem
-	if stepped {
-		if plain, err = e.invocationSteppedRefusal(plain); err != nil {
+	stepped := facts.V2 && facts.Keyed
+	if stepped && !facts.Problem {
+		if plain, err = e.invocationSteppedRefusal(plain, apirefusal.V2); err != nil {
 			return nil, err
 		}
 	}
@@ -1573,7 +1573,13 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 	refusal := map[string]openapi31.MediaType{"application/json": {Schema: plain}}
 	description := DefaultRefusalDescription
 	if facts.Problem {
-		refusal = map[string]openapi31.MediaType{apirefusal.ProblemContentType: {Schema: problem}}
+		defaultProblem := problem
+		if stepped {
+			if defaultProblem, err = e.invocationSteppedRefusal(problem, apirefusal.V2Problem); err != nil {
+				return nil, err
+			}
+		}
+		refusal = map[string]openapi31.MediaType{apirefusal.ProblemContentType: {Schema: defaultProblem}}
 		description = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
 			"not give a richer body writes (writeError)."
 	}
@@ -1596,8 +1602,8 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain, problem map[string
 				return nil, err
 			}
 		}
-		if stepped {
-			if schema, err = e.invocationSteppedRefusal(schema); err != nil {
+		if stepped && entry.MediaType != apirefusal.ProblemContentType {
+			if schema, err = e.invocationSteppedRefusal(schema, apirefusal.V2); err != nil {
 				return nil, err
 			}
 		}
@@ -1609,9 +1615,20 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain, problem map[string
 			if err != nil {
 				return nil, err
 			}
+			if stepped {
+				if schema, err = e.invocationSteppedRefusal(schema, apirefusal.V2Problem); err != nil {
+					return nil, err
+				}
+			}
 			bodies[index] = schema
 		}
 		plain = problem
+		if stepped {
+			var err error
+			if plain, err = e.invocationSteppedRefusal(problem, apirefusal.V2Problem); err != nil {
+				return nil, err
+			}
+		}
 	}
 	object, err := StatusResponse(entry, bodies, plain)
 	if err != nil {
@@ -1797,17 +1814,17 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 	return map[string]any{"$ref": SchemaPrefix + name}, nil
 }
 
-func (e *openAPIEmitter) invocationSteppedRefusal(schema map[string]any) (map[string]any, error) {
+func (e *openAPIEmitter) invocationSteppedRefusal(schema map[string]any, form apirefusal.Form) (map[string]any, error) {
 	step, err := e.schema(invocations.Step{})
 	if err != nil {
 		return nil, err
 	}
-	return e.steppedSchema(schema, map[string]any{"type": "array", "items": step})
+	return e.steppedSchema(schema, apirefusal.InvocationStepsMember(form), map[string]any{"type": "array", "items": step})
 }
 
-func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string]any, error) {
+func (e *openAPIEmitter) steppedSchema(schema map[string]any, member string, steps map[string]any) (map[string]any, error) {
 	if reference, named := schema["$ref"].(string); named {
-		return e.steppedComponent(strings.TrimPrefix(reference, SchemaPrefix), steps)
+		return e.steppedComponent(strings.TrimPrefix(reference, SchemaPrefix), member, steps)
 	}
 	for _, union := range []string{"anyOf", "oneOf"} {
 		choices, held := schema[union].([]any)
@@ -1820,7 +1837,7 @@ func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string
 			if !isSchema {
 				return nil, fmt.Errorf("a refusal's %s has a branch that is no schema", union)
 			}
-			stepped, err := e.steppedSchema(branch, steps)
+			stepped, err := e.steppedSchema(branch, member, steps)
 			if err != nil {
 				return nil, err
 			}
@@ -1834,17 +1851,17 @@ func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string
 	if !isObject {
 		return nil, fmt.Errorf("a refusal of a keyed /api/v2 write is no object with room for its invocation steps: %v", schema)
 	}
-	if _, clash := own["steps"]; clash {
+	if _, clash := own[member]; clash {
 		return schema, nil
 	}
 	copied := maps.Clone(schema)
 	properties := maps.Clone(own)
-	properties["steps"] = steps
+	properties[member] = steps
 	copied["properties"] = properties
 	return copied, nil
 }
 
-func (e *openAPIEmitter) steppedComponent(name string, steps map[string]any) (map[string]any, error) {
+func (e *openAPIEmitter) steppedComponent(name, member string, steps map[string]any) (map[string]any, error) {
 	stepped := name + "WithInvocationSteps"
 	if owner, taken := e.schemaOwners[stepped]; taken {
 		return nil, fmt.Errorf("the refusal schema %s is a name %s already takes", stepped, GoTypeName(owner))
@@ -1859,7 +1876,7 @@ func (e *openAPIEmitter) steppedComponent(name string, steps map[string]any) (ma
 		if err := json.Unmarshal(encoded, &copied); err != nil {
 			return nil, fmt.Errorf("copy the schema %s: %w", name, err)
 		}
-		widened, err := e.steppedSchema(copied, steps)
+		widened, err := e.steppedSchema(copied, member, steps)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}

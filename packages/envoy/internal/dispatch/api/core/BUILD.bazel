@@ -533,10 +533,14 @@ go_library(
 go_test(
     name = "core_test",
     size = "small",  # keep
-    srcs = ["refusal_site_test.go"],
+    srcs = [
+        "kept_refusal_replay_test.go",
+        "refusal_site_test.go",
+    ],
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/logtest",
     ],
 )

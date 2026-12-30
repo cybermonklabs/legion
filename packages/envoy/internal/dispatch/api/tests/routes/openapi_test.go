@@ -176,10 +176,26 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s %s accepts a non-string refusal message", route.Method, route.Pattern, status)
 					}
+					if _, plainOnly := refusal.Body.(core.ErrorBodyForTest); plainOnly {
+						continue
+					}
+					answered := apitest.OpenAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method), "responses", status, "content", mediaType, "schema")
+					if refs := openAPIAnyOfRefs(answered); len(refs) < 2 {
+						t.Errorf("%s %s %s answers %v, want an anyOf that holds its rich refusal beside the plain one", route.Method, route.Pattern, status, answered)
+					}
 				}
 			}
 			if checked == 0 {
 				t.Fatal("no route declares a refusal, so this test read nothing")
+			}
+			if version != core.ApiV1ForTest {
+				return
+			}
+			conflict := openAPIAnyOfRefs(apitest.OpenAPIAt(document, "paths", "/api/v1/issues/{key}", "patch", "responses", "409", "content", "application/json", "schema"))
+			for _, want := range []string{api.SchemaPrefix + "ForeignChildOpenError", api.SchemaPrefix + "ErrorBody"} {
+				if !slices.Contains(conflict, want) {
+					t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %v, which does not name %s", conflict, want)
+				}
 			}
 		})
 	}
