@@ -1,0 +1,5 @@
+kind: Fixed
+body: Two overlapping reads of a repository's default branch no longer drop a good answer. When one read got the new branch and an overlapping read failed, the daemon kept neither answer, so its next lookup asked GitHub again or used the older branch for up to 24 hours. A good answer is now kept unless a repository event arrived during its read or a read that started later is already kept.
+time: 2026-12-30T16:12:51Z
+custom:
+    Issue: INFRA-10385
