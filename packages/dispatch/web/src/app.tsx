@@ -667,7 +667,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const treeHere = useConversationTreeHere(location.pathname, location.search);
+  const treeHere = useConversationTreeHere(location.pathname, location.search) && !issueFrame;
   const hasMargin = routeHasMargin(location.pathname, location.search, treeHere);
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;

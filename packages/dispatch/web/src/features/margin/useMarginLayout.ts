@@ -28,7 +28,7 @@ export function useMarginLayout({
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   const { pathname, search } = useLocation();
   const drawer = useMarginDrawer();
-  const treeHere = useConversationTreeHere(pathname, search);
+  const treeHere = useConversationTreeHere(pathname, search) && drawer === undefined;
   const hasMargin = routeHasMargin(pathname, search, treeHere);
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {
