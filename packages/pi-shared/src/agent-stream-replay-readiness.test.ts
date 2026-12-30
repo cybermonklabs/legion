@@ -2,6 +2,7 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { AGENT_STREAM_REPLAY_WAIT_MS, type AgentStreamReplay } from "@legion/contracts";
 import { assistant, ids, materializedHistory, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher } from "./agent-stream";
+import { LOOP_SLICE_MS } from "./loop-slice";
 
 const SUBJECT = `agentstream.${SESSION}.frames`;
 
@@ -171,6 +172,38 @@ test.each(["is unavailable", "throws"] as const)(
     expect(failures).toEqual(["ordering"]);
   }
 );
+
+test("T15d a queued ordering continuation cannot arm the conversation that replaced it", async () => {
+  const branch = [assistant(1, "first"), assistant(2, "second"), assistant(3, "third")];
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: () => materializedHistory(branch) });
+  stream.restore(branch, undefined, () => branch.values());
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => {
+    clock += LOOP_SLICE_MS;
+    return clock;
+  });
+  try {
+    stream.noteViewer();
+  } finally {
+    now.mockRestore();
+  }
+  expect(stream.watched).toBe(false);
+  stream.attachHistory(SESSION, { read: () => materializedHistory(branch) });
+  stream.resetConversation(true);
+  await Promise.resolve();
+  expect(stream.watched).toBe(false);
+
+  const next = [assistant(10, "the replacing conversation")];
+  stream.attachHistory(SESSION, { read: () => materializedHistory(next) });
+  stream.restore(next, undefined, () => next);
+  expect(ids(frames(await stream.requestReplay(SESSION)) ?? [])).toEqual(["a10"]);
+  expect(stream.watched).toBe(true);
+});
 
 test("T15d an old readiness operation cannot arm a newer operation in the same generation", () =>
   fixture(async ({ stream, notices, expire }) => {
