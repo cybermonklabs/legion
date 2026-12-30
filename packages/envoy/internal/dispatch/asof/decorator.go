@@ -188,6 +188,8 @@ type cutTx struct {
 	cut Cut
 }
 
+func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
+
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	savepoint, err := t.Tx.Begin(ctx)
 	if err != nil {
