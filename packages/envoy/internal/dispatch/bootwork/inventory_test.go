@@ -159,6 +159,10 @@ var bootOut = map[string]string{
 	"Run: m.reader.Run":              mergeStateHold,
 	"prepareServer: embedqueue.RunCounts": "the recount and the folds of the search coverage counts, which every process repeats on its timer for as long as rows are written; the changes it folds are " +
 		"search_coverage_deltas's, which that Work reads (internal/dispatch/embedqueue/counts.go)",
+	"startLateBackgroundLoops: background.StartHorizonObserver": "observes the safe horizon of the event log on a timer and keeps the last one in event_horizon, which a process without it reads the log for " +
+		"(internal/dispatch/api/metrics_horizon.go, internal/dispatch/events/horizon.go)",
+	"startStoreLoops: core.RunMeaningVectorPrewarm": "reads the meaning graphs into memory on its timer and records which it read; each start of the database server empties that memory, so nothing it " +
+		"leaves is owed (internal/dispatch/api/core/meaning_vectors_residency.go, internal/dispatch/store/meaning_vectors_residency.go)",
 	"runVersionPass: dispatchversions.Pass":      versionPass,
 	"runVersionPass: dispatchversions.CountLeft": versionPass,
 	"mountedMethods: api.DeclaredRoutes": "reads the route table for the methods it mounts and serves no request, so none of the handlers this reading follows runs " +
