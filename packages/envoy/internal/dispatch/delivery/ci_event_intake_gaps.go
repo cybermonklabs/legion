@@ -28,12 +28,13 @@ const ciGapsLost = cievents.CIIntakeGapAlertMessage
 const ciJumpUnproved = "dispatch ci intake: a jump in the durable's deliveries this process cannot attribute"
 
 const (
-	ciGapOldestUncommitted = "oldest_uncommitted"
-	ciGapConsumerRecreated = "consumer_recreated"
-	ciGapStreamRecreated   = "stream_recreated"
-	ciGapRetentionPrefix   = "retention_prefix"
-	ciGapUnattributedJump  = cievents.CIGapUnattributedJump
-	ciGapFilterNarrowed    = cievents.CIGapFilterNarrowed
+	ciGapOldestUncommitted  = "oldest_uncommitted"
+	ciGapConsumerRecreated  = "consumer_recreated"
+	ciGapStreamRecreated    = "stream_recreated"
+	ciGapRetentionPrefix    = "retention_prefix"
+	ciGapUnattributedJump   = cievents.CIGapUnattributedJump
+	ciGapFilterNarrowed     = cievents.CIGapFilterNarrowed
+	ciGapAbsenceUnconfirmed = "delivery_gap_absence_unconfirmed"
 	// ciGapRetentionTail: the durable has nothing left to deliver, and the stream's first sequence
 	// has passed copies after the last one the lane holds. No later delivery proves them lost yet,
 	// and the stream's report alone could be a lagging replica's.
@@ -50,6 +51,7 @@ var ciGapMeasuredReasons = map[string]bool{
 	cievents.CIGapUnattributedJump: true,
 	cievents.CIGapFilterNarrowed:   true,
 	ciGapFetchedNotApplied:         true,
+	ciGapAbsenceUnconfirmed:        true,
 }
 
 // ciGapRetainedThroughOwnEnd are the stored reasons whose work row is retained through its own last
@@ -72,11 +74,13 @@ type ciStreamReading struct {
 	ackFloor            uint64
 	deliveries          []ciDelivery
 	metadataOnly        bool
-	// proveLoss: the lane judges loss from what its durable delivers (the copy lane). Such a lane
-	// records no metadata prefix and no age alarm: its deliveries prove loss, and a quiet tail
-	// names its copies.
+	// A copy lane judges loss from the durable's deliveries and confirmed broker absence.
+	// It still records a quiet tail as unproved.
 	proveLoss    bool
 	filterCovers bool
+	// A live copy watch carries a sorted list of sequences proved absent in this stream epoch.
+	// A nonnil empty list means the watch obtained no proof.
+	confirmedAbsent []uint64
 	// othersPending: the durable holds unacknowledged deliveries that are not this lane's, which
 	// another reader may still acknowledge or hand back for redelivery.
 	othersPending   bool
@@ -357,7 +361,9 @@ func ciTailGap(stored ciPosition, finding ciGapFinding, reading ciStreamReading,
 	if movedBack {
 		switch {
 		case !reading.lostFromPublished.IsZero() && !unknown:
-			from = min(from, reading.lostFromPublished)
+			if reading.lostFromPublished.Before(from) {
+				from = reading.lostFromPublished
+			}
 		case !reading.lostFromPublished.IsZero():
 			from, unknown = reading.lostFromPublished, false
 		case !unknown:
@@ -468,16 +474,9 @@ func findCIGapsFrom(stored ciPosition, reading ciStreamReading, frontier ciDeliv
 	return finding
 }
 
-// findDeliveredLoss judges the deliveries of one watch against the frontier this holder reached,
-// or the pair the last holder saved. Only a delivery whose consumer sequence follows the one
-// before it proves that the durable passed the stream sequences between them: the consumer's
-// sequence counts every message it ever delivered, so an unbroken consumer sequence over a jump
-// in stream sequences means the stream no longer holds what lies between.
-//
-// Two conditions carry that reading. The frontier must come from the consumer incarnation that is
-// delivering now, since a replacement consumer counts from its own start. The consumer's filters
-// must be the whole stream's subjects, since a narrower filter passes over messages the stream
-// still holds. Where either fails, a jump is counted as unattributable and proves nothing.
+// findDeliveredLoss finds proof candidates from consecutive consumer sequences in one unbroken
+// stream and consumer incarnation. A narrower filter can skip retained copies. The live watch
+// therefore confirms absence in the broker before these candidates can authorize repair.
 //
 // A proof's lower publish bound is the publish time of the delivery before it, unknown while that
 // delivery is a replacement's start seeded with no known bound.
@@ -539,6 +538,76 @@ func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDelive
 		f.chain = false
 	}
 	return f, gaps, jumps
+}
+
+func (c *CIIntake) readCopyGapAbsence(ctx context.Context, reading ciStreamReading) ([]uint64, error) {
+	absent := make([]uint64, 0)
+	if !reading.proveLoss || !reading.filterCovers || len(reading.deliveries) == 0 {
+		return absent, nil
+	}
+	stored, err := readCIPosition(ctx, c.pool, c.positionKey, false)
+	if err != nil {
+		return nil, err
+	}
+	candidates := findCIGapsFrom(stored, reading, c.frontier, reading.now).gaps
+	binding := bus.SequenceBinding{Stream: c.stream, Epoch: reading.epoch}
+	for _, gap := range candidates {
+		if !gap.proved || gap.reason != ciGapRetentionPrefix {
+			continue
+		}
+		for first := gap.firstSeq; first <= gap.lastSeq && ctx.Err() == nil; {
+			last := first + min(uint64(ciFetchMax-1), gap.lastSeq-first)
+			targets := make([]bus.SequenceTarget, 0, last-first+1)
+			for seq := first; seq <= last; seq++ {
+				targets = append(targets, bus.SequenceTarget{Sequence: seq})
+			}
+			for _, result := range c.nats.ReadSequencePresence(ctx, binding, targets) {
+				if result.Presence == bus.SequenceAbsent {
+					absent = append(absent, result.Sequence)
+				}
+			}
+			first = last + 1
+		}
+	}
+	slices.Sort(absent)
+	return slices.Compact(absent), nil
+}
+
+// confirmDeliveryGaps splits a candidate into runs because broker evidence can prove one copy
+// absent while another is retained or unresolved. Keep an observation for every unresolved run.
+func confirmDeliveryGaps(gaps []ciGap, absent []uint64) []ciGap {
+	var confirmed []ciGap
+	for _, gap := range gaps {
+		if !gap.proved || gap.reason != ciGapRetentionPrefix {
+			confirmed = append(confirmed, gap)
+			continue
+		}
+		i, _ := slices.BinarySearch(absent, gap.firstSeq)
+		unconfirmed := gap
+		unconfirmed.proved, unconfirmed.reason, unconfirmed.stored = false, ciGapAbsenceUnconfirmed, ciGapAbsenceUnconfirmed
+		next := gap.firstSeq
+		for i < len(absent) && absent[i] <= gap.lastSeq {
+			first, last := absent[i], absent[i]
+			i++
+			for i < len(absent) && absent[i] == last+1 && absent[i] <= gap.lastSeq {
+				last = absent[i]
+				i++
+			}
+			if next < first {
+				unconfirmed.firstSeq, unconfirmed.lastSeq = next, first-1
+				confirmed = append(confirmed, unconfirmed)
+			}
+			proof := gap
+			proof.firstSeq, proof.lastSeq = first, last
+			confirmed = append(confirmed, proof)
+			next = last + 1
+		}
+		if next <= gap.lastSeq {
+			unconfirmed.firstSeq, unconfirmed.lastSeq = next, gap.lastSeq
+			confirmed = append(confirmed, unconfirmed)
+		}
+	}
+	return confirmed
 }
 
 // replacementGap is the observation of a replaced durable (design r8 2.9). The reading reads the
@@ -607,15 +676,10 @@ func watchCIPositionFrom(ctx context.Context, pool *store.Pool, positionKey stri
 		ciLaneMemory{frontier: frontier}, read, now)
 }
 
-// watchCIPositionAs reads the stream against the stored position in one transaction and records
-// what it observed. A watch of a lane that records loss takes the lane lock first (the copy lane
-// through TakeCILane, which records writer's generation and refuses while a newer writer holds the
-// lane), then the position row, then, after the hub read, the writer's duty hold, which must still
-// be live and its own, then the rows it writes: the jumped spans the lane holds, work rows, one gap
-// row per observation, the open heads' owed marks, the count and close of its own epochs' rows, and
-// the position with the saved delivery pair. memory is what the holder kept from its earlier
-// watches. On a failure after the judgment, the returned finding carries the gaps it judged, so the
-// caller can keep the proved ones.
+// watchCIPositionAs judges a stream observation against the locked position and records its evidence.
+// A live copy watch supplies an observation it read before the transaction. TakeCILane records the
+// writer generation under the lane lock, then the watch locks the position and checks the duty hold.
+// If a write fails after the judgment, the returned finding lets the caller keep the proved gaps.
 func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string, writer cievents.CILaneWriter,
 	memory ciLaneMemory, read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
@@ -655,15 +719,16 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	// The hub read above takes as long as the hub does, so the hold is locked after it: a
-	// successor's take waits only for this transaction's writes, and no write runs unless the hold
-	// is still this holder's by the database's own clock. The role's default statement_timeout
-	// bounds the wait; a timeout fails the watch with no write, and the next watch tries again.
+	// Check the duty hold after obtaining the observation. The role's statement timeout bounds
+	// the row-lock wait. A lost hold or a timeout leaves the watch's writes uncommitted.
 	if err := lockCIIntakeHold(ctx, tx, writer); err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	finding := findCIGapsFrom(stored, reading, memory.frontier, now)
 	if copyLane && stored.stored {
+		if reading.confirmedAbsent != nil {
+			finding.gaps = confirmDeliveryGaps(finding.gaps, reading.confirmedAbsent)
+		}
 		var carried []ciGap
 		for _, gap := range memory.carry {
 			if gap.epoch == reading.epoch {

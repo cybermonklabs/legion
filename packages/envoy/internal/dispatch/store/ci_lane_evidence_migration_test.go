@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	// laneEvidenceVersion is the CI lane evidence model's migration (20261228190500_ci_lane_evidence).
-	laneEvidenceVersion = 20261228190500
+	// laneEvidenceVersion is the CI lane evidence model's migration (20261230053321_ci_lane_evidence).
+	laneEvidenceVersion = 20261230053321
 	// laneEvidencePredecessor is the newest migration before it, the last of the release before it.
-	laneEvidencePredecessor = 20261228151438
+	laneEvidencePredecessor = 20261229230807
 )
 
 // The gap statements of the release before the evidence model (the base 722b0eac), copied as that
@@ -206,19 +206,19 @@ func laneEvidenceGapRows(t *testing.T, ctx context.Context, database *Store) str
 }
 
 // X-0 (design §4.6, D-1): the release before the evidence model, run as a rolled-back image on the
-// schema of 20261228190500, against rows the evidence model wrote. Every one of its gap statements
+// schema of 20261230053321, against rows the evidence model wrote. Every one of its gap statements
 // (storeCIGaps' prefix check, merge, insert and promotion, countCIGaps, the watch's position bind and
 // update, CaptureCILoss and ci-purge's insert, their text copied from 722b0eac) runs, and each row it
 // writes or changes reads as section 5.4 says: a row it inserts has no reason and no durable proof;
 // a merge keeps the earlier gap_from and the later gap_to (of a known row and of a guarded
-// replacement alike); a promoted alarm is a known extent at its anchor and holds the lane there; a
-// row it marks counted is left out of the evidence model's count (counted_at is no longer null) and
-// its copies are the counting baseline; a position it binds has no publish provenance, and one it
-// moves keeps the provenance it had while the stored publish time moves away from it.
-// Red on the base: migration 20261228190500 is absent, so the fixtures name columns that do not
+// replacement alike); a promoted alarm becomes a known extent at its anchor; a row it marks counted
+// is left out of the evidence model's count (counted_at is no longer null) and its copies are the
+// counting baseline; a position it binds has no publish provenance, and one it moves keeps the
+// provenance it had while the stored publish time moves away from it.
+// Red on the base: migration 20261230053321 is absent, so the fixtures name columns that do not
 // exist. Mutants: durable_proved added without a default (the old inserts fail), reason added with a
-// default (the old rows carry a reason), and the lane hold's known rows leaving out a row with an
-// anchor (the promoted alarm stops holding; the hold reads the later 16..18 bound).
+// default (the old rows carry a reason), and treating null-reason rows as new observations when
+// reading the lane hold (the legacy row 16..18 stops holding at its own bound).
 func TestTheLastReleasesGapStatementsRunOnTheLaneEvidenceSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -434,20 +434,24 @@ func TestTheLastReleasesGapStatementsRunOnTheLaneEvidenceSchema(t *testing.T) {
 	coverLaneEvidenceWork(t, ctx, database, 1, 6, 11)
 	coverLaneEvidenceWork(t, ctx, database, 1, 17, 18)
 	coverLaneEvidenceWork(t, ctx, database, 1, 26, 48)
-	if got, want := laneEvidenceHold(t, ctx, database), new(at(40)); !sameLaneHold(got, want) {
-		t.Errorf("with every copy but 16 covered the hold reads %s, want %s: the promoted alarm is copy 16's tightest bound", laneEvidenceHoldText(got), laneEvidenceHoldText(want))
+	if got, want := laneEvidenceHold(t, ctx, database), new(at(45)); !sameLaneHold(got, want) {
+		t.Errorf("with receipts for copies 17..18 but none for 16 the hold reads %s, want %s for the legacy row 16..18", laneEvidenceHoldText(got), laneEvidenceHoldText(want))
+	}
+	coverLaneEvidenceWork(t, ctx, database, 1, 16, 18)
+	if got, want := laneEvidenceHold(t, ctx, database), new(at(27)); !sameLaneHold(got, want) {
+		t.Errorf("with receipts for copies 16..18 the hold reads %s, want %s for the still-uncovered guarded replacement", laneEvidenceHoldText(got), laneEvidenceHoldText(want))
 	}
 }
 
 // X-1 (design §4.6): rows the release before the evidence model stored keep their release state
-// across migration 20261228190500. (a) A promoted alarm (measured 6..6 at its anchor) and a
+// across migration 20261230053321. (a) A promoted alarm (measured 6..6 at its anchor) and a
 // measured prefix 6..8 under a covered work row 6..8 are known extents: released before and after.
 // (b) An alarm at 16 with a null-reason measured prefix 16..18 stored before it (never promoted),
 // covered: held before (151437 holds every unmeasured row) and still held after (item 7: a
 // null-reason prefix does not locate the anchor). (c) An alarm at 26 over a covered null-reason
 // operator row 26..28: held before and after. The migration changes no stored row's columns, and
 // gives each row no reason and no durable proof.
-// Red on the base: migrate through 20261228190500 fails, no such migration.
+// Red on the base: migrate through 20261230053321 fails, no such migration.
 // Mutants: proofs read as every measured row (ci_lane_gap_to's proved column from ci_lane_lost; (b)
 // and (c) release), and a promoted alarm read as an anchored alarm (the unmeasured branch also
 // takes rows with an anchor; (a) holds at the alarm's end).
@@ -524,6 +528,39 @@ func TestTheLaneEvidenceMigrationMovesNoStoredRowBetweenReleasedAndHeld(t *testi
 	}
 }
 
+func TestTheLaneEvidenceMigrationPreservesOverlappingUncoveredLegacyHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, laneEvidencePredecessor)
+	activateLaneEvidenceCover(t, ctx, database)
+	at := laneEvidenceAt
+	insertPriorLaneGap(t, ctx, database, laneEvidenceRow{first: 6, last: 8, from: at(5), to: at(20)})
+	insertPriorLaneGap(t, ctx, database, laneEvidenceRow{first: 6, last: 8, from: at(5), to: at(25)})
+	want := new(at(25))
+	if got := laneEvidenceHold(t, ctx, database); !sameLaneHold(got, want) {
+		t.Fatalf("before migration without receipt coverage: hold = %s, want %s", laneEvidenceHoldText(got), laneEvidenceHoldText(want))
+	}
+	before := laneEvidenceGapRows(t, ctx, database)
+	if err := database.MigrateThrough(ctx, laneEvidenceVersion); err != nil {
+		t.Fatalf("migrate through %d: %v", laneEvidenceVersion, err)
+	}
+	if got := laneEvidenceHold(t, ctx, database); !sameLaneHold(got, want) {
+		t.Errorf("after migration without receipt coverage: hold = %s, want %s", laneEvidenceHoldText(got), laneEvidenceHoldText(want))
+	}
+	coverLaneEvidenceWork(t, ctx, database, 1, 6, 7)
+	coverLaneEvidenceWork(t, ctx, database, 1, 8, 8)
+	if got := laneEvidenceHold(t, ctx, database); !sameLaneHold(got, want) {
+		t.Errorf("after split receipt coverage for copies 6..8: hold = %s, want %s", laneEvidenceHoldText(got), laneEvidenceHoldText(want))
+	}
+	coverLaneEvidenceWork(t, ctx, database, 1, 6, 8)
+	if got := laneEvidenceHold(t, ctx, database); got != nil {
+		t.Errorf("after receipt coverage for copies 6..8: hold = %s, want NULL", laneEvidenceHoldText(got))
+	}
+	if after := laneEvidenceGapRows(t, ctx, database); after != before {
+		t.Errorf("stored gap rows changed:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
 // BND-3 (design §4.8, item 6), through the SQL functions with literal arguments, which the planner
 // folds as constants: ci_gap_copies of an empty span is empty, measured or not, and raises nothing;
 // a guarded replacement (consumer_recreated) with an empty span is released at once; a singleton is
@@ -567,7 +604,7 @@ func TestTheLaneEvidenceFunctionsTakeEmptySingletonAndWideSpansAsLiterals(t *tes
 }
 
 // The read role dispatch_reader, which exists on the test server, can read the columns and the
-// table migration 20261228190500 adds and call each function it creates, as the migration grants
+// table migration 20261230053321 adds and call each function it creates, as the migration grants
 // when the role exists (design §5.2). Controls: a withheld credential column reads as not granted,
 // and with select (reason) or select (durable_proved) on ci_event_gaps, or select (holder) on
 // ci_lane_writers, revoked in a child transaction, the same read fails with insufficient_privilege.
@@ -672,7 +709,7 @@ func TestTheReadRoleReadsTheLaneEvidenceColumnsAndCallsItsFunctions(t *testing.T
 	}
 }
 
-// Migration 20261228190500 has no down file (POLL ruling F: no down migration that clears
+// Migration 20261230053321 has no down file (POLL ruling F: no down migration that clears
 // durable_proved; design §5.1). TestEveryDownFileRestoresTheSchemaBeforeItsUp walks only the
 // migrations that have one, and its inventory compares the down files it ran with the
 // *.down.sql files of the directory, so this migration needs none. Control: the gap cover migration,

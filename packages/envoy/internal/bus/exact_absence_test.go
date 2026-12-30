@@ -246,6 +246,69 @@ func TestExactSequenceRealDeletionAndPrefixControls(t *testing.T) {
 	}
 }
 
+func TestExactSequencePresenceBindsTheNamedStream(t *testing.T) {
+	t.Parallel()
+	const copies = "ENVOY_CI_COPIES"
+	const copySubject = "envoy.ci.copies.test"
+	shared := newExactAbsenceStream(t)
+	info, err := shared.js.AddStream(&natsgo.StreamConfig{
+		Name: copies, Subjects: []string{copySubject}, Replicas: 1, DenyDelete: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyEpoch := bus.StreamEpoch(info.Created)
+	if copyEpoch <= 0 || copyEpoch == shared.epoch {
+		t.Fatalf("copy epoch %d must be positive and distinct from shared epoch %d", copyEpoch, shared.epoch)
+	}
+	for seq := uint64(1); seq <= 5; seq++ {
+		if ack, err := shared.js.Publish(copySubject, []byte("stored copy")); err != nil || ack.Sequence != seq {
+			t.Fatalf("store copy sequence %d: %+v, %v", seq, ack, err)
+		}
+	}
+
+	client := bustest.Client(t, shared.info.URL(), bustest.Answered(t)...)
+	ctx := testwait.Context(t)
+	targets := []bus.SequenceTarget{{Sequence: 2}, {Sequence: 4}}
+	copyBinding := bus.SequenceBinding{Stream: copies, Epoch: copyEpoch}
+	if got := client.ReadSequencePresence(ctx, shared.binding(false), targets); !slices.Equal(got, []bus.SequenceResult{
+		{Sequence: 2, Presence: bus.SequenceAbsent}, {Sequence: 4, Presence: bus.SequencePresent},
+	}) {
+		t.Errorf("shared positions 2 and 4: %+v, want absent and present", got)
+	}
+	if got := client.ReadSequencePresence(ctx, copyBinding, targets); !slices.Equal(got, []bus.SequenceResult{
+		{Sequence: 2, Presence: bus.SequencePresent}, {Sequence: 4, Presence: bus.SequencePresent},
+	}) {
+		t.Errorf("copy positions 2 and 4 before purge: %+v, want both present", got)
+	}
+
+	if err := shared.js.PurgeStream(copies, &natsgo.StreamPurgeRequest{Sequence: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.ReadSequencePresence(ctx, copyBinding, targets); !slices.Equal(got, []bus.SequenceResult{
+		{Sequence: 2, Presence: bus.SequenceAbsent}, {Sequence: 4, Presence: bus.SequenceAbsent},
+	}) {
+		t.Errorf("copy positions 2 and 4 after purge: %+v, want both absent", got)
+	}
+	wrongEpoch := bus.SequenceBinding{Stream: copies, Epoch: shared.epoch}
+	if got := client.ReadSequencePresence(ctx, wrongEpoch, targets[:1]); len(got) != 1 || got[0].Sequence != 2 ||
+		got[0].Presence != bus.SequenceUnknown || got[0].Err == nil {
+		t.Errorf("purged copy position 2 bound to the shared epoch: %+v, want unknown", got)
+	}
+
+	relay := testnats.StartUnansweredRelayOn(t, shared.info.URL(), "$JS.API.STREAM.INFO."+copies)
+	relay.Misdirect(0, 1, "$JS.API.STREAM.INFO."+bus.Stream)
+	misdirected := bustest.Client(t, relay.URL(), bustest.Answered(t)...)
+	before := shared.info.Detailed()
+	if got := misdirected.ReadSequencePresence(ctx, wrongEpoch, targets[:1]); len(got) != 1 || got[0].Sequence != 2 ||
+		got[0].Presence != bus.SequenceUnknown || got[0].Err == nil {
+		t.Errorf("copy position 2 with a shared deletion snapshot of the requested epoch: %+v, want unknown", got)
+	}
+	if used := shared.info.Detailed() - before; used != 1 {
+		t.Errorf("misdirected lookup used %d shared detailed snapshots, want one", used)
+	}
+}
+
 func TestExactSequencePositiveSurvivesFinalSnapshotFailure(t *testing.T) {
 	t.Parallel()
 	rig := newExactAbsenceRig(t)

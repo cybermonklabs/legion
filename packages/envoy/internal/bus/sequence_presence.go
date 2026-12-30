@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// SequenceBinding identifies the notification stream by metadata ID or CI epoch, but not both.
+// SequenceBinding identifies a stream incarnation by exactly one of its metadata ID and CI epoch.
+// An empty Stream selects the shared notification stream.
 type SequenceBinding struct {
+	Stream   string
 	StreamID string
 	Epoch    int64
 }
@@ -46,6 +48,7 @@ type SequenceResult struct {
 
 // ReadSequencePresence collects exact reads before one final absence observation; no observation is reusable by another invocation.
 func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
+	stream := binding.streamName()
 	results := make([]SequenceResult, len(targets))
 	ambiguous := false
 	var collectionErr error
@@ -63,7 +66,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 			result.Err = sequenceUnknown(target.Sequence, errors.New("sequence must be positive"))
 			continue
 		}
-		answer, err := c.readExactSequence(ctx, target.Sequence)
+		answer, err := c.readExactSequence(ctx, stream, target.Sequence)
 		if err != nil {
 			collectionErr = err
 			result.Err = sequenceUnknown(target.Sequence, err)
@@ -119,10 +122,10 @@ type exactAnswer struct {
 	err               error
 }
 
-func (c *Client) readExactSequence(ctx context.Context, seq uint64) (exactAnswer, error) {
+func (c *Client) readExactSequence(ctx context.Context, stream string, seq uint64) (exactAnswer, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)
-	reply, err := c.requestConfirmed(ctx, storedMessageAPI, request)
+	reply, err := c.requestConfirmed(ctx, jsAPI("STREAM.MSG.GET", stream), request)
 	if err != nil {
 		return exactAnswer{}, err
 	}
@@ -174,13 +177,20 @@ func (c *Client) readSequenceSnapshot(ctx context.Context, binding SequenceBindi
 	if !binding.valid() {
 		return sequenceSnapshot{}, errors.New("exact presence requires one nonempty stream identity or positive epoch")
 	}
-	reply, err := c.requestConfirmed(ctx, streamInfoSubject, []byte(`{"deleted_details":true}`))
+	reply, err := c.requestConfirmed(ctx, jsAPI("STREAM.INFO", binding.streamName()), []byte(`{"deleted_details":true}`))
 	if err != nil {
 		return sequenceSnapshot{}, err
 	}
 	snapshot, err := decodeSequenceSnapshot(reply.Data, binding)
 	eventline.APIError("Client.readSequenceSnapshot", "STREAM.INFO", err)
 	return snapshot, err
+}
+
+func (binding SequenceBinding) streamName() string {
+	if binding.Stream == "" {
+		return Stream
+	}
+	return binding.Stream
 }
 
 func (binding SequenceBinding) valid() bool {
@@ -215,7 +225,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 	if response.Error != nil {
 		return sequenceSnapshot{}, response.Error
 	}
-	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != Stream {
+	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != binding.streamName() {
 		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
 	}
 	if err := answeredByLeader(response.Cluster); err != nil {

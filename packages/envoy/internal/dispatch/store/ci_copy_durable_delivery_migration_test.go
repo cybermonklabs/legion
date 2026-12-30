@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// copyDeliveryVersion is the copy durable delivery migration (20261228190600_ci_copy_durable_delivery).
+// copyDeliveryVersion is the copy durable delivery migration (20261230053829_ci_copy_durable_delivery).
 // Its predecessor is laneEvidenceVersion.
-const copyDeliveryVersion = 20261228190600
+const copyDeliveryVersion = 20261230053829
 
 // copyDeliveryColumns are the columns migration copyDeliveryVersion adds, by table, in the order it
 // adds them.
@@ -113,7 +113,7 @@ func copyDeliveryFunctionChanges(before, after map[string]string) []string {
 }
 
 // O-3 (design r8 §4.11, with the fixture of review item E and POLL ruling E): migration
-// 20261228190600 alters ci_event_positions before ci_loss_recovery. That is the order in which the CI
+// 20261230053829 alters ci_event_positions before ci_loss_recovery. That is the order in which the CI
 // intake's watch takes them: it locks its position row, then inserts work rows into
 // ci_loss_recovery, then gap rows into ci_event_gaps. A watch holds only its copy position row
 // (for update). The migration waits for ci_event_positions behind the watch's backend. While it
@@ -121,9 +121,9 @@ func copyDeliveryFunctionChanges(before, after map[string]string) []string {
 // then inserts a work row and a gap row and commits, with no deadlock and no wait. The migration then
 // completes, and the nine new columns exist. The wait is the fixture's control: a migration that
 // ends before it waits behind the watch fails the test, so the watch writes beside a waiting
-// migration. Control: at 20261228190500 the schema has none of the new columns, so the column read
+// migration. Control: at 20261230053321 the schema has none of the new columns, so the column read
 // can fail.
-// Red on PR-α: MigrateThrough(20261228190600) fails at once (no such migration), before any wait.
+// Red on PR-α: MigrateThrough(20261230053829) fails at once (no such migration), before any wait.
 // Mutants: ci_loss_recovery altered before ci_event_positions in the up file. The migration then
 // holds AccessExclusiveLock on ci_loss_recovery while it waits for the position row (the lock read
 // fails). The watch's work-row insert then waits for the migration: a deadlock (40P01 in the watch
@@ -222,8 +222,8 @@ func TestTheCopyDeliveryMigrationWaitsForAPositionWatchWithoutDeadlock(t *testin
 	}
 }
 
-// X-2 (design r8 §4.6): rows PR-α stored keep their state across migration 20261228190600, and a
-// delivery proof then releases only the alarm whose anchor it proves. At 20261228190500, under a
+// X-2 (design r8 §4.6): rows PR-α stored keep their state across migration 20261230053829, and a
+// delivery proof then releases only the alarm whose anchor it proves. At 20261230053321, under a
 // lane activation, the store has PR-α-shaped rows. (a) An anchored age alarm at 6 (unmeasured,
 // reason oldest_uncommitted, counted; it ends at minute 60) and a metadata_prefix 6..8 (measured,
 // counted) whose work row 6..8 is covered: held, because a metadata prefix never locates the anchor
@@ -237,7 +237,7 @@ func TestTheCopyDeliveryMigrationWaitsForAPositionWatchWithoutDeadlock(t *testin
 // the end of the control alarm, which stays held. Every row PR-α wrote is unchanged. Each row ends at
 // a minute of its own (prefix 20, control alarm 40, operator row 55, alarm 60, proof 80), so a hold
 // names the one row that holds it.
-// Red on PR-α: MigrateThrough(20261228190600) fails, no such migration.
+// Red on PR-α: MigrateThrough(20261230053829) fails, no such migration.
 // Mutants: the migration alters a ci_event_gaps column (the gap rows' columns change; fails); it
 // replaces a lane function, for example ci_lane_proved reading every measured row as a proof (the
 // definitions change, and both alarms release, so the hold after the migration reads NULL; fails);
@@ -310,7 +310,7 @@ func TestTheCopyDeliveryMigrationKeepsLaneEvidenceRowsAndADeliveryProofReleasesO
 }
 
 // The read role dispatch_reader, which exists on the test server, can read each column migration
-// 20261228190600 adds, as the migration grants when the role exists (design r8 §5.1): on
+// 20261230053829 adds, as the migration grants when the role exists (design r8 §5.1): on
 // ci_event_positions delivered_seq, delivered_consumer_seq, delivered_at, delivered_epoch,
 // delivered_consumer_created and held_jumps; on ci_loss_recovery proved_after_raw,
 // proved_after_receipt and proved_after_guid. A member of dispatch_reader selects them, and reads the
@@ -391,7 +391,7 @@ func TestTheReadRoleReadsTheCopyDeliveryColumns(t *testing.T) {
 	}
 }
 
-// Migration 20261228190600 has no down file (POLL ruling F: no down migration).
+// Migration 20261230053829 has no down file (POLL ruling F: no down migration).
 // TestEveryDownFileRestoresTheSchemaBeforeItsUp walks only the migrations that have one, and its
 // inventory compares the down files it ran with the *.down.sql files of the directory, so this
 // migration needs none. Control: the gap cover migration, which has one, reads as having it.
@@ -420,15 +420,15 @@ func TestTheCopyDeliveryMigrationHasNoDownFile(t *testing.T) {
 	}
 }
 
-// Stored rows across migration 20261228190600 (design r8 §5.1). A copy position and a work row
-// stored at 20261228190500 read, after it, no saved delivery (delivered_seq, delivered_consumer_seq,
+// Stored rows across migration 20261230053829 (design r8 §5.1). A copy position and a work row
+// stored at 20261230053321 read, after it, no saved delivery (delivered_seq, delivered_consumer_seq,
 // delivered_at, delivered_epoch and delivered_consumer_created null), no held jumps (held_jumps is
 // the empty JSON array), and a stage-1 cursor at its start (proved_after_raw 0, proved_after_receipt
 // 0, proved_after_guid the empty string). The position carries an applied sequence, a consumer and
 // publish provenance, and the work row a gated-scan cursor past its start (after_* 12, 34,
 // "receipt-34"), so a migration that fills the new columns from them reads them; both keep their
 // own columns.
-// Red on PR-α: MigrateThrough(20261228190600) fails, no such migration.
+// Red on PR-α: MigrateThrough(20261230053829) fails, no such migration.
 // Mutants: held_jumps added with a default other than the empty array, or nullable with none (it
 // reads null); a proved_after_* default other than 0 or the empty string; the migration filling the
 // delivered pair from the applied position, or the stage-1 cursor from after_* (each fails its

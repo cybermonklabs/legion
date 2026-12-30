@@ -1,4 +1,4 @@
--- 20261228190600_ci_copy_durable_delivery.up.sql
+-- 20261230053829_ci_copy_durable_delivery.up.sql
 --
 -- The copy lane's intake judges loss from what its durable delivers (writer generation 2). The copy
 -- position keeps the last delivery a holder of the lane judged in an unbroken chain: its stream and

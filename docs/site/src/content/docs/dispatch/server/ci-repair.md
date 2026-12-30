@@ -7,15 +7,12 @@ It uses a retained receipt to name each missed GitHub object, and publishes GitH
 
 ## What proves a loss
 
-On `ENVOY_CI_COPIES`, the copy durable's own deliveries prove a loss.
+On `ENVOY_CI_COPIES`, a jump between consecutive consumer deliveries identifies copies that might be lost.
 Each delivery carries a stream sequence and a consumer sequence, and the consumer sequence counts every message the consumer has delivered.
-So where a delivery's consumer sequence follows the one before it while its stream sequence jumps, the stream no longer holds the copies between them.
-The intake records those copies, and only those, as one gap row of the durable's proof (reason `retention_prefix`, with `durable_proved`), from the publish time of the delivery before them (`gap_from`) to that of the delivery after them (`gap_to`).
-It records the row also where the lane has applied a copy after the lost ones.
-Three conditions carry that reading, and the intake checks them at each watch:
-both deliveries come from the consumer incarnation that delivers now, since a replacement counts from its own start;
-the consumer delivers every copy the stream stores, with the stream's whole subject set as its filters and a delivery policy that starts somewhere and then passes nothing over;
-and neither delivery is a redelivery.
+The intake checks a jump when both deliveries come from the same consumer incarnation, the consumer's filters cover the stream, and both deliveries are first deliveries.
+The intake uses exact sequence reads and a detailed observation of the same stream epoch to confirm absence, since a filter can narrow and return to its original setting between two consumer reads.
+The intake records each confirmed run with reason `retention_prefix` and `durable_proved`, bounded by the publish times of the deliveries before and after the jump.
+It records retained and unresolved parts of the jump as `delivery_gap_absence_unconfirmed`.
 A lost sequence does not on its own name a CI object.
 
 The copy position keeps the last delivery that a holder of the lane judged in an unbroken chain, with the stream and consumer incarnation it came from (`delivered_seq`, `delivered_consumer_seq`, `delivered_at`, `delivered_epoch`, `delivered_consumer_created`), so the next holder judges its first delivery against it.
@@ -29,8 +26,8 @@ No delivery follows a fence start, so the first delivery after it proves nothing
 Where no saved delivery of the delivering consumer exists, after a bind, a stream re-creation, or a replacement that does not deliver from the stream's first copy, the intake judges the first delivery against the copy it last fetched or applied, as a fence start.
 A first delivery past the copy after it is then an unattributable jump, so a copy lost before that delivery is recorded, and a first delivery of that copy itself starts the chain.
 
-A replaced `dispatch-ci` that delivers from the stream's first copy delivers every copy the stream still holds after the fetched one.
-So the intake judges the replacement's first delivery against the replacement's start, the fetched copy at consumer sequence 0, and that delivery proves every copy between the fetched copy and itself lost.
+A replaced `dispatch-ci` that starts at the stream's first copy can supply a candidate from the fetched copy at consumer sequence 0 to its first delivery.
+The intake checks those copies for exact absence in the same way.
 That start takes the replacement's lower publish bound, and where that bound is unknown ([CI intake](/legion/dispatch/server/ci-intake/)), the start's bound stays unknown until a real delivery of the same stream and consumer replaces it.
 
 A jump that this process cannot attribute proves nothing: one after deliveries this process did not see in an unbroken chain, as the first delivery after a fence start (`unattributed_delivery_jump`), and one of a durable whose filters or delivery policy pass over copies the stream holds (`consumer_filter_not_the_whole_stream`).
@@ -160,6 +157,7 @@ Where that gate fails for a proved range, as for a range that an earlier observa
 Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
 Stage 1 never finishes a range and never moves the range's other cursor (`after_raw`, `after_receipt`, `after_guid`): only the read from the stream's first sequence, once the gate passes, finishes it.
 A pass that paged a range before a later pass moved it back to `waiting` changes nothing of it, even where another pass made it ready again at the same cursor.
+Stage one saves its cursor under the copy-lane lock while its writer generation still matches.
 A claim of a receipt holds only while the range the pass paged it for is still ready under the bound the pass paged with: the claim takes that range's row for share, so a range moved back meanwhile makes the claim wait, and then claim nothing.
 On the dedicated copy stream, a range can claim a receipt that names a sequence below its first copy, since a receipt names only a lower bound of its copy's sequence.
 

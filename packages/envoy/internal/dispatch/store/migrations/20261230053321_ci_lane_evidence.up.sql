@@ -1,8 +1,8 @@
--- 20261228190500_ci_lane_evidence.up.sql
+-- 20261230053321_ci_lane_evidence.up.sql
 --
 -- The CI lane's gap rows become observations: a writer inserts one row per observation and changes
 -- no evidence column of a stored row afterwards, and every decision is a read over the rows. Each
--- row keeps the reason it was recorded for (reason; null for a row stored before this release) and
+-- row keeps the reason it was recorded for (reason; null for rows from older writers) and
 -- whether the copy durable proved its copies lost (durable_proved; no writer of this release sets
 -- it). The functions below are those reads: the copies a row names (ci_gap_copies), the copies of
 -- possible loss and of proved loss of an epoch (ci_lane_lost, ci_lane_proved, ci_lane_unproved), the
@@ -88,26 +88,32 @@ create function ci_gap_released(p_first bigint, p_last bigint, p_anchor bigint, 
         else false end
 $$;
 
--- The lane hold: for each copy a measured row names and the covered work of its epoch does not
--- cover, the earliest gap_to of the rows that name it; and the gap_to of each unmeasured row not
--- released. A known row holds at its gap_to only while it is the tightest bound of an uncovered copy.
+-- Each legacy gap holds unless it is measured and one covered work range of its epoch contains it.
+-- A new measured observation holds where it has the earliest gap_to for an uncovered copy.
+-- A new unmeasured observation holds until released.
 create or replace function ci_lane_gap_to() returns timestamptz language sql stable as $$
     with e as (
         select d.stream_epoch, ci_lane_covered(d.stream_epoch) as covered, ci_lane_proved(d.stream_epoch) as proved
         from (select distinct stream_epoch from ci_event_gaps) as d
     ), known as (
-        select g.stream_epoch, g.gap_to, int8multirange(int8range(g.first_seq, g.last_seq, '[]')) as copies,
+        select g.stream_epoch, g.gap_to, g.reason, int8multirange(int8range(g.first_seq, g.last_seq, '[]')) as copies,
             coalesce(range_agg(int8range(g.first_seq, g.last_seq, '[]')) over (partition by g.stream_epoch
                 order by g.gap_to, g.id rows between unbounded preceding and 1 preceding), '{}') as tighter
         from ci_event_gaps g where not g.unmeasured and g.first_seq <= g.last_seq
     )
     select max(t) from (
         select k.gap_to as t from known k join e using (stream_epoch)
-        where not isempty(k.copies - e.covered - k.tighter)
+        where k.reason is not null and not isempty(k.copies - e.covered - k.tighter)
         union all
         select g.gap_to from ci_event_gaps g join e using (stream_epoch)
-        where g.unmeasured
+        where g.reason is not null and g.unmeasured
             and not ci_gap_released(g.first_seq, g.last_seq, g.unapplied_from, g.reason, e.covered, e.proved)
+        union all
+        select g.gap_to from ci_event_gaps g
+        where g.reason is null and (g.unmeasured or not exists (
+            select from ci_loss_recovery l
+            where l.stream_epoch = g.stream_epoch and l.first_seq <= g.first_seq and l.last_seq >= g.last_seq
+                and ci_loss_range_covered(l)))
     ) as holds
 $$;
 

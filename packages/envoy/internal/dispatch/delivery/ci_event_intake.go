@@ -1006,8 +1006,17 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 			checked, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
 		} else {
 			checked, consumer, err = c.readDedicatedCIStream(bounded, from, messages)
+			if err == nil && c.positionKey == bus.DispatchCICopiesPosition {
+				checked.confirmedAbsent, err = c.readCopyGapAbsence(bounded, checked)
+			}
 		}
 		return checked, err
+	}
+	if c.positionKey == bus.DispatchCICopiesPosition {
+		// Read and check the broker before taking the lane lock. The transaction judges the
+		// deliveries again against the position it locks and uses only the confirmed sequences.
+		reading, err := read(ctx)
+		read = func(context.Context) (ciStreamReading, error) { return reading, err }
 	}
 	memory := ciLaneMemory{frontier: c.frontier, carry: c.unsaved, held: c.jumps}
 	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, c.ciLaneWriter(), memory, read, time.Now())

@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,6 +145,7 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	t.Parallel()
 	const subject = "envoy.ci.copies.acme.widgets.workflow_job.completed"
 	const stream = "ENVOY_CI_COPIES"
+	const copyGet = "$JS.API.STREAM.MSG.GET." + stream
 	session, err := natsgrant.Session("ses_ci_copies")
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +185,9 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := js.Publish(subject, []byte("stored copy")); err != nil {
+		t.Fatal(err)
+	}
 	for i, user := range users {
 		t.Run(user.name, func(t *testing.T) {
 			conn, refusals := streamNamesConnection(t, server.URL(), seeds[i], user.name)
@@ -216,19 +221,48 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 				}
 				requireRefusal("Publish to", pull)
 			}
-			if user.name == "session" || user.name == "host" || user.name == "dispatch" {
-				for _, get := range []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.DIRECT.GET.ENVOY_CI_COPIES"} {
+			switch user.name {
+			case "dispatch":
+				var result struct {
+					Message struct{ Data []byte }
+				}
+				response := dispatchCIRequest(t, conn, refusals, copyGet, []byte(`{"seq":1}`))
+				decodeDispatchCI(t, response, &result)
+				if string(result.Message.Data) != "stored copy" {
+					t.Fatalf("exact GET returned %q, want the copy already available through Dispatch's durable", result.Message.Data)
+				}
+				for _, item := range topology.Declared() {
+					if item.Stream == nil {
+						continue
+					}
+					switch item.Stream.Name {
+					case stream, bus.Stream, topology.ControlStream:
+						continue
+					}
+					get := "$JS.API.STREAM.MSG.GET." + item.Stream.Name
 					if err := conn.Publish(get, []byte(`{"seq":1}`)); err != nil {
 						t.Fatal(err)
 					}
 					requireRefusal("Publish to", get)
 				}
+			case "session", "host":
+				if err := conn.Publish(copyGet, []byte(`{"seq":1}`)); err != nil {
+					t.Fatal(err)
+				}
+				requireRefusal("Publish to", copyGet)
+			}
+			if user.name == "session" || user.name == "host" || user.name == "dispatch" {
+				const directGet = "$JS.API.DIRECT.GET." + stream
+				if err := conn.Publish(directGet, []byte(`{"seq":1}`)); err != nil {
+					t.Fatal(err)
+				}
+				requireRefusal("Publish to", directGet)
 			}
 		})
 	}
 }
 
-func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
+func TestTheCopyGetIsAServiceGrantNotABaseGrant(t *testing.T) {
 	t.Parallel()
 	const (
 		stream = "ENVOY_CI_COPIES"
@@ -243,6 +277,8 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		grant.Publish = append(slices.Clone(grant.Publish), get)
 		return grant
 	}
+	dispatchWithoutCopyGET := dispatch
+	dispatchWithoutCopyGET.Publish = slices.DeleteFunc(slices.Clone(dispatch.Publish), func(subject string) bool { return subject == get })
 	users := []struct {
 		name  string
 		grant natsgrant.Permissions
@@ -252,9 +288,9 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		{"static listener", natsgrant.ListenerHost("copy-get-static"), true},
 		{"edge", edge, true},
 		{"host", host, false},
-		{"dispatch", dispatch, false},
+		{"dispatch", dispatch, true},
 		{"host with base row fault", withBaseGrantFault(host), true},
-		{"dispatch with base row fault", withBaseGrantFault(dispatch), true},
+		{"dispatch without the copy GET grant", dispatchWithoutCopyGET, false},
 	}
 	seeds := make([]string, len(users))
 	grants := make([]testnats.GrantedUser, len(users))
