@@ -11,7 +11,7 @@ import (
 )
 
 func TestASnapshotReadKeepsItsConnectionWhenItsClientLeavesDuringAStatement(t *testing.T) {
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	for _, row := range []struct {
 		name string
 		read func(ctx context.Context, pool *Pool, sleep string) error
@@ -45,24 +45,26 @@ func TestASnapshotReadKeepsItsConnectionWhenItsClientLeavesDuringAStatement(t *t
 			return snapshot.Commit(ctx, batchOf(sleep))
 		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
-			warmConnections(t, pool.pool, 1)
-			before := pool.pool.Stat().NewConnsCount()
-			marker := "snapshot abort, " + row.name
-			request := aborttest.Serve(t, func(ctx context.Context) error {
-				return row.read(ctx, pool, "select pg_sleep(30) /* "+marker+" */")
+		for name, open := range oneConnectionPools {
+			t.Run(row.name+", on "+name, func(t *testing.T) {
+				pool := open(t, database)
+				warmConnections(t, pool.pool, 1)
+				before := pool.pool.Stat().NewConnsCount()
+				marker := "snapshot abort, " + row.name + ", on " + name
+				request := aborttest.Serve(t, func(ctx context.Context) error {
+					return row.read(WithViewer(ctx, Viewer{}), pool, "select pg_sleep(30) /* "+marker+" */")
+				})
+				backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
+				request.End()
+				requireKeptByTheAbort(t, pool.pool, backend, before, request.Answer(t, "the closed snapshot read"))
+				requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
 			})
-			backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
-			request.End()
-			requireKeptByTheAbort(t, pool.pool, backend, before, request.Answer(t, "the closed snapshot read"))
-			requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
-		})
+		}
 	}
 }
 
 func TestASnapshotReadKeepsItsConnectionWhenItsClientLeftBeforeItsCommit(t *testing.T) {
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	for _, row := range []struct {
 		name string
 		last *pgx.Batch
@@ -70,32 +72,54 @@ func TestASnapshotReadKeepsItsConnectionWhenItsClientLeftBeforeItsCommit(t *test
 		{"a bare commit", batchOf()},
 		{"a commit behind a last statement", batchOf("select 1")},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
-			warmConnections(t, pool.pool, 1)
-			before := pool.pool.Stat().NewConnsCount()
-			opened := make(chan uint32, 1)
-			request := aborttest.Serve(t, func(ctx context.Context) error {
-				var backend uint32
-				first := &pgx.Batch{}
-				first.Queue("select pg_backend_pid()").QueryRow(func(r pgx.Row) error { return r.Scan(&backend) })
-				snapshot, err := pool.ReadSnapshot(ctx, first)
-				opened <- backend
-				if err != nil {
-					return err
+		for name, open := range oneConnectionPools {
+			t.Run(row.name+", on "+name, func(t *testing.T) {
+				pool := open(t, database)
+				warmConnections(t, pool.pool, 1)
+				before := pool.pool.Stat().NewConnsCount()
+				opened := make(chan uint32, 1)
+				request := aborttest.Serve(t, func(ctx context.Context) error {
+					ctx = WithViewer(ctx, Viewer{})
+					var backend uint32
+					first := &pgx.Batch{}
+					first.Queue("select pg_backend_pid()").QueryRow(func(r pgx.Row) error { return r.Scan(&backend) })
+					snapshot, err := pool.ReadSnapshot(ctx, first)
+					opened <- backend
+					if err != nil {
+						return err
+					}
+					defer snapshot.Rollback(ctx)
+					<-ctx.Done()
+					return snapshot.Commit(ctx, row.last)
+				})
+				backend := <-opened
+				request.End()
+				if err := request.Answer(t, "the snapshot whose client left"); err == nil {
+					t.Fatal("the commit of a snapshot whose client had left answered no error")
 				}
-				defer snapshot.Rollback(ctx)
-				<-ctx.Done()
-				return snapshot.Commit(ctx, row.last)
+				requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
 			})
-			backend := <-opened
-			request.End()
-			if err := request.Answer(t, "the snapshot whose client left"); err == nil {
-				t.Fatal("the commit of a snapshot whose client had left answered no error")
-			}
-			requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
-		})
+		}
 	}
+}
+
+var oneConnectionPools = map[string]func(t *testing.T, database *Store) *Pool{
+	"the system pool":  systemPoolOfOne,
+	"the request pool": requestPoolOfOne,
+}
+
+func systemPoolOfOne(t *testing.T, database *Store) *Pool {
+	t.Helper()
+	return abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
+}
+
+func requestPoolOfOne(t *testing.T, database *Store) *Pool {
+	t.Helper()
+	requests, err := OpenRequestPoolForTest(context.Background(), systemPoolOfOne(t, database))
+	if err != nil {
+		t.Fatalf("open the request pool of one connection: %v", err)
+	}
+	return requests
 }
 
 func batchOf(statements ...string) *pgx.Batch {
