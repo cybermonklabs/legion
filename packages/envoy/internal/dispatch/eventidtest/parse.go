@@ -678,8 +678,6 @@ func (w *sqlWalker) plReader(kind string) func(json.RawMessage) error {
 		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", false) }
 	case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
 		return func(body json.RawMessage) error { return w.readDynamicField(body, "dynquery", false) }
-	case "PLpgSQL_expr":
-		return w.readPLExpression
 	}
 	return nil
 }
