@@ -19,11 +19,17 @@ import {
 import { sessionSpans } from "../../model/session-spans";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
-import { type Bindings, experimentScopeSql, iso } from "../../selection";
+import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../../selection";
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
-import { readExperiment, readExperimentList, readMissingCallGaps, readWorkGaps } from "./read";
+import {
+  labelTieLegionSql,
+  readExperiment,
+  readExperimentList,
+  readMissingCallGaps,
+  readWorkGaps,
+} from "./read";
 import { hourMs } from "./storage";
 import { itemGrades } from "./v2-grades";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
@@ -196,7 +202,11 @@ const netModelReason = "session hours give no model time net of failed requests"
 const toolWorkReason = "session hours give no tool work by class";
 const causeReason = "the time split's causes are not read by this server yet";
 const recordReason = "this server reads no MLflow record of the experiment yet";
-const noSpanReason = "no hour of this session is published in this data set";
+// A label's tie whose session has no published hour in the window: its span, clipped to the tie,
+// meets no hour of the window, or it has no span. Its hours, calls and every figure of its hours
+// are unknown (API design: "A tied session with no publication has null `hours`", and "A tied
+// session with no published hours has unknown call counts").
+const noHourReason = "no hour of this session in the window is published in this data set";
 
 const readerParts: Partial<Record<(typeof partNames)[number], keyof TimeParts>> = {
   work: "work",
@@ -242,6 +252,13 @@ interface SeamSession {
   statesNs: ReadonlyMap<string, bigint>;
   toolRows: readonly ToolRow[] | null;
   openNs: bigint | null;
+  /** Why the model could not establish the session's rows at the cut, in its own words. */
+  cut: string | undefined;
+  /**
+   * A tie with no published hour in the window, which the reader's population leaves out, so the
+   * seam counts it, and whether its work is not measured; null for a session the reader counts.
+   */
+  unpublished: { unmeasured: boolean } | null;
 }
 
 /** The parts of `sessions` added in nanoseconds; null wherever `summedSplit` gives no parts. */
@@ -379,8 +396,13 @@ const known = (value: number | null, reason: string | null | undefined): Known =
 /** A class's tool time in integer nanoseconds, and its starts. */
 type ToolRow = { class: string; ns: bigint; starts: number };
 
-function toolList(rows: readonly ToolRow[] | null, reason: string | null): ToolFacts {
-  if (rows === null) return { tools: [], tools_unknown: reason, tools_work_unknown: null };
+/**
+ * The tool list of `rows`, or no list when `rows` is null; `unknown` is why the list misses the
+ * calls of some sessions or of all (API design: "`tools_unknown` is null or the reason that the
+ * list does not hold the tool calls of some sessions").
+ */
+function toolList(rows: readonly ToolRow[] | null, unknown: string | null): ToolFacts {
+  if (rows === null) return { tools: [], tools_unknown: unknown, tools_work_unknown: null };
   const byClass = new Map<string, { ns: bigint; starts: number }>();
   for (const row of rows) {
     const sum = byClass.get(row.class) ?? { ns: 0n, starts: 0 };
@@ -393,9 +415,25 @@ function toolList(rows: readonly ToolRow[] | null, reason: string | null): ToolF
     .map(([name, { ns, starts }]) => ({ class: name, ms: exactMs(ns), work_ms: null, starts }));
   return {
     tools,
-    tools_unknown: null,
+    tools_unknown: unknown,
     tools_work_unknown: tools.length > 0 ? toolWorkReason : null,
   };
+}
+
+/** The tool list of `sessions` together; it misses the calls of a session that has no list. */
+function summedTools(sessions: readonly SeamSession[], callsReason: string | null): ToolFacts {
+  if (callsReason !== null) return toolList(null, callsReason);
+  const missing = sessions.find(({ toolRows }) => toolRows === null);
+  return toolList(
+    sessions.flatMap(({ toolRows }) => toolRows ?? []),
+    missing?.facts.tools_unknown ?? null
+  );
+}
+
+/** The cut notes of `sessions`, each once, as one reason; undefined when none has one. */
+function cutOf(sessions: readonly SeamSession[]): string | undefined {
+  const notes = [...new Set(sessions.flatMap(({ cut }) => cut ?? []))];
+  return notes.length === 0 ? undefined : notes.join("; ");
 }
 
 // The reader's own words for a session's gaps (`workSessionGapText` and `costGap` in `read.ts`,
@@ -588,7 +626,7 @@ function readSessions(
       .flatMap(({ top }) => top)
       .map((session) => [sessionKey(session.host, session.sessionId), session])
   );
-  return [...bySession].map(([key, periods]) => {
+  const published = [...bySession].map(([key, periods]): SeamSession => {
     const [first] = periods as [MemberRow, ...MemberRow[]];
     const spanned = first.spanFrom !== null && first.spanTo !== null;
     const hourRows = new Set<number>();
@@ -635,11 +673,15 @@ function readSessions(
         : causes.length === 0
           ? null
           : `this session has ${readerList.format(causes)}`);
-    const calls: CallFacts =
-      callsReason === null
-        ? { model_calls: cost?.calls ?? 0, unpriced: cost?.unpriced ?? 0, reason: null }
-        : { reason: callsReason };
     const cut = cutNotes.get(key);
+    // A session's calls are figures of its hours (API design: each session-hour row gives
+    // `model_calls` and `unpriced`), so a cut that leaves its hours unknown leaves them unknown.
+    const calls: CallFacts =
+      callsReason !== null
+        ? { reason: callsReason }
+        : cut !== undefined
+          ? { reason: cut }
+          : { model_calls: cost?.calls ?? 0, unpriced: cost?.unpriced ?? 0, reason: null };
     const facts: SessionFacts = {
       host: first.host,
       session_id: first.sessionId,
@@ -648,13 +690,13 @@ function readSessions(
       started_at: iso(first.spanFrom ?? first.fromAt),
       ended_at: first.spanTo === null ? null : iso(first.spanTo),
       hours: !spanned
-        ? { rows: null, reason: noSpanReason }
+        ? { rows: null, reason: noHourReason }
         : cut !== undefined
           ? { rows: null, reason: cut }
           : { rows: [...hourRows], reason: null },
       open_ms: spanned
         ? { value: exactMs(openNs), reason: null }
-        : { value: null, reason: noSpanReason },
+        : { value: null, reason: noHourReason },
       // A membership count does not depend on the cut, so the session keeps its place in the
       // counts; its times may hold hours the cut could not establish, which `parts_may_include`
       // says part by part.
@@ -667,8 +709,86 @@ function readSessions(
           ? { value: cost?.usd ?? 0, reason: null }
           : { value: null, reason: costReason },
     };
-    return { facts, parts, workUnknown, statesNs, toolRows, openNs: spanned ? openNs : null };
+    return {
+      facts,
+      parts,
+      workUnknown,
+      statesNs,
+      toolRows,
+      openNs: spanned ? openNs : null,
+      cut,
+      unpublished: null,
+    };
   });
+  return [...published, ...readUnpublishedTies(db, read, experiment)].sort((a, b) =>
+    sessionKey(a.facts.host, a.facts.session_id) < sessionKey(b.facts.host, b.facts.session_id)
+      ? -1
+      : 1
+  );
+}
+
+type UnpublishedRow = {
+  host: string;
+  sessionId: string;
+  role: string;
+  issueKey: string | null;
+  startedAt: number;
+  spanFrom: number | null;
+  spanTo: number | null;
+  unmeasured: 0 | 1;
+};
+
+/**
+ * The label's ties in the window whose sessions have no published hour in it: a tie still counts
+ * as a session when its hours are unpublished (API design: "If a tie is present and its hours are
+ * unpublished, the tie still counts as a session"), and the reader's population, which holds only
+ * the span inside each tie, leaves it out. A launch's row has no tie: it belongs over its span.
+ */
+function readUnpublishedTies(db: Database, read: ExperimentRead, member: string): SeamSession[] {
+  const { scope, generation } = read.receipt;
+  if (scope.kind !== "label") return [];
+  const rows = db
+    .query<UnpublishedRow, Bindings>(
+      `WITH ties AS (
+         SELECT host, session_id, role, started_at, ended_at FROM experiment_memberships
+         WHERE experiment_id = $member AND evidence = '["issue_label"]'
+           AND started_at < $to AND coalesce(ended_at, $to) > $from
+           AND (host, session_id) NOT IN (
+             SELECT host, session_id FROM temp.experiment_read_sessions
+             WHERE from_at < $to AND to_at > $from
+           )
+       ), legion AS (${labelTieLegionSql("ties")})
+       SELECT t.host, t.session_id AS sessionId, coalesce(t.role, l.role, 'unknown') AS role,
+         l.issue_key AS issueKey, t.started_at AS startedAt, s.from_at AS spanFrom,
+         s.to_at AS spanTo, ${workNotMeasuredSql("t")} AS unmeasured
+       FROM ties t LEFT JOIN legion l USING (host, session_id)
+         LEFT JOIN ${sessionSpans(db, generation)} s USING (host, session_id)`
+    )
+    .all({ member, labelProject: scope.project, from: read.from, to: read.to });
+  return rows.map((row) => ({
+    facts: {
+      host: row.host,
+      session_id: row.sessionId,
+      role: row.role,
+      issue_key: row.issueKey,
+      started_at: iso(row.spanFrom ?? row.startedAt),
+      ended_at: row.spanTo === null ? null : iso(row.spanTo),
+      hours: { rows: null, reason: noHourReason },
+      open_ms: { value: null, reason: noHourReason },
+      ...splitOf(null, noHourReason),
+      states: {},
+      ...toolList(null, noHourReason),
+      calls: { reason: noHourReason },
+      usd: { value: null, reason: noHourReason },
+    },
+    parts: null,
+    workUnknown: true,
+    statesNs: new Map(),
+    toolRows: null,
+    openNs: null,
+    cut: undefined,
+    unpublished: { unmeasured: row.unmeasured === 1 },
+  }));
 }
 
 const kindOf = (kind: "proof" | "proofChange" | "other" | "unknown") =>
@@ -794,16 +914,16 @@ function requireExperiment(db: Database, experiment: string) {
 
 /**
  * The member of the item that each replica-checked source feeds. A notice of another source
- * becomes a note, except the grade runs', which the grades carry.
+ * becomes a note, except the grade runs', which the grades carry. A notice says that the source
+ * may be incomplete, not that a number is unknown, so it stands beside the number; the hours have
+ * no reason beside a known count (API design: "When the count is known, `hours_unknown` is
+ * null"), so the notices of the sources they come from are notes.
  */
 const replicaMember: Record<string, keyof Notices> = {
   "transcripts.sessions": "sessions",
   "transcripts.loads": "sessions",
   "transcripts.load_starts": "sessions",
   "events.session_batches": "sessions",
-  "transcripts.messages": "hours",
-  "transcripts.resets": "hours",
-  "transcripts.tool_calls": "hours",
   "transcripts.usage": "usd",
   "events.tool_call_days": "tools",
 };
@@ -876,32 +996,51 @@ export function readItemFromExperimentReader(
       const sessions = readSessions(model.db, read, member, item, window);
       if (sessions.length === 0 && item.total.sessions === 0) requireExperiment(model.db, member);
       const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
-      const unmeasuredReason = "the records of unmeasured work are not of this data set";
-      const roles =
+      // Unmeasured sessions are counted with the sessions (API design: "`total.unmeasured` comes
+      // from the same read ... `sessions_unknown` is its reason too"), so while their records are
+      // not of this data set each session count is null with that reason, and the rest stands.
+      const unmeasuredUnknown =
         item.total.unmeasured === null || item.roles.some(({ unmeasured }) => unmeasured === null)
-          ? null
-          : item.roles.map((role) => {
-              const own = sessions.filter(({ facts }) => facts.role === role.role);
-              return {
-                role: role.role,
-                // The reader counts each role's ties as known; a tie it cannot confirm would come
-                // with its reason here, and the role keeps its row either way.
-                sessions: role.sessions,
-                sessions_unknown: null,
-                ...summedSplit(own, role.parts, role.workMsReason ?? null),
-                states:
-                  role.states === null || own.some(({ workUnknown }) => workUnknown)
-                    ? {}
-                    : summedStates(own),
-                ...toolList(
-                  callsReason === null ? own.flatMap(({ toolRows }) => toolRows ?? []) : null,
-                  callsReason
-                ),
-                calls: summedCalls(own.map(({ facts }) => facts.calls)),
-                usd: known(role.usd, role.usdReason),
-                unmeasured: role.unmeasured ?? 0,
-              };
-            });
+          ? {
+              reason: "unmeasured_not_current",
+              detail: "the records of unmeasured work are not of this data set",
+            }
+          : null;
+      const readerRoles = new Map(item.roles.map((role) => [role.role, role]));
+      const tiedOnly = sessions
+        .map(({ facts }) => facts.role)
+        .filter((role) => !readerRoles.has(role));
+      const roleNames = [...readerRoles.keys(), ...new Set(tiedOnly.toSorted())];
+      const unmeasuredTies = (own: readonly SeamSession[]) =>
+        own.filter(({ unpublished }) => unpublished?.unmeasured).length;
+      const roles = roleNames.map((name) => {
+        const role = readerRoles.get(name);
+        const own = sessions.filter(({ facts }) => facts.role === name);
+        const unpublished = own.filter((session) => session.unpublished !== null);
+        // The reader's cost of the role misses each tie it does not count.
+        const missingUsd = unpublished[0]?.facts.usd.reason ?? null;
+        return {
+          role: name,
+          sessions: unmeasuredUnknown === null ? (role?.sessions ?? 0) + unpublished.length : null,
+          sessions_unknown: unmeasuredUnknown,
+          ...mayInclude(
+            summedSplit(own, role?.parts ?? null, role?.workMsReason ?? null),
+            cutOf(own)
+          ),
+          states:
+            role === undefined || role.states === null || own.some(({ workUnknown }) => workUnknown)
+              ? {}
+              : summedStates(own),
+          ...summedTools(own, callsReason),
+          calls: summedCalls(own.map(({ facts }) => facts.calls)),
+          usd:
+            role !== undefined && (role.usd === null || missingUsd === null)
+              ? known(role.usd, role.usdReason)
+              : known(null, missingUsd),
+          unmeasured:
+            unmeasuredUnknown === null ? (role?.unmeasured ?? 0) + unmeasuredTies(own) : null,
+        };
+      });
       const unopened = sessions.find(({ openNs }) => openNs === null);
       const openNs = sessions.reduce((sum, { openNs }) => sum + (openNs ?? 0n), 0n);
       const totalNs = summedNs(sessions, item.total.parts);
@@ -914,53 +1053,57 @@ export function readItemFromExperimentReader(
         if (own !== null) roleWorkNs.set(role.role, own.work);
       }
       const { cost, others, sources } = item;
+      const unpublished = sessions.find((session) => session.unpublished !== null);
+      const unknownCalls = sessions.find(({ facts }) => facts.calls.reason !== null)?.facts.calls;
       return {
         experiment,
         label: selection.label,
         window,
-        read:
-          roles === null
-            ? { reason: unmeasuredReason }
-            : {
-                sessions: sessions.map(({ facts }) => facts),
-                roles,
-                total: {
-                  ...summedSplit(sessions, item.total.parts, item.total.workMsReason ?? null),
-                  ...toolList(
-                    callsReason === null
-                      ? sessions.flatMap(({ toolRows }) => toolRows ?? [])
-                      : null,
-                    callsReason
-                  ),
-                  open_ms: unopened?.facts.open_ms ?? { value: exactMs(openNs), reason: null },
-                  unmeasured: item.total.unmeasured ?? 0,
-                },
-              },
+        read: {
+          sessions: sessions.map(({ facts }) => facts),
+          roles,
+          total: {
+            ...mayInclude(
+              summedSplit(sessions, item.total.parts, item.total.workMsReason ?? null),
+              cutOf(sessions)
+            ),
+            ...summedTools(sessions, callsReason),
+            open_ms: unopened?.facts.open_ms ?? { value: exactMs(openNs), reason: null },
+            unmeasured:
+              unmeasuredUnknown === null && item.total.unmeasured !== null
+                ? item.total.unmeasured + unmeasuredTies(sessions)
+                : null,
+          },
+        },
         // The counts each duration above was made from. Tool work by class has none: this reader
         // gives no tool work, and a class left out reads as unknown, never as 0 ns.
-        durationsNs:
-          roles === null
-            ? undefined
-            : ({
-                open: unopened === undefined ? openNs : undefined,
-                parts: totalNs === null ? undefined : partsNsOf(totalNs),
-                roleWork: roleWorkNs,
-              } satisfies ComparisonDurationsNs),
+        durationsNs: {
+          open: unopened === undefined ? openNs : undefined,
+          parts: totalNs === null ? undefined : partsNsOf(totalNs),
+          roleWork: roleWorkNs,
+        } satisfies ComparisonDurationsNs,
         cost: {
-          usd: cost === null ? known(null, callsReason) : known(cost.usd, cost.usdReason),
+          usd:
+            cost === null
+              ? known(null, callsReason)
+              : cost.usd !== null && unpublished !== undefined
+                ? known(null, unpublished.facts.usd.reason)
+                : known(cost.usd, cost.usdReason),
           calls:
             cost === null || callsReason !== null
               ? { reason: callsReason ?? "the calls were not read" }
-              : {
-                  model_calls: sessions.reduce(
-                    (sum, { facts: { calls } }) =>
-                      sum + (calls.reason === null ? calls.model_calls : 0),
-                    0
-                  ),
-                  unpriced: cost.unpriced,
-                  uncosted: cost.uncosted,
-                  reason: null,
-                },
+              : unknownCalls?.reason != null
+                ? { reason: unknownCalls.reason }
+                : {
+                    model_calls: sessions.reduce(
+                      (sum, { facts: { calls } }) =>
+                        sum + (calls.reason === null ? calls.model_calls : 0),
+                      0
+                    ),
+                    unpriced: cost.unpriced,
+                    uncosted: cost.uncosted,
+                    reason: null,
+                  },
         },
         others:
           others === null

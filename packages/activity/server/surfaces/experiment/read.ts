@@ -368,6 +368,22 @@ export function perProofOf(
 }
 
 /**
+ * Each label row of `rows` (`host, session_id, started_at, ended_at`) with the Legion role and
+ * issue of its ties to the label's project (`$labelProject`) inside the row's period. A label's
+ * sessions and roles are its own issue ties (API design, "Membership and role, at the API
+ * boundary"), so the row keeps the label ties' worker role where it has one, and its issue is
+ * never a tie of another project.
+ */
+export function labelTieLegionSql(rows: string) {
+  return `SELECT e.host, e.session_id, min(m.role) AS role, min(m.issue_key) AS issue_key
+    FROM ${rows} e JOIN memberships m USING (host, session_id)
+    WHERE m.issue_key IN (SELECT issue_key FROM issues WHERE project = $labelProject)
+      AND m.started_at < coalesce(e.ended_at, m.started_at + 1)
+      AND coalesce(m.ended_at, e.started_at + 1) > e.started_at
+    GROUP BY e.host, e.session_id`;
+}
+
+/**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
@@ -410,17 +426,9 @@ export function readExperimentWithCost(
   // gives each session its role and issue. The table outlives this call so that the rest of the
   // read, the v2 seam's own session queries, reads the same population instead of deriving it a
   // second time; every read drops it first, so a read that failed midway leaves nothing behind.
-  // A label's sessions and roles are its own issue ties (API design, "Membership and role, at
-  // the API boundary"): the row's role is the label ties' worker role, and its issue is a tie of
-  // the label's project inside the label's period, never a tie of another project.
   const legion =
     scope.kind === "label"
-      ? `SELECT e.host, e.session_id, min(m.role) AS role, min(m.issue_key) AS issue_key
-        FROM scoped_experiment_members e JOIN memberships m USING (host, session_id)
-        WHERE m.issue_key IN (SELECT issue_key FROM issues WHERE project = $labelProject)
-          AND m.started_at < coalesce(e.ended_at, m.started_at + 1)
-          AND coalesce(m.ended_at, e.started_at + 1) > e.started_at
-        GROUP BY e.host, e.session_id`
+      ? labelTieLegionSql("scoped_experiment_members")
       : `SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
         WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
         GROUP BY host, session_id`;

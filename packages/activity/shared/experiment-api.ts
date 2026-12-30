@@ -480,7 +480,7 @@ const itemMembers = z.strictObject({
     }),
     [
       { reason: "sessions_unknown", numbers: ["sessions", "unmeasured"], together: true },
-      { reason: "hours_unknown", numbers: ["hours"] },
+      { reason: "hours_unknown", numbers: ["hours"], exactly: true },
       { reason: "open_ms_unknown", numbers: ["open_ms"] },
     ]
   ),

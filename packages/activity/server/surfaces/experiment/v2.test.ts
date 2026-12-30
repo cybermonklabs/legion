@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { experimentItemSchema } from "../../../shared/experiment-api";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
 import { type Design, design as shippedDesign } from "../../compare/method";
@@ -754,6 +755,59 @@ test("a session the cut could not establish sends no hour count, in the model's 
   expect([served.body.total.hours, served.body.total.hours_unknown]).toEqual([null, detail]);
 });
 
+test("a cut note leaves the session's calls unknown in the model's words, and its role and the total name the parts it may hold", async () => {
+  using model = measuredDay();
+  withProject(model);
+  // The control: the session's calls were read, and a published zero is 0.
+  const control = await get(model, liveItem, { ...window, include: "sessions" });
+  const {
+    sessions: [row],
+    roles: [role],
+    total,
+    cost,
+  } = control.body;
+  expect([control.status, row.model_calls, role.model_calls, cost.model_calls]).toEqual([
+    200, 0, 0, 0,
+  ]);
+  expect([row, role, total].map(({ parts_may_include }) => parts_may_include)).toEqual([
+    [],
+    [],
+    [],
+  ]);
+  model.db.run("INSERT INTO session_cut_notes VALUES (?, ?, 'g', 'unknown', 'rowless', NULL)", [
+    ...measured,
+  ]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const detail =
+    "On box-1, a batch the cut committed names 1 session, but the store holds no session row of it, so its span at the cut is unknown: measured.";
+  const cut = served.body;
+  const known = [
+    "work",
+    "waiting",
+    "stalled",
+    "interrupted",
+    "outside_classifier",
+    "residual_gap",
+    "unknown",
+  ].map((part) => ({ part, reason: detail }));
+  expect(
+    [cut.sessions[0], cut.roles[0], cut.total].map((level) => level.parts_may_include)
+  ).toEqual([known, known, known]);
+  expect(
+    [cut.sessions[0], cut.roles[0]].map((level) => [
+      level.model_calls,
+      level.unpriced,
+      level.calls_unknown,
+    ])
+  ).toEqual([
+    [null, null, detail],
+    [null, null, detail],
+  ]);
+  const { model_calls, unpriced, uncosted, calls_unknown } = cut.cost;
+  expect([model_calls, unpriced, uncosted, calls_unknown]).toEqual([null, null, null, detail]);
+});
+
 test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
   using model = experimentModel();
   withProject(model);
@@ -1496,7 +1550,8 @@ test("the item notes the tool-day cut limit in the page's words, and has no reas
 test.each([
   ["transcripts.sessions", "sessions_unknown"],
   ["events.session_batches", "sessions_unknown"],
-  ["transcripts.messages", "hours_unknown"],
+  // The hours have no reason beside a known count, so their sources' notices are notes.
+  ["transcripts.messages", "notes"],
   ["events.tool_call_days", "tools_unknown"],
   ["transcripts.usage", "usd_unknown"],
   ["events.dispatch_events", "notes"],
@@ -1830,4 +1885,156 @@ test("the reader seam refuses an unknown project itself, over a covered window a
     compare_experiment: "NOPE/experiment:forest-exp-a",
   });
   expect([compared.status, compared.body.code]).toEqual([404, "PROJECT_NOT_FOUND"]);
+});
+
+const noHour = "no hour of this session in the window is published in this data set";
+
+test("a label's tie with no published hour in the window keeps its place, with null hours and calls and their reason, never 0", async () => {
+  using model = measuredDay();
+  withProject(model);
+  const before = await get(model, liveItem, { ...window, include: "sessions" });
+  expect([before.status, before.body.total.sessions, before.body.cost.model_calls]).toEqual([
+    200, 1, 0,
+  ]);
+  // A tie whose session has no span, and a tie whose session's span ended before the window.
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES
+       ('ACME/experiment:forest-exp-a', 'box-1', 'spanless', NULL, 'prover', ?1, NULL, '["issue_label"]'),
+       ('ACME/experiment:forest-exp-a', 'box-1', 'ended', NULL, 'reviewer', ?2, NULL, '["issue_label"]')`,
+    [day.from, day.from - 2 * hour]
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('box-1', 'ended', ?, ?)", [
+    day.from - 2 * hour,
+    day.from - hour,
+  ]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  expect(served.body.sessions.map(({ session_id }: { session_id: string }) => session_id)).toEqual([
+    "ended",
+    "measured",
+    "spanless",
+  ]);
+  const facts = (row: Record<string, unknown> | undefined) => [
+    row?.hours,
+    row?.hours_unknown,
+    row?.model_calls,
+    row?.unpriced,
+    row?.calls_unknown,
+  ];
+  for (const session of ["ended", "spanless"])
+    expect([session, ...facts(rowOf(served.body, session))]).toEqual([
+      session,
+      null,
+      noHour,
+      null,
+      null,
+      noHour,
+    ]);
+  expect(facts(rowOf(served.body, "measured"))).toEqual([24, null, 0, 0, null]);
+  expect(
+    served.body.roles.map((role: Record<string, unknown>) => [
+      role.role,
+      role.sessions,
+      ...facts(role),
+    ])
+  ).toEqual([
+    ["prover", 2, null, noHour, null, null, noHour],
+    ["reviewer", 1, null, noHour, null, null, noHour],
+  ]);
+  const { total, cost } = served.body;
+  expect([total.sessions, total.hours, total.hours_unknown]).toEqual([3, null, noHour]);
+  expect([cost.usd, cost.usd_unknown, cost.model_calls, cost.calls_unknown]).toEqual([
+    null,
+    noHour,
+    null,
+    noHour,
+  ]);
+  expect((await itemSchema(model)).safeParse(served.body).success).toBe(true);
+});
+
+test("an item with no tie in the window sends its call counts null with the reason, though the calls were read", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run(
+    "UPDATE experiment_memberships SET started_at = ?, ended_at = ? WHERE experiment_id = 'ACME/experiment:forest-exp-a'",
+    [day.from - 2 * hour, day.from - hour]
+  );
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  const noTie = "no session of the experiment is in the window";
+  const { total, cost } = served.body;
+  expect([total.sessions, total.sessions_unknown]).toEqual([null, noTie]);
+  expect([cost.model_calls, cost.unpriced, cost.uncosted, cost.calls_unknown]).toEqual([
+    null,
+    null,
+    null,
+    noTie,
+  ]);
+  // The control: the launch's own row holds the session over the window, and its calls are read.
+  const launched = await get(model, idItem, window);
+  expect([
+    launched.status,
+    launched.body.cost.model_calls,
+    launched.body.cost.calls_unknown,
+  ]).toEqual([200, 0, null]);
+});
+
+test("while the records of unmeasured work are not of this data set, each session count is null with a coded reason, and the roles and session rows stay", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const control = await get(model, liveItem, { ...window, include: "sessions" });
+  expect([
+    control.status,
+    ...control.body.roles.map((role: Record<string, unknown>) => [
+      role.role,
+      role.sessions,
+      role.sessions_unknown,
+      role.unmeasured,
+    ]),
+  ]).toEqual([200, ["prover", 3, null, 1], ["reviewer", 1, null, 0]]);
+  model.db.run("UPDATE generation SET uncounted_work_generation_id = NULL");
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const detail = "the records of unmeasured work are not of this data set";
+  const coded = { reason: "unmeasured_not_current", detail };
+  expect(
+    served.body.roles.map((role: Record<string, unknown>) => [
+      role.role,
+      role.sessions,
+      role.sessions_unknown,
+      role.unmeasured,
+      role.hours,
+    ])
+  ).toEqual([
+    ["prover", null, coded, null, 72],
+    ["reviewer", null, coded, null, 24],
+  ]);
+  const { total } = served.body;
+  expect([total.sessions, total.sessions_unknown, total.unmeasured, total.hours]).toEqual([
+    null,
+    detail,
+    null,
+    null,
+  ]);
+  // The rest of the read stands: each session row with its hours.
+  expect(
+    served.body.sessions.map(({ session_id, hours }: Record<string, unknown>) => [
+      session_id,
+      hours,
+    ])
+  ).toEqual([
+    ["measured", 24],
+    ["no-coverage", 24],
+    ["uncounted", 24],
+    ["unmeasured", 24],
+  ]);
+  // The schema's rule, which the route checks before it answers: an unknown unmeasured count
+  // leaves the role's session count null.
+  expect(experimentItemSchema.safeParse(served.body).success).toBe(true);
+  const [prover, ...rest] = served.body.roles;
+  const counted = {
+    ...served.body,
+    roles: [{ ...prover, sessions: 3, sessions_unknown: null }, ...rest],
+  };
+  expect(experimentItemSchema.safeParse(counted).success).toBe(false);
 });

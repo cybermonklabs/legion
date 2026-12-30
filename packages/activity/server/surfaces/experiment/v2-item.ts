@@ -152,13 +152,17 @@ export type CodedReason = { reason: string; detail: string };
 
 export interface RoleFacts extends SplitFacts, ToolFacts {
   role: string;
-  /** Null while the count depends on a session whose tie is uncertain; the role keeps its row. */
+  /**
+   * Null while the count is not established, such as while it depends on a session whose tie is
+   * uncertain, or while its unmeasured count is unknown; the role keeps its row either way.
+   */
   sessions: number | null;
   sessions_unknown: CodedReason | null;
   states: Record<string, Ms>;
   calls: CallFacts;
   usd: Known;
-  unmeasured: number;
+  /** Null together with `sessions`, with `sessions_unknown` as its reason. */
+  unmeasured: number | null;
 }
 
 /** What one read of the experiment's sessions gives, or why the read failed. */
@@ -166,7 +170,7 @@ export type SessionsRead =
   | {
       sessions: SessionFacts[];
       roles: RoleFacts[];
-      total: SplitFacts & ToolFacts & { open_ms: Known<Ms>; unmeasured: number };
+      total: SplitFacts & ToolFacts & { open_ms: Known<Ms>; unmeasured: number | null };
     }
   | { reason: string };
 
@@ -303,7 +307,6 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
  */
 export interface Notices {
   sessions?: string;
-  hours?: string;
   tools?: string;
   usd?: string;
 }
@@ -345,6 +348,10 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
     delivered.proofs === null
       ? { value: null, reason: delivered.reason ?? "the merges are not known" }
       : { value: delivered.proofs, reason: null };
+  // API design: "If an authorized read returns no eligible tie, the item gives null total
+  // sessions, hours and calls, with reasons."
+  const calls =
+    total.sessions_unknown === noTie && cost.calls.reason === null ? { reason: noTie } : cost.calls;
   return {
     experiment: facts.experiment,
     label: facts.label,
@@ -352,7 +359,6 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
     total: {
       ...total,
       sessions_unknown: noted(total.sessions_unknown, notices.sessions),
-      hours_unknown: noted(total.hours_unknown, notices.hours),
       tools_unknown: noted(total.tools_unknown, notices.tools),
     },
     roles,
@@ -360,14 +366,14 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
     cost: {
       usd: usd.value,
       usd_unknown: noted(usd.reason, notices.usd),
-      ...(cost.calls.reason === null
+      ...(calls.reason === null
         ? {
-            model_calls: cost.calls.model_calls,
-            unpriced: cost.calls.unpriced,
-            uncosted: cost.calls.uncosted,
+            model_calls: calls.model_calls,
+            unpriced: calls.unpriced,
+            uncosted: calls.uncosted,
             calls_unknown: null,
           }
-        : { model_calls: null, unpriced: null, uncosted: null, calls_unknown: cost.calls.reason }),
+        : { model_calls: null, unpriced: null, uncosted: null, calls_unknown: calls.reason }),
     },
     others: {
       hosts: others.hosts,

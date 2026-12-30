@@ -854,6 +854,20 @@ describe("the item's answer", () => {
     expect(accepts(experimentItemSchema, besideUsd)).toBe(true);
   });
 
+  test("total.hours_unknown is null while total.hours is known", () => {
+    const besideHours = changed(item(), (answer) => answer.total, {
+      hours_unknown: "transcripts.messages. Replica status unavailable. Results may be incomplete.",
+    });
+    expect(item().total.hours).not.toBeNull();
+    expect(accepts(experimentItemSchema, besideHours)).toBe(false);
+    expect(
+      accepts(
+        experimentItemSchema,
+        changed(besideHours, (answer) => answer.total, { hours: null })
+      )
+    ).toBe(true);
+  });
+
   describe("a role whose session count is not known", () => {
     const uncertain = {
       reason: "uncertain_session",
