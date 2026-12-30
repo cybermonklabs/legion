@@ -87,6 +87,7 @@ type storedNoticeRig struct {
 	spec   intake.ConsumerSpec
 	logs   *syncBuffer
 	clock  time.Time
+	stop   func()
 }
 
 func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
@@ -178,6 +179,7 @@ func (r *storedNoticeRig) run(conn *nats.Conn, handlers ...intake.Handler) (done
 		<-finished
 	}
 	r.t.Cleanup(stop)
+	r.stop = stop
 	return ended, stop
 }
 
@@ -362,6 +364,10 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 					step()
 				}
 				c.owes(reason, c.approval, c.answer, c.review)
+				c.tellsWhatIsOwedAgain()
+				c.restarts()
+				c.endsAgain(reason)
+				c.owesNothing()
 			})
 		}
 		t.Run("a catch-up, "+reason+" once newer records replaced what it named", func(t *testing.T) {
@@ -531,15 +537,38 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				t.Errorf("the decisions owed are %+v, want both held by the start's task %+v", owed, holds)
 			}
 		})
-		t.Run("a catch-up, "+reason+" once its root went on to its next change", func(t *testing.T) {
-			t.Parallel()
-			c := newPublishedCatchUp(t)
-			c.told()
-			c.settled()
-			c.generation()
-			c.ends(reason)
-			c.owes(reason, c.approval, c.answer, c.review)
-		})
+		for _, row := range []struct {
+			name                          string
+			approved, changed, askedAgain bool
+		}{
+			{name: "once its root went on to its next change", changed: true},
+			{name: "once a newer approval replaced its request, and its root went on to its next change", approved: true, changed: true},
+			{name: "once a later request ended the approval that replaced its request", approved: true, askedAgain: true},
+			{name: "once a newer approval replaced its request, its root went on to its next change and a later request ended that approval",
+				approved: true, changed: true, askedAgain: true},
+		} {
+			t.Run("a catch-up, "+reason+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				c.told()
+				c.settled()
+				approval, owed := c.approval, []record.ParkedDecision{c.answer, c.review}
+				if row.approved {
+					c.approve(9)
+					approval = record.KeptApproval{}
+				}
+				if row.changed {
+					c.generation()
+				}
+				if row.askedAgain {
+					c.requestsChanges(10)
+				} else if row.approved {
+					owed = owed[:1]
+				}
+				c.ends(reason)
+				c.owes(reason, approval, owed...)
+			})
+		}
 	}
 }
 
@@ -861,6 +890,28 @@ func (c *publishedCatchUp) approve(version int) {
 		return c.runner.records.PutGate(ctx, tx, record.DesignGate{Issue: "INFRA-12", Step: record.DesignStepSpec, ArtifactID: c.review.Artifact,
 			LatestVersion: version + 1, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(version)}})
 	})
+}
+
+func (c *publishedCatchUp) requestsChanges(version int) {
+	c.t.Helper()
+	seq := int64(100 + version)
+	if _, err := intake.ApplyFact(c.t.Context(), c.pool, "dispatch", fmt.Sprintf("review-%d", seq), intake.DispatchArtifact{Key: "INFRA-12",
+		ArtifactID: c.review.Artifact, Kind: intake.DispatchArtifactChangesRequested, Version: version, Reason: "name the way back",
+		Mark: record.EventMark{Seq: seq}}, c.runner.engine); err != nil {
+		c.t.Fatalf("apply the request for changes of version %d: %v", version, err)
+	}
+	told, err := c.pool.Exec(c.t.Context(), "delete from outbox where kind = 'notice' and payload->>'kind' <> 'catch-up'")
+	if err != nil || told.RowsAffected() != 1 {
+		c.t.Fatalf("UNKNOWN: the architect was told %d notices of the request for changes of version %d (%v), want one", told.RowsAffected(), version, err)
+	}
+}
+
+func (c *publishedCatchUp) restarts() {
+	c.t.Helper()
+	c.stop()
+	c.runner = restarted(c.runner)
+	c.gates(record.DesignStepSpec)
+	c.run(c.connect(), c.handler())
 }
 
 func (c *publishedCatchUp) told() {
