@@ -79,11 +79,13 @@ func TestRequestRoleProbe(t *testing.T) {
 		t.Helper()
 		rows, err := w.database.Pool.Query(background, sql, args...)
 		if err != nil {
-			t.Fatalf("%s: %v", sql, err)
+			t.Errorf("PROBE query FAILS: %s: %v", sql, err)
+			return nil
 		}
 		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
-			t.Fatalf("%s: %v", sql, err)
+			t.Errorf("PROBE query FAILS: %s: %v", sql, err)
+			return nil
 		}
 		return got
 	}
@@ -92,7 +94,7 @@ func TestRequestRoleProbe(t *testing.T) {
 			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','f') and not has_table_privilege('dispatch_app', c.oid, $1) order by 1`, right))
 	}
 	t.Logf("PROBE rights: sequences without usage: %v", strs(`select c.relname::text from pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind = 'S' and not has_sequence_privilege('dispatch_app', c.oid, 'usage')`))
+		where c.relnamespace = 'public'::regnamespace and case when c.relkind = 'S' then not has_sequence_privilege('dispatch_app', c.oid, 'usage') else false end`))
 	t.Logf("PROBE rights: functions the role may not call: %v", strs(`select p.oid::regprocedure::text from pg_proc p
 		where p.pronamespace = 'public'::regnamespace and not has_function_privilege('dispatch_app', p.oid, 'execute') order by 1`))
 	t.Logf("PROBE rights: partitions made after the grant: %v", strs(`select c.relname::text || ' select=' || has_table_privilege('dispatch_app', c.oid, 'select')
@@ -303,11 +305,11 @@ func TestRequestRoleProbe(t *testing.T) {
 
 	ctx := store.WithViewer(background, *full)
 	for name, sql := range map[string]string{
-		"delete a comment":       `update comments set deleted_at = now() where id = $1`,
-		"change a comment":       `update comments set body = body || ' again' where id = $1`,
-		"change an issue":        `update issues set title = title || ' again' where key = (select issue_key from comments where id = $1)`,
-		"delete the copies":      `delete from meaning_vectors where owner_id = $1`,
-		"mark the search record": `update issues set updated_at = now() where key = (select issue_key from comments where id = $1)`,
+		"delete a comment":  `update comments set deleted_at = now() where id = $1`,
+		"change a comment":  `update comments set body = body || ' again' where id = $1`,
+		"change an issue":   `update issues set title = title || ' again' where key = (select issue_key from comments where id = $1)`,
+		"delete the copies": `delete from meaning_vectors where owner_id = $1`,
+		"touch the issue":   `update issues set updated_at = now() where key = (select issue_key from comments where id = $1)`,
 	} {
 		err := func() error {
 			tx, err := requests.Pool.Begin(ctx)
