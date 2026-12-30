@@ -357,6 +357,11 @@ func TestOpenDocsPageReturnsToItsServerAfterItGaveUpTheDocument(t *testing.T) {
 						return
 					}
 					defer conn.Close()
+					for range 2 {
+						if _, _, err := conn.ReadMessage(); err != nil {
+							return
+						}
+					}
 					if step != neverServe {
 						if err := sendWholeCopy(conn, crdt.New()); err != nil {
 							return
