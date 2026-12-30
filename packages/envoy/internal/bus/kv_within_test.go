@@ -394,6 +394,24 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	}
 }
 
+func TestAnUpdateWithinRefusesTheAcknowledgementOfAnotherWrite(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_other_write"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked")
+	last := put(t, kv.Legacy(), "asked")
+	testnats.RespondOn(t, kv.Conn(), "other.write", fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, last))
+	relay := testnats.StartUnansweredRelayOn(t, uri, "$KV."+bucket+".asked")
+	through := leaderReadBucketAt(t, relay.URL(), bucket)
+	relay.Misdirect(0, 1, "other.write")
+	if got, err := through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last); !errors.Is(err, ErrOtherWrite) || IsCASConflict(err) || got != 0 || relay.Sent() != 1 {
+		t.Errorf("a lost update that got another write's acknowledgement gives %d, %v after %d sends", got, err, relay.Sent())
+	}
+	if got, err := through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last); err != nil || got != last+1 {
+		t.Errorf("the same update again gives %d, %v; want %d", got, err, last+1)
+	}
+}
+
 func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_delayed_ack"

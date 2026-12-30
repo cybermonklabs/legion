@@ -971,13 +971,22 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 	return message.Sequence, nil
 }
 
+// UpdateWithin writes value where last is still the newest revision of key. An acknowledgement that is not above
+// last is ErrOtherWrite. jetstream.KeyValue gives back no stream, only the sequence, so one of another stream with a
+// higher sequence passes.
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
-			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+			return admittedWrite(sends, func() (uint64, error) {
+				revision, err := kv.watch.Update(sends, key, value, last)
+				if err == nil && revision <= last {
+					return 0, fmt.Errorf("%w: at %d, not above %d", ErrOtherWrite, revision, last)
+				}
+				return revision, err
+			})
 		})
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))

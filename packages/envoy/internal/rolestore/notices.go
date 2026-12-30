@@ -20,10 +20,13 @@ type notices struct {
 func (n notices) Store(ctx context.Context, subject, id string, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	_, err := n.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Data: body},
+	stored, err := n.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Data: body},
 		jetstream.WithMsgID(id), jetstream.WithExpectStream(bus.Stream), jetstream.WithRetryAttempts(0))
 	if err != nil {
 		return fmt.Errorf("store a notice on %s: %w", subject, err)
+	}
+	if stored.Stream != bus.Stream {
+		return fmt.Errorf("store a notice on %s: %w: of stream %s", subject, bus.ErrOtherWrite, stored.Stream)
 	}
 	return nil
 }

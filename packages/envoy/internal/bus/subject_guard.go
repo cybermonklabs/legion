@@ -20,8 +20,12 @@ var ErrUnreadableSubject = errors.New("the stream's leader lists a message on th
 // for. Nothing is known then of the one that it asked for.
 var ErrOtherSubject = errors.New("the stream's leader answered for another subject")
 
-// AskTwice asks once more where an answer does not fit what was asked for: a server can mix two answers up. After
-// two that do not fit it returns ErrOtherSubject.
+// ErrOtherWrite is the error of a write whose acknowledgement cannot be its own. It says nothing of whether the write
+// was stored.
+var ErrOtherWrite = errors.New("the acknowledgement is of another write")
+
+// AskTwice asks once more where an answer does not fit what was asked for. After two that do not fit it returns
+// ErrOtherSubject.
 func AskTwice[A any](ask func() (A, error), fits func(A) bool) (A, error) {
 	for range 2 {
 		answer, err := ask()

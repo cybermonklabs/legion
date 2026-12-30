@@ -22,18 +22,18 @@ const (
 const defaultTimeout = 5 * time.Second
 
 func Put(ctx context.Context, conn *nats.Conn, subject string, value []byte) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value})
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value}, 0)
 }
 
 func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)}, revision)
 }
 
 // UpdateExpiring is Update for a value that the stream removes once ttl, whole seconds, has passed.
 func UpdateExpiring(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64, ttl time.Duration) (uint64, error) {
 	header := expectedAt(revision)
 	header.Set(jetstream.MsgTTLHeader, strconv.FormatInt(int64(ttl/time.Second), 10)+"s")
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: header})
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: header}, revision)
 }
 
 func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint64) error {
@@ -42,12 +42,12 @@ func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint6
 	}
 	header := expectedAt(revision)
 	header.Set(operationHeader, deleteOperation)
-	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: header})
+	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: header}, revision)
 	return err
 }
 
 func Remove(ctx context.Context, conn *nats.Conn, subject string) error {
-	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: nats.Header{operationHeader: []string{deleteOperation}}})
+	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: nats.Header{operationHeader: []string{deleteOperation}}}, 0)
 	return err
 }
 
@@ -55,7 +55,7 @@ func expectedAt(revision uint64) nats.Header {
 	return nats.Header{jetstream.ExpectedLastSubjSeqHeader: []string{strconv.FormatUint(revision, 10)}}
 }
 
-func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
+func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg, read uint64) (uint64, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
@@ -73,7 +73,7 @@ func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error
 		}
 		return 0, &outage{err: err}
 	}
-	return acknowledged(msg.Subject, reply.Data)
+	return acknowledged(msg.Subject, read, reply.Data)
 }
 
 type pubAck struct {
@@ -82,7 +82,7 @@ type pubAck struct {
 	Error    *jetstream.APIError `json:"error"`
 }
 
-func acknowledged(subject string, data []byte) (uint64, error) {
+func acknowledged(subject string, read uint64, data []byte) (uint64, error) {
 	var ack pubAck
 	if err := json.Unmarshal(data, &ack); err != nil {
 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)
@@ -96,8 +96,15 @@ func acknowledged(subject string, data []byte) (uint64, error) {
 		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
 	case ack.Stream == "" || ack.Sequence == 0:
 		return 0, fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)
+	case ack.Stream != streamOf(subject) || ack.Sequence <= read:
+		return 0, &outage{err: fmt.Errorf("publish to %s after %d: the acknowledgement is of another write: %q", subject, read, data)}
 	}
 	return ack.Sequence, nil
+}
+
+func streamOf(subject string) string {
+	bucket, _, _ := strings.Cut(strings.TrimPrefix(subject, "$KV."), ".")
+	return "KV_" + bucket
 }
 
 func wrongLastSequence(code jetstream.ErrorCode) bool {

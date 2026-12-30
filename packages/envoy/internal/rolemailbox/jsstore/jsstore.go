@@ -194,6 +194,7 @@ const (
 
 type answer struct {
 	Error    *nats.APIError `json:"error"`
+	Stream   string         `json:"stream"`
 	Sequence uint64         `json:"seq"`
 	Purged   uint64         `json:"purged"`
 	Message  *struct {
@@ -368,9 +369,12 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
 	msg.Header.Set(nats.ExpectedStreamHdr, s.name)
-	_, err = s.write(ctx, msg)
-	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
+	a, err := s.write(ctx, msg)
+	switch {
+	case refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant):
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
+	case err == nil && a.Stream != s.name:
+		return fmt.Errorf("%w: the acknowledgement for %s is of stream %q", rolemailbox.ErrTryAgain, subject, a.Stream)
 	}
 	return err
 }

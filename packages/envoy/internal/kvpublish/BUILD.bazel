@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "kvpublish",
@@ -9,4 +9,11 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+go_test(
+    name = "kvpublish_test",
+    size = "small",  # keep
+    srcs = ["kvpublish_test.go"],
+    embed = [":kvpublish"],
 )

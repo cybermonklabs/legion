@@ -341,6 +341,27 @@ func TestAnAnswerForAnotherSubjectIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnAcknowledgementOfAnotherStreamIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const subject, other = mailboxAB + ".1", "other.stream"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	testnats.CreateStreamOn(t, direct, nats.StreamConfig{Name: "OTHER", Subjects: []string{other}, Replicas: 1})
+	relay := testnats.StartUnansweredRelayOn(t, url, placed(subject))
+	store := jsstore.New(connect(t, relay.URL()))
+	relay.Misdirect(0, 1, other)
+	if err := store.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || relay.Sent() != 1 {
+		t.Errorf("a put that hears of another stream: %v after %d sends, want %v", err, relay.Sent(), rolemailbox.ErrTryAgain)
+	}
+	if err := store.Put(t.Context(), subject, nil, []byte("x")); err != nil {
+		t.Errorf("the same put with its own answer: %v", err)
+	}
+	if got, err := store.Read(t.Context(), subject); err != nil || string(got.Body) != "x" {
+		t.Errorf("then the copy is %+v, %v", got, err)
+	}
+}
+
 func TestWhatTheServerRefuses(t *testing.T) {
 	t.Parallel()
 	const subject = mailboxAB + ".1"

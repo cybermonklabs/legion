@@ -482,6 +482,57 @@ func TestAStreamThatStandsStill(t *testing.T) {
 	}
 }
 
+// The key moved on before the write, so its own answer is a refusal. An acknowledgement that is older than
+// the record that the write had read says nothing about this write.
+func TestAnOlderAcknowledgementIsNoAnswer(t *testing.T) {
+	const key = "ACME.reviewer"
+	r := start(t)
+	for bucket, of := range map[string]func(roleservice.Stores) roleservice.Bucket{
+		bus.RoleLeasesBucket:     func(s roleservice.Stores) roleservice.Bucket { return s.Leases },
+		bus.RoleSuccessionBucket: func(s roleservice.Stores) roleservice.Bucket { return s.Links },
+		bus.RoleOutcomesBucket:   func(s roleservice.Stores) roleservice.Bucket { return s.Outcomes },
+	} {
+		t.Run(bucket, func(t *testing.T) {
+			answers, err := r.conn.Subscribe(storetest.PushSubject, func(m *nats.Msg) { _ = m.Respond(fmt.Appendf(nil, `{"stream":"KV_%s","seq":1}`, bucket)) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = answers.Unsubscribe() }()
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bucket+"."+key)
+			store := of(r.open(t, r.client(t, relay.URL())))
+			r.put(t, bucket, "filler", storetest.Record("filler"))
+			r.put(t, bucket, key, storetest.Record("read"))
+			read, err := store.Read(testwait.Context(t), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.put(t, bucket, key, storetest.Record("newer"))
+			if landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision); landed || err != nil {
+				t.Fatalf("the write with its own answer: %t, %v, want refused", landed, err)
+			}
+			relay.Misdirect(0, 1, storetest.PushSubject)
+			landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision)
+			if relay.Sent() != 1 {
+				t.Fatalf("the write went out %d times", relay.Sent())
+			}
+			if landed || err == nil {
+				t.Errorf("the write is %t, %v, want an error: nobody knows whether it landed", landed, err)
+			}
+		})
+	}
+}
+
+func TestANoticeIsNotStoredByTheAcknowledgementOfAnotherStream(t *testing.T) {
+	r := start(t)
+	testnats.RespondOn(t, r.conn, "other.stream", `{"stream":"OTHER","seq":9}`)
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), storetest.NoticeSubject)
+	stores := r.openWith(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), nil, slog.New(slog.DiscardHandler))
+	relay.Misdirect(0, 1, "other.stream")
+	if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrOtherWrite) || relay.Sent() != 1 {
+		t.Errorf("a notice that hears of another stream: %v after %d sends", err, relay.Sent())
+	}
+}
+
 // One wrong answer ends the read of the copy, and leaves no error behind.
 func TestTheCopyOfTheLeasesIsReadAgain(t *testing.T) {
 	r := start(t)
