@@ -604,6 +604,22 @@ func unmarkWords(at int, words string) onePlaceEdit {
 	}
 }
 
+func takeMark(at int, words string, held *[]pmdoc.Mark) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		for _, run := range takeRuns(t, onePlaceTextblocks(tree)[at], words) {
+			*held, run.Marks = run.Marks, nil
+		}
+	}
+}
+
+func putMark(at int, words string, held *[]pmdoc.Mark) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		for _, run := range takeRuns(t, onePlaceTextblocks(tree)[at], words) {
+			run.Marks = slices.Clone(*held)
+		}
+	}
+}
+
 func leaveMarkOn(at int, word string, numbers ...int) onePlaceEdit {
 	return func(t *testing.T, tree *pmdoc.Node) {
 		block := onePlaceTextblocks(tree)[at]

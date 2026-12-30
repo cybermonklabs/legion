@@ -87,25 +87,52 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed
 // no second one there does; where no place contains the quote, all the marked text of the named block together, or of the
 // document where the row names no block that stands, or of the one textblock that holds it all.
 // Where marked text stands in two blocks of the named id, only the first of the three counts.
+// A place outside the named block that does not contain the quote is not the row's own while the named block holds the quote.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
+	place, found, err := f.find(row)
+	if err != nil || !found {
+		return OwnPlace{}, false, err
+	}
+	if !place.quoted {
+		if left, err := f.quoteLeftBehind(row, place.Range); err != nil || left {
+			return OwnPlace{}, false, err
+		}
+	}
+	return place.OwnPlace, true, nil
+}
+
+func (f *PlaceFinder) quoteLeftBehind(row PlaceRow, place Range) (bool, error) {
+	blocks := f.blocksNamed(row.BlockID)
+	if slices.ContainsFunc(blocks, func(block Range) bool { return overlap(place, block) }) {
+		return false, nil
+	}
+	for _, block := range blocks {
+		if matches, err := f.text.EachPlainIn(row.Quote, block); err != nil || len(matches) > 0 {
+			return true, err
+		}
+	}
+	return false, nil
+}
+
+func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 	runs := f.marks[row.Mark]
 	if len(runs) == 0 {
-		return OwnPlace{}, false, nil
+		return candidatePlace{}, false, nil
 	}
 	parts := markedParts(runs)
 	places, err := f.places(row.Quote, runs, parts)
 	if err != nil {
-		return OwnPlace{}, false, err
+		return candidatePlace{}, false, err
 	}
 	if len(places) == 1 {
-		return places[0].OwnPlace, true, nil
+		return places[0], true, nil
 	}
 	blocks := f.blocksNamed(row.BlockID)
 	holding := slices.DeleteFunc(slices.Clone(blocks), func(block Range) bool {
 		return !slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block) })
 	})
 	if len(holding) > 1 {
-		return OwnPlace{}, false, nil
+		return candidatePlace{}, false, nil
 	}
 	if slices.ContainsFunc(places, func(place candidatePlace) bool { return place.quoted }) {
 		var own []candidatePlace
@@ -115,18 +142,18 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 			}
 		}
 		if len(own) != 1 {
-			return OwnPlace{}, false, nil
+			return candidatePlace{}, false, nil
 		}
-		return own[0].OwnPlace, true, nil
+		return own[0], true, nil
 	}
 	switch {
 	case len(holding) == 1:
 		parts = slices.DeleteFunc(parts, func(part markedPart) bool { return !overlap(part.Range, holding[0]) })
 	case len(blocks) > 0 && parts[0].block != parts[len(parts)-1].block:
-		return OwnPlace{}, false, nil
+		return candidatePlace{}, false, nil
 	}
 	place, err := f.together(runs, parts)
-	return place, err == nil, err
+	return candidatePlace{OwnPlace: place}, err == nil, err
 }
 
 type markedPart struct {

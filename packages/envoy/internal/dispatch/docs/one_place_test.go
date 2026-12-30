@@ -236,6 +236,38 @@ func TestAPlaceThatStandsAloneIsTheCommentsOwn(t *testing.T) {
 	})
 }
 
+func TestAPlaceOnOtherWordsIsNotTheCommentsWhileItsBlockHoldsTheQuote(t *testing.T) {
+	t.Parallel()
+	var held []pmdoc.Mark
+	const twice = "Intro.\n\nblue then blue.\n\nOther.\n\nTail.\n"
+	runOnePlaceRows(t, onePlaceEveryRow, []onePlaceRow{
+		{"the mark goes to other words, then its undo", onePlaceText, "blue", []onePlaceStep{
+			{[]onePlaceEdit{takeMark(1, "blue", &held), putMark(2, "Other", &held)},
+				onePlaceWant{drawn: "Intro. | A blue sky. | Other. | Tail.", quote: "blue", keeps: "A blue sky."}},
+			{[]onePlaceEdit{putMark(1, "blue", &held)}, onePlaceWant{drawn: "Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}},
+		}},
+	})
+	service := newOnePlaceService(t)
+	for _, row := range []onePlaceRow{
+		{"one of the two is moved and changed", twice, "blue", []onePlaceStep{
+			{[]onePlaceEdit{moveWords(1, "blue", 2, "Other."), changeWords(2, "blue", "azure")},
+				onePlaceWant{drawn: "Intro. |  then blue. | Other.azure | Tail.", quote: "blue", keeps: " then blue."}},
+		}},
+		{"one of the two is moved, and changed after a settlement", twice, "blue", []onePlaceStep{
+			{[]onePlaceEdit{moveWords(1, "blue", 2, "Other.")}, onePlaceWant{drawn: "Intro. |  then blue. | Other.[blue] | Tail.", quote: "blue"}},
+			{[]onePlaceEdit{changeWords(2, "blue", "azure")}, onePlaceWant{drawn: "Intro. |  then blue. | Other.[azure] | Tail.", quote: "azure"}},
+		}},
+		{"one of the two is moved and changed to words that hold the quote", twice, "blue", []onePlaceStep{
+			{[]onePlaceEdit{moveWords(1, "blue", 2, "Other."), changeWords(2, "blue", "blue!")},
+				onePlaceWant{drawn: "Intro. |  then blue. | Other.[blue!] | Tail.", quote: "blue!"}},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			newOnePlaceDocumentOnOccurrence(t, service, row.markdown, row.quote, 0, onePlaceEveryRow...).run(t, row.steps)
+		})
+	}
+}
+
 func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
