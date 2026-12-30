@@ -1,0 +1,14 @@
+# service-end-hold-deadline-of-the-admission-alone: a person's calls end at the deadline of the answer that admitted them, whatever a later answer says
+# package: ./internal/cipher/proxy/
+# must fail: TestAPersonsHoldDeadlineEndsAnOpenCallThatLostContact/by_the_answer_of_a_later_read
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -521,7 +521,7 @@
+ 		return
+ 	}
+ 	g.latest = reading
+-	if reading.heldUntil != nil {
++	if false && reading.heldUntil != nil {
+ 		g.heldUntil = *reading.heldUntil
+ 	}
+ 	checks := make([]check, 0, len(g.members))

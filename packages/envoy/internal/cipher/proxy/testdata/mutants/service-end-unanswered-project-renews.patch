@@ -1,0 +1,22 @@
+# service-end-unanswered-project-renews: a read whose project check Dispatch did not answer renews the lost-contact limit as a good one
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallWhoseProjectDispatchCannotAnswerForLosesContact/and_ends_at_its_limit_where_a_call_of_no_project_goes_on
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -12,6 +12,7 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"net/http"
+ 	"sync"
+ 	"time"
+@@ -471,6 +472,8 @@
+ 	// request's read (readConnection).
+ 	grant, _, err := s.readConnection(ctx, read.placeholder)
+ 	if err != nil {
++		reading.live = errors.Is(err, requests.ErrProjectAccessUnavailable)
++		reading.checked = reading.live
+ 		reading.decided = true
+ 		if reading.cut = s.carryRead(ctx, "connection", err); reading.cut == nil {
+ 			reading.heldUntil, reading.cut = s.carryHold(ctx, read.operator, read.heldUntil)
