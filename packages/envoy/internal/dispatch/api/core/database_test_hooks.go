@@ -33,8 +33,10 @@ func (s *Server) forgetDatabaseReads() error {
 	if forgets {
 		documents.ForgetColdReads()
 	}
+	// The restored route_roster row can be older than either kept roster, and keep() takes only a
+	// later one, so both go, with the failed fetch ahead that names the old row's sent time.
 	s.Rosters.mu.Lock()
-	s.Rosters.built, s.Rosters.builtSent = RouteRoster{}, time.Time{}
+	s.Rosters.built, s.Rosters.fetched, s.Rosters.failedAhead = RouteRoster{}, RouteRoster{}, time.Time{}
 	s.Rosters.mu.Unlock()
 	return nil
 }

@@ -70,6 +70,47 @@ func TestForgetDropsTheAnswersKeptFromTheDatabase(t *testing.T) {
 	}
 }
 
+// The restored route_roster row can be older than the rosters the server keeps, and the cache takes
+// only a roster sent after the one it holds, so the hook drops both: after it, the cache keeps the
+// older row's roster and holds no fetched one.
+func TestForgetDropsTheKeptRouteRosters(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	rosters := api.ServerRostersForTest(served)
+	newer := time.Now()
+	older := newer.Add(-time.Minute)
+	rosterSentAt := func(sent time.Time) core.RouteRosterForTest {
+		return core.RouteRosterSentAtForTest(core.BuildRouteRosterForTest(nil), sent)
+	}
+	mu := core.RosterCacheMuForTest(rosters)
+	kept := func() (built, fetched time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		return *core.RosterCacheBuiltSentForTest(rosters), core.RouteRosterSentForTest(*core.RosterCacheFetchedForTest(rosters))
+	}
+	core.RosterCacheKeepForTest(rosters, rosterSentAt(newer))
+	mu.Lock()
+	*core.RosterCacheFetchedForTest(rosters) = rosterSentAt(newer)
+	mu.Unlock()
+	core.RosterCacheKeepForTest(rosters, rosterSentAt(older))
+	if built, fetched := kept(); !built.Equal(newer) || !fetched.Equal(newer) {
+		t.Fatalf("before the hook, the cache keeps a roster sent at %s and a fetched one sent at %s, want both at %s: an older roster must not replace them",
+			built, fetched, newer)
+	}
+
+	if status, body := core.ServerRunTestHookForTest(served.Server, t.Context(), core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
+		t.Fatalf("the forget hook answered %d %s, want 200", status, body)
+	}
+
+	if built, fetched := kept(); !built.IsZero() || !fetched.IsZero() {
+		t.Errorf("after the hook, the cache keeps a roster sent at %s and a fetched one sent at %s, want neither", built, fetched)
+	}
+	core.RosterCacheKeepForTest(rosters, rosterSentAt(older))
+	if built, _ := kept(); !built.Equal(older) {
+		t.Errorf("after the hook, the cache keeps a roster sent at %s, want the restored row's roster sent at %s", built, older)
+	}
+}
+
 func TestForgetReadsTheRestoredArtifactVersionText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})

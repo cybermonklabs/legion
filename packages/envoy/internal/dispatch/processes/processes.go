@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake). These registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -46,7 +46,6 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -105,12 +104,6 @@ const pruneLease = "server-processes"
 // that reads who the members are (internal/dispatch/startup's announcer).
 const MembershipChannel = "dispatch_server_processes"
 
-// DeregisteredChannel carries the registration ID after the process drains, even if pruning removed
-// its row earlier. Only a registration told AnnounceDeregistration sends it: the test hooks' fanout
-// (api/core test_hooks_fanout.go) is its one listener, so a process with its test hooks off
-// deregisters with the delete alone.
-const DeregisteredChannel = "dispatch_server_deregistered"
-
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
@@ -121,8 +114,10 @@ var ErrKeySetMismatch = errors.New("this process's signing key set does not matc
 var ErrNotYet = errors.New("this server process is not ready to register")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
-// and what the decisions over the fleet read (migration 20261101030537); and the clock its own
-// timers in the registry run on, which no row holds.
+// and what the decisions over the fleet read (migration 20261101030537); and what no row holds:
+// the clock its own timers in the registry run on, the bound of each heartbeat (heartbeatTimeout
+// where it is zero), and a test's hooks into the registration (AfterFenceRow) and into each
+// heartbeat (AfterBeatBegin).
 type Instance struct {
 	Commit             string
 	DashboardBuild     string
@@ -134,6 +129,9 @@ type Instance struct {
 	GoingRunShape      int
 	MergeableReadSince time.Time
 	Clock              clock.Clock
+	AfterFenceRow      func()
+	HeartbeatTimeout   time.Duration
+	AfterBeatBegin     func(uint32)
 }
 
 // Process is one row of the registry.
@@ -434,12 +432,8 @@ type Registration struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
-	announce atomic.Bool
+	hooks    registrationHooks
 }
-
-// AnnounceDeregistration makes Deregister notify DeregisteredChannel with the registration's ID
-// in the transaction of its delete. Only a process whose test hooks are on calls it.
-func (r *Registration) AnnounceDeregistration() { r.announce.Store(true) }
 
 // Precondition reads whether admission may proceed in the transaction holding the registry lock.
 // It must not take the dashboard asset lock. A false result makes Register return ErrNotYet.
@@ -581,7 +575,14 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
+func lockInstanceRow(ctx context.Context, tx pgx.Tx, id string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1 for update`, id)
+}
+
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
+	if err := lockInstanceRow(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	live, err := Live(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -597,6 +598,16 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	var mergeableReadSince *time.Time
 	if !instance.MergeableReadSince.IsZero() {
 		mergeableReadSince = &instance.MergeableReadSince
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into server_process_fence_protocols (instance, fence_protocol)
+		values ($1, $2)
+		on conflict (instance) do nothing`,
+		id, FenceProtocol); err != nil {
+		return nil, err
+	}
+	if instance.AfterFenceRow != nil {
+		instance.AfterFenceRow()
 	}
 	if _, err := tx.Exec(ctx, `
 		with registered as (
@@ -689,7 +700,7 @@ func (r *Registration) PoolStat() *pgxpool.Stat {
 }
 
 func (r *Registration) beat(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.instance.HeartbeatTimeout, heartbeatTimeout))
 	defer cancel()
 	refusal, err := r.renew(ctx)
 	if err != nil {
@@ -707,6 +718,9 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if hook := r.instance.AfterBeatBegin; hook != nil {
+		hook(tx.Conn().PgConn().PID())
+	}
 	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -790,27 +804,15 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and its feature registration rows
-// (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once. A registration told AnnounceDeregistration also notifies
-// DeregisteredChannel in the transaction of the delete.
+// Deregister stops the heartbeat, deletes the process's row and, with it, its registration
+// rows (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
+// ended, and at most once. Only the testhooks build has a registration that also notifies on the
+// delete (deregistration_testhooks.go).
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	var err error
-	if r.announce.Load() {
-		err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-			if err := deregister(ctx, tx, r.ID); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, r.ID)
-			return err
-		})
-	} else {
-		err = deregister(ctx, r.pool, r.ID)
-	}
-	if err != nil {
+	if err := r.deleteRow(ctx); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil
@@ -835,6 +837,8 @@ const deregisterStatement = `
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), forms as (
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
+	), fences as (
+		delete from server_process_fence_protocols f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -875,6 +879,8 @@ const pruneStatement = `
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), fences as (
+		delete from server_process_fence_protocols f using pruned where f.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)

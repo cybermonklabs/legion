@@ -374,6 +374,11 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   },
+  server_process_fence_protocols: {
+    class: "server",
+    reason:
+      "each live server process's registration that it checks the Legion fence (migration 20261202165325), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before the fence, and every raise of a fence would answer 503 FENCE_NOT_CHECKED (internal/dispatch/processes)",
+  },
   server_process_keyword_spec_vectors: {
     class: "server",
     reason:
