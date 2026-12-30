@@ -756,14 +756,113 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
 }
 
 /// Where a link leads counts for a unit that looks through it, also for a look before anybody changed anything: each of these is
-/// the first thing that its recorder hears.
+/// the first thing that its recorder hears. The link is the last one before the file, stands in the middle of the path, or is the
+/// first or the second of two that lead to each other.
 #[test]
 fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
-    for orders in ["a stat r/l/m; a mkdir r/d2/m; a stat r/l/m", "a read r/ll/m; a write r/d2/m 1; a read r/ll/m"] {
+    for (orders, change) in [
+        ("a stat r/l/m; a mkdir r/d2/m; a stat r/l/m", "remove r/l; symlink d2 r/l"),
+        ("a mkdir r/d2/s; a read r/l/s/m; a write r/d2/s/m 1; a read r/l/s/m", "remove r/l; symlink d2 r/l"),
+        ("a read r/ll/m; a write r/d2/m 1; a read r/ll/m", "remove r/l; symlink d2 r/l"),
+        ("a read r/ll/m; a write r/d2/m 1; a read r/ll/m", "remove r/ll; symlink d2 r/ll"),
+    ] {
         let mut cases = Cases::new("pairs-first");
-        let (is_kept, saw, now) = cases.after(orders, "remove r/l; symlink d2 r/l");
-        assert_ne!(saw, now, "it shows nothing: {orders}");
-        assert!(!is_kept, "kept wrongly: {orders}: {saw:?}");
+        let (is_kept, saw, now) = cases.after(orders, change);
+        assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
+        assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+    }
+}
+
+/// While a unit looks through a link, another one turns it to another directory and turns it back, or a process does that whose unit
+/// has ended. At the end everything is as it was, and the unit saw the other directory in between.
+#[test]
+fn a_unit_is_not_kept_where_a_link_on_its_way_was_turned_and_turned_back() {
+    let mut cases = Cases::new("pairs-turned");
+    let mut all = Vec::new();
+    for (path, link, to) in [
+        ("r/l/f", "r/l", "d1"),
+        ("r/l/s/n", "r/l", "d1"),
+        ("r/ll/f", "r/l", "d1"),
+        ("r/ll/f", "r/ll", "l"),
+        ("r/ll/s/n", "r/ll", "l"),
+    ] {
+        let (turned, back) =
+            (format!("b remove {link}; b symlink d2 {link}"), format!("b remove {link}; b symlink {to} {link}"));
+        for look in ["read", "stat"] {
+            for first in ["", "b end; "] {
+                all.push(format!("{first}a {look} {path}; {turned}; a {look} {path}; {back}"));
+                all.push(format!("{first}{turned}; a {look} {path}; {back}"));
+            }
+        }
+    }
+    let many = all.len();
+    let wrong = kept_wrongly(&mut cases, all.into_iter());
+    assert!(wrong.is_empty(), "{} of {many}: {wrong:#?}", wrong.len());
+}
+
+/// The same between two runs: then the unit saw what it would see now, and is kept.
+#[test]
+fn a_unit_is_kept_where_a_link_on_its_way_leads_to_the_old_place_again() {
+    let mut cases = Cases::new("pairs-back");
+    for (link, to) in [("r/l", "d1"), ("r/ll", "l")] {
+        for orders in
+            ["a read r/ll/f; a stat r/ll/s/n", "a read r/ll/m; a write r/d2/m 1; a read r/ll/m; a remove r/d2/m"]
+        {
+            let change = format!("remove {link}; symlink d2 {link}; remove {link}; symlink {to} {link}");
+            let (is_kept, saw, now) = cases.after(orders, &change);
+            assert_eq!((is_kept, &saw), (true, &now), "{orders}, {change}");
+        }
+    }
+}
+
+/// A unit that looks through a link and makes it anew itself, as a tool does that sets its link in each run. It leads where it led, so
+/// the unit is kept, also where somebody else has made the link anew since. Only where it leads counts from one run to the next.
+#[test]
+fn a_unit_that_makes_a_link_on_its_way_anew_itself_is_kept() {
+    let mut cases = Cases::new("pairs-anew");
+    for (link, to) in [("r/l", "d1"), ("r/ll", "l")] {
+        let anew =
+            [format!("remove {link}; symlink {to} {link}"), format!("symlink {to} r/next; rename r/next {link}")];
+        for own in &anew {
+            let own: Vec<_> = own.split("; ").map(|order| format!("a {order}")).collect();
+            let own = own.join("; ");
+            for orders in [
+                format!("a read r/ll/f; {own}"),
+                format!("{own}; a read r/ll/f"),
+                format!("a read r/ll/f; {own}; a stat r/ll/s/n"),
+                format!("a read r/ll/f; {own}; a read r/ll/f; {own}"),
+            ] {
+                for change in ["write r/none 1", &anew[0], &anew[1]] {
+                    let (is_kept, ..) = cases.after(&orders, change);
+                    assert!(is_kept, "{orders}, {change}");
+                }
+            }
+        }
+    }
+}
+
+/// A unit looks through a link, turns it itself to another directory, looks through it again and turns it back. The same path was two
+/// questions, and the second one is about the other directory: what comes there makes the unit run.
+#[test]
+fn a_unit_that_turned_a_link_itself_is_not_kept_over_what_it_saw_behind_it() {
+    let mut cases = Cases::new("pairs-own-turn");
+    for (path, link, to, change) in [
+        ("r/l/f", "r/l", "d1", "write r/d2/f 1"),
+        ("r/l/s/n", "r/l", "d1", "mkdir r/d2/s; write r/d2/s/n 1"),
+        ("r/ll/f", "r/l", "d1", "write r/d2/f 1"),
+        ("r/ll/f", "r/ll", "l", "write r/d2/f 1"),
+    ] {
+        for look in ["read", "stat"] {
+            for turn in ["a remove LINK; a symlink TO LINK", "a symlink TO r/next; a rename r/next LINK"] {
+                let turn = |to: &str| turn.replace("LINK", link).replace("TO", to);
+                let orders = format!("a {look} {path}; {}; a {look} {path}; {}", turn("d2"), turn(to));
+                let (is_kept, saw, now) = cases.after(&orders, change);
+                assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
+                assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+                let (is_kept, saw, now) = cases.after(&orders, "write r/d2/z new");
+                assert_eq!((is_kept, &saw), (true, &now), "{orders}");
+            }
+        }
     }
 }
 

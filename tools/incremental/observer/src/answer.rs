@@ -80,28 +80,36 @@ pub fn text(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
 
-/// What is at a path.
+/// What is at a path, but for the time of its last use, which is 0.
+///
+/// Who asks for that time too waits for the host where the disk is one of the host (virtiofs): each read of a file or a link, and each
+/// path through a link, makes the time old that this kernel knows, and then it asks for all of it again. That takes 60 us and not 1.
 pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
-    let Some(path) = cstr(path) else {
-        return Err(EINVAL);
-    };
-    let mut there: stat64 = unsafe { std::mem::zeroed() };
-    let flags = if follow { 0 } else { AT_SYMLINK_NOFOLLOW };
-    look(looks::PLACE, path.as_bytes(), || match unsafe { fstatat64(AT_FDCWD, path.as_ptr(), &mut there, flags) } {
+    let path = cstr(path).ok_or(EINVAL)?;
+    let (mut said, mut there): (statx, stat64) = unsafe { std::mem::zeroed() };
+    let flags = AT_NO_AUTOMOUNT | if follow { 0 } else { AT_SYMLINK_NOFOLLOW }; // as `stat` and `lstat` do
+    let asked = STATX_BASIC_STATS & !STATX_ATIME;
+    let ask = || match unsafe { statx(AT_FDCWD, path.as_ptr(), flags, asked, &raw mut said) } {
         0 => Ok(()),
         _ => Err(std::io::Error::last_os_error()),
-    })?;
+    };
+    look(looks::PLACE, path.as_bytes(), ask)?;
+    there.st_dev = makedev(said.stx_dev_major, said.stx_dev_minor);
+    there.st_rdev = makedev(said.stx_rdev_major, said.stx_rdev_minor);
+    there.st_ino = said.stx_ino;
+    there.st_mode = said.stx_mode.into();
+    there.st_nlink = said.stx_nlink.into();
+    (there.st_uid, there.st_gid) = (said.stx_uid, said.stx_gid);
+    there.st_size = said.stx_size.cast_signed();
+    (there.st_blksize, there.st_blocks) = (said.stx_blksize.into(), said.stx_blocks.cast_signed());
+    (there.st_mtime, there.st_mtime_nsec) = (said.stx_mtime.tv_sec, said.stx_mtime.tv_nsec.into());
+    (there.st_ctime, there.st_ctime_nsec) = (said.stx_ctime.tv_sec, said.stx_ctime.tv_nsec.into());
     Ok(there)
 }
 
 /// Opens a file to read it.
 pub fn open(at: &[u8]) -> Result<File, i32> {
     look(looks::BYTES, at, || File::open(path(at)))
-}
-
-/// Where a link points. Fails with `EINVAL` for what is none.
-pub fn read_link(at: &[u8]) -> Result<Vec<u8>, i32> {
-    look(looks::TARGET, at, || std::fs::read_link(path(at))).map(|to| to.into_os_string().into_encoded_bytes())
 }
 
 impl Stamp {
@@ -271,7 +279,8 @@ pub fn is_made_up(path: &[u8]) -> bool {
     path.starts_with(b"/proc/") || path.starts_with(b"/sys/") || path == b"/proc" || path == b"/sys"
 }
 
-/// The same by the file system that the file is on, for a path that leads there through a link, such as `/etc/mtab`.
+/// The same by the file system on which that is which was found at a path, for a path that leads there through a link, such as
+/// `/etc/mtab`. Of a link itself, that is the one on which the link is.
 pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
@@ -284,12 +293,15 @@ pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
         return *is_made_up;
     }
     let mut on: statfs = unsafe { std::mem::zeroed() };
-    let Some(path) = cstr(path) else { return false };
-    let ask = || match unsafe { statfs(path.as_ptr(), &raw mut on) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
+    let flags = if there.st_mode & S_IFMT == S_IFLNK { O_NOFOLLOW } else { 0 };
+    let ask = || {
+        let held = open_by(path, flags, 0).map_err(std::io::Error::from_raw_os_error)?;
+        match unsafe { fstatfs(held.as_raw_fd(), &raw mut on) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
     };
-    if look("the file system that it is on", path.as_bytes(), ask).is_err() {
+    if look("the file system that it is on", path, ask).is_err() {
         return false; // another look at a file of this device can say it
     }
     *known.entry(there.st_dev).or_insert(KINDS.contains(&(on.f_type as u32)))
@@ -309,8 +321,13 @@ pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
 /// on the way.
 fn open_plainly(path: &[u8], flags: c_int) -> Result<File, i32> {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
+    open_by(path, flags, RESOLVE_NO_MAGICLINKS)
+}
+
+/// Opens what a path leads to, without a look into it, on a way that `resolve` allows.
+fn open_by(path: &[u8], flags: c_int, resolve: u64) -> Result<File, i32> {
     let name = cstr(path).ok_or(ENOENT)?;
-    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, resolve];
     let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     if fd < 0 { Err(errno()) } else { Ok(unsafe { File::from_raw_fd(fd as c_int) }) }
 }
@@ -489,13 +506,77 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
     if there.st_mode & S_IFMT != S_IFLNK {
         return Got::Found(kind(there.st_mode).to_owned());
     }
-    match read_link(path) {
-        Ok(to) => match String::from_utf8(to) {
-            Ok(to) => Got::Found(format!("link {to}")),
-            Err(_) => Got::Unknown,
-        },
+    match target(path, there).map(String::from_utf8) {
+        Ok(Ok(to)) => Got::Found(format!("link {to}")),
+        Ok(Err(_)) => Got::Unknown,
         Err(error) => from(error),
     }
+}
+
+/// Where the link at a path leads, or `EINVAL` where no link is there.
+pub fn read_link(path: &[u8]) -> Result<Vec<u8>, i32> {
+    target(path, &stat(path, false)?)
+}
+
+/// The same, for who has just found this there.
+///
+/// To read a link waits for the host too where [`stat`] can. What a link says stays the same for as long as it is there, so that is kept
+/// for its stamp, by the rule for digests ([`read_for`]), and each unit that asks looks at the stamp. A link that led elsewhere and
+/// leads back is a new one, or one that was moved, and that gives it a later time.
+///
+/// One that is young when it is read is read again the next time: a new link that comes within the same tick of the clock can have the
+/// same inode, size and time. How long that is says [`tells`]: one tick of this kernel (1 to 10 ms), where the file system takes its
+/// times from there; 50 ms at least where another clock can have given them; and up to two seconds more where it keeps whole seconds.
+fn target(path: &[u8], there: &stat64) -> Result<Vec<u8>, i32> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    /// By path, the stamp of the link that was there and what it said.
+    type Known = HashMap<Vec<u8>, (Stamp, Vec<u8>)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    const MOST: usize = 1 << 14;
+    let known = || KNOWN.lock().unwrap_or_else(|held| held.into_inner());
+    if there.st_mode & S_IFMT != S_IFLNK {
+        return Err(EINVAL);
+    }
+    // What a link of `/proc` says is of who asks and when.
+    if !path.starts_with(b"/") || is_made_up(path) || is_on_made_up(path, there) {
+        let to = look(looks::TARGET, path, || std::fs::read_link(self::path(path)));
+        return to.map(|to| to.into_os_string().into_encoded_bytes());
+    }
+    if let Some((was, to)) = known().get(path)
+        && *was == stamp(there)
+    {
+        return Ok(to.clone());
+    }
+    // By the path, a second call can find another link than the first. So the stamp and what it says come from one that is held.
+    let mut there: stat64 = unsafe { std::mem::zeroed() };
+    let held = look(looks::TARGET, path, || {
+        let held = open_by(path, O_NOFOLLOW, 0).map_err(std::io::Error::from_raw_os_error)?;
+        match unsafe { fstat64(held.as_raw_fd(), &raw mut there) } {
+            0 => Ok(held),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    })?;
+    let (to, stands) = read_for(path, stamp(&there), || {
+        let mut to = vec![0u8; PATH_MAX as usize];
+        look(looks::TARGET, path, || {
+            match unsafe { readlinkat(held.as_raw_fd(), c"".as_ptr(), to.as_mut_ptr().cast(), to.len()) } {
+                size @ 0.. => Ok(to[..size.unsigned_abs()].to_vec()),
+                _ if there.st_mode & S_IFMT != S_IFLNK => Err(std::io::Error::from_raw_os_error(EINVAL)),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    });
+    let to = to?;
+    // gVisor asks another program for its files, and says nothing of when that tells it.
+    if let Some(stamp) = stands.filter(|_| crate::notify::works()) {
+        let mut known = known();
+        if known.len() >= MOST {
+            known.clear();
+        }
+        known.insert(path.to_vec(), (stamp, to.clone()));
+    }
+    Ok(to)
 }
 
 /// The names in a directory with what each is, without `without`: the answer to [`Ask::Dir`].
@@ -737,6 +818,7 @@ pub fn bytes(path: &CStr) -> &[u8] {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     thread_local! {
         /// The error with which the kernel tells this thread nothing about who writes to a file, as of a file of another user.
@@ -753,6 +835,48 @@ pub(crate) mod tests {
         }
         NOBODY_TELLS.set(None);
         std::fs::remove_file(&at).unwrap();
+    }
+
+    /// The answer is kept for the whole disk, and no other test is on this one.
+    #[test]
+    fn a_link_that_leads_into_proc_is_not_made_up_by_the_kernel_and_what_it_leads_to_is() {
+        let link = PathBuf::from(format!("/dev/shm/observer-into-proc-{}", std::process::id()));
+        std::os::unix::fs::symlink("/proc/self/mounts", &link).unwrap();
+        let path = link.as_os_str().as_encoded_bytes();
+        let is_one = [false, true].map(|follow| is_on_made_up(path, &stat(path, follow).unwrap()));
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(is_one, [false, true]);
+    }
+
+    /// Two new links after each other can have one inode, one size and one time. Where the first one was read by then, nothing of it
+    /// stands for the second one.
+    #[test]
+    fn what_a_link_says_is_not_kept_while_a_new_one_can_have_its_stamp() {
+        let at = std::env::temp_dir().join(format!("observer-young-link-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let link = at.join("l");
+        let path = link.as_os_str().as_encoded_bytes();
+        let (mut alike, mut wrong) = (0, 0);
+        for _ in 0..2000 {
+            std::os::unix::fs::symlink("one", &link).unwrap();
+            let was = stamp(&stat(path, false).unwrap());
+            assert_eq!(read_link(path), Ok(b"one".to_vec()));
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink("two", &link).unwrap();
+            alike += usize::from(stamp(&stat(path, false).unwrap()) == was);
+            wrong += usize::from(read_link(path) != Ok(b"two".to_vec()));
+            std::fs::remove_file(&link).unwrap();
+        }
+        // An old one is kept: with this stamp nobody reads it again.
+        std::os::unix::fs::symlink("old", &link).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let there = stat(path, false).unwrap();
+        assert_eq!((read_link(path), target(path, &there)), (Ok(b"old".to_vec()), Ok(b"old".to_vec())));
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!((target(path, &there), read_link(path)), (Ok(b"old".to_vec()), Err(ENOENT)));
+        std::fs::remove_dir(&at).unwrap();
+        println!("a new link had the stamp of the one before {alike} times of 2000");
+        assert_eq!(wrong, 0, "of {alike} with the same stamp");
     }
 
     /// As the kernel cuts the name `abcdefghijklmn\u{e9}`, where the program that uses the recorder has it.
