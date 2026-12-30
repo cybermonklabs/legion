@@ -116,7 +116,7 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
 	read := 0
 	readBackObserver = func(markdown string, _ inlineReader) { read += len(markdown) }
 	defer func() { readBackObserver = nil }()
-	rendered, err := Render(doc)
+	rendered, _, err := renderWithBlockOffsets(doc, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

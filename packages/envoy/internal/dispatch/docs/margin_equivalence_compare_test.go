@@ -178,7 +178,7 @@ func observeWrite(write *liveWrite) *observedWrite {
 	}
 	if write.tree != nil {
 		var err error
-		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(write.tree); err != nil {
+		if observed.TreeMarkdown, observed.TreeOffsets, err = uncachedDocumentMarkdownWithOffsets(write.tree); err != nil {
 			observed.TreeErr = err.Error()
 		}
 	}
@@ -325,7 +325,7 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 			if err != nil {
 				return err
 			}
-			if effect.Markdown, err = documentMarkdown(tree); err != nil {
+			if effect.Markdown, err = uncachedDocumentMarkdown(tree); err != nil {
 				return err
 			}
 			effect.DocumentToken, effect.BlockTokens, err = encodedTokens(tree)

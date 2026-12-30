@@ -85,7 +85,7 @@ func renderingProblem(write *liveWrite) string {
 	if !bytes.Equal(held, read) {
 		return "the write's tree encodes otherwise than the fork's"
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(fresh)
+	markdown, offsets, err := uncachedDocumentMarkdownWithOffsets(fresh)
 	if err != nil {
 		return fmt.Sprintf("render the fork: %v", err)
 	}
@@ -197,7 +197,7 @@ func committedAnchor(t *testing.T, tree *pmdoc.Node, kind MarkKind, id string) A
 
 func requireVersionIsTheCommittedDocument(t *testing.T, service *Service, artifactID string, number int) string {
 	t.Helper()
-	fresh, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+	fresh, err := uncachedDocumentMarkdown(persistedProofTree(t, service.store, artifactID))
 	if err != nil {
 		t.Fatalf("render the committed document: %v", err)
 	}
@@ -641,7 +641,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			version(&number, false, true),
 		)
 		waitForLandedAppends(t, service, artifactID)
-		fresh, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+		fresh, err := uncachedDocumentMarkdown(persistedProofTree(t, service.store, artifactID))
 		if err != nil {
 			t.Fatalf("render the committed document: %v", err)
 		}

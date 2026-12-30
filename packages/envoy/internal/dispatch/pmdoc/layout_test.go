@@ -88,7 +88,7 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 	if !ok {
 		return false
 	}
-	want, wantOffsets, wantLayout, err := RenderWithLayout(next)
+	want, wantOffsets, wantLayout, err := renderWithLayoutUncached(next)
 	if err != nil {
 		t.Errorf("%s: Splice of %v answered, but the whole render fails: %v", name, runs, err)
 		return true
@@ -656,7 +656,7 @@ func TestIncrementalRenderReadsBlocksAsTheWholeRead(t *testing.T) {
 				t.Fatalf("%s block %d: ReadBlockForRendering differs from ReadForRendering", fx.Name, index)
 			}
 		}
-		markdown, offsets, layout, err := RenderWithLayout(whole)
+		markdown, offsets, layout, err := renderWithLayoutUncached(whole)
 		if err != nil {
 			continue
 		}
@@ -876,7 +876,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 			}
 		}
 		next := replaceBlocks(identified, map[int]*Node{1: {Type: "paragraph", Attrs: Attrs{BlockID: Some("b-two")}, Children: []*Node{{Type: "text", Text: "two, more"}}}})
-		want, wantOffsets, wantLayout, err := RenderWithLayout(next)
+		want, wantOffsets, wantLayout, err := renderWithLayoutUncached(next)
 		if err != nil {
 			t.Fatal(err)
 		}

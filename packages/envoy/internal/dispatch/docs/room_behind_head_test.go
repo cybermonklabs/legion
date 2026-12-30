@@ -1414,7 +1414,7 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 			renderErr = err
 			return
 		}
-		fresh, renderErr = documentMarkdown(tree)
+		fresh, renderErr = uncachedDocumentMarkdown(tree)
 	})
 	if renderErr != nil {
 		t.Fatalf("render the room's document: %v", renderErr)

@@ -11,16 +11,44 @@ import (
 )
 
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
+	decisions := r.escapeDecisionsAtEntry()
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
 	if r.err != nil || needs == (runNeeds{}) {
 		return
 	}
+	if decisions == nil {
+		r.searchEscapes(nodes, prefix, context, from, needs)
+		return
+	}
+	inputs := r.escapeInputsAt(nodes, context, from)
+	key, keyed := r.escapeKey(nodes, prefix, context, inputs)
+	if !keyed {
+		r.searchEscapes(nodes, prefix, context, from, needs)
+		return
+	}
+	if value, held := decisions.cache.Get(key); held {
+		r.writeDecided(decodeEscapeDecision(value), nodes, prefix, context, from)
+		return
+	}
+	decision := r.searchEscapes(nodes, prefix, context, from, needs)
+	if r.err != nil {
+		return
+	}
+	if value, fits := decision.encode(); fits {
+		decisions.cache.PutSize(key, value, escapeDecisionEntryBytes+int64(len(value)))
+	}
+	if decisions.searched != nil {
+		decisions.searched(r.searchedRun(nodes, prefix, context, inputs, decision, from))
+	}
+}
+
+func (r *renderer) searchEscapes(nodes []*Node, prefix string, context inlineContext, from int, needs runNeeds) escapeDecision {
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
 	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	if firstReads == readBackReaderCount {
-		return
+		return escapeDecision{outcome: keptFirstWrite}
 	}
 	written := string(r.b.Bytes()[from:])
 	var segments *runSegments
@@ -28,7 +56,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		segments = newRunSegments(nodes, prefix)
 	}
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
-	keepsDeeper := func(spellings []runSpelling) bool {
+	keepsDeeper := func(spellings []runSpelling) (runSpelling, bool) {
 		reads := make([]int, len(spellings))
 		for index, spelling := range spellings {
 			r.b.Truncate(from)
@@ -51,7 +79,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
-					return true
+					return spelling, true
 				}
 				readsByBytes[digest] = count
 			}
@@ -62,25 +90,34 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 				if reads[index] >= under {
 					r.b.Truncate(from)
 					r.writeInlineRun(nodes, prefix, context, spelling)
-					return true
+					return spelling, true
 				}
 			}
 		}
-		return false
+		return runSpelling{}, false
 	}
 	spellings := runSpellings(needs)
-	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
-		return
+	kept, deeper := keepsDeeper(spellings)
+	if !deeper && firstReads == 0 {
+		if kept, deeper = keepsDeeper(lastResorts(needs, spellings)); !deeper {
+			kept, deeper = keepsDeeper(finalResorts(needs, nestsMarks(nodes)))
+		}
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-		return
+	if deeper {
+		return escapeDecision{outcome: keptSpelling, spelling: kept}
+	}
+	if firstReads == 0 && segments != nil {
+		if spelled := r.spellBySegment(segments, from, context, labels, signature, readsByBytes); spelled != nil {
+			return escapeDecision{outcome: keptSegments, spellings: spelled}
+		}
 	}
 	r.b.Truncate(from)
 	if firstReads == 0 && (needs.colons || needs.dots) && (needs.held == delimitersTildes || escapesNearAddress(written)) {
 		r.writeBesideAddresses(nodes, prefix, context)
-		return
+		return escapeDecision{outcome: wroteBesideAddresses}
 	}
 	r.b.WriteString(written)
+	return escapeDecision{outcome: keptFirstWrite}
 }
 
 type runNeeds struct {

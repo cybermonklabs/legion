@@ -90,7 +90,7 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the fork: %v", err)
 	}
-	freshMarkdown, err := renderTree(fresh)
+	freshMarkdown, err := uncachedTreeMarkdown(fresh)
 	if err != nil {
 		t.Fatalf("render the fork: %v", err)
 	}

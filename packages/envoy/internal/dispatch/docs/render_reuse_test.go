@@ -181,7 +181,7 @@ func shadowRender(doc *crdt.Doc) (*string, map[string]struct{}, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	markdown, err := documentMarkdown(tree)
+	markdown, err := uncachedDocumentMarkdown(tree)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -51,9 +51,12 @@ func onlyTable(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 }
 
 func readsBackAsWritten(tree *pmdoc.Node) (string, error) {
-	markdown, err := renderTree(tree)
+	markdown, err := uncachedTreeMarkdown(tree)
 	if err != nil {
 		return "", err
+	}
+	if product, err := renderTree(tree); err != nil || product != markdown {
+		return fmt.Sprintf("%q by the product's render (%v), %q uncached", product, err, markdown), nil
 	}
 	back, err := parseInput(markdown)
 	if err != nil {

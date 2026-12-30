@@ -14,6 +14,7 @@ WEB_FIXTURE = [
 
 # keep
 CACHE_HEAP = [
+    "TestEscapeDecisionsHoldNoMoreLiveHeapThanTheirBound",
     "TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound",
     "TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound",
 ]
@@ -77,6 +78,7 @@ go_library(
         "emphasis.go",
         "empty_item_guard.go",
         "escape.go",
+        "escape_decisions.go",
         "find.go",
         "footnote_referring.go",
         "footnotes.go",
@@ -224,6 +226,7 @@ go_test(
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
+        "escape_decisions_test.go",
         "escape_test.go",
         "fence_cases_test.go",
         "fenced_code_test.go",

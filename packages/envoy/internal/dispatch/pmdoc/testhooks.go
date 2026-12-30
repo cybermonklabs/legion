@@ -201,3 +201,27 @@ func UseStagedBlockForTest(name string, creatable bool) (restore func(), err err
 	}
 	return UseManifestForTest(encoded)
 }
+
+// EscapeDecisionsForTest holds escape-search decisions for a test alone: renders through it read
+// and keep decisions there, apart from the process's, up to the bound in bytes the process's have.
+type EscapeDecisionsForTest struct{ decisions *escapeDecisions }
+
+// NewEscapeDecisionsForTest makes an empty EscapeDecisionsForTest.
+func NewEscapeDecisionsForTest() *EscapeDecisionsForTest {
+	return &EscapeDecisionsForTest{decisions: newEscapeDecisions(escapeDecisionsBytes)}
+}
+
+// RenderWithBlockOffsets renders doc as the package's RenderWithBlockOffsets does, with d's
+// decisions in place of the process's.
+func (d *EscapeDecisionsForTest) RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
+	return renderWithBlockOffsets(doc, true, d.decisions)
+}
+
+// Held answers how many bytes d charges for the decisions it holds, and how many it holds.
+func (d *EscapeDecisionsForTest) Held() (charged int64, decisions int) {
+	d.decisions.cache.DeleteFunc(func([32]byte) bool {
+		decisions++
+		return false
+	})
+	return d.decisions.cache.Held(), decisions
+}

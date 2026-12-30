@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strconv"
@@ -39,6 +40,10 @@ type renderer struct {
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
+	escapes                            *escapeDecisions
+	escapeKeyBuf                       []byte
+	footnoteLabelsSum                  [sha256.Size]byte
+	footnoteLabelsKeyed                bool
 }
 
 type BlockOffset struct {
@@ -81,15 +86,23 @@ func (b *SpanBudget) Render(doc *Node) (string, error) {
 }
 
 func RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
-	return renderWithBlockOffsets(doc, true)
+	return renderWithBlockOffsets(doc, true, sharedEscapeDecisions)
+}
+
+// RenderWithBlockOffsetsUncached renders doc as RenderWithBlockOffsets does, but searches the
+// escapes of every run itself: it neither reads nor keeps a decision another render's escape
+// search made. A check that judges a render of this package renders its reference this way, so
+// that a wrong kept decision cannot also be the reference it is judged by.
+func RenderWithBlockOffsetsUncached(doc *Node) (string, []BlockOffset, error) {
+	return renderWithBlockOffsets(doc, true, nil)
 }
 
 func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
-	return renderWithBlockOffsets(d.doc, false)
+	return renderWithBlockOffsets(d.doc, false, sharedEscapeDecisions)
 }
 
-func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+func renderWithBlockOffsets(doc *Node, validate bool, escapes *escapeDecisions) (string, []BlockOffset, error) {
+	r, err := renderDocument(doc, maxSpanCells, validate, false, escapes)
 	if err != nil {
 		return "", nil, err
 	}
@@ -97,10 +110,10 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, spanCells, true, false, sharedEscapeDecisions)
 }
 
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, escapes *escapeDecisions) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -124,10 +137,10 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, escapes)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, escapes)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -138,8 +151,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, escapes *escapeDecisions) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, escapes: escapes}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

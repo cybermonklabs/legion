@@ -204,7 +204,7 @@ func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
 	reads := map[read]int{}
 	readBackObserver = func(markdown string, reader inlineReader) { reads[read{markdown, reader}]++ }
 	defer func() { readBackObserver = nil }()
-	if _, err := Render(doc); err != nil {
+	if _, _, err := renderWithBlockOffsets(doc, true, nil); err != nil {
 		t.Fatalf("Render(Parse(%q)) = %v", markdown, err)
 	}
 	if len(reads) <= readBackReaderCount {

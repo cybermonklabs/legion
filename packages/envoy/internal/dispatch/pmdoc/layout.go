@@ -28,15 +28,15 @@ const (
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
 
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
-	return renderWithLayout(doc, true)
+	return renderWithLayout(doc, true, sharedEscapeDecisions)
 }
 
 func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error) {
-	return renderWithLayout(d.doc, false)
+	return renderWithLayout(d.doc, false, sharedEscapeDecisions)
 }
 
-func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, true)
+func renderWithLayout(doc *Node, validate bool, escapes *escapeDecisions) (string, []BlockOffset, *Layout, error) {
+	r, err := renderDocument(doc, maxSpanCells, validate, true, escapes)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -267,7 +267,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, escapes: sharedEscapeDecisions},
 		next:     next,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)

@@ -304,7 +304,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 	return least
 }
 
-func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContext, labels, signature []string, whole map[[sha256.Size]byte]int) bool {
+func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContext, labels, signature []string, whole map[[sha256.Size]byte]int) []runSpelling {
 	floor := crossingEscapes(s.nodes)
 	rows := s.rows
 	if floor == delimitersAsRuled && !s.broken {
@@ -313,14 +313,14 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		r.writeInlineRun(s.nodes, s.prefix, context, runSpelling{})
 		r.segments = nil
 		if r.err != nil {
-			return false
+			return nil
 		}
 		if s.read(r.b.Bytes()[from:], runSpelling{}, whole); !s.broken {
 			rows = append([]segmentRow{s.rows[len(s.rows)-1]}, s.rows[:len(s.rows)-1]...)
 		}
 	}
 	if s.broken {
-		return false
+		return nil
 	}
 	spellings := make([]runSpelling, len(s.cuts)+1)
 	for group := range s.groups {
@@ -329,7 +329,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 			return s.readings[row.readings[group]].depth
 		})
 		if best < 0 {
-			return false
+			return nil
 		}
 		if depth == readBackReaderCount {
 			for segment := first; segment < last; segment++ {
@@ -342,7 +342,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 				return s.segmentDepth(s.readings[row.readings[group]], first, last, segment)
 			})
 			if best < 0 {
-				return false
+				return nil
 			}
 			spellings[segment] = rows[best].spelling
 		}
@@ -354,7 +354,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 	s.spellings = nil
 	r.segments = nil
 	if r.err != nil {
-		return false
+		return nil
 	}
 	written := r.b.Bytes()[from:]
 	depth, read := whole[sha256.Sum256(written)]
@@ -368,7 +368,10 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 	if !read {
 		depth = readsBackUnder(written, s.prefix, labels, signature)
 	}
-	return depth > 0
+	if depth == 0 {
+		return nil
+	}
+	return spellings
 }
 
 func earliestDeepest(rows []segmentRow, floor delimiterEscapes, first, last int, depth func(segmentRow) int) (best, deepest int) {

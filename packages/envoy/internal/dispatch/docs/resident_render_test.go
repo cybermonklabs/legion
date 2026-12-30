@@ -289,7 +289,7 @@ func residentReadOracle(t *testing.T, markdown, blockID string) residentReadExpe
 	}
 	target := tree.Children[1]
 	target.Attrs = pmdoc.Attrs{BlockID: pmdoc.Some(blockID)}
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	text, offsets, err := pmdoc.RenderWithBlockOffsetsUncached(tree)
 	if err != nil {
 		t.Fatal(err)
 	}
