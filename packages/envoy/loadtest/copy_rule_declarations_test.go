@@ -9,21 +9,23 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const copyTargetOwnerRows = `
-insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Hidden project', 'fixture@example.invalid', 'private');
+insert into projects (key, name, default_assignee, visibility) values
+	('FILL', 'Open project', 'fixture@example.invalid', 'public'), ('HIDDEN', 'Hidden project', 'fixture@example.invalid', 'private');
 insert into issues (key, project_key, number, title, created_by, rank)
-values ('HIDDEN-1', 'HIDDEN', 1, 'Hidden issue', '{"kind":"user","id":"fixture@example.invalid"}', '00000001');
-insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-values ('10000000-0000-4000-8000-000000000003', 'HIDDEN-1', 'HIDDEN', 'spec', 'Hidden.md', 'doc', true, '{"kind":"user","id":"fixture@example.invalid"}');
+select key || '-1', key, 1, 'Fixture issue', '{"kind":"user","id":"fixture@example.invalid"}', '00000001' from projects where key in ('FILL', 'HIDDEN');
+insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+select key, project_key, 'spec', 'Spec.md', 'doc', true, '{"kind":"user","id":"fixture@example.invalid"}' from issues;
 insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 values ('issue', 'FILL-1', 'issue', 'author', 'live', now(), '{"kind":"user","id":"fixture@example.invalid"}', 0)
 on conflict (kind, id) do update set visibility = excluded.visibility;
 insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
 select key, gen_random_uuid(), 1, 'task-1', 'implement', 0, 1, 'fixture-session', gen_random_uuid() from issues;
+insert into workflow_launch_task_texts (issue_key, run_id, launch, text, plan_id, plan_version)
+select issue_key, run_id, launch, 'Task text', 'plan-of-' || issue_key, 1 from workflow_run_launches;
 insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
 select issue_key, run_id, launch, 'Report', 'pass', '', '{}' from workflow_run_launches;
 insert into workflow_run_report_acceptances (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
@@ -47,48 +49,23 @@ select 'plan-of-' || key, 1, '{}', '{}', 1 from issues;
 insert into doc_room_state (artifact_id) select id from artifacts where issue_key is not null on conflict do nothing;
 insert into doc_room_state (artifact_id, removed, removed_at) values ('10000000-0000-4000-8000-000000000404', true, now());`
 
-var copyOpenInventory []string
-
-// TestCopyRulesFitTheTargetServer holds copyRules to the schema of the target server, restored from
-// its own migrated database. Every table and column has a class, and no rule names one that neither
-// that server nor this branch's newest schema holds, except for the open entries of
-// copyOpenInventory, which it holds to the letter. The scrub updates a row by its rule's PKCols, so
-// those are the table's primary key, or the columns of a unique constraint where it has none. A row
-// keyed by a pull request, and by no report or attempt of an issue, is kept once, since a replica
-// owns no pull request. Each column that names a row, an event or a session is mapped for a replica,
-// and the insert of a replica gives each column the server requires. A row is private through the
-// report, the document, the check result or the plan it names, in a private project or on an issue
-// its author alone reads, and a row that names none of them is not.
+// TestCopyRulesFitTheTargetServer holds copyRules to the schema of the target server, which is this
+// branch's. Every table and column has a class, and no rule names one that the server lacks. The
+// scrub updates a row by its rule's PKCols, so those are the table's primary key, or the columns of
+// a unique constraint where it has none. A row keyed by a pull request, and by no report or attempt
+// of an issue, is kept once, since a replica owns no pull request. Each column that names a row, an
+// event or a session is mapped for a replica, and the insert of a replica gives each column the
+// server requires. A row is private through the report, the document, the check result or the plan
+// it names, in a private project or on an issue its author alone reads, and a row that names none
+// of them is not.
 func TestCopyRulesFitTheTargetServer(t *testing.T) {
 	t.Parallel()
-	target := openFillCompatibilityDatabase(t, "f860341")
+	target := storetest.Open(t)
 	meta, err := loadCopyTableMeta(t.Context(), target.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Run("classes", func(t *testing.T) {
-		branch := storetest.Open(t)
-		branchMeta, err := loadCopyTableMeta(t.Context(), branch.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cols := map[string][]schemaColumn{}
-		for _, schema := range []map[string]*copyTableMeta{meta, branchMeta} {
-			for table, held := range schema {
-				for _, c := range held.Columns {
-					if !slices.ContainsFunc(cols[table], func(known schemaColumn) bool { return known.Name == c.Name }) {
-						cols[table] = append(cols[table], schemaColumn{Table: table, Name: c.Name, UDTName: c.UDT, Generated: c.Generated})
-					}
-				}
-			}
-		}
-		roots := copyPartitionRoots(t, target)
-		maps.Copy(roots, copyPartitionRoots(t, branch))
-		if failures := copyRuleInventoryFailures(slices.Sorted(maps.Keys(cols)), cols, roots, true); !slices.Equal(failures, copyOpenInventory) {
-			t.Fatalf("copy rule inventory failures (%d):\n%s\nwant the open ones (%d):\n%s", len(failures), strings.Join(failures, "\n"),
-				len(copyOpenInventory), strings.Join(copyOpenInventory, "\n"))
-		}
-	})
+	t.Run("classes", func(t *testing.T) { requireCopyRulesFitTheSchema(t, target, true) })
 	t.Run("primary keys", func(t *testing.T) {
 		rows, err := target.Pool.Query(t.Context(), `select c.relname::text, array_agg(a.attname::text order by a.attname)
 			from pg_index x join pg_class c on c.oid = x.indrelid
@@ -177,6 +154,7 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 			t.Fatalf("write the owned rows: %v", err)
 		}
 		for _, c := range []struct{ table, issue string }{
+			{"workflow_launch_task_texts", `select t.issue_key`},
 			{"workflow_run_report_acceptances", `select r.issue_key from workflow_run_reports r where r.id = t.receipt_id`},
 			{"workflow_merge_inclusions", `select r.issue_key from workflow_run_reports r where r.id = t.accepted_report`},
 			{"doc_room_state", `select a.issue_key from artifacts a where a.id = t.artifact_id`},
@@ -202,25 +180,6 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 			}
 		}
 	})
-}
-
-func copyPartitionRoots(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select c.relname::text, root.relname::text
-		from pg_class c join pg_class root on root.oid = pg_partition_root(c.oid)
-		where c.relnamespace = 'public'::regnamespace and c.relispartition`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := map[string]string{}
-	var partition, root string
-	if _, err := pgx.ForEachRow(rows, []any{&partition, &root}, func() error {
-		roots[partition] = root
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return roots
 }
 
 const copyTargetTeamIssueRows = `

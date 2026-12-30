@@ -116,6 +116,9 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 	}
 	var table, column string
 	if _, err := pgx.ForEachRow(rows, []any{&table, &column}, func() error {
+		if slices.Contains(copyEmptyOf(table), column) {
+			return nil
+		}
 		if present[table] == nil {
 			present[table] = map[string]bool{}
 		}
