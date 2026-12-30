@@ -136,7 +136,7 @@ func (s *server) readGoingLine(ctx context.Context, decider *Decider, catalogue 
 	reading, cancel := context.WithTimeout(ctx, goingLineTime)
 	defer cancel()
 	read := s.readLine(reading, decide, words, shown)
-	if line, _ := question.FirstLine(read); line != question.LineDo {
+	if true {
 		return read, nil
 	}
 	return read, <-chosen
