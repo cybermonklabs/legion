@@ -171,10 +171,11 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 }
 
 // applyEvent delivers fact as the daemon's issue worker hands a Dispatch event to the workflow
-// (daemon applyTaskLifecycle). A status of a root that began work carries the read of its event log
-// since its record, which found no close (recoverVerifiedCloseBeforeTaskStop, recoverTaskRootReopen);
-// the workflow waits for that read otherwise (workflow.TaskRootStatusWaitsForHistory). The worker's
-// custody write goes first in the same transaction (issueWorkerCustody).
+// (daemon applyLifecycleEventShown). A status of a root that began work carries the read of its
+// event log since its record, which found no close (recoverVerifiedCloseBeforeTaskStop,
+// recoverTaskRootReopen); the workflow waits for that read otherwise
+// (workflow.TaskRootStatusWaitsForHistory). The worker's custody write goes first in the same
+// transaction (daemon applyTaskLifecycle, issueWorkerCustody).
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	if recorded := maybeIssue(r.t, r.pool, fact.Key); recorded != nil && fact.TaskRootHistory == nil && recorded.TaskRootNeedsHistory(fact.Seq) {
