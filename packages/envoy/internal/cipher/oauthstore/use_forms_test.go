@@ -147,8 +147,19 @@ func supportOf(kind string, first int64, session string, row map[string]string) 
 	return nil
 }
 
+func hasEachKind(t *testing.T, forms []rowForm, kinds []string) {
+	t.Helper()
+	for _, kind := range kinds {
+		if !slices.ContainsFunc(forms, func(form rowForm) bool { return form.kind == kind }) {
+			t.Errorf("a row of the kind %s has no case", kind)
+		}
+	}
+}
+
 func TestEachFormOfARowIsRefusedOrStoredWithItsEffect(t *testing.T) {
 	t.Parallel()
+	hasEachKind(t, brokerForms(), oauthwire.UseKinds)
+	hasEachKind(t, ownForms(), oauthwire.OwnUseKinds)
 	for _, form := range brokerForms() {
 		t.Run("the broker's row: "+form.name, func(t *testing.T) {
 			t.Parallel()

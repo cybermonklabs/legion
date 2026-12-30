@@ -147,10 +147,10 @@ func (s *Store) UseConfirmed(ctx context.Context, number int64) (bool, error) {
 }
 
 // UseBatch reads the next message in one snapshot and ends its transaction before the caller sends
-// it: at most oauthwire.MaxNumberedUses uses that Dispatch has not confirmed, and the rows of Dispatch's own that it asked
-// for. While a restored record is still being filled, the message ends below the uses recorded since
-// and names no row rules, or Dispatch could take the record for complete. For the same reason it
-// says that the broker lacks a row only once everything else has been exchanged.
+// it: at most oauthwire.MaxNumberedUses uses that Dispatch has not confirmed, and the rows of
+// Dispatch's own that it asked for. While a restored record is still being filled, the message ends
+// below the uses recorded since and names no row rules, or Dispatch could take the record for complete.
+// For the same reason it says that the broker lacks a row only once everything else has been exchanged.
 func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 	batch := UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

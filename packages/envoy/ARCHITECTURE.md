@@ -1158,9 +1158,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The secrets broker keeps for good what each session's access tokens and grants were issued for: the session, the account, the person, the service, the person a machine's token is held for, the project scope and the projects.
   `oauth_token_facts` says it from the issuance on, whether or not the token still has a row, so a reader reads that table alone.
   It is one immutable numbered record, which also holds the old-session marks, seals, issuance attestations and exact original Dispatch-own rows.
-  Numbers are the greater of the previous number plus one and the database clock in microseconds, allocated under the token-facts advisory lock held through commit.
-  Nullable claims preserve unknown versus explicit empty identity; project scope is evidence, not a distinct authority.
-  Triggers of the database keep the facts too, not the broker's code alone, because a cascade and a broker of the release before write and delete rows as well.
+  A new number is the greatest of three: the database clock in microseconds, one more than the last number of the record, and one more than the newest number that either side has named.
+  It is allocated under the token-facts advisory lock, which is held through commit.
+  Nullable claims preserve unknown versus explicit empty identity.
+
+- Two uses are the same one if they differ in the project scope or in the time of the first token alone, whatever their numbers are.
+  An issuance holds for every number of its use, so a token whose use has one adds no row when it is stored.
+  If that token is the older one, its deletion adds the earlier time.
+  A credential that adds no row wakes no sender, since Dispatch has nothing to learn from it.
+
+- One database function each says what a stored use looks like (`oauth_use_row`), what makes its identity (`oauth_use_digest`) and whether it has an issuance (`oauth_use_issued`).
+  The Go code calls them and repeats none of them, because two versions of such a rule drift apart.
+
+- Triggers of the database keep the facts too, not the broker's code alone, because a cascade and a broker of the release before write and delete rows as well.
   They capture each insert, changed fact and deletion in both token tables, and each new grant.
   They run with the rights of their owner, the broker's own login since it runs the migrations, so a role that may only delete tokens keeps their facts as well.
 
@@ -1174,6 +1184,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch hides what a session wrote from whoever may not see a project that the session had read, so it needs each use before the session can read with it.
   The broker sends Dispatch its record in the order of the numbers, and with the row rules on it issues a new use of a sealed session only once Dispatch has confirmed that use.
   A session is sealed once Dispatch knows a use of it.
+  A process that has just started treats each session as sealed, until it and Dispatch have sent each other all their rows.
+  A row of Dispatch's own that it could not settle (`unresolved`) seals its session and gives it nothing: neither its person nor its projects are known there.
   Each use issued before the seal has a lower number, so it reaches Dispatch before the seal does, and Dispatch judges a session only by a seal that it holds.
 
 - Only the seal, the stored answer about the row rules and the confirmation decide whether a credential is issued.
@@ -1181,15 +1193,24 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With the rules off, or never told, a credential waits for no message, so an outage of Dispatch stops no login.
 
 - One lock orders the numbers, and each credential of a session holds it through its commit, so every broker's logins stop while a holder stops.
-  `lock_oauth_token_facts()` is therefore the only way to take it: it bounds the wait for it below a request's own deadline, and lets the database end a holder that is idle for five seconds.
-  The limit stands there and not on the broker's connections, because other transactions of the broker wait for an outside service.
+  `lock_oauth_token_facts()` is therefore the only way to take it: a wait for it ends after seven seconds, which is less than a request's own eight, and the database ends a holder that is idle for five seconds.
+  A connection's own limits stay where they are shorter, and nowhere else: a longer one, or none, would keep every other login waiting.
+  The limits stand there and not on the broker's connections, because other transactions of the broker wait for an outside service.
   None may do so between taking this lock and its commit.
 
-- A trade is checked before its use is recorded, and again under its locks, since no row is ever removed and a refused trade would mark another account's session for good.
+- A trade is checked before its use is recorded, its form first, and again under its locks, since no row is ever removed and a refused trade would mark another account's session for good.
+  A row without a credential can still stay behind where only the making of the credential finds the fault in the login, its key or the actor's binding, or where one of them changes between the two checks.
 
 - After a restore of either database the other side sends back what is missing, by the original numbers.
   A row that comes back with a number that is held must have the same content.
   New numbers lie above each number that either side has named, so a restored broker can issue before its lost rows are back.
+
+- A closure after a restore (`restore_closed`) names the projects that a session may know from uses that the restore lost, and an empty list says that none is known.
+  A session can be closed several times, by the operator and by either side, and the projects of all its closures count.
+  The broker keeps their union, and a union that grows gets a new number, so Dispatch learns of the added projects.
+
+- The decoder refuses a row that holds a member of another kind of row, a member that differs from a known one in its letter case alone, or an empty project.
+  Such a row would be stored for good while no reader sees what it says.
 
 - `session_use` in an introspection answer is what the token itself stores, not a row of the record and no proof of one.
   A caller compares it with the record by these facts.

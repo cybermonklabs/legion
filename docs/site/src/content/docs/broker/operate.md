@@ -275,9 +275,9 @@ They set no local admission timer, but still bound a NATS user's protocol expiry
 The NATS auth service also ends each user it admits at most 900 seconds after the hub asked for its admission, by the hub's clock, whatever those fields say ([What it depends on](#what-it-depends-on)).
 
 An active answer for a token that names a session also includes `session_use`, which says what use of the session the token was issued for.
-It has the form of a row in the broker's [session-use record](#session-use-record-and-recovery): the `session`, the account `principal`, and the `person`, `service`, `held_for`, `project_scope` and `projects` that the token stores.
+It has seven members: the `session`, the account `principal`, and the `person`, `service`, `held_for`, `project_scope` and `projects` that the token stores.
 A `null` means that the token stores no such fact, and an empty text or list means that it stores an empty one.
-It is neither that numbered row nor a receipt for it: `number` is `0`, `first_token_at`, `use_number` and `own` are `null`, and `principals` and `covered_by` are empty.
+It is no row of the broker's [session-use record](#session-use-record-and-recovery): it has no number, and it says neither that the broker recorded the use nor that Dispatch confirmed it.
 It gives no authority. The answer's other members alone say whom the token acts for and what it may do.
 The member is optional: a token that names no session has none, and neither does an answer from a broker built before the member.
 The shared verifier of Dispatch and the listener treats a missing `session_use`, or one that does not match the rest of the answer, as an unknown use, and does not refuse the token for it.
@@ -5487,19 +5487,33 @@ Without the URL, the broker keeps the record and sends nothing.
 
 ### How long the migration takes
 
-The time depends on the number of stored tokens and of different uses among them.
-On a test machine it took half a second for 1,000 stored tokens, 5 seconds for 10,000 and a minute for 100,000, each token with a session of its own, and with as many kept facts of ended tokens beside them.
-This counts both:
+The migration reads the stored tokens, the narrowed tokens, the grants, the facts that the broker kept of ended tokens, and the sessions from before it kept any.
+It writes at most two rows for each different use among them, and that takes most of the time.
+On a test machine it took half a second for 2,000 such rows, 5 seconds for 20,000 and a minute for 200,000: half of them were tokens, each with a session of its own, and half were kept facts.
+This counts the rows of a database:
 
 ```sql
-select count(*) as tokens, count(distinct request #>> '{session,extra,session}') as sessions
-from oauth_access_tokens;
+select
+  (select count(*) from oauth_access_tokens) as tokens,
+  (select count(*) from oauth_narrowed_access_tokens) as narrowed_tokens,
+  (select count(*) from result_grants) + (select count(*) from approve_grants) as grants,
+  (select count(*) from oauth_token_facts) as kept_facts,
+  (select count(distinct session) from sessions_before_token_facts) as older_sessions;
 ```
 
 The broker opens no port while it migrates.
 A health check that gives up earlier ends the broker in the middle of the migration.
-The AWS component of this repository ends a task that does not answer within about 90 seconds.
-Raise the start period of the health check before the update if the migration can take longer.
+If the migration can take longer than your health check allows, raise the check's start period before the update.
+
+The AWS component of this repository ends a task that does not answer within about 90 seconds, and it has no input for that time.
+If the migration can take longer there, run it before you update the component:
+
+1. Register a copy of the component's task definition for the broker with the new image.
+   Leave the `healthCheck` of the broker's container out of the copy, and leave out the Tailscale container if there is one.
+2. Start one task of the copy by itself, not as a service, in the cluster, the subnets and the security group of the broker's service.
+   The broker of the earlier release goes on running beside it, and requests that issue or end a token or a grant wait as step 2 above says.
+3. When the task logs `broker listening`, the migration is done.
+   Stop the task and update the component.
 
 A migration that fails or is ended changes nothing: the database stays as it was.
 One that has a statement of more than five minutes fails too.
@@ -5526,6 +5540,10 @@ Then keep this release.
 Do not switch a protection off in Dispatch to make a rollback possible.
 If the rules were turned off for another reason, wait until the query answers `true`: the broker stores Dispatch's next answer, which takes a few seconds.
 
+An earlier broker stores no answer of Dispatch.
+While it runs, the query therefore keeps the last answer that this release stored, even if someone turns the rules on.
+Leave the row rules off in Dispatch until this release runs again.
+
 ### When a session waits for Dispatch
 
 Dispatch's row rules decide, for each stored entry, who may read it.
@@ -5536,6 +5554,7 @@ An outage of Dispatch then delays no credential.
 
 While they are on, a new use of a sealed session waits for Dispatch.
 A session is sealed once Dispatch has confirmed a use of it, or has told the broker of one, and it stays sealed for good.
+A use of its own that Dispatch could not settle seals the session too, but confirms nothing for it.
 A use is new when it adds a person, a service with no person, or a project that Dispatch has not confirmed for the session.
 The broker waits at most two seconds, then answers `503 temporarily_unavailable` with "Dispatch has not confirmed this session's new use; try again."
 A new use of a session that is not sealed waits at most two seconds too, and then gets its credential.
@@ -5546,7 +5565,7 @@ A Dispatch that refuses the broker's own account counts as one that does not ans
 
 The record has one lock, which each credential of a session takes for a moment.
 If a process that holds it stops, the database ends that process's transaction after five seconds, and the next credential goes on.
-A request waits at most 15 seconds for the lock.
+A request waits at most seven seconds each time that it takes the lock, and a request for a token never longer than its own eight seconds.
 It then gets `503 temporarily_unavailable` with "The broker's record of session uses did not answer in time; try again."
 In that case look at the broker's database, not at Dispatch.
 

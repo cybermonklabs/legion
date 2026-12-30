@@ -38,6 +38,12 @@ const (
 	OwnRestoreClosed     = "restore_closed"
 )
 
+// UseKinds are the kinds of a row of the broker's record. A row of another kind is refused.
+var UseKinds = []string{UseRecord, BeforeRecords, SealedRecord, IssuedWithYes, IssuedWithCoverage, IssuedWithoutYes, DispatchOwnRecord, RestoreClosedRecord}
+
+// OwnUseKinds are the kinds of a row that Dispatch recorded on its own. A row of another kind is refused.
+var OwnUseKinds = []string{OwnUseRecord, OwnTranscriptSources, OwnRestoreClosed}
+
 // OwnSessionUse is a row that Dispatch recorded on its own, under Dispatch's number: a use, the
 // sessions that a session's transcript comes from, or a session closed after a restore. A closed
 // session is named by Session or by SessionSHA256, never by both, and has the projects it may know. A
@@ -335,6 +341,9 @@ func decodeOwn(raw []byte) (OwnSessionUse, error) {
 	if _, err := decodeObject(raw, &own, ownForm); err != nil {
 		return own, err
 	}
+	if !slices.Contains(OwnUseKinds, own.Kind) {
+		return own, errors.New("session uses: unknown own row kind")
+	}
 	if own.Number <= 0 || (own.Session == "") == (own.SessionSHA256 == nil) || !namesProjects(own.Projects) {
 		return own, errors.New("session uses: own row needs a positive number, one valid identity and no empty project")
 	}
@@ -353,8 +362,6 @@ func decodeOwn(raw []byte) (OwnSessionUse, error) {
 			return own, errors.New("session uses: closure requires projects and a valid digest")
 		}
 		carried.SessionSHA256, carried.Projects = own.SessionSHA256, own.Projects
-	default:
-		return own, errors.New("session uses: unknown own row kind")
 	}
 	if !reflect.DeepEqual(own, carried) {
 		return own, fmt.Errorf("session uses: own %s row has a member of another kind", own.Kind)
@@ -368,6 +375,9 @@ func decodeBroker(raw []byte) (NumberedUse, error) {
 	if err != nil {
 		return use, err
 	}
+	if !slices.Contains(UseKinds, use.Kind) {
+		return use, errors.New("session uses: unknown broker row kind")
+	}
 	if use.Number <= 0 || use.Session == "" && use.Kind != DispatchOwnRecord || !namesProjects(use.Projects) {
 		return use, errors.New("session uses: broker row needs a positive number, a valid identity and no empty project")
 	}
@@ -377,7 +387,6 @@ func decodeBroker(raw []byte) (NumberedUse, error) {
 		carried.Principal, carried.TokenUse = use.Principal, use.TokenUse
 	case BeforeRecords:
 		carried.Principals = use.Principals
-	case SealedRecord:
 	case IssuedWithYes, IssuedWithCoverage:
 		if use.UseNumber == nil || *use.UseNumber <= 0 || *use.UseNumber >= use.Number {
 			return use, errors.New("session uses: invalid issuance attestation")
@@ -411,8 +420,6 @@ func decodeBroker(raw []byte) (NumberedUse, error) {
 			return use, errors.New("session uses: own replay record names another session")
 		}
 		use.Own, carried.Own = &own, &own
-	default:
-		return use, errors.New("session uses: unknown broker row kind")
 	}
 	if !reflect.DeepEqual(use, carried) {
 		return use, fmt.Errorf("session uses: broker %s row has a member of another kind", use.Kind)

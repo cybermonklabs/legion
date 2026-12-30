@@ -41,18 +41,18 @@ func (s *Store) IssueUseCost(ctx context.Context, number int64, at time.Time) er
 	return err
 }
 
-// ConfirmUseCosts keeps at as the time when Dispatch's answer confirmed the uses numbers. It passes over a
-// cost that another transaction holds, which MeasureUseCosts then confirms.
+// ConfirmUseCosts keeps at as the time when Dispatch's answer confirmed the uses numbers. It passes
+// over a cost that another transaction holds, which MeasureUseCosts then confirms.
 func (s *Store) ConfirmUseCosts(ctx context.Context, numbers []int64, at time.Time) error {
 	_, err := s.db(ctx).Exec(ctx, `update oauth_use_costs set confirmed_at=coalesce(confirmed_at,$2)
  where number in (select number from oauth_use_costs where number=any($1::bigint[]) for update skip locked)`, numbers, at)
 	return err
 }
 
-// MeasureUseCosts claims bounded due counters and same-use latency. A new use of a sealed session counts
-// once wait has passed without its confirmation. Completed state is deleted; an outstanding measurement
-// has no age limit and survives a broker process restart. A confirmed use whose ConfirmUseCosts was lost
-// counts as confirmed at at.
+// MeasureUseCosts claims bounded due counters and same-use latency. A new use of a sealed session
+// counts once wait has passed without its confirmation. Completed state is deleted; an outstanding
+// measurement has no age limit and survives a broker process restart. A confirmed use whose
+// ConfirmUseCosts was lost counts as confirmed at at.
 func (s *Store) MeasureUseCosts(ctx context.Context, at time.Time, wait time.Duration) ([]UseCost, error) {
 	result := []UseCost{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

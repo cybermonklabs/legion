@@ -8,7 +8,7 @@ body: |-
 
   After the update, update Dispatch to a release that serves `POST /api/v2/access/session-uses`. Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs once in each process that Dispatch gave no valid answer, and `broker_session_use_messages_without_answer_total` rises. This delays no credential.
 
-  While Dispatch's row rules are off, the broker issues each credential at once and tells Dispatch beside it. Once they are on, a session of which Dispatch already knows a use gets a credential for a new person, service or project only after Dispatch confirms it. If that takes longer than two seconds, the broker answers `503 temporarily_unavailable` and the client can try again. A new use of any other session waits as long and then gets its credential. A broker whose database says that the rules are on does not start without `BROKER_PROJECT_ACCESS_URL`.
+  While Dispatch's row rules are off, the broker issues each credential at once and tells Dispatch beside it. Once they are on, a session of which Dispatch already knows a use gets a credential for a new person, service or project only after Dispatch confirms it. If that takes longer than two seconds, the broker answers `503 temporarily_unavailable` and the client can try again. A new use of any other session waits as long and then gets its credential. A broker that has just started treats every session as one that Dispatch knows, until the two have sent each other their records. A broker whose database says that the rules are on does not start without `BROKER_PROJECT_ACCESS_URL`.
 time: 2026-12-29T12:20:00Z
 custom:
   Issue: INFRA-10021
