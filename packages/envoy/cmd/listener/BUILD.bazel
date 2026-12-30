@@ -2009,6 +2009,26 @@ go_test_part(
     ],
 )
 
+[
+    go_test_part(
+        name = "repeat_three_%d" % index,
+        of = "listener_test",
+        args = [
+            "-test.count=5",
+            "-test.v",
+            "-test.run",
+            anchored(["TestAFrameThatIsHeldBackUntilItExpiresIsALoss", "TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade", "TestALossIsToldWhereTheRelayStartsAnewDuringTheJudgement", "TestALossIsToldAgainUntilTheClientConfirmsIt"]),
+        ],
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for index in range(3)
+]
+
 _EXPIRY_JOIN_PARTS = [
     "listener_expiry_join_test_part_1",
     "listener_expiry_join_test_part_2",
