@@ -50,37 +50,54 @@ interface WorkflowRun {
 
 const pageSize = 100;
 
-// The GitHub proxy answers a head's lists from Dispatch's stored CI record or from GitHub, and says
-// which in this header. A read whose answers came from both is read again with every request
-// pinned to GitHub by the same header, since the two sources may list the head at different
-// moments.
 const SOURCE_HEADER = "X-Dispatch-Source";
 const GITHUB_SOURCE = "github";
+
+interface HeadPage {
+  readonly source: string;
+  readonly kept: boolean;
+  readonly items: unknown[];
+}
 
 async function readEveryPage<T>(
   path: string,
   field: string,
   answer: { sources: Set<string>; kept: boolean },
-  headers: Readonly<Record<string, string>>
+  headers: Readonly<Record<string, string>>,
+  githubPages: Map<string, HeadPage>,
+  recordStart: () => void
 ): Promise<T[]> {
   const items: T[] = [];
+  let started = false;
   for (let page = 1; ; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
-    const response = await api.githubRest(`${path}${separator}per_page=${pageSize}&page=${page}`, {
-      headers,
-    });
-    answer.sources.add(response.headers.get(SOURCE_HEADER) ?? "");
-    answer.kept ||= response.headers.has("Age");
-    const retryAt = githubRetryAt(response);
-    if (retryAt !== undefined && retryAt > Date.now()) {
-      throw new ApiError(503, { code: "GITHUB_RATE_LIMITED" }, retryAt - Date.now());
+    const url = `${path}${separator}per_page=${pageSize}&page=${page}`;
+    let result = githubPages.get(url);
+    if (result === undefined) {
+      if (!started) {
+        recordStart();
+        started = true;
+      }
+      const response = await api.githubRest(url, { headers });
+      const retryAt = githubRetryAt(response);
+      if (retryAt !== undefined && retryAt > Date.now()) {
+        throw new ApiError(503, { code: "GITHUB_RATE_LIMITED" }, retryAt - Date.now());
+      }
+      const pageItems = ((await response.json()) as Record<string, unknown>)[field];
+      if (!Array.isArray(pageItems)) {
+        throw new Error(`GitHub answered ${path} with no ${field} list`);
+      }
+      result = {
+        source: response.headers.get(SOURCE_HEADER) ?? "",
+        kept: response.headers.has("Age"),
+        items: pageItems,
+      };
+      if (result.source === GITHUB_SOURCE) githubPages.set(url, result);
     }
-    const pageItems = ((await response.json()) as Record<string, unknown>)[field];
-    if (!Array.isArray(pageItems)) {
-      throw new Error(`GitHub answered ${path} with no ${field} list`);
-    }
-    items.push(...(pageItems as T[]));
-    if (pageItems.length < pageSize) return items;
+    answer.sources.add(result.source);
+    answer.kept ||= result.kept;
+    items.push(...(result.items as T[]));
+    if (result.items.length < pageSize) return items;
   }
 }
 
@@ -96,22 +113,25 @@ async function readHeadLists(
   repositoryPath: string,
   headSHA: string,
   headers: Readonly<Record<string, string>>,
+  githubPages: Map<string, HeadPage>,
   recordStart: () => void
 ): Promise<HeadLists> {
   const answer = { sources: new Set<string>(), kept: false };
-  recordStart();
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
     answer,
-    headers
+    headers,
+    githubPages,
+    recordStart
   );
-  recordStart();
   const workflowRuns = await readEveryPage<WorkflowRun>(
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
     answer,
-    headers
+    headers,
+    githubPages,
+    recordStart
   );
   return { checkRuns, kept: answer.kept, mixed: answer.sources.size > 1, stored: answer.sources.has("stored"), workflowRuns };
 }
@@ -123,17 +143,19 @@ async function readHeadChecks(
   verifyWhole: boolean,
   recordStart: () => void
 ): Promise<HeadLists> {
+  const githubPages = new Map<string, HeadPage>();
   const head = await readHeadLists(
     repositoryPath,
     headSHA,
     { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(verifyWhole ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) },
+    githubPages,
     recordStart
   );
   if (!head.mixed && !head.stored) return head;
   const verified = await readHeadLists(repositoryPath, headSHA, {
     ...GITHUB_REVALIDATION_HEADERS,
     [SOURCE_HEADER]: GITHUB_SOURCE,
-  }, recordStart);
+  }, githubPages, recordStart);
   return { ...verified, stored: head.stored && !head.mixed };
 }
 

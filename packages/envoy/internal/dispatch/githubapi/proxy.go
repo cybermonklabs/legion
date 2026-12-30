@@ -25,11 +25,9 @@ const Prefix = "/api/github/rest/"
 // package tags apart from the API's (api.TagGitHubCalls).
 const GitHubProxyCaller = "proxy"
 
-// SourceHeader names, on each answer the proxy relays or makes, where it came from: SourceStored
-// for an answer from Facts, SourceGitHub for GitHub's. The dashboard reads a head's check runs and
-// workflow runs in several requests; where the answers' sources differ it reads both lists again
-// with SourceHeader set to SourceGitHub on each request, which the proxy answers from GitHub alone,
-// so it never joins a stored list to GitHub's.
+// SourceHeader names the source of a proxy answer. SourceStored comes from Facts and SourceGitHub
+// comes from GitHub. To verify a stored page against GitHub, the dashboard sends SourceGitHub,
+// which bypasses the facts.
 const (
 	SourceHeader = "X-Dispatch-Source"
 	SourceStored = "stored"

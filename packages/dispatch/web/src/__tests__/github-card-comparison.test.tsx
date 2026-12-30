@@ -42,7 +42,7 @@ const roundElevenCases = [
   'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
   'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
 ] as const;
-const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch', 'check-resumes-after-missed-slots'] as const;
+const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch', 'check-resumes-after-missed-slots', 'mixed-check-sources'] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number; chargedBody?: string };
@@ -593,6 +593,23 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
           .toEqual(['Unfurl Pull A v0 open', 'Unfurl Pull A v0 open']);
         unfurlMountCharges = tally(fake.hits.filter((hit) => hit.path.toLowerCase() === UNFURL_PATH)).charged200;
         break;
+      case 'mixed-check-sources': {
+        const read = fake.read.bind(fake);
+        fake.read = async (path, init) => {
+          const response = await read(path, init);
+          if (path === checkPath && response.headers.get('X-Dispatch-Source') === 'stored') {
+            fake.result(A, 'success', false);
+          }
+          return response;
+        };
+        await at(26_000);
+        fake.result(A, 'success', true);
+        fake.missingFailure = true;
+        deliver({ type: 'ended', sub, reason: 'behind' });
+        ({ sub } = socket.subscribed('events'));
+        deliver({ type: 'events_start', sub, since: '0', replay_complete: true });
+        break;
+      }
       case 'obsolete-check-in-ready-batch': {
         if (!baseline) notifyManager.setScheduler(oneTaskNotifications());
         await at(21_000);
@@ -766,6 +783,22 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
       checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
     } }));
+    if (name === 'mixed-check-sources') {
+      const workflow = `repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`;
+      const starts = fake.hits
+        .filter((hit) => hit.path === workflow && hit.upstream !== undefined && hit.at >= started + 26_000)
+        .map((hit) => hit.at - started);
+      const first = starts[0];
+      expect(first).toBeDefined();
+      if (first === undefined) throw new Error('No upstream workflow read after the socket gap');
+      const inWindow = starts.filter((time) => time < first + 30_000);
+      console.log(`Mixed-source upstream workflow page 1 starts (ms): ${JSON.stringify(inWindow)}`);
+      expect(end.checks).toBe('failure');
+      if (!baseline) {
+        expect(listReads().some((hit) => hit.at >= started + 26_000 && hit.proxy === 'stored')).toBe(true);
+        expect(inWindow).toEqual([first]);
+      }
+    }
     if (shortestGaps !== undefined) {
       for (const [resource, gap] of Object.entries(shortestGaps)) {
         expect(gap ?? -1, resource).toBeGreaterThanOrEqual(30_000);

@@ -48,7 +48,7 @@ Each concern goes through one module (paths under `web/src/`):
   Equivalent pull request addresses share metadata, and their cards share check data for each head.
   Unfurls whose repository names differ only in letter case share one query and one proxy cache entry.
   The scheduler waits at least 30 seconds between refreshes of the same pull resource and merges requests that arrive while it waits.
-  Each check refresh reads the check runs and workflow runs for the current head.
+  Each check refresh reads check runs and workflow runs for the current head, reusing pages GitHub already answered if it retries against GitHub alone.
   If the head changes while a check refresh is queued, the scheduler drops that refresh.
   A `Retry-After` deadline applies across the pull request's resources.
   A visible card conditionally rereads its check lists while the head's stored CI record is incomplete.

@@ -74,11 +74,7 @@ test("a pull request whose checks could not be read says so beside its title and
   }
 });
 
-// The proxy answers a head's check runs from Dispatch's stored CI record or from GitHub and names
-// which in X-Dispatch-Source. A read whose lists came from both is read again with each request
-// pinned to GitHub. Here the proxy, left to choose, would always answer the check runs from the
-// record (a passing run alone) and the workflow runs from GitHub; GitHub lists a failing run too.
-test("a pull request's checks read from two sources are read again from GitHub alone", async () => {
+test("a mixed-source check refresh reuses workflow runs already read from GitHub", async () => {
   const sourced = (body: unknown, source: string) =>
     new Response(JSON.stringify(body), {
       headers: { "Content-Type": "application/json", "X-Dispatch-Source": source },
@@ -114,12 +110,13 @@ test("a pull request's checks read from two sources are read again from GitHub a
   try {
     const link = await view.q.findByRole("link");
     expect(await within(link).findByText("checks: failure")).toBeDefined();
-    const headers = githubRest.mock.calls
+    const requests = githubRest.mock.calls
       .filter(([path]) => !path.endsWith("/pulls/7"))
-      .map(([, init]) => init?.headers);
-    const revalidate = { "Cache-Control": "no-cache" };
-    const pinned = { ...revalidate, "X-Dispatch-Source": "github" };
-    expect(headers).toEqual([{}, {}, pinned, pinned]);
+      .map(([path, init]) => [path, init?.headers]);
+    const check = "repos/owner/repository/commits/abc123/check-runs?per_page=100&page=1";
+    const workflows = "repos/owner/repository/actions/runs?head_sha=abc123&per_page=100&page=1";
+    const pinned = { "Cache-Control": "no-cache", "X-Dispatch-Source": "github" };
+    expect(requests).toEqual([[check, {}], [workflows, {}], [check, pinned]]);
   } finally {
     view.unmount();
     githubRest.mockRestore();
