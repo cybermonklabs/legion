@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -240,6 +241,7 @@ func TestStoredEndsAcrossCopiesAndRestores(t *testing.T) {
 	})
 	t.Run("a-restart-without-the-logins-database", restartWithoutTheLoginsDatabase)
 	t.Run("ends-of-the-login-alone-and-a-restored-broker", endsOfTheLoginAloneAndARestoredBroker)
+	t.Run("both-databases-from-one-backup", bothDatabasesFromOneBackup)
 }
 
 func (s *endsStand) requireEachCopyDecides(t *testing.T, loginURL string) {
@@ -319,6 +321,20 @@ func (s *endsStand) requireAtThePaths(t *testing.T, when string) {
 	}
 }
 
+// backupOf copies a database that nobody is connected to.
+func backupOf(t *testing.T, databaseURL string) string {
+	t.Helper()
+	from, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set []string
+	if schema := from.Query().Get("search_path"); schema != "" {
+		set = []string{"search_path=" + schema}
+	}
+	return testdb.DatabaseOn(t, os.Getenv(storetest.DatabaseURLEnv), strings.TrimPrefix(from.Path, "/"), "broker_test", set...)
+}
+
 func endsOfTheLoginAloneAndARestoredBroker(t *testing.T) {
 	t.Parallel()
 	s, loginURL := newEndsStand(t), storetest.DatabaseURL(t)
@@ -342,13 +358,8 @@ func endsOfTheLoginAloneAndARestoredBroker(t *testing.T) {
 	if err := own.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	stopBroker(t, s.brokers[0])
-	s.brokers = nil
-	from, err := url.Parse(s.databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backupURL := testdb.DatabaseOn(t, os.Getenv(storetest.DatabaseURLEnv), strings.TrimPrefix(from.Path, "/"), "broker_test", "search_path="+from.Query().Get("search_path"))
+	s.start(t)
+	backupURL := backupOf(t, s.databaseURL)
 	s.start(t, settings)
 
 	login := connectTo(t, loginURL)
@@ -404,4 +415,68 @@ func endsOfTheLoginAloneAndARestoredBroker(t *testing.T) {
 	s.databaseURL, s.env = backupURL, append(s.env, "BROKER_DATABASE_URL="+backupURL)
 	s.start(t, settings)
 	s.requireDecides(t, "on the restored database", s.brokers[0], callers, true)
+}
+
+func (s *endsStand) giveEnd(t *testing.T, broker *brokerProcess, end map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, answer := newPlainBroker(broker.Addr).callAs(t, http.MethodPost, "/v1/nats/ends", s.operatorToken(t), "application/json", string(body)); status != http.StatusOK {
+		t.Fatalf("the end %s = %d %v, want 200", body, status, answer)
+	}
+}
+
+func bothDatabasesFromOneBackup(t *testing.T) {
+	t.Parallel()
+	s, loginURL := newEndsStand(t), storetest.DatabaseURL(t)
+	s.env = append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL)
+	settings := s.cuts(t)
+	s.start(t, settings)
+	callers := s.tradeBeforeTheEnds(t, s.brokers[0])
+	later := callers[len(callers)-1]
+	later.name, later.ends = "a machine with a later token of the ended account", true
+	s.start(t)
+	backupURL, backupLoginURL := backupOf(t, s.databaseURL), backupOf(t, loginURL)
+
+	s.start(t, settings)
+	for _, end := range []map[string]any{{"pod_uid": endedPod}, {"pod_uid": endedRegistrar}, {"account": "google:" + poolFleetAccount}} {
+		end["reason"] = "its token leaked"
+		s.giveEnd(t, s.brokers[0], end)
+	}
+	s.requireDecides(t, "before the restore", s.brokers[0], callers, true)
+	acts := testwait.Until(t, "the log's lines for the three ends", func() ([]map[string]any, bool) {
+		stored := recordsWith(s.brokers[0].Log(), endActLine, nil)
+		return stored, len(stored) == 3
+	})
+	s.start(t)
+
+	s.databaseURL, s.env = backupURL, append(s.env, "BROKER_DATABASE_URL="+backupURL, config.NATSLoginDatabaseVariable+"="+backupLoginURL)
+	s.reconcile(t, backupURL, "without the ends since the backup", endsChanged(0, 0, 0, 0))
+	alone := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings, []string{"BROKER_NATS_URLS=nats://127.0.0.1:1"})})
+	s.requireDecides(t, "without the ends since the backup", alone, callers, false)
+
+	for _, act := range acts {
+		end := map[string]any{"reason": "given again after a restore"}
+		if account, ofAnAccount := act["account"].(string); ofAnAccount {
+			end["account"] = "google:" + account
+		} else {
+			end["pod_uid"] = act["pod_uid"]
+		}
+		s.giveEnd(t, alone, end)
+	}
+	s.reconcile(t, backupURL, "after two pods and an account were ended again, each a moment earlier at the broker than at the login,", endsChanged(2, 1, 0, 0))
+	atBroker, atLogin := endsIn(t, connectTo(t, backupURL), brokerEnds), endsIn(t, connectTo(t, backupLoginURL), loginEnds)
+	if len(atBroker) != 3 || !maps.Equal(atBroker, atLogin) {
+		t.Errorf("the restored databases have the ends %v and %v, want the same three", atBroker, atLogin)
+	}
+	s.requireDecides(t, "the copy that took the ends again", alone, callers, true)
+
+	s.start(t, settings)
+	s.requireDecides(t, "a copy that started after them", s.brokers[0], callers, true)
+	s.requireAtTheHub(t, "a copy that started after them", false)
+	issued := time.Now().Truncate(time.Second).Add(time.Second)
+	awaitTime(t, issued)
+	newLiveBroker(s.brokers[0].Addr, proofKey(t)).exchanged(t, machineForm(s.googleToken(t, lifeOf(issued, issued.Add(time.Hour))), "example-pool-3"))
 }
