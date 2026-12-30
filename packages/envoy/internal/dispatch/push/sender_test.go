@@ -1047,11 +1047,11 @@ func TestAGoneResponseKeepsAFreshDeviceThatAcceptedALaterPush(t *testing.T) {
 			_, err := NewSender(cfg).sendDue(f.ctx, waiting)
 			checkTest(t, err)
 			f.requests(2)
-			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, second); n != 1 {
-				t.Fatalf("accepted deliveries of the later push = %d, want 1", n)
-			}
 			if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 1 {
 				t.Fatalf("a late HTTP %d of the first push deleted a device that has accepted a later one", status)
+			}
+			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, second); n != 1 {
+				t.Fatalf("accepted deliveries of the later push = %d, want 1", n)
 			}
 			f.service.SetStatus(http.StatusCreated)
 			f.clock.Advance(time.Second)
