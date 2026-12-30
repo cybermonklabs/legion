@@ -253,7 +253,7 @@ function signalWords(signal: PresetSignal | undefined): CountSignalLine["signal"
   return {
     count,
     flag: flag && {
-      ...flag,
+      count: flag.count,
       tone: flag.word === "failing" ? "failed" : "decision",
       words: FILTER_SIGNAL_WORDS[flag.word],
     },

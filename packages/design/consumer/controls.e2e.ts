@@ -21,6 +21,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
 const WRAPPED_NAME = "observatory/telescope-dome-controller";
+const FILLED_NAME = "33% of the window";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -293,7 +294,7 @@ test.describe("with a touch screen", () => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME, FILLED_NAME]) {
       const target = await textButtons(page)
         .getByRole("button", { name, exact: true })
         .evaluate((button) => {
@@ -311,16 +312,20 @@ test.describe("with a touch screen", () => {
             top = Math.min(top, y - height / 2);
             bottom = Math.max(bottom, y + height / 2);
           }
-          const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
+          const x = face.left + face.width / 2;
+          const hit = document.elementFromPoint(x, top + 1);
+          const middle = document.elementFromPoint(x, face.top + face.height / 2);
           return {
             width: right - left,
             height: bottom - top,
             hits: hit !== null && button.contains(hit),
+            meets: middle !== null && button.firstElementChild?.contains(middle),
           };
         });
       expect(target.width, `${name} target width`).toBeGreaterThanOrEqual(44);
       expect(target.height, `${name} target height`).toBeGreaterThanOrEqual(44);
       expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
+      expect(target.meets, `the pointer meets what ${name} draws, not its press area`).toBe(true);
     }
   });
 
@@ -662,7 +667,7 @@ test("a text button's focus ring is square, or has the corner the button is give
 }) => {
   await open(page, 1440);
   const drawn: Record<string, { style: string; radius: string }> = {};
-  for (const name of [SHORT_NAME, "33% of the window"]) {
+  for (const name of [SHORT_NAME, FILLED_NAME]) {
     const button = textButtons(page).getByRole("button", { name, exact: true });
     await focusByKeyboard(page, button);
     drawn[name] = await button.evaluate((node) => {
@@ -672,7 +677,7 @@ test("a text button's focus ring is square, or has the corner the button is give
   }
   expect(drawn).toEqual({
     [SHORT_NAME]: { style: "solid", radius: "0px" },
-    "33% of the window": { style: "solid", radius: "8px" },
+    [FILLED_NAME]: { style: "solid", radius: "8px" },
   });
 });
 

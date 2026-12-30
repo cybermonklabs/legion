@@ -13,11 +13,11 @@ import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff } from "./focus-place";
 import { heldPress } from "./held-press";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { PanelTrigger } from "./PanelTrigger";
 
 const ITEM = `flex min-h-11 w-full items-center gap-2 rounded px-2 text-left text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} refused:cursor-not-allowed ${secondaryButtonDisabledText}`;
 
-const ITEM_APPEARANCE: PanelTriggerAppearance = { className: ITEM, kind: "class" };
+const ITEM_APPEARANCE = { className: ITEM, kind: "class" } as const;
 
 const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
 

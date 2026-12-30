@@ -30,12 +30,19 @@ export function PanelAction({
   size,
 }: {
   readonly action: BarActionProps;
-  readonly appearance: PanelTriggerAppearance;
-  readonly children?: ReactNode;
   readonly panel: ViewPanelProps["children"];
   readonly role?: ViewPanelProps["role"];
   readonly size?: ControlSize;
-}): ReactNode {
+} & (
+  | {
+      readonly appearance: Extract<PanelTriggerAppearance, { readonly kind: "bar" }>;
+      readonly children?: never;
+    }
+  | {
+      readonly appearance: Extract<PanelTriggerAppearance, { readonly kind: "class" }>;
+      readonly children: ReactNode;
+    }
+)): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <ViewPanel
