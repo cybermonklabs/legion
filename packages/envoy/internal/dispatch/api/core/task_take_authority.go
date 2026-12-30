@@ -378,7 +378,7 @@ func TaskPlanHasCustody(ctx context.Context, q store.Queryer, issue string) (boo
 }
 
 // RunsTaskWorkflow reports whether issue runs by tasks with attempts: its plan task holds custody,
-// or its newest plan defines such tasks. Otherwise its project's daemon runs it by steps.
+// or its newest plan defines such tasks.
 func RunsTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (bool, error) {
 	if held, err := TaskPlanHasCustody(ctx, q, issue); err != nil || held {
 		return held, err

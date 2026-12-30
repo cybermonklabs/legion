@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/task-dependency-wake.json, step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes")
+var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -197,7 +197,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		eventID := "dispatch-" + strconv.FormatInt(id, 10)
 		if message.Subject != wakeSubject || envelope.Topic != wakeSubject || envelope.EventID != eventID ||
 			envelope.DedupeKey != eventID+":dependency:"+recordIssueKey ||
-			wake != (report.NewTaskDependencyWake(id, 0, recordIssueKey, "TT")) {
+			wake != report.NewTaskDependencyWake(id, recordIssueKey, "TT") {
 			t.Fatalf("the issue message on %s is %+v carrying %+v, want the wake of %s in project TT for its plan event",
 				message.Subject, envelope, wake, recordIssueKey)
 		}
@@ -328,8 +328,7 @@ func TestTheTaskDependencyWakeIsTheExampleOfItsReaders(t *testing.T) {
 	t.Parallel()
 	source := contracts.Envelope{EventID: "dispatch-7001", Source: "dispatch", SourceEventID: "7001",
 		DedupeKey: "dispatch-7001", IssuedAt: 1798600000000, TraceID: "trace-7001"}
-	event := model.Event{ID: 7001, Seq: 12, Type: report.TaskChangedEvent, Actor: model.Actor{Kind: "session", ID: "legion-daemon:TT"}}
-	wake, err := taskDependentDestination(source, event, taskDependentIssue{project: "TT", issue: recordIssueKey})
+	wake, err := taskDependentDestination(source, 7001, taskDependentIssue{project: "TT", issue: recordIssueKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +526,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	}
 	var carried report.TaskDependencyWake
 	if err := json.Unmarshal([]byte(planWakes[0].Payload), &carried); err != nil ||
-		carried != (report.NewTaskDependencyWake(plan.ID, 0, recordIssueKey, "TT")) {
+		carried != report.NewTaskDependencyWake(plan.ID, recordIssueKey, "TT") {
 		t.Fatalf("plan record %d's wake carries %+v (%v), want plan record %d waking %s of TT", plan.ID, carried, err, plan.ID, recordIssueKey)
 	}
 	if woke := wakesOf(batch[owned.ID]); len(woke) != 0 {

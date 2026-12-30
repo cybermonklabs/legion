@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -123,8 +124,8 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 		if err := decoder.Decode(&payload); err != nil {
 			t.Fatalf("decode the wake on %s: %v", message.Subject, err)
 		}
-		if payload.Seq <= 0 || payload.Notify == nil || *payload.Notify || payload.Payload == nil {
-			t.Errorf("wake on %s carries %s; want a seq above 0, notify false and an object as payload, which a daemon that does not know the type demands of every event",
+		if payload.Seq != 1 || payload.Notify == nil || *payload.Notify || payload.Payload == nil {
+			t.Errorf("wake on %s carries %s; want seq 1, notify false and an object as payload, which a daemon that does not know the type demands of every event",
 				message.Subject, item.Payload)
 		}
 		if payload.Actor.Kind == "" || !payload.Quiet {

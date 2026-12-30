@@ -860,11 +860,13 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 							for _, plan := range []struct {
 								name  string
 								tasks []map[string]any
+								held  bool
 								taken bool
 							}{
-								{"no-plan", nil, true},
-								{"plan-of-steps", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, true},
-								{"plan-of-tasks", []map[string]any{{"id": "work", "role": "implementer"}}, false},
+								{"no-plan", nil, false, true},
+								{"plan-of-steps", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, false, true},
+								{"plan-of-steps-whose-plan-task-is-held", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, true, false},
+								{"plan-of-tasks", []map[string]any{{"id": "work", "role": "implementer"}}, false, false},
 							} {
 								t.Run("project-daemon/"+plan.name, func(t *testing.T) {
 									root := newRoot(t)
@@ -872,6 +874,13 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 										apitest.RequireTaken(t, "the daemon selects the "+plan.name, daemon.Send(t, http.MethodPut,
 											"/api/"+route.version+"/issues/"+root+"/plans/"+uuid.NewString(),
 											map[string]any{"source": "default", "generation": 1, "tasks": plan.tasks}), http.StatusOK)
+									}
+									if plan.held {
+										workflow := "/api/v2/issues/" + root
+										read := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
+										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
+											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)
 									}
 									if !plan.taken {
 										requireRootDisplayRefused(t, rig, root, route, daemon, stage)

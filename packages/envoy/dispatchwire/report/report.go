@@ -253,10 +253,10 @@ type TaskChanged struct {
 }
 
 // TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
-// Seq is the source event's, never a revision of IssueKey. A daemon that does not know Type passes
-// over the event only where Seq is above 0, Notify is present and Payload is an object, and
-// otherwise reports a broken delivery. A session that follows IssueKey is shown an unreadable event
-// unless Actor is there, and nothing where the event is quiet.
+// Seq is 1 in every wake: a daemon that runs issues by steps reports a broken delivery for an event
+// without a Seq above 0, a Notify or an object as Payload, and the source event's own Seq would tell
+// a reader of IssueKey about an issue that it may not see. A session that follows IssueKey is shown
+// an unreadable event unless Actor is there, and nothing where the event is quiet.
 type TaskDependencyWake struct {
 	ID       int64     `json:"id"`
 	IssueKey string    `json:"issue_key"`
@@ -275,11 +275,11 @@ type WakeActor struct {
 	ID   string `json:"id"`
 }
 
-// NewTaskDependencyWake answers the quiet wake of issue, in project, by the event source. Its Seq is
-// that event's own, or 1 for an event that no issue owns, which has none. A system actor writes it:
-// whoever wrote the source event did not act on issue, and its readers may not see that writer.
-func NewTaskDependencyWake(source, seq int64, issue, project string) TaskDependencyWake {
-	return TaskDependencyWake{ID: source, IssueKey: issue, Project: project, Seq: max(seq, 1),
+// NewTaskDependencyWake answers the quiet wake of issue, in project, by the event source. A system
+// actor writes it: whoever wrote the source event did not act on issue, and a reader of issue may
+// not see that writer.
+func NewTaskDependencyWake(source int64, issue, project string) TaskDependencyWake {
+	return TaskDependencyWake{ID: source, IssueKey: issue, Project: project, Seq: 1,
 		Type: TaskDependencyChangedEvent, Actor: WakeActor{Kind: "system", ID: "dispatch-task-dependency"}, Quiet: true}
 }
 

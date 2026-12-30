@@ -2470,8 +2470,7 @@ describe("renderInbound dispatch events", () => {
         )
       ) as { topic: string; payload: string };
       expect(renderInbound(JSON.stringify(wake), reader, wake.topic).skip).toBe(true);
-      const { actor, ...unsigned } = JSON.parse(wake.payload) as Record<string, unknown>;
-      expect(actor).toEqual({ kind: "system", id: "dispatch-task-dependency" });
+      const unsigned = { ...JSON.parse(wake.payload), actor: undefined };
       const shown = { ...wake, payload: JSON.stringify(unsigned) };
       expect(renderInbound(JSON.stringify(shown), reader, wake.topic).skip).toBe(false);
     });
