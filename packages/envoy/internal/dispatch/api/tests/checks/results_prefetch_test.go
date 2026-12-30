@@ -27,7 +27,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 				verification, check = apitest.ParityDefaultBranchCheck, "d1"
 			}
 			issue := pair.Issue(t, "PFP", verification)
-			for _, sha := range []string{behindHeadCommit, strayCommit, apitest.IntegrationCommit} {
+			for _, sha := range []string{behindHeadCommit, apitest.StrayCommit, apitest.IntegrationCommit} {
 				pair.Record(t, issue, check, sha)
 				if !branch {
 					pair.Record(t, issue, "k3", sha)

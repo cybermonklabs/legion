@@ -322,7 +322,8 @@ func passingRefusal(refusal *agentwire.Error) bool {
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
-	page, err := goingrun.ReadContext(ctx, w.a.S.Deps.Store.Pool, w.run.ID, login)
+	pool := w.a.S.Deps.Store.Pool
+	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
 	if err != nil {
 		return "", err
 	}

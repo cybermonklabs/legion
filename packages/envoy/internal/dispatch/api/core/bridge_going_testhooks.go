@@ -48,6 +48,8 @@ func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.source
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
@@ -64,6 +66,8 @@ const GoingGrantSourceLostForTest = goingGrantSourceLost
 
 var GoingKeepLinkWordsForTest = goingKeepLinkWords
 
+var GoingOneOfArgumentsForTest = goingOneOfArguments
+
 func GoingReadRowsNothingForTest(v *goingReadRows) bool { return v.nothing }
 
 func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
@@ -71,6 +75,8 @@ func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
 var GoingReadSourcesForTest = goingReadSources
 
 const GoingReplyFrameForTest = GoingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
