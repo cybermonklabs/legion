@@ -316,7 +316,7 @@ test("the app refuses a new base, a same-origin object, and an off-origin form",
   await page.goto("/");
   const originalBase = await page.evaluate(() => document.baseURI);
   await addCanaries(page);
-  await page.getByRole("button", { name: "Submit policy probe" }).click();
+  await page.getByRole("button", { name: "Submit policy probe" }).click({ noWaitAfter: true });
   await expect
     .poll(async () =>
       (await violationsOf(page))
