@@ -162,7 +162,7 @@ function owed(state: Session): boolean {
   const isReadable =
     mailbox.reading !== "none" ||
     ((!isMailHeld(follows) || goes(lanes.list) || isOut("list")) &&
-      (goes(lanes.mail) || isOut("mail")));
+      ((goes(lanes.mail) && (pageWait(mailbox) ?? 0) < last) || isOut("mail")));
   if (!isReadable) return false;
   return (
     [...refusals.pending].some(
