@@ -15,7 +15,7 @@ type AccountEntry struct {
 	Project        string
 	Person         string
 	Job            exchange.JobProjects
-	Session        string
+	Session        exchange.FixedSessions
 	IssueCreatePod string
 	Issuers        []string
 }

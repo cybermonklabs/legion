@@ -11,6 +11,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
+import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -898,7 +899,12 @@ test("while one source refreshes, the other source's Refresh is held: it takes t
     await screen.findByRole("button", { name: "Refreshing acme/infra…" });
     const other = screen.getByRole("button", { name: "Refresh legion/legion" });
     expect(heldNotDisabled(other as HTMLButtonElement, "Refresh legion/legion")).toBe(true);
-    expect(other).toHaveAttribute("aria-busy", "true");
+    expect(other).not.toHaveAttribute("aria-busy");
+    expect(other).toHaveAccessibleDescription("Another source is refreshing.");
+    expect(screen.getByRole("button", { name: "Refreshing acme/infra…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
 
     act(() => other.focus());
     await user.keyboard("{Enter}");
@@ -1093,11 +1099,13 @@ async function attachmentWriteHandsOn(
     }
     const pressed = row.getByRole("button", { name: controlName });
     act(() => pressed.focus());
-    await user.keyboard("{Enter}");
+    const armed = await pressArms(() => user.keyboard("{Enter}"));
     if (label === "Attach to…" || label === "Re-attach to…") {
       const search = await screen.findByRole("combobox", { name: "Search components" });
       await user.type(search, "dispatch server");
       await user.keyboard("{ArrowDown}{Enter}{Escape}");
+    } else {
+      expect(armed, `the press of ${label} does not arm the hand-off of the focus`).toBe(true);
     }
     await waitFor(() => expect(pane.patchIssue).toHaveBeenCalledTimes(1));
     expect(document.activeElement === pressed, `Focus was ${document.activeElement?.tagName}`).toBe(
