@@ -291,7 +291,13 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 			return sameTime(p.LastEventAt, eventAt) && sameTime(p.LastReconcileAt, reconciledAt) && p.LastError == nil
 		}},
 		{"RecordReconcileError", func() error { return RecordReconcileError(ctx, pool, "rate limited") }, func(p freshnessPayload) bool {
-			return sameTime(p.LastReconcileAt, reconciledAt) && p.LastError != nil && *p.LastError == "rate limited"
+			return sameTime(p.LastReconcileAt, reconciledAt) && p.LastError != nil && *p.LastError == "The last delivery reconcile failed."
+		}},
+		{"RecordEventAt beside an error", func() error { return RecordEventAt(ctx, pool) }, func(p freshnessPayload) bool {
+			return p.LastError != nil && *p.LastError == "The last delivery reconcile failed."
+		}},
+		{"RecordReconcileSuccess after an error", func() error { return RecordReconcileSuccess(ctx, pool, reconciledAt) }, func(p freshnessPayload) bool {
+			return p.LastError == nil
 		}},
 	}
 	for _, write := range writes {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type deliveryFreshnessRow struct {
@@ -17,23 +16,14 @@ type deliveryFreshnessRow struct {
 	LastError       *string    `json:"last_error"`
 }
 
-const deliveryFreshnessErrorLength = 1000
-
-func freshnessError(lastError *string) *string {
-	if lastError == nil {
-		return nil
-	}
-	cut := text.HeadRunes(*lastError, deliveryFreshnessErrorLength)
-	if cut == *lastError {
-		return lastError
-	}
-	return &cut
-}
-
 func (h *DeliveryHub) applyFreshness(g *hubGeneration, payload string) {
 	var row deliveryFreshnessRow
 	if err := json.Unmarshal([]byte(payload), &row); err != nil {
 		slog.Warn("dispatch: delivery live hub could not read a freshness notification", "error", err)
+		return
+	}
+	if row.LastError != nil {
+		Signal(g.wakeFreshness)
 		return
 	}
 	now := h.Clock.Now()
@@ -64,7 +54,7 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 		return
 	}
 	h.hearFreshnessLocked(g, deliveryFreshnessRow{
-		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
+		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
 	}, now)
 }
 
