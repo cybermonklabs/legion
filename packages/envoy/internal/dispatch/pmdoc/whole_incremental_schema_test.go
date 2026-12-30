@@ -11,10 +11,10 @@ func paritySchemaTransaction(doc **crdt.Doc, answer *parityAnswer, mint func() f
 		if err := crdt.ApplyUpdateV1(edited, crdt.EncodeStateAsUpdateV1(*doc, nil), nil); err != nil {
 			return nil, err
 		}
-		keep := false
+		keep, fragment := false, edited.GetXmlFragment("prosemirror")
 		edited.Transact(func(txn *crdt.Transaction) {
 			var refusal error
-			if keep, refusal = edit(txn, edited.GetXmlFragment("prosemirror")); refusal != nil {
+			if keep, refusal = edit(txn, fragment); refusal != nil {
 				keep, answer.refusal = false, parityError(refusal)
 			}
 		})
