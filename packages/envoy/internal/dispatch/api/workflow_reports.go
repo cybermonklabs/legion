@@ -945,7 +945,9 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, core.ErrReportSession)
 		return true
 	}
-	w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	if sent, _, err := core.RequestKeyHeader(r); err == nil {
+		sent.Echo(w)
+	}
 	if requested != target || core.V2Body[report.Submission](r).Launch != launch || digest != keptDigest {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.KeyReused, "this report key holds a different request: send the changed request under a new key"))
 		return true
