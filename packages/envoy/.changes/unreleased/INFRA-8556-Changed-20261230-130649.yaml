@@ -4,10 +4,13 @@ body: |-
   `max_parallel_maintenance_workers = 0` (`alter database … set`), so each session there, of every
   login, builds an index, runs a REINDEX, a CLUSTER or a VACUUM FULL, and cleans a VACUUM's indexes
   in one process unless the session sets another value. pg_textsearch 1.5.1 can leave rows out of a
-  keyword index that several processes build over rows updated in place; the runner's builds and the
-  store README's commands already set 0 in their sessions, and the default now also covers a build
-  that sets nothing, such as one typed by hand. A session that sets its own value keeps it. The way
-  back is the migration's `.down.sql`, run by hand.
+  keyword index that several processes build over rows updated in place. The runner's concurrent
+  builds and the store README's pg_repack and VACUUM FULL commands already set 0 in their sessions;
+  the default now also covers a build that sets nothing, such as the README's REINDEX, the index
+  builds a backfill prints, or one typed by hand. A session that sets its own value keeps it. The
+  login that runs the migrations (`databaseUser`) must own the database or be a member of its owner
+  with inherit, or the migration fails with `must be owner of database`. To undo it, roll back to a
+  release without it first, then run its `.down.sql` by hand.
 time: 2026-12-30T13:06:49Z
 custom:
     Issue: INFRA-8556

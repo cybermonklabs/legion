@@ -60,6 +60,7 @@ func TestEveryLoginStartsWithOneProcessForMaintenance(t *testing.T) {
 		}
 	})
 	for _, statement := range []string{
+		"grant " + owner + " to current_user with set true, inherit true",
 		"create role " + migrator + " login nosuperuser nocreaterole password '" + password + "' in role " + owner,
 		"create role " + reader + " login nosuperuser nocreaterole password '" + password + "'",
 		"alter database " + database + " owner to " + owner,
