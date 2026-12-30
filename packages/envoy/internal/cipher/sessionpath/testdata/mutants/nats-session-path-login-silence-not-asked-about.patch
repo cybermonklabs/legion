@@ -4,13 +4,12 @@
 # must fail: TestAChangeOfAnOldTableNeverWaitsForItsClient/it-never-reaches-the-server
 --- a/packages/envoy/internal/cipher/store/silence.go
 +++ b/packages/envoy/internal/cipher/store/silence.go
-@@ -66,6 +66,9 @@
- }
- 
- func (s *Store) awaitSilence(ctx context.Context, backend uint32, silent func()) {
-+	if silent != nil {
-+		return
-+	}
- 	poll := time.NewTicker(silencePoll)
- 	defer poll.Stop()
- 	var apart *pgx.Conn
+@@ -61,7 +61,7 @@
+ 	asked := make(chan struct{})
+ 	go func() {
+ 		defer close(asked)
+-		if clock.Real().Sleep(working, silencePoll) == nil && s.endIdle(working, own, silenceLimit) {
++		if working == nil && s.endIdle(working, own, silenceLimit) {
+ 			end(errSilentConnection)
+ 		}
+ 	}()
