@@ -61,8 +61,14 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		if approved {
 			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
 		}
+		if refusal := a.sourcesSeen(ctx, request, caller); refusal != nil {
+			return answer, refusal
+		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindGrant:
+		if refusal := a.sourcesSeen(ctx, request, caller); refusal != nil {
+			return answer, refusal
+		}
 		return agentwire.CallAnswer{Status: http.StatusOK}, nil
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
@@ -180,7 +186,11 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		decider.timeout = a.decisionTime
 	}
 	result, err := decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
-		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+		caller, refusal := a.authorizeCall(ctx, request)
+		if refusal == nil {
+			refusal = a.sourcesSeen(ctx, request, caller)
+		}
+		if refusal != nil {
 			return refusal
 		}
 		return nil

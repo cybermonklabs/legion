@@ -121,10 +121,10 @@ func issueFields(status, assignee string, openChildren int, claimKind, claimID, 
 func goingHitOf(result displaymodel.SearchResult) going.Hit {
 	snippet := html.UnescapeString(strings.NewReplacer("<mark>", "", "</mark>", "").Replace(result.Snippet))
 	return going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href, Snippet: snippet,
-		Block: deref(result.BlockID)}
+		Block: deref(result.BlockID), Owner: result.Owner}
 }
 
-var goingNamedQuery = `select i.key, i.title from issues i
+var goingNamedQuery = `select i.key, i.title, i.status from issues i
  where i.key = any($1::text[]) and ($2 = '' or i.project_key = $2) and ` + access.ProjectClause("i.project_key", "$3") + `
  order by array_position($1::text[], i.key)`
 
@@ -136,11 +136,12 @@ func goingNamedIssues(ctx context.Context, pool *store.Pool, keys []string, proj
 	defer rows.Close()
 	var hits []going.Hit
 	for rows.Next() {
-		var key, title string
-		if err := rows.Scan(&key, &title); err != nil {
+		var key, title, status string
+		if err := rows.Scan(&key, &title, &status); err != nil {
 			return nil, err
 		}
-		hits = append(hits, going.Hit{Kind: "issue", ID: key, Title: title, Href: "/issues/" + url.PathEscape(key)})
+		hits = append(hits, going.Hit{Kind: "issue", ID: key, Title: title, Href: "/issues/" + url.PathEscape(key),
+			Owner: model.SearchOwner{Kind: "issue", Key: key, Title: title, Status: status}})
 	}
 	return hits, rows.Err()
 }

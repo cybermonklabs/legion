@@ -219,9 +219,9 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 			t.Errorf("%s answers rows of its own caller, so an answer from it is made from them and not from nothing", route.Pattern)
 		case !rows.nothing && wide:
 			t.Errorf("%s answers the same rows to every caller, so an answer from it should be made from nothing", route.Pattern)
-		case !rows.nothing && rows.unheld != (route.Sight == sightUntilPrivate):
+		case rows.unheld != (route.Sight == sightUntilPrivate):
 			t.Errorf("%s is %s and its rows say unheld = %t", route.Pattern, route.Sight, rows.unheld)
-		case !rows.nothing && rows.open != open:
+		case rows.open != open:
 			t.Errorf("%s is %s, which answers a restricted member %t, and its rows say open = %t", route.Pattern, route.Sight, !open, rows.open)
 		}
 	}

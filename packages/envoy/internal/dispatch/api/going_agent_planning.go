@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -181,6 +182,25 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 	}
 }
 
+func (a *AgentListener) sourcesSeen(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) *agentwire.Error {
+	lease := a.leases.of(request.Run, request.LeaseToken)
+	if lease == nil {
+		return nil
+	}
+	hidden, err := a.s.hiddenSources(ctx, goingVisibilityActor(caller.actor), lease.sources.all())
+	switch {
+	case err != nil:
+		return goingWorkerError(agentwire.CallCall, request.Run, err)
+	case len(hidden) == 0:
+		return nil
+	}
+	ended := goingGrantEnded{Reason: goingGrantSourceLost}
+	refusal := &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+	a.leases.refuse(request.Run, request.LeaseToken, refusal)
+	a.s.goingRunEvents.Notify("")
+	return refusal
+}
+
 func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	asked, err := url.Parse(request.Read)
 	if err != nil || asked.Scheme != "" || asked.Host != "" || !strings.HasPrefix(asked.Path, "/api/") {
@@ -198,11 +218,17 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	caller.actor = goingVisibilityActor(caller.actor)
+	var before model.Viewer
+	if lease != nil {
+		if before, err = a.s.viewerOf(ctx, caller.actor); err != nil {
+			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+	}
 	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
 	if lease == nil {
 		return answer, nil
 	}
-	if err := a.recordRead(ctx, &lease.sources, caller.actor, path, answer); err != nil {
+	if err := a.recordRead(ctx, &lease.sources, caller.actor, before, path, answer); err != nil {
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	answer.Unsaved = lease.sources.wantsSaving()

@@ -82,7 +82,7 @@ func (a *answer) wantsListing(targets []string) bool {
 		return true
 	case look.children && len(targets) == 1 && (look.chart || look.table || look.count):
 		return true
-	case len(targets) == 0 && (look.chart || look.table || look.count):
+	case len(targets) == 0 && (look.chart || look.table || look.count || labelsAsked.MatchString(a.request.Words)):
 		return true
 	}
 	return false
@@ -211,8 +211,10 @@ func (a *answer) list(ctx context.Context, targets []string) error {
 	a.listed = true
 	asks := a.look.listsAsks()
 	byParent := a.look.children && len(targets) == 1 && !asks
-	if !byParent && !a.sayScope() {
-		return nil
+	if !byParent {
+		if found, err := a.sayScope(ctx); err != nil || !found {
+			return err
+		}
 	}
 	scope := a.scope()
 	var source listed
@@ -294,11 +296,54 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 	return out, nil
 }
 
+var (
+	groupNamed  = regexp.MustCompile(`(?i)\b(?:by|per)\s+(?:(?:claim|closed|closing|created|creation|ask)\s+)?(?:status|state|priority|assignee|person|label|tag|project|parent|epic|claim|holder|week|month|day)\b|\bper\s+(?:agent|session)\b`)
+	countNamed  = regexp.MustCompile(`(?i)\b(?:how\s+many|numbers?\s+of|counts?|totals?)\b`)
+	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list|which)\s+(?:(?:all|of|the|every|me|my|our|open|closed|done|finished|blocked|unassigned|P\d|[\p{L}\p{N}]+-(?:labell?ed|tagged)|(?-i:[A-Z][A-Z0-9]+))\s+)*(?:issues|bugs|asks|alerts|tickets|P\ds)\b`)
+	itemsMaybe  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
+	labelNamed  = regexp.MustCompile(`(?i)([\p{L}\p{N}]+)-(?:labell?ed|tagged)\b|\bwith\s+(?:the|an?)\s+([\p{L}\p{N}_./-]+)\s+(?:label|tag)\b`)
+	labelsAsked = regexp.MustCompile(`(?i)\b(?:which|what)\s+(?:labels|tags)\b`)
+	labelWord   = regexp.MustCompile(`(?i)\b(?:label|tag)`)
+	labelNever  = map[string]bool{"un": true, "non": true, "mis": true, "re": true, "auto": true, "same": true, "top": true}
+)
+
+// wantsItems settles whether a request that names a group asks for the issues or for their counts.
+// The decision model takes open bugs by priority for a list of the bugs, and which bugs are open, per
+// priority for counts, so its wish decides only where the words do not.
+func (a *answer) wantsItems(wish float64) bool {
+	words := a.request.Words
+	counted := countNamed.MatchString(words)
+	switch {
+	case groupNamed.MatchString(words) && (counted || !itemsMaybe.MatchString(words)):
+		return false
+	case !counted && itemsNamed.MatchString(words):
+		return true
+	}
+	return wish > sure
+}
+
+// labelOf puts the label that the decision model picked right where the words say otherwise. It
+// picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
+// times a missing one for a question that asks which labels there are.
+func (a *answer) labelOf(picked string) string {
+	words := a.request.Words
+	named := slices.ContainsFunc(labelNamed.FindAllStringSubmatch(words, -1), func(found []string) bool {
+		return !labelNever[strings.ToLower(found[1]+found[2])]
+	})
+	switch {
+	case picked == "any" && named:
+		return pickOther
+	case picked == pickOther && labelsAsked.MatchString(words) && len(labelWord.FindAllString(words, 2)) == 1:
+		return "any"
+	}
+	return picked
+}
+
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
 	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
 		query: url.Values{}, countable: true}
 	if groupings[l.group].field != "" {
-		l.items = found[pickItems].Noul > sure
+		l.items = a.wantsItems(found[pickItems].Noul)
 	}
 	if scope != "" {
 		l.query.Set("project", scope)
@@ -365,7 +410,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 				l.query.Add("priority", string(priority))
 			}
 		}
-		switch label := found.pick(pickLabel); label {
+		switch label := a.labelOf(found.pick(pickLabel)); label {
 		case "", "any":
 		case pickOther:
 			l.unmatched = append(l.unmatched, "the label")
@@ -516,13 +561,24 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		return err
 	}
 	itemsAsked := l.items && l.shape != shapeChart
-	if group := groupings[l.group]; grouped && l.shape != shapeChart && (itemsAsked || l.oneGroup()) {
+	group, within := groupings[l.group], ""
+	groups, unheld := l.chain.Run(l.rows)
+	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
+	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
 		grouped, l.chain = false, l.filters()
-		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+		if !one {
+			within = group.field
+		}
+		if one || group.time {
+			l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+		}
 	}
 	noun := l.noun()
 	if err := a.countFact(ctx, l, len(matched)); err != nil {
 		return err
+	}
+	if !l.asks && labelsAsked.MatchString(a.request.Words) {
+		a.facts = append(a.facts, labelsOf(matched, l.source.whole))
 	}
 	a.citeRows(matched, l.asks)
 	switch {
@@ -530,10 +586,6 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		kind := going.BlockTable
 		if l.shape == shapeChart {
 			kind = going.BlockChart
-		}
-		groups, err := l.chain.Run(l.rows)
-		if err != nil {
-			return err
 		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
 	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
@@ -543,11 +595,18 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
 	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
-		if len(matched) > listedMax {
-			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by key, and %d more are not in it.", listedMax, len(matched)-listedMax))
+		chain, order := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), "key"
+		columns := []string{"key", "title", "status", "assignee", "priority"}
+		if within != "" {
+			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
+			if !slices.Contains(columns, within) {
+				columns = append(columns, within)
+			}
 		}
-		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
-			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}}, len(matched))
+		if len(matched) > listedMax {
+			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by %s, and %d more are not in it.", listedMax, order, len(matched)-listedMax))
+		}
+		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: chain, Columns: columns}, len(matched))
 	}
 	return nil
 }
@@ -655,13 +714,27 @@ func (a *answer) sessionNamed(session string) string {
 	return "the agent session " + session
 }
 
-func (l listing) oneGroup() bool {
-	groups, err := l.chain.Run(l.rows)
-	return err == nil && len(groups) == 1
-}
-
 func (l listing) filters() going.Chain {
 	return slices.DeleteFunc(slices.Clone(l.chain), func(t going.Transform) bool { return t.Op != going.TransformFilter })
+}
+
+func labelsOf(rows []map[string]any, whole bool) string {
+	var labels []string
+	for _, row := range rows {
+		var issue issueRead
+		if remarshal(row, &issue) == nil {
+			labels = append(labels, issue.Labels...)
+		}
+	}
+	slices.Sort(labels)
+	said, others := "The labels that these issues carry: "+strings.Join(slices.Compact(labels), ", ")+".", "others can carry more"
+	if len(labels) == 0 {
+		said, others = "None of these issues carries a label.", "others can"
+	}
+	if !whole {
+		said += " Dispatch did not read all of the issues, so " + others + "."
+	}
+	return said
 }
 
 func (a *answer) citeRows(rows []map[string]any, asks bool) {
@@ -681,6 +754,9 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 		var issue issueRead
 		if remarshal(row, &issue) == nil && issue.Key != "" {
 			line := issue.line()
+			if labelWord.MatchString(a.request.Words) {
+				line += " · labels " + joinedOr(issue.Labels, "none")
+			}
 			if issue.Claim != nil {
 				line += " · claim held by " + issue.Claim.Actor.named()
 			}

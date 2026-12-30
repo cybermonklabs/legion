@@ -83,11 +83,11 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 		g.add(sourceUnknown, pattern)
 		return false
 	}
+	if rows.open || rows.unheld {
+		g.add(sourceOpen, pattern)
+	}
 	if rows.nothing {
 		return false
-	}
-	if rows.open {
-		g.add(sourceOpen, pattern)
 	}
 	named := strings.Split(asked.Path, "/")
 	addressed := false
@@ -274,25 +274,29 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	return body, err
 }
 
-func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList, reader model.Actor, path string, answer agentwire.CallAnswer) error {
+// recordRead takes what the reader saw before the read, since a project that they lost while it
+// ran is in the answer and is no more in what they see now.
+func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
 	if answer.Status/100 != 2 {
 		return nil
 	}
 	read, pattern := make(goingSources), a.readPattern(ctx, path)
 	rows := goingReadSources()[pattern]
 	everyProject := read.readFrom(pattern, path, answer.Body)
-	if everyProject || rows.own {
-		viewer, err := a.s.viewerOf(ctx, reader)
+	if rows.own {
+		read.add(sourceOwn, cmp.Or(before.Person, "nobody"))
+	}
+	var sees []string
+	if everyProject || rows.unheld {
+		after, err := a.s.viewerOf(ctx, reader)
 		if err != nil {
 			return err
 		}
-		if everyProject {
-			for _, project := range viewer.Sees {
-				read.add(sourceProject, project)
-			}
-		}
-		if rows.own {
-			read.add(sourceOwn, cmp.Or(viewer.Person, "nobody"))
+		sees = slices.Concat(before.Sees, after.Sees)
+	}
+	if everyProject {
+		for _, project := range sees {
+			read.add(sourceProject, project)
 		}
 	}
 	if rows.kind == sourceSession {
@@ -302,13 +306,9 @@ func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList
 		}
 		maps.Copy(read, projects)
 	}
-	if rows.unheld {
-		hidden, err := a.s.hiddenSources(ctx, reader, read)
-		if err != nil {
-			return err
-		}
+	if rows.unheld && !access.SeesEveryRow(before) {
 		maps.DeleteFunc(read, func(source goingSource, _ bool) bool {
-			return hidden[source] && source.kind != sourceOpen && source.kind != sourceOwn && source.kind != sourceUnknown
+			return source.kind == sourceProject && !slices.Contains(sees, source.id)
 		})
 	}
 	sources.record(read)
@@ -554,18 +554,22 @@ func hiddenRows(ctx context.Context, q queryer, reader model.Actor, viewer model
 	hidden := make(goingSources)
 	asked := make(map[string][]string)
 	for source := range wanted {
-		asked[source.kind] = append(asked[source.kind], source.id)
 		switch source.kind {
-		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourceSession:
+		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage:
+			asked[source.kind] = append(asked[source.kind], source.id)
+		case sourceSession:
 		case sourceOpen:
-			hidden[source] = viewer.Restricted
+			if viewer.Restricted {
+				hidden[source] = true
+			}
 		case sourceOwn:
-			hidden[source] = viewer.Person == "" || viewer.Person != source.id
+			if viewer.Person == "" || viewer.Person != source.id {
+				hidden[source] = true
+			}
 		default:
 			hidden[source] = true
 		}
 	}
-	maps.DeleteFunc(hidden, func(_ goingSource, hides bool) bool { return !hides })
 	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
 		access.SeesEveryRow(viewer), asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage])
 	if err != nil {

@@ -99,6 +99,14 @@ func TestAFiltersValueMayBeANumber(t *testing.T) {
 	}
 }
 
+func TestATableShowsTheProjectThatAnIssuesKeyTells(t *testing.T) {
+	issues := issueList(t, 2, "DEMO", []map[string]any{{"key": "DEMO-1", "title": "Board"}, {"key": "BIG-2", "title": "Shards"}})
+	const spec = `{"kind":"table","title":"Issues by project","steps":[{"step":2,"call":1}],"chain":[{"op":"sort","field":"project"}],"columns":["key","project"]}`
+	if got, err := draw(t, spec, issues); err != nil || got != `[{"key":"BIG-2","project":"BIG"},{"key":"DEMO-1","project":"DEMO"}]` {
+		t.Errorf("the table of the issues with their projects drew %s, %v", got, err)
+	}
+}
+
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 	const chain = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"group","field":"priority"},{"op":"count","as":"issues"},{"op":"sort","field":"priority"}]`
 	const steps = `"steps":[{"step":4,"call":1,"rows":""},{"step":5,"call":1,"rows":""}]`

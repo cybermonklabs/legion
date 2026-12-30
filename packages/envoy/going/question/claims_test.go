@@ -42,6 +42,90 @@ func TestAClaimWhoseNumberNothingSupportsNeverReachesTheReply(t *testing.T) {
 	}
 }
 
+func TestATrueSentenceThatIsRefusedCostsOneMoreDraftAndNeverTheAnswer(t *testing.T) {
+	const (
+		again = "A day has 3 sailings, says [FERRY-7](1)."
+		wrong = "[FERRY-7](1) has 5 sailings a day."
+		rest  = "The dock opens at a berth of its own."
+	)
+	for _, tc := range []struct {
+		name, refused, want string
+		drafts              []string
+	}{
+		{"it is worded anew", "FERRY-7 has 3 sailings", "A day has 3 sailings, says [FERRY-7](dispatch://FERRY-7).",
+			[]string{"[FERRY-7](1) has 3 sailings a day.", again}},
+		{"its second wording is refused too", "3 sailings", rest + "\n\nDispatch could not confirm a number about [FERRY-7](dispatch://FERRY-7), so it is left out.",
+			[]string{"[FERRY-7](1) has 3 sailings a day. " + rest, again + " " + rest}},
+		{"it stands in the middle of a paragraph", "3 sailings", "The ferry runs in winter.\n\n" + rest + "\n\nDispatch could not confirm a number of this answer, so it is left out.",
+			[]string{"The ferry runs in winter. It has 3 sailings.\n\n" + rest}},
+		{"it is an item of a list", "3 sailings", "What [FERRY-7](dispatch://FERRY-7) says:\n\n2. " + rest + "\n\nDispatch could not confirm a number of this answer, so it is left out.",
+			[]string{"What [FERRY-7](1) says:\n\n1. It has 3 sailings.\n2. " + rest}},
+		{"the second draft gives a number that nothing holds", "3 sailings", rest + "\n\nDispatch could not confirm a number about [FERRY-7](dispatch://FERRY-7), so it is left out.",
+			[]string{"[FERRY-7](1) has 3 sailings a day. " + rest, "[FERRY-7](1) has 41 sailings a day."}},
+		{"a list holds nothing but it", "3 sailings", rest + "\n\nDispatch could not confirm a number of this answer, so it is left out.",
+			[]string{rest + "\n\nWhat [FERRY-7](1) says:\n- It has 3 sailings."}},
+		{"a table holds nothing but it", "3", rest + "\n\nDispatch could not confirm a number of this answer, so it is left out.",
+			[]string{rest + "\n\nWhat [FERRY-7](1) says:\n\n| Sailings a day |\n| --- |\n| 3 |"}},
+		{"a false sentence stands beside another one", "sailings", rest + "\n\nDispatch could not confirm a number about [FERRY-7](dispatch://FERRY-7), so it is left out.",
+			[]string{wrong + " " + rest + " " + again}},
+	} {
+		run := berthRun(tc.drafts...)
+		run.denied, run.pieces = tc.refused, 4
+		outcome := ask(t, run, "how many sailings does FERRY-7 have")
+		if outcome.Answer != tc.want {
+			t.Errorf("%s: the answer is %q, want %q", tc.name, outcome.Answer, tc.want)
+		}
+		if len(run.inputs) != 2 {
+			t.Errorf("%s: the writer was asked %d times, want one draft more", tc.name, len(run.inputs))
+		}
+		if run.streamed() != outcome.Answer {
+			t.Errorf("%s: the stream shows %q and the reply says %q", tc.name, run.streamed(), outcome.Answer)
+		}
+	}
+}
+
+func TestOnlyTheRefusedSentenceIsCutWhereverItsWordsStandInAnother(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how many sailings are there", Now: noon})
+	a.facts = []string{"There were 15 sailings in May, 5 in June and 25 in July."}
+	const said = "\n\nDispatch could not confirm a number of this answer, so it is left out."
+	long := "The ferry " + strings.Repeat("sails past the pier and ", 14) + "makes 5 stops."
+	for _, tc := range []struct{ text, refused, want string }{
+		{"15 were late. 5 were late.", "5 were late.", "15 were late." + said},
+		{"1) 15 were late.\n2) 5 were late.\n3) 25 were late.", "5 were late.", "1) 15 were late.\n3) 25 were late." + said},
+		{"5 were late. 15 were late. 5 were late.", "5 were late.", "15 were late." + said},
+		{"- 15 were late\n- 5 were late\n- 25 were late", "- 5 were late", "- 15 were late\n- 25 were late" + said},
+		{"15 were late. Of those in June:\n\n- 5 were late", "- 5 were late", "15 were late." + said},
+		{"15 were late. 5 were late. Of those, 25 were ferries. It rains.", "5 were late.", "15 were late. It rains." + said},
+		{"5 were late. These buses made 25 stops. Those are 15 of them. It rains.", "5 were late.", "These buses made 25 stops. Those are 15 of them. It rains." + said},
+		{"- 5 were late\n- Most of them were ferries\n- 25 were early", "- 5 were late", "- 25 were early" + said},
+		{"5 were late. These 25 were ferries. They sank. The dock is of those days.", "5 were late.", "The dock is of those days." + said},
+		{"It is June. " + long + " It rains.", "makes 5 stops.", "It is June. It rains." + said},
+	} {
+		at := slices.IndexFunc(a.claims(tc.text), func(c claim) bool { return strings.HasSuffix(c.Says, tc.refused) && !strings.HasPrefix(c.Says, "15") })
+		if at < 0 {
+			t.Fatalf("%q holds no claim %q: %+v", tc.text, tc.refused, a.claims(tc.text))
+		}
+		if got := a.without([]claim{a.claims(tc.text)[at]}, tc.text); got != tc.want {
+			t.Errorf("%q without %q is %q, want %q", tc.text, tc.refused, got, tc.want)
+		}
+	}
+}
+
+func TestAnAnswerOfOneSentenceThatIsRefusedTwiceNamesItsItemAndNeverSaysThereIsNone(t *testing.T) {
+	run := berthRun("[FERRY-7](1) has 3 sailings a day.")
+	run.denied = "3 sailings"
+	const want = "Dispatch could not confirm the number of its answer, so it is left out. The closest items:\n\n- [FERRY-7](dispatch://FERRY-7)"
+	if outcome := ask(t, run, "how many sailings does FERRY-7 have"); !strings.HasPrefix(outcome.Answer, want) {
+		t.Errorf("the answer is %q, want it to start with %q", outcome.Answer, want)
+	}
+	run = berthRun("[FERRY-7](1) has 3 sailings a day.")
+	run.denied, run.yes = "3 sailings", map[string]bool{answersAsk + "2": true}
+	outcome := ask(t, run, "how many sailings does FERRY-7 have")
+	if !strings.HasPrefix(outcome.Answer, "The answer is in these items:") || !strings.Contains(outcome.Answer, "dispatch://FERRY-7/comment/c1") {
+		t.Errorf("the comment answers the question, and the answer is %q", outcome.Answer)
+	}
+}
+
 func TestAClaimIsJudgedByTheSentencesThatHoldItsNumberTheLinkedItemFirst(t *testing.T) {
 	a := newAnswer(nil, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
 	for n := range 40 {
@@ -76,13 +160,13 @@ func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
 		choice  string
 		sure    float64
 		refused bool
-	}{{claimOther, 0.96, true}, {claimOther, 0.85, true}, {claimOther, 0.83, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
+	}{{claimOther, 0.96, true}, {claimOther, 0.66, true}, {claimOther, 0.55, true}, {claimOther, 0.54, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
 		run := &fakeRun{picks: map[string]string{claimAsk: c.choice}, sure: c.sure}
 		a := newAnswer(run, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
 		a.facts = []string{"FERRY-7 has 3 sailings a day."}
-		refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day.")
-		if err != nil || (refusal != "") != c.refused {
-			t.Errorf("a claim judged %s, %.2f sure, gives the refusal %q, %v; want one: %v", c.choice, c.sure, refusal, err, c.refused)
+		refused, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day.")
+		if err != nil || (len(refused) != 0) != c.refused {
+			t.Errorf("a claim judged %s, %.2f sure, gives the refusal %q, %v; want one: %v", c.choice, c.sure, refusalOf(refused), err, c.refused)
 		}
 	}
 }
@@ -90,8 +174,8 @@ func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
 func TestAClaimThatTheModelDidNotJudgeIsNotTakenAsTrue(t *testing.T) {
 	a := newAnswer(&fakeRun{picks: map[string]string{claimAsk: "no such choice"}}, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
 	a.facts = []string{"FERRY-7 has 3 sailings a day."}
-	if refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day."); err == nil {
-		t.Errorf("a judgment outside the choices is taken as one: the refusal is %q", refusal)
+	if refused, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day."); err == nil {
+		t.Errorf("a judgment outside the choices is taken as one: the refusal is %q", refusalOf(refused))
 	}
 }
 
@@ -171,27 +255,27 @@ func TestAYearOfADateTheWriterWasGivenIsNoCount(t *testing.T) {
 	}
 }
 
-func TestEachClaimIsJudgedAloneAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
-	run := &fakeRun{denied: "11 jobs"}
+func TestEachClaimIsJudgedAloneAndTheRefusalNamesEachUnsupportedOne(t *testing.T) {
+	run := &fakeRun{denied: "1 jobs"}
 	a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})
 	var text []string
 	for n := range 12 {
 		a.facts = append(a.facts, fmt.Sprintf("Worker ran %d jobs.", n+1))
 		text = append(text, fmt.Sprintf("- it ran %d jobs", n+1))
 	}
-	refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n"))
+	refused, err := a.unsupported(t.Context(), strings.Join(text, "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(refusal, `"- it ran 11 jobs"`) && !strings.Contains(refusal, `"it ran 11 jobs"`) {
-		t.Fatalf("the refusal is %q, want the eleventh claim named", refusal)
+	if refusal := refusalOf(refused); !strings.HasPrefix(refusal, `it says "- it ran 1 jobs" and "- it ran 11 jobs", and no fact`) {
+		t.Fatalf("the refusal is %q, want the first and the eleventh claim named", refusal)
 	}
-	if len(run.judged) != 11 || slices.Max(run.judged) != 1 {
-		t.Fatalf("the claims went to the decision model in groups of %v, want each alone up to the refused one", run.judged)
+	if len(run.judged) != 12 || slices.Max(run.judged) != 1 {
+		t.Fatalf("the claims went to the decision model in groups of %v, want each alone", run.judged)
 	}
 	a.run = &fakeRun{}
-	if refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n")); err != nil || refusal != "" {
-		t.Fatalf("supported claims are refused: %q, %v", refusal, err)
+	if refused, err := a.unsupported(t.Context(), strings.Join(text, "\n")); err != nil || len(refused) != 0 {
+		t.Fatalf("supported claims are refused: %+v, %v", refused, err)
 	}
 }
 

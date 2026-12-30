@@ -3,6 +3,7 @@ package question
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -164,6 +165,104 @@ func TestAProjectPastTheFirstPageIsOfferedWhereTheWordsNameIt(t *testing.T) {
 	}
 	if facts := factsOf(run); !strings.Contains(facts, "Number of issues of ZEBRA: 1.") {
 		t.Errorf("the answer is not of the project the words name:\n%.900s", facts)
+	}
+}
+
+func TestAProjectPastTheProjectsReadFirstIsFoundAndNeverWidenedToEveryProject(t *testing.T) {
+	const everyIssue = "are those of every project"
+	for _, tc := range []struct {
+		name, words, last string
+		says, never       string
+	}{
+		{"the words name it by its key", "how many issues does ZEBRA have", `{"items":[{"key":"ZEBRA","name":"Striped herd"}],"total":1001}`, "Number of issues of ZEBRA: 1.", everyIssue},
+		{"the words name it by its name", "how many issues does the striped herd have", `{"items":[{"key":"ZEBRA","name":"Striped herd"}],"total":1001}`, "Number of issues of ZEBRA: 1.", everyIssue},
+		{"no project has the name", "how many PDF issues are there", `{"items":[{"key":"ZEBRA","name":"Striped herd"}],"total":1001}`, everyIssue, "looked at"},
+		{"the last projects are not read", "how many issues does ZEBRA have", "", "found no project by a name in the question among those the person can see (it looked at 1000 of their 1001 projects)", "Number of issues"},
+		{"the words group by project", "how many issues by project", "", "Number of issues", "found no project"},
+	} {
+		run := opsRun(2, "ZEBRA has 1 issue.")
+		for page := range projectPages {
+			path := "/api/v2/projects?limit=200"
+			if page > 0 {
+				path += fmt.Sprintf("&offset=%d", page*projectsPage)
+			}
+			run.reads[path] = fmt.Sprintf(`{"items":[%s],"total":1001}`, manyProjects(1+page*projectsPage, projectsPage))
+		}
+		if tc.last != "" {
+			run.reads["/api/v2/projects?limit=200&offset=1000"] = tc.last
+		}
+		run.reads["/api/v2/issues?limit=200&offset=0&project=ZEBRA"] = `{"items":[{"key":"ZEBRA-1","title":"Stripes","status":"todo","labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":1}`
+		run.yes = map[string]bool{aspectListing: true, aspectCount: true}
+		run.picks = map[string]string{pickScope: pickOther, pickShape: shapeNumber}
+		ask(t, run, tc.words)
+		if facts := factsOf(run); !strings.Contains(facts, tc.says) || strings.Contains(facts, tc.never) {
+			t.Errorf("%s: want the words %q and never %q in the facts:\n%.900s", tc.name, tc.says, tc.never, facts)
+		}
+	}
+}
+
+func TestALabelThatTheWordsNameIsNeverDroppedWhateverTheModelPicks(t *testing.T) {
+	for words, named := range map[string]bool{
+		"zebra-labelled issues by project":                        true,
+		"zebra-labeled issues":                                    true,
+		"how many issues are P1 and Zebra-tagged":                 true,
+		"count of issues with the zebra label by priority":        true,
+		"issues per label in OPS":                                 false,
+		"how many issues have no label":                           false,
+		"un-labelled issues by project":                           false,
+		"issues labelled per project":                             false,
+		"open issues with their labels":                           false,
+		"which issues with a zebra crossing have the most labels": false,
+	} {
+		l := newAnswer(nil, Request{Words: words, Now: noon}).shapeListing(decisions{pickLabel: {Choice: "any"}}, false, "", "")
+		if said := slices.Contains(l.unmatched, "the label"); said != named {
+			t.Errorf("%q names a label that the model did not pick: the listing says %v, want %v", words, said, named)
+		}
+	}
+	for words, named := range map[string]bool{"which labels does OPS use": false, "What tags are there in OPS?": false, "Which labels do zebra-labelled issues have?": true, "Which labels do issues labelled giraffe have?": true, "What tags are on issues tagged zebra?": true, "how many flaky-test issues are there": true} {
+		l := newAnswer(nil, Request{Words: words, Now: noon}).shapeListing(decisions{pickLabel: {Choice: pickOther}}, false, "", "")
+		if said := slices.Contains(l.unmatched, "the label"); said != named {
+			t.Errorf("%q, for which the model picks a label that no issue carries, names one: the listing says %v, want %v", words, said, named)
+		}
+	}
+	l := newAnswer(nil, Request{Words: "bug-labelled issues by project", Now: noon}).shapeListing(decisions{pickLabel: {Choice: "bug"}}, false, "", "")
+	if len(l.unmatched) != 0 || l.query.Get("label") != "bug" {
+		t.Errorf("a label that the model picked is not kept to: unmatched %v, asked %v", l.unmatched, l.query)
+	}
+}
+
+func TestAQuestionAboutLabelsIsGivenTheLabelsOfTheIssues(t *testing.T) {
+	const read = "/api/v2/issues?limit=200&offset=0"
+	for _, c := range []struct {
+		words, picked string
+		says, never   []string
+	}{
+		{"Which labels do the issues use?", "any", []string{"The labels that these issues carry: alert, bug.", "Quote commas · labels bug", "Nightly backup · labels none"}, nil},
+		{"What tags are on the open issues?", "any", []string{"The labels that these issues carry: alert, bug."}, nil},
+		{"Which labels do issues labelled giraffe have?", pickOther, []string{"The question limits the issues to the label it names, and none of the 3 issues"}, []string{"OPS-1", "alert, bug"}},
+		{"which issues are open", "any", []string{"Quote commas"}, []string{"labels bug", "The labels that"}},
+	} {
+		run := opsRun(3, "The issues carry labels.")
+		run.reads[read] = `{"items":[{"key":"OPS-1","title":"Quote commas","status":"todo","labels":["bug"]},{"key":"OPS-2","title":"Nightly backup","status":"todo","labels":[]},{"key":"OPS-3","title":"Harbour light","status":"todo","labels":["bug","alert"]}],"total":3}`
+		run.yes = map[string]bool{aspectListing: strings.HasPrefix(c.words, "which issues")}
+		run.picks = map[string]string{pickLabel: c.picked}
+		ask(t, run, c.words)
+		facts := factsOf(run)
+		for _, says := range c.says {
+			if !strings.Contains(facts, says) {
+				t.Errorf("%q: the writer is not told %q:\n%.1500s", c.words, says, facts)
+			}
+		}
+		for _, never := range c.never {
+			if strings.Contains(facts, never) {
+				t.Errorf("%q: the writer is told %q:\n%.1500s", c.words, never, facts)
+			}
+		}
+	}
+	cut := opsRun(931, "The issues carry labels.")
+	ask(t, cut, "Which labels do the issues use?")
+	if facts := factsOf(cut); !strings.Contains(facts, "None of these issues carries a label. Dispatch did not read all of the issues, so others can.") {
+		t.Errorf("a cut list is taken for all of the issues:\n%.900s", facts)
 	}
 }
 

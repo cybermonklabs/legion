@@ -153,6 +153,22 @@ func TestASearchHitCarriesItsSnippetAsPlainText(t *testing.T) {
 	}
 }
 
+func TestASearchHitKeepsTheOwnerThatSearchNames(t *testing.T) {
+	t.Parallel()
+	for _, one := range []struct {
+		owner model.SearchOwner
+		title string
+	}{
+		{model.SearchOwner{Kind: "issue", Key: "ITEM-1", Title: "The pelican count", Status: "todo"}, "The pelican count"},
+		{model.SearchOwner{Kind: "document", Project: "ITEM", Slug: "charter", ArtifactID: "00000000-0000-4000-8000-00000000000c", Name: "Charter"}, "Charter"},
+	} {
+		hit := goingHitOf(displaymodel.SearchResult{Kind: "comment", ID: "c", Href: "/issues/ITEM-1#comment-c", Owner: one.owner})
+		if hit.Owner != one.owner || hit.Title != one.title {
+			t.Errorf("the hit is %+v, want the title %q and the owner %+v", hit, one.title, one.owner)
+		}
+	}
+}
+
 func TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -167,7 +183,8 @@ func TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingNamedIssues: %v", err)
 	}
-	want := []going.Hit{{Kind: "issue", ID: "ITEM-7", Title: "The heron count", Href: "/issues/ITEM-7"}}
+	want := []going.Hit{{Kind: "issue", ID: "ITEM-7", Title: "The heron count", Href: "/issues/ITEM-7",
+		Owner: model.SearchOwner{Kind: "issue", Key: "ITEM-7", Title: "The heron count", Status: "todo"}}}
 	if !slices.Equal(hits, want) {
 		t.Errorf("the viewer was answered %+v, want %+v", hits, want)
 	}

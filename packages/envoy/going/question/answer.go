@@ -28,6 +28,7 @@ const (
 	listPages       = 4
 	projectsPage    = 200
 	projectPages    = 5
+	projectPagesAll = 50
 	commentsRead    = 100
 	messagesRead    = 50
 	asksRead        = 50
@@ -224,7 +225,7 @@ func (a *answer) gather(ctx context.Context) error {
 		}
 	}
 	a.hits = found.Items
-	if err := a.readProjects(ctx); err != nil {
+	if err := a.readProjects(ctx, projectPages); err != nil {
 		return err
 	}
 	if err := a.readMe(ctx); err != nil {
@@ -263,12 +264,12 @@ func (a *answer) gather(ctx context.Context) error {
 	return a.readOutside(ctx)
 }
 
-func (a *answer) readProjects(ctx context.Context) error {
-	for page := range projectPages {
+func (a *answer) readProjects(ctx context.Context, pages int) error {
+	for range pages {
 		label, path := "Read the projects", "/api/v2/projects?limit="+strconv.Itoa(projectsPage)
-		if page > 0 {
-			label += fmt.Sprintf(", from row %d", page*projectsPage+1)
-			path += "&offset=" + strconv.Itoa(page*projectsPage)
+		if held := len(a.projects); held > 0 {
+			label += fmt.Sprintf(", from row %d", held+1)
+			path += "&offset=" + strconv.Itoa(held)
 		}
 		var read list[projectRead]
 		_, found, err := a.get(ctx, label, path, &read)
@@ -867,8 +868,8 @@ func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string,
 }
 
 func (a *answer) readWork(ctx context.Context) error {
-	if !a.sayScope() {
-		return nil
+	if found, err := a.sayScope(ctx); err != nil || !found {
+		return err
 	}
 	scope := a.scope()
 	read, err := a.listAll(ctx, "issues", scope)
@@ -952,9 +953,17 @@ var (
 // sayScope tells the writer which project the items are of, where the words do not say it. It
 // answers false when the words name a project outright and Dispatch did not find it: nothing else
 // answers such a question. The decision model also takes a word such as Terraform or PDF for a
-// project, so without the word project before the name the items are those of every project.
-func (a *answer) sayScope() bool {
+// project, so without the word project before the name the items are those of every project, once
+// Dispatch has looked at all of them.
+func (a *answer) sayScope(ctx context.Context) (bool, error) {
+	grouped := projectGrouped.MatchString(a.request.Words)
 	if a.look.scope == pickOther {
+		a.look.scope = a.projectOfWords()
+	}
+	if a.look.scope == pickOther && !grouped && a.projectsAll > len(a.projects) {
+		if err := a.readProjects(ctx, projectPagesAll-len(a.projects)/projectsPage); err != nil {
+			return false, err
+		}
 		a.look.scope = a.projectOfWords()
 	}
 	page := a.pageProject()
@@ -962,20 +971,20 @@ func (a *answer) sayScope() bool {
 		if page != "" && a.scope() == page && !a.namesProject(projectRead{Key: page}) {
 			a.facts = append(a.facts, fmt.Sprintf("The items are those of %s, the project of the page the question was asked on: name %s in the answer.", page, page))
 		}
-		return true
+		return true, nil
 	}
-	looked := ""
-	if a.projectsAll > len(a.projects) {
+	looked, part := "", a.projectsAll > len(a.projects)
+	if part {
 		looked = fmt.Sprintf(" (it looked at %d of their %d projects)", len(a.projects), a.projectsAll)
 	}
-	if projectNamed.MatchString(a.request.Words) {
+	if projectNamed.MatchString(a.request.Words) || part && !grouped {
 		a.facts = append(a.facts, "Dispatch found no project by a name in the question among those the person can see"+looked+". Say so in a few words, and never answer for other projects instead.")
-		return false
+		return false, nil
 	}
-	if !projectGrouped.MatchString(a.request.Words) {
-		a.facts = append(a.facts, "The question may name a project that Dispatch did not find among those the person can see"+looked+", so the items and the numbers are those of every project: say so.")
+	if !grouped {
+		a.facts = append(a.facts, "The question may name a project that Dispatch did not find among those the person can see, so the items and the numbers are those of every project: say so.")
 	}
-	return true
+	return true, nil
 }
 
 func (a *answer) projectOfWords() string {
