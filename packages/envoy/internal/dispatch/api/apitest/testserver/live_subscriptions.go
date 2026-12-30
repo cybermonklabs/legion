@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +33,7 @@ func (k *FakeLiveKind) Kind(resumes bool) core.LiveKindForTest {
 	return *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: resumes, Start: k.start})
 }
 
-func (k *FakeLiveKind) start(ctx context.Context, stream core.LiveStreamerForTest, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscriptionForTest, *core.LiveError) {
+func (k *FakeLiveKind) start(ctx context.Context, stream core.LiveStreamerForTest, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscriptionForTest, *dispatchwire.LiveError) {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &FakeLiveSubscription{
 		Sub: sub, View: view, Resume: resume, HoldsPerson: stream.Holds(model.ScopePerson), cancel: cancel,

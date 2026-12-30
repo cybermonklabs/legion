@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -245,10 +246,10 @@ func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}
-	if ask.Kind == "approval" && who.Kind == "session" && !ask.Author.SameAs(who) {
+	if ask.Kind == "approval" && ofAnotherSession(ask, who) {
 		if personPod {
-			return apicode.Refuse(apicode.PersonPodToken,
-				"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+			return apicode.Refuse(apicode.PersonPodToken, "%s",
+				apiform.PersonPodRefusal("closing another session's approval request is the person's own decision"))
 		}
 		return apicode.Refuse(apicode.NotAuthor,
 			"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
