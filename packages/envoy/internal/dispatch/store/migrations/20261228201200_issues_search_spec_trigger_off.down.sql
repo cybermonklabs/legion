@@ -14,8 +14,9 @@
 -- wait. The limit must exceed deadlock_timeout, 1 s by default: only then does PostgreSQL cancel a
 -- routine autovacuum of the table for the waiting lock. It never cancels an autovacuum that prevents
 -- transaction ID wraparound this way, so beside one the file ends on the lock timeout and has changed
--- nothing. Run it again once that autovacuum has ended, or end its process first, as a superuser or a
--- member of pg_signal_autovacuum_worker, and run the file at once, before PostgreSQL starts another:
+-- nothing. Run it again once that autovacuum has ended. Or end its process first, as a superuser or
+-- as a member of both pg_signal_autovacuum_worker and pg_read_all_stats (without the second, this
+-- query finds no row), and run the file at once, before PostgreSQL starts another:
 --   select pg_terminate_backend(pid) from pg_stat_progress_vacuum
 --   where datname = current_database() and relid = 'artifact_versions'::regclass;
 --
