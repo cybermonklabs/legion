@@ -68,7 +68,9 @@ class Takes(Plain):
 
     takes_put = True
 
-    def answer(self, asked: list[Any], look: int | None, put: list[pathlib.Path] | None = None) -> list[Any]:
+    def answer(
+        self, asked: list[Any], look: int | None, put: list[pathlib.Path] | None = None
+    ) -> list[Any]:
         self.asked.append((look, put))
         return [self._answer(question) for question in asked]
 
@@ -127,3 +129,29 @@ def test_a_host_that_takes_none_gets_no_number_for_that_question(
     assert len(plain.asked) == len(takes.asked), (plain.asked, takes.asked)
     assert plain.asked[at][0] is None, plain.asked
     assert [look for look, _ in plain.asked[:at] if look is None] == [], plain.asked
+
+
+class Hears(Plain):
+    """The same host, which wants to hear before the outputs of a unit are put back."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        super().__init__(root)
+        self.heard: list[tuple[str, str, int]] = []
+
+    def outputs_come_back(self, unit: str) -> None:
+        wrote = "a" if unit == "u0" else "b"
+        self.heard.append((unit, (self.root / wrote).read_text(), len(self.asked)))
+
+
+def test_a_host_hears_of_outputs_before_they_are_put_back(
+    module: Any, tmp_path: pathlib.Path
+) -> None:
+    first, second, again = _runs(module, tmp_path, Hears)
+    takes = _runs(module, tmp_path / "takes", Takes)[-1]
+
+    assert module.TELLS_PUT_BACKS is True
+    assert first.heard == [] and second.heard == [], "each unit ran"
+    assert again.ran == []
+    # `2` still lies in each place when the host hears of it, and the question after comes later.
+    assert [(unit, text) for unit, text, _ in again.heard] == [("u0", "2"), ("u1", "2")]
+    assert again.heard[0][2] == _put_back(takes), (again.heard, takes.asked)

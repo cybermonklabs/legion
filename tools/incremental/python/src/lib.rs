@@ -133,6 +133,8 @@ struct Inside {
     claims: bool,
     /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
     hears_ends: bool,
+    /// Whether the host wants to hear before outputs of a unit are put back ([`Plugin::outputs_come_back`]).
+    hears_put_backs: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
     foresees: bool,
 }
@@ -342,6 +344,20 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        if !self.hears_put_backs {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("outputs_come_back", (unit,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
         if !self.hears_ends {
             return Ok(());
@@ -480,6 +496,8 @@ fn whole(
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let hears_ends =
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
+    let hears_put_backs =
+        Python::attach(|py| host.bind(py).hasattr("outputs_come_back")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
@@ -546,6 +564,7 @@ fn whole(
         clock,
         claims,
         hears_ends,
+        hears_put_backs,
         foresees,
     };
     drop(open);
@@ -584,6 +603,9 @@ fn whole(
 /// the others ([`Plugin::look`]); where it is `None`, nothing does. Where it is another number and `put` a list of paths, the
 /// engine put outputs back there since the last question and nothing else was written; where `put` is `None`, anything can
 /// have been.
+///
+/// `host.outputs_come_back(unit)`, where the host has it, comes right before outputs of a unit are put back, also while others
+/// run. A host that notes its own writes knows by it when the engine wrote.
 ///
 /// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
 /// then nobody can watch. Where `watch` is true it runs under the general
@@ -1038,6 +1060,8 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     aside::tell_by(logged);
     module.add_class::<Sink>()?;
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
+    // A host that answers from what it read before asks for it: a module without it would put outputs back in silence.
+    module.add("TELLS_PUT_BACKS", true)?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
