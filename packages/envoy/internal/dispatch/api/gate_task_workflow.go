@@ -32,10 +32,8 @@ type taskGateResult struct {
 	verification      []string
 	verificationBasis checkapply.VerificationBasis
 	sourceReceipt     string
+	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
-	// awaiting is set where only checks that hold no result at a merge of the base fail
-	// (awaitsManualResults): the carry is recorded, and no joined approval stands.
-	awaiting bool
 }
 
 // taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and
@@ -58,7 +56,7 @@ func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.Merge
 	}
 	result.accepted, result.sourceTask, result.snapshot, result.basis = decided.Accepted, decided.Producer.Task, w, decided.Basis
 	result.carried, result.sourceReceipt = decided.Carried, decided.Producer.Report.ID
-	result.joinedProof = decided.JoinedProof
+	result.forwardFrom, result.joinedProof = decided.ForwardFrom, decided.JoinedProof
 	return result
 }
 
@@ -271,7 +269,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -411,7 +409,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			       case when e.receipt_id::text = $8 then $9::jsonb end from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
 			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha)
-			do update set joined_withdrawn = false, carry_kept = false,
+			do update set joined_withdrawn = false,
 			              joined_scopes = coalesce(excluded.joined_scopes, workflow_task_carried_heads.joined_scopes)
 			where (workflow_task_carried_heads.joined_scopes is null or excluded.joined_scopes is not null)
 			  and (workflow_task_carried_heads.joined_withdrawn or
@@ -435,13 +433,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		}
 		return g.confirmJoinedApproval(ctx, issue, repo, number, decided.Pull.Base, base, head, evidence, recorded != 0)
 	}
-	kept := false
-	if evidence.awaiting {
-		if kept, err = withdrawJoinedApprovalKeepingCarry(ctx, tx, issue, repo, number, decided.Pull.Base, base, head, evidence.sourceReceipt); err != nil {
-			return err
-		}
-	}
-	if recorded == 0 && !kept {
+	if recorded == 0 {
 		return tx.Commit(ctx)
 	}
 	return g.publishTaskCarry(ctx, tx, held, evidence.sourceTask)
@@ -452,8 +444,9 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{task}); err != nil {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(held.Issue).Event(
-		report.TaskChangedEvent, model.Actor{Kind: "system", ID: "dispatch"}, report.TaskChanged{Task: task}))
+	actor := model.Actor{Kind: "system", ID: "dispatch"}
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(held.Issue).Event("", actor, nil), actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}

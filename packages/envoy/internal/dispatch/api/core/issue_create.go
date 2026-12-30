@@ -562,7 +562,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
-	event, err := s.QueueStampedEvent(ledger, IssueOwner(key).Event("issue.created", actor, payload), "artifact", artifactID)
+	event, err := s.QueueStampedEvent(ledger, model.IssueCreated.New(IssueOwner(key).Event("", actor, nil), actor, payload), "artifact", artifactID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -672,6 +672,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 // is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
 func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
+	defer AuthTimeOf(ctx).Span()()
 	var project string
 	var assignee *string
 	var private bool
@@ -899,7 +900,7 @@ func (s *Server) respondWithExistingExternalIssue(
 				return
 			}
 			payload.OpeningGitHubReference = opening
-			verified, err = s.AppendEvent(r.Context(), adviceReadTx, IssueOwner(existingKey).Event("issue.updated", actor, payload))
+			verified, err = s.AppendEvent(r.Context(), adviceReadTx, model.IssueUpdated.New(IssueOwner(existingKey).Event("", actor, nil), actor, payload))
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

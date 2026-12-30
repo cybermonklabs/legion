@@ -102,6 +102,32 @@ var AskRewriteBoundForTest = AskRewriteBound
 
 type AsksWaitingCountForTest = AsksWaitingCount
 
+const AuthBrokerTokenForTest = authBrokerToken
+
+const AuthCookieForTest = authCookie
+
+type AuthCredentialForTest = authCredential
+
+const AuthIAPForTest = authIAP
+
+const AuthNoneForTest = authNone
+
+const AuthPersonalTokenForTest = authPersonalToken
+
+const AuthServiceTokenForTest = authServiceToken
+
+const AuthSharedTokenForTest = authSharedToken
+
+type AuthTimeForTest = AuthTime
+
+func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
+
+func AuthTimeObservedForTest(v *AuthTime) bool { return v.observed }
+
+var AuthTimeOfForTest = AuthTimeOf
+
+func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
+
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
 type AuthorityWhereForTest = AuthorityWhereForAPI
@@ -491,6 +517,8 @@ type GoingGrantFieldsForTest struct {
 }
 
 const GoingGrantSignInForTest = GoingGrantSignIn
+
+var GoingMutationForTest = GoingMutation
 
 func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
 
@@ -956,6 +984,8 @@ const PrioritySideKeepForTest = prioritySideKeep
 
 const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
+var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
+
 const ProjectPathArtifactForTest = ProjectPathArtifactForAPI
 
 const ProjectPathAskForTest = ProjectPathAskForAPI
@@ -1109,6 +1139,8 @@ type RequestKeyClaimFieldsForTest struct {
 type RequestKeyClaimForTest = RequestKeyClaim
 
 type RequestKeyClaimKeyForTest = RequestKeyClaimKey
+
+var RequestWithViewerForTest = RequestWithViewer
 
 const ResolutionAttemptsForTest = ResolutionAttempts
 

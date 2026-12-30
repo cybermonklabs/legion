@@ -7,7 +7,7 @@
  }
 --- a/packages/envoy/internal/dispatch/api/core/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/core/issue_create.go
-@@ -109,11 +109,6 @@
+@@ -112,11 +112,6 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)

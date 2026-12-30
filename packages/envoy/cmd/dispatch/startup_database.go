@@ -313,6 +313,14 @@ func explainMigrateError(err error) error {
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.HasPrefix(s.PgError().Message, "must be owner of database "):
+		return fmt.Errorf(
+			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
+				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
+				"the database's owner, or grant it the owner's role with INHERIT TRUE, before Dispatch boots - not something retrying "+
+				"the migration fixes)",
+			err,
+		)
 	}
 	return err
 }
