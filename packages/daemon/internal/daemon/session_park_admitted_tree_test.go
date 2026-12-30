@@ -256,7 +256,13 @@ func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) 
 	t.Logf("after a person resumed %s and then %s, %s's fresh %s worker is pid %d (%d role processes, was %d); replaying %s's park at sequence %d",
 		tree.root, tree.child, tree.child, worker.role, worker.pid, p.starts(tree.child), starts, tree.root, parked.Seq)
 	p.replay(t, tree, parked.Seq)
-	p.unstopped(t, tree, worker)
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool {
+		runs, _ := worker.runs()
+		return !runs || p.row(t, tree.child).stoppedBy != "" || !record.InWorkflow(*readIssue(t, p.pool, tree.child))
+	}) {
+		_, how := worker.runs()
+		t.Fatalf("after the replay %s's fresh %s worker process %d is %s, or %s stands stopped %+v or out of the workflow", tree.child, worker.role, worker.pid, how, tree.child, p.row(t, tree.child))
+	}
 }
 
 func (p *admittedParkRig) withheld(t *testing.T, tree admittedParkTree, parked []admittedParkTree) {
@@ -657,17 +663,22 @@ func (p *admittedParkRig) outsideTeam(t *testing.T, tree admittedParkTree) {
 	}
 	setDispatchStatus(t, p.board.base, tree.outside, "todo")
 	settled(t, p.api, "admit the outside team's issue "+tree.outside, func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.outside) })
-	architect, grant := p.openGate(t, p.idleWakeRig, tree.outside)
-	p.teams[tree.name] = admittedParkTeam{architect: architect, grant: grant, before: p.launchedPids()}
+	p.openGate(t, p.idleWakeRig, tree.outside)
+	p.teams[tree.name] = admittedParkTeam{before: p.launchedPids()}
 }
 
 func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source string) {
 	t.Helper()
-	team := p.teams[tree.name]
+	var architect idleRigRole
+	idleRigEventually(t, "the current architect session of the outside team "+tree.outside, func() bool {
+		architect = p.agents.role(tree.outside, string(claim.RoleArchitect))
+		return architect.Registered > 0 && architect.Secret != "" && architect.Session != "" && p.architectClaim(tree.outside).Session == architect.Session
+	})
+	grant := sessionGrants(t, p.api, architect.Session, architect.Secret, tree.outside)
 	var status int
 	var body []byte
 	testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
-		status, body = p.api.request(http.MethodPost, "/legion/v1/tasks/take", api.TaskTakeRequest{GrantID: team.grant(), Issue: source, Task: "held"}, false)
+		status, body = p.api.request(http.MethodPost, "/legion/v1/tasks/take", api.TaskTakeRequest{GrantID: grant(), Issue: source, Task: "held"}, false)
 		return status != http.StatusConflict
 	})
 	var taken api.TaskTakeResponse
@@ -675,7 +686,7 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 		var snapshot dispatch.WorkflowSnapshot
 		dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+source+"/workflow", nil, &snapshot, asPerson)
 		t.Fatalf("the outside team %s's architect session %s took %s's original task held = %d %s, want 200 and an attempt; Dispatch's slots of %s: %+v",
-			tree.outside, team.architect.Session, source, status, answerNote(body), source, snapshot.Tasks)
+			tree.outside, architect.Session, source, status, answerNote(body), source, snapshot.Tasks)
 	}
 	p.holds[tree.name] = append(p.holds[tree.name], admittedParkHold{source: source, task: taken.Task, attempt: taken.Attempt})
 }
@@ -730,9 +741,7 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 }
 
 type admittedParkTeam struct {
-	architect idleRigRole
-	grant     func() string
-	before    []int
+	before []int
 }
 
 type admittedParkLaunch struct {
