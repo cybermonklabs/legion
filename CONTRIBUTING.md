@@ -49,16 +49,20 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
+  It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
+  It also runs the affected shards of the daemon test, at most 14 shards to a job.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
+  One helper comes from the merge instead: the selection step runs `.github/scripts/ci-larger-parts.py` from `.worktrees/source`, as the build step runs `ci-package-results.py`, so a pull request tests its own copy.
   The job checks out the merge in `.worktrees/source` so the base's Bazel query ignores the second checkout.
   It refuses the run if the base or the merge tracks `.worktrees`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
-  Bazel-diff selects the affected targets for `Main cache` and the merge bot.
+
+- Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
@@ -73,6 +77,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
+  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
@@ -124,6 +129,26 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   So a pull request, a document or a changelog fragment names a new entry by its id, and the contract check refuses a numbered entry added to `internal/api/version.go`.
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
+
+- Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
+  The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  It reports the migration and affected object, earlier query, or unsupported statement.
+  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
+  It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
+  It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
+  For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
+  It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
+  Replay refuses other non-B-tree access methods on those tables.
+  Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It refuses new or changed test failures and missing test results.
+  It reports identical failures on both schemas as uncovered cases.
+  Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
+  The check reports how many passing tests used that template.
+  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
