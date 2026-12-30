@@ -5,6 +5,15 @@ import unittest
 
 
 class BrokerInputsTest(unittest.TestCase):
+    def test_manifest_names_backing_files_for_both_kinds_of_link_in_both_providers(self):
+        manifest = Path(__file__).absolute().with_name('broker_link_runfiles.json')
+        self.assertEqual([
+            'scripts/broker-runfiles.bzl',
+            'scripts/broker_role_inputs_test.py',
+            'scripts/e2e/dispatch-broker-clients.ts',
+            'scripts/e2e/dispatch-broker.sh',
+        ], json.loads(manifest.read_bytes()))
+
     def test_broker_runfiles_are_covered_by_the_selector(self):
         directory = Path(__file__).absolute().parent
         manifest = directory / 'broker_role_runfiles.json'
