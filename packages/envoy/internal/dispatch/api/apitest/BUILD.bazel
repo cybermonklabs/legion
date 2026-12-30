@@ -211,6 +211,7 @@ go_library(
         "file_upload_precondition.go",
         "files.go",
         "forward_merges.go",
+        "gate_refusal.go",
         "gate_task_missing_evidence.go",
         "github_snippet.go",
         "github_snippet_authority.go",
@@ -726,7 +727,10 @@ go_test(
     name = "apitest_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["references_access_scalars_test.go"],
+    srcs = [
+        "gate_refusal_test.go",
+        "references_access_scalars_test.go",
+    ],
     embed = [":apitest"],
 )
 
