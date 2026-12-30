@@ -15,6 +15,8 @@ body: |-
   that read.
   `event-jobs merge-proofs-job` reads a SHA-256 repository: it makes its clone in the object format of
   the commit that its walk starts after, and replaces a kept clone of the other format.
+  `event-jobs merge-proofs` refuses a commit id that holds a capital letter, in a typed pair and in the
+  `start_commit` and package pins of the Lean registry.
 time: 2026-12-29T14:40:57Z
 custom:
   Issue: INFRA-9239
