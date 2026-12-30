@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -292,24 +293,61 @@ func TestNATSCalloutSettings(t *testing.T) {
 			if cfg, err = Load(env(e)); err != nil {
 				t.Fatal(err)
 			}
-			got := cfg.NATS.OwnAccountKinds
-			if got.String() != want || got.Has("session") != (want != "") || got.Has("daemon") != (want != "") || got.Has("listener") {
-				t.Fatalf("%q reads as %q", value, got)
+			setting := cfg.NATS.OwnAccountKinds
+			got := setting.At(time.Now())
+			if setting.String() != want || got.Has("session") != (want != "") || got.Has("daemon") != (want != "") || got.Has("listener") {
+				t.Fatalf("%q reads as %q", value, setting)
 			}
 		}
 	})
 	senders := []string{"listener", "webhook-listener", "edge-listener", "dispatch"}
-	starts := []string{"daemon", "session daemon", "session " + strings.Join(senders, " "), "session daemon " + strings.Join(senders, " "), "jsread", "jsread topology", "topology daemon jsread"}
+	starts := []string{"daemon", "session daemon", "session " + strings.Join(senders, " "), "session daemon " + strings.Join(senders, " "), "jsread", "jsread topology", "topology daemon jsread",
+		"daemon@2027-01-20T12:00:00Z", "daemon@until:2027-01-20T12:00:00Z", "daemon@2020-01-20T12:00:00Z session",
+		"session dispatch@2027-01-20T12:00:00Z listener@until:2027-01-20T12:00:05Z",
+		"topology@2027-01-20T12:00:00Z jsread@2027-01-20T12:00:00Z", "topology@2027-01-20T12:00:05Z jsread@2027-01-20T12:00:00Z",
+		"jsread@until:2027-01-20T12:00:05Z topology@until:2027-01-20T12:00:00Z", "jsread topology@until:2027-01-20T12:00:00Z"}
 	refused := map[string]struct{ value, names string }{
 		"a word that is no kind":    {"session sessions", `"sessions"`},
 		"a comma between two words": {"session,daemon", `"session,daemon"`},
 		"topology alone":            {"topology", "topology without jsread"},
 		"topology and the sessions": {"session topology", "topology without jsread"},
+
+		"a moment with a part of a second":        {"session daemon@2027-01-20T12:00:00.5Z", `"daemon@2027-01-20T12:00:00.5Z"`},
+		"a moment with a part that is zero":       {"daemon@2027-01-20T12:00:00.000Z", `"daemon@2027-01-20T12:00:00.000Z"`},
+		"a moment in another zone":                {"daemon@2027-01-20T13:00:00+01:00", `"daemon@2027-01-20T13:00:00+01:00"`},
+		"a moment that names UTC as an offset":    {"daemon@2027-01-20T12:00:00+00:00", `"daemon@2027-01-20T12:00:00+00:00"`},
+		"a moment without a zone":                 {"daemon@2027-01-20T12:00:00", `"daemon@2027-01-20T12:00:00"`},
+		"a moment that is a day":                  {"daemon@2027-01-20", `"daemon@2027-01-20"`},
+		"a day that no month has":                 {"daemon@2027-02-30T12:00:00Z", `"daemon@2027-02-30T12:00:00Z"`},
+		"an empty moment":                         {"daemon@", `"daemon@"`},
+		"an empty moment of the way back":         {"daemon@until:", `"daemon@until:"`},
+		"another word before a moment":            {"daemon@from:2027-01-20T12:00:00Z", `"daemon@from:2027-01-20T12:00:00Z"`},
+		"a moment of the sessions":                {"session@2027-01-20T12:00:00Z", `"session@2027-01-20T12:00:00Z", and session takes no moment`},
+		"a moment of the sessions' way back":      {"session@until:2027-01-20T12:00:00Z", `"session@until:2027-01-20T12:00:00Z", and session takes no moment`},
+		"a moment of a word that is no kind":      {"sessions@2027-01-20T12:00:00Z", `"sessions@2027-01-20T12:00:00Z", which is no kind`},
+		"a kind twice":                            {"daemon session daemon", "daemon twice"},
+		"a kind with a moment and without":        {"daemon daemon@2027-01-20T12:00:00Z", "daemon twice"},
+		"a kind with a moment there and one back": {"daemon@2027-01-20T12:00:00Z daemon@until:2027-01-21T12:00:00Z", "daemon twice"},
+
+		"topology five seconds before the readers": {"jsread@2027-01-20T12:00:05Z topology@2027-01-20T12:00:00Z",
+			"from 2027-01-20T12:00:00Z on, BROKER_NATS_OWN_ACCOUNT_KINDS names topology without jsread"},
+		"topology before the readers' moment": {"jsread@2027-01-20T12:00:05Z topology",
+			"before 2027-01-20T12:00:05Z, BROKER_NATS_OWN_ACCOUNT_KINDS names topology without jsread"},
+		"the readers back five seconds before topology": {"jsread@until:2027-01-20T12:00:00Z topology@until:2027-01-20T12:00:05Z",
+			"from 2027-01-20T12:00:00Z on, BROKER_NATS_OWN_ACCOUNT_KINDS names topology without jsread"},
+		"the readers back and topology not": {"topology jsread@until:2027-01-20T12:00:00Z",
+			"from 2027-01-20T12:00:00Z on, BROKER_NATS_OWN_ACCOUNT_KINDS names topology without jsread"},
+		"topology after the readers' moment has passed": {"jsread@2020-01-20T12:00:00Z topology",
+			"before 2020-01-20T12:00:00Z, BROKER_NATS_OWN_ACCOUNT_KINDS names topology without jsread"},
 	}
 	for _, sender := range senders {
 		starts = append(starts, "session "+sender, sender+" daemon session")
 		refused[sender+" alone"] = struct{ value, names string }{sender, sender + " without session"}
 		refused[sender+" and the daemons"] = struct{ value, names string }{"daemon " + sender, sender + " without session"}
+		refused[sender+" alone from a moment on"] = struct{ value, names string }{sender + "@2027-01-20T12:00:00Z",
+			"from 2027-01-20T12:00:00Z on, BROKER_NATS_OWN_ACCOUNT_KINDS names " + sender + " without session"}
+		refused[sender+" alone until a moment"] = struct{ value, names string }{sender + "@until:2027-01-20T12:00:00Z",
+			"before 2027-01-20T12:00:00Z, BROKER_NATS_OWN_ACCOUNT_KINDS names " + sender + " without session"}
 	}
 	for _, value := range starts {
 		t.Run("changed kinds "+value, func(t *testing.T) {
