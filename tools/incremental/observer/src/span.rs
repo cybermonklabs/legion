@@ -98,8 +98,11 @@ pub enum Item {
     Host(&'static str),
     /// A variable that the work was given.
     Variable(String),
-    /// The work named a path below the root by its whole path, so it knows where the root is.
-    Whole,
+    /// Where the place of this name is, with the empty one for the root: the work named a path below the root by its whole
+    /// path, or read where a place is.
+    Place(String),
+    /// A program was started with this variable, as `NAME=value`, and the client did not give the work the same one.
+    Handed(Vec<u8>),
 }
 
 /// What is at the end of a path, with its content.

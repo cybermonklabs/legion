@@ -634,7 +634,7 @@ pub fn now(ask: &Ask) -> Got {
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
         // Only the client knows where a place is.
-        Ask::Place(_) => Got::Unknown,
+        Ask::Place(_) | Ask::Told(..) => Got::Unknown,
     }
 }
 

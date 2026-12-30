@@ -7,7 +7,9 @@
 //! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
 //! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
-//! written, as every plug-in has to.
+//! written, as every plug-in has to. It starts each process with the variable of a word `set:<name>:<value>`, where `{root}` is
+//! the root. A word `hears:<name>` goes into its first line, and `place:<name>:<path>` names a place there. A unit `sets:<file>`
+//! starts a program with `WHERE`, whose value is a slash and what the file says.
 //!
 //! A unit `start:` runs `prog`, a copy of this program in the project, and names that file in a part of the start. `prog` looks
 //! at `$INCREMENTAL_MARK/ready/<unit>` and then does what follows: `nothing`, `read:<path>`, `child` (it starts itself again,
@@ -52,6 +54,12 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
         }
         "list" => text(names(what)),
+        "sets" => {
+            let at = format!("/{}/data", text(std::fs::read_to_string(what)).trim());
+            let ended = std::process::Command::new("/bin/true").env("WHERE", at).status().expect("a program");
+            assert!(ended.success());
+            "started".to_owned()
+        }
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
         "variable" => std::env::var(what).unwrap_or_else(|_| "not set".to_owned()),
@@ -207,12 +215,24 @@ fn main() {
     if units.iter().any(|unit| unit == "stops") && plan != "it compiles" {
         std::process::exit(1);
     }
+    let root = if hands_out { std::env::current_dir().expect("the root").display().to_string() } else { String::new() };
+    let words = units.iter().filter(|unit| !unit.contains('='));
+    let words: Vec<Vec<String>> =
+        words.map(|word| word.splitn(3, ':').map(|part| part.replace("{root}", &root)).collect()).collect();
+    let of = |kind: &'static str| words.iter().filter(move |word| word[0] == kind);
+    let (sets, hears): (Vec<_>, Vec<_>) = (of("set").collect(), of("hears").map(|word| &word[1]).collect());
+    let places: std::collections::BTreeMap<_, _> = of("place").map(|word| (&word[1], &word[2])).collect();
     units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
     // unit then works while the first has not ended.
     let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { 1 };
-    say(&json!({"plugin": {"speaks": 3, "name": "marked", "version": "1", "takes": takes}}));
+    let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes, "places": places});
+    // Else as a plug-in that knows nothing of it.
+    if !hears.is_empty() {
+        hello["hears"] = json!(hears);
+    }
+    say(&json!({"plugin": hello}));
     let mut late = Vec::new();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
@@ -239,8 +259,9 @@ fn main() {
                     _ => what.to_owned(),
                 };
                 let whole = format!("{name}={how}:{what}");
-                let done =
-                    std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();
+                let mut worker = std::process::Command::new(std::env::current_exe().expect("this"));
+                worker.args(["work", &whole]).envs(sets.iter().map(|word| (&word[1], &word[2])));
+                let done = worker.output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
                 let files = match how {
                     "cache" | "peek" | "wait" | "waitcache" => json!(["memory", what]),
