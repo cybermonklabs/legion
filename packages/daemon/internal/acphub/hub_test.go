@@ -1129,6 +1129,11 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			}
 		}
 
+		asks(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}`)
+		gets(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentInfo":{"name":"program","version":"7"},"authMethods":[],"_meta":{"steering":{"supported":true}},"agentCapabilities":{
+			"auth":{},"mcpCapabilities":{},"promptCapabilities":{},"sessionCapabilities":{},"_meta":{"dev.theorem.legion":{"version":1,
+				"methods":["session/attach","_session/history","_session/steering"],"prompt":["L/deliveryId"],"requests":["L/actingFor","L/access"],
+				"update":["L/line","L/turn"],"notifications":[],"newSession":[],"loadSession":[]}}}}}`)
 		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
 		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/sources":{"kind":"none"},"L/state":[]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)

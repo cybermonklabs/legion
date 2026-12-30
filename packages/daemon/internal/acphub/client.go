@@ -160,6 +160,7 @@ func (h *Hub) hello() acp.InitializeResponse {
 				Prompt:   []string{legionacp.KeyDeliveryID}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
 			}),
 		},
+		Meta: metaOf(legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true}),
 	}
 }
 
