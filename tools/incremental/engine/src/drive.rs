@@ -420,6 +420,9 @@ struct Drive<'a, 'b> {
     alone: BTreeSet<String>,
     /// The units that made their outputs a second time.
     twice: BTreeSet<String>,
+    /// The units that no list of this run names any more, each with how many units had an end when that was found. No end
+    /// settles them, so they count as settled then: whoever was decided after that does not wait for them again.
+    gone: HashMap<String, usize>,
     open: HashMap<u64, Open>,
     /// Whether a unit made something anew that the load of the project had read, or another run something on which this pass
     /// rests. What this pass decides after that can rest on the old one, so it starts nothing more.
@@ -490,6 +493,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             queue: Vec::new(),
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
+            gone: HashMap::new(),
             open: HashMap::new(),
             is_late: false,
             busy: Vec::new(),
@@ -620,7 +624,9 @@ impl<'a, 'b> Drive<'a, 'b> {
         }
         // A unit can have read the output of one that its maker lists only later in the run, or no more: what each reads is
         // asked about in the round below, whenever that one was listed.
-        self.engine.take_gone()?;
+        for unit in self.engine.take_gone()? {
+            self.gone.entry(unit).or_insert(self.count);
+        }
         self.plan = Plan::default();
         self.list(None)?;
         // Each unit that this round holds back, with what it waits for.
@@ -641,7 +647,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             for unit in ready {
                 let one = self.settled.get(&unit.unit);
                 let is_before = |one: &Settled, other: &str| {
-                    self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
+                    let gone = self.gone.get(other).is_some_and(|at| *at <= one.decided);
+                    gone || self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
                 };
                 // What a unit needs is the other one with all that it made, unless that one is needed alone.
                 let has_all = |one: &Settled, need: &str| {

@@ -1408,10 +1408,10 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes the units that have a record but that no list of this run names, for [`Engine::reads`] and for
-    /// [`Engine::sees_another`]: the list of their maker took their outputs away, or left them, maybe after a unit had read
-    /// them. Such a unit is settled at no time in this run, so whoever read from it is asked whether it sees another thing
-    /// there now ([`crate::drive`]).
-    pub fn take_gone(&mut self) -> Result<()> {
+    /// [`Engine::sees_another`], and gives their names: the list of their maker took their outputs away, or left them, maybe
+    /// after a unit had read them. No end of this run settles such a unit, so the drive counts it as settled when it finds it
+    /// gone, and whoever read from it before that is asked whether it sees another thing there now ([`crate::drive`]).
+    pub fn take_gone(&mut self) -> Result<BTreeSet<String>> {
         let listed: HashSet<&str> =
             self.listed.values().flat_map(|(_, units)| units.iter().map(|unit| unit.unit.as_str())).collect();
         let gone: BTreeSet<String> =
@@ -1426,7 +1426,7 @@ impl<'a> Engine<'a> {
         }
         self.gone = made;
         self.reads(&[], gone.iter().map(String::as_str))?;
-        Ok(())
+        Ok(gone)
     }
 
     /// From which units the units of the project read, as far as that is another thing since they were listed: `did` are all
