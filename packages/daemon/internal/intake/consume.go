@@ -521,11 +521,13 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	if err != nil {
 		return nil, err
 	}
-	created := existing.CachedInfo().Config
-	if isProjectWakeName(spec.Project, config.Durable) && !slices.Equal(filtersOf(created), filtersOf(config)) {
-		return nil, fmt.Errorf("project wake durable %s reads %s on the server, not its own subject %s: the daemon never changes the filter of a project wake durable",
-			config.Durable, strings.Join(filtersOf(created), " "), strings.Join(filtersOf(config), " "))
+	if isProjectWakeName(spec.Project, config.Durable) {
+		if err := checkWakeReader(spec.Project, config.Durable, existing.CachedInfo().Config); err != nil {
+			return nil, err
+		}
+		return existing, nil
 	}
+	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
 	eventline.APIError("openConsumer", "CONSUMER.CREATE", err)
@@ -1234,7 +1236,13 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		}
 	}
 	delivered := consumer.CachedInfo().Delivered.Stream
-	reading, err := consumeOwn(consumer, c.lookup(progress.name), c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(consumer, c.lookup(progress.name), c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) error {
+		if p := c.projectWake.Load().of(progress); p != nil && message.Subject() != p.subject {
+			logProjectWake(ctx, c.spec.Logger, slog.LevelError, "intake: a project wake durable delivered a message outside its own subject; it is not acknowledged and its reading ends",
+				progress.name, message.Subject(), metadata, nil)
+			return fmt.Errorf("project wake durable %s delivered stream sequence %d of subject family %s, outside its own subject: %w",
+				progress.name, metadata.Sequence.Stream, wakeSubjectFamily(message.Subject()), errWakeReaderFilter)
+		}
 		lag.observe(message, metadata)
 		progress.hold(metadata)
 		subject := message.Subject()
@@ -1244,7 +1252,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 			wake.projectWake = p
 			wake.streamID, wake.unverified = c.projectWakeEvidence(ctx, p, metadata)
 			if stopped := ctx.Err(); stopped != nil && errors.Is(wake.unverified, stopped) {
-				return
+				return nil
 			}
 			if wake.unverified != nil {
 				logProjectWake(ctx, c.spec.Logger, slog.LevelWarn, "intake: project wake stream could not be verified",
@@ -1255,7 +1263,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 			if skipMessage(ctx, message, metadata, run, handlers) {
 				progress.settle(metadata, c.spec.Clock.Now())
 			}
-			return
+			return nil
 		}
 		if gaps != nil {
 			sequence := metadata.Sequence.Stream
@@ -1265,17 +1273,18 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 			delivered = max(delivered, sequence)
 		}
 		if lane.dispatch && c.handoffIssue(ctx, message, metadata, progress) {
-			return
+			return nil
 		}
 		if rank == nil {
 			handle(message, metadata, wake)
-			return
+			return nil
 		}
 		select {
 		case rank <- delivery{message, metadata, wake}:
 		default:
 			c.returnDispatchMessage(message, metadata)
 		}
+		return nil
 	})
 	if err != nil || rank == nil {
 		return reading, err
@@ -1306,29 +1315,41 @@ type ownReading struct {
 	err    error
 }
 
-func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
+func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata) error) (*ownReading, error) {
 	info := consumer.CachedInfo()
 	own := natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
+	running, end := context.WithCancel(context.Background())
 	var pinned atomic.Bool
+	var refused atomic.Pointer[error]
 	begin := func(consumer jetstream.Consumer) (jetstream.ConsumeContext, error) {
 		pinned.Store(false)
 		return consumer.Consume(func(message jetstream.Msg) {
+			if refused.Load() != nil {
+				return
+			}
 			if message.Headers().Get(pinHeader) != "" {
 				pinned.Store(true)
 			}
 			if metadata, delivered := own.OfJetStream(message); delivered {
-				take(message, metadata)
+				if err := take(message, metadata); err != nil && refused.CompareAndSwap(nil, &err) {
+					end()
+				}
 			}
 		}, jetstream.PullMaxMessages(consumerFetchBatch))
 	}
 	consuming, err := begin(consumer)
 	if err != nil {
+		end()
 		return nil, err
 	}
-	running, end := context.WithCancel(context.Background())
 	reading := &ownReading{end: end, closed: make(chan struct{}), err: fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)}
 	go func() {
 		defer close(reading.closed)
+		defer func() {
+			if err := refused.Load(); err != nil {
+				reading.err = *err
+			}
+		}()
 		for {
 			select {
 			case <-running.Done():
@@ -1381,7 +1402,7 @@ func lookUpAgain(ctx context.Context, names consumerNaming, physical string, log
 	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
 		consumer, err := names.again(ctx, physical)
 		var answer jetstream.JetStreamError
-		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) {
+		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, errWakeReaderFilter) {
 			return consumer, err
 		}
 		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", physical, "wait", wait, "error", err)
@@ -1922,8 +1943,6 @@ func WakeConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
 }
 
-// projectWakeName names the reader of the project's public or private wake subject: the
-// unsuffixed name, or its fixed alternate %2 (consumernames.DaemonProjectWakeName).
 func projectWakeName(project string, private bool) string {
 	return consumernames.DaemonProjectWakeName(project, private)
 }

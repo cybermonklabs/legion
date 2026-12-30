@@ -180,8 +180,9 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 }
 
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
-	reading, err := consumeOwn(h.consumer, h.names, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(h.consumer, h.names, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) error {
 		consumeHandoff(ctx, message, metadata, h.run, h.token, handle)
+		return nil
 	})
 	if err != nil {
 		return err

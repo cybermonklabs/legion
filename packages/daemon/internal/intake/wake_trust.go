@@ -211,24 +211,41 @@ func (c *Consumers) openWakeReader(ctx context.Context, trust WakeTrustRecord, p
 	return &projectWake{trust: trust, subject: subject, consumer: consumer, progress: progress}, nil
 }
 
-// wakeReaderLookup finds a project wake reader again under its literal name, on the daemon's own
-// connection, in either naming mode. The pair never takes a generation's name, so the lookup of
-// consumer_names: fresh, which refuses a literal name, cannot find it.
+var errWakeReaderFilter = errors.New("the daemon never changes the filter of a project wake durable")
+
+func checkWakeReader(project, name string, config jetstream.ConsumerConfig) error {
+	subject, err := listenerwire.ProjectWakeSubject(project, name == projectWakeName(project, true))
+	if err != nil {
+		return err
+	}
+	if filters := filtersOf(config); len(filters) != 1 || filters[0] != subject {
+		return fmt.Errorf("project wake durable %s reads %s on the server, not its own subject %s: %w",
+			name, strings.Join(filters, " "), subject, errWakeReaderFilter)
+	}
+	return nil
+}
+
 type wakeReaderLookup struct {
 	consumerNaming
-	stream jetstream.Stream
+	stream  jetstream.Stream
+	project string
 }
 
 func (w wakeReaderLookup) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
 	consumer, err := w.stream.Consumer(ctx, physical)
 	eventline.APIError("wakeReaderLookup.again", "CONSUMER.INFO", err)
-	return consumer, err
+	if err != nil {
+		return nil, err
+	}
+	if err := checkWakeReader(w.project, physical, consumer.CachedInfo().Config); err != nil {
+		return nil, err
+	}
+	return consumer, nil
 }
 
-// lookup is the naming that finds the durable called name again when its reading ends.
 func (c *Consumers) lookup(name string) consumerNaming {
 	if isProjectWakeName(c.spec.Project, name) {
-		return wakeReaderLookup{consumerNaming: c.names, stream: c.stream}
+		return wakeReaderLookup{consumerNaming: c.names, stream: c.stream, project: c.spec.Project}
 	}
 	return c.names
 }
@@ -237,6 +254,9 @@ func (c *Consumers) wakeReaderInfo(ctx context.Context, name string) (*jetstream
 	consumer, err := c.stream.Consumer(ctx, name)
 	eventline.APIError("Consumers.wakeReaderInfo", "CONSUMER.INFO", err)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkWakeReader(c.spec.Project, name, consumer.CachedInfo().Config); err != nil {
 		return nil, err
 	}
 	return consumer.CachedInfo(), nil
@@ -287,13 +307,21 @@ func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWakes, error)
 	return c.openProjectWake(work, stream.CachedInfo())
 }
 
-func logProjectWake(ctx context.Context, logger *slog.Logger, level slog.Level, text, consumer, subject string, metadata *jetstream.MsgMetadata, err error) {
-	family := "notifications.legion.*.wake"
-	if strings.HasPrefix(subject, "private.") {
-		family = "private.*.notifications.legion.*.wake"
+func wakeSubjectFamily(subject string) string {
+	prefix, plain := "", subject
+	if rest, private := strings.CutPrefix(subject, "private."); private {
+		_, plain, _ = strings.Cut(rest, ".")
+		prefix = "private.*."
 	}
+	if strings.HasPrefix(plain, "notifications.legion.") && strings.HasSuffix(plain, ".wake") && strings.Count(plain, ".") == 3 {
+		return prefix + "notifications.legion.*.wake"
+	}
+	return prefix + eventline.SubjectFamily(plain)
+}
+
+func logProjectWake(ctx context.Context, logger *slog.Logger, level slog.Level, text, consumer, subject string, metadata *jetstream.MsgMetadata, err error) {
 	var fields [6]slog.Attr
-	fields[0], fields[1] = slog.String("consumer", consumer), slog.String("subject_family", family)
+	fields[0], fields[1] = slog.String("consumer", consumer), slog.String("subject_family", wakeSubjectFamily(subject))
 	attrs := fields[:2]
 	if metadata != nil {
 		attrs = append(attrs, slog.Uint64("stream_seq", metadata.Sequence.Stream),

@@ -69,7 +69,7 @@ func keepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T, subject strin
 	}
 	base.Close()
 	const shared = "legion-go-CAPTURE-wake"
-	project := projectWakeName("CAPTURE", private) // the public reader, or %2 for the private subject
+	project := projectWakeName("CAPTURE", private)
 	if _, err := stream.Consumer(ctx, project); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("without an activation record, project consumer lookup = %v, want not found", err)
 	}
@@ -333,7 +333,7 @@ const (
 	wakeTestStreamID      = "wake-activation"
 	wakeTestPrivate       = "private.CAPTURE.notifications.legion.capture.wake"
 	wakeTestShared        = "legion-go-CAPTURE-wake"
-	wakeTestProject       = "legion-go-CAPTURE-wake-project%2" // the private wake reader; wakeTestRecord is private
+	wakeTestProject       = "legion-go-CAPTURE-wake-project%2"
 	wakeTestPublicProject = "legion-go-CAPTURE-wake-project"
 )
 
@@ -1235,6 +1235,170 @@ func TestAProjectWakeDurableOnTheOtherSubjectIsRefusedNotUpdated(t *testing.T) {
 	}
 }
 
+// A project wake durable that is already on its own subject is bound as the server holds it: the
+// start sends no update, so an ack wait other than the daemon's stays as it was.
+func TestAPresentProjectWakeDurableIsBoundNotUpdated(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	boundary := publishWakeTestFact(t, js, wakeTestPrivate, "at-the-boundary")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
+	held := spec.AckWait + 17*time.Second
+	readers := []struct{ name, subject string }{
+		{wakeTestPublicProject, "notifications.legion.capture.wake"},
+		{wakeTestProject, wakeTestPrivate},
+	}
+	for _, reader := range readers {
+		if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: reader.name, FilterSubject: reader.subject,
+			AckPolicy: jetstream.AckExplicitPolicy, AckWait: held, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+			OptStartSeq: boundary.Sequence + 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intake := openIntake(t, js, pool, spec)
+	defer intake.Close()
+	if intake.projectWake.Load() == nil {
+		t.Fatal("the start opened no project wake intake on the two durables, each on its own subject")
+	}
+	for _, reader := range readers {
+		if info := heldInfo(t, stream, reader.name); info == nil || info.Config.FilterSubject != reader.subject || info.Config.AckWait != held {
+			t.Fatalf("the start left %s as %+v; want it on %s with the ack wait %s it held", reader.name, info, reader.subject, held)
+		}
+	}
+}
+
+// After the start, a project wake durable whose filter moved to the other project wake subject is
+// refused where the daemon reads it again: the lookup after its consume ends gives up at once, and
+// the info read behind its lag, the failure sweep and its saved floor answers an error.
+func TestAProjectWakeDurableWhoseFilterMovedIsRefusedWhereItIsReadAgain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	boundary := publishWakeTestFact(t, js, wakeTestPrivate, "at-the-boundary")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
+	readers := openIntake(t, js, pool, spec)
+	defer readers.Close()
+	if readers.projectWake.Load() == nil {
+		t.Fatal("the start opened no project wake intake")
+	}
+	moved := heldInfo(t, stream, wakeTestPublicProject).Config
+	moved.FilterSubject = wakeTestPrivate
+	if _, err := stream.UpdateConsumer(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	lookup, stopLookup := context.WithTimeout(ctx, testwait.Bounded(t, 30*time.Second, time.Second))
+	defer stopLookup()
+	if _, err := lookUpAgain(lookup, readers.lookup(wakeTestPublicProject), wakeTestPublicProject, spec.Logger); !errors.Is(err, errWakeReaderFilter) {
+		t.Errorf("the lookup of %s on %s = %v; want a refusal that ends its reading", wakeTestPublicProject, wakeTestPrivate, err)
+	}
+	if info, err := readers.consumerInfo(ctx, wakeTestPublicProject); !errors.Is(err, errWakeReaderFilter) {
+		t.Errorf("the info read of %s on %s = %+v, %v; want a refusal", wakeTestPublicProject, wakeTestPrivate, info, err)
+	}
+	if _, err := readers.consumerInfo(ctx, wakeTestProject); err != nil {
+		t.Errorf("control: the info read of %s on its own subject: %v", wakeTestProject, err)
+	}
+}
+
+// A project wake durable that delivers a message outside its own subject leaves it unacknowledged,
+// and its reading ends Run with an error that names the durable and the subject's family, not the
+// private subject.
+func TestAProjectWakeDurableLeavesAMessageOutsideItsSubjectAndEndsRun(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	boundary := publishWakeTestFact(t, js, wakeTestPrivate, "at-the-boundary")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
+	readers := openIntake(t, js, pool, spec)
+	defer readers.Close()
+	running, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- readers.Run(running, wakeTestHandler(make(chan string, 2))) }()
+	moved := heldInfo(t, stream, wakeTestPublicProject).Config
+	moved.FilterSubject = wakeTestPrivate
+	if _, err := stream.UpdateConsumer(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	wake := publishWakeTestFact(t, js, wakeTestPrivate, "outside-the-public-reader")
+	err := testwait.ReceiveWithin(t, testwait.Bounded(t, time.Minute, time.Second), "Run's end", "the public reader refuses the delivery outside its subject", ended)
+	if !errors.Is(err, errWakeReaderFilter) || !strings.Contains(err.Error(), wakeTestPublicProject) || strings.Contains(err.Error(), wakeTestPrivate) {
+		t.Fatalf("Run = %v; want a refusal that names %s and not %s", err, wakeTestPublicProject, wakeTestPrivate)
+	}
+	if info := heldInfo(t, stream, wakeTestPublicProject); info == nil || info.AckFloor.Stream >= wake.Sequence {
+		t.Fatalf("%s = %+v; want stream sequence %d unacknowledged", wakeTestPublicProject, info, wake.Sequence)
+	}
+	line := logLine(logs.String(), "level=ERROR", "outside its own subject", "consumer="+wakeTestPublicProject,
+		"subject_family=private.*.notifications.legion.*.wake", fmt.Sprintf("stream_seq=%d", wake.Sequence))
+	if line == "" || strings.Contains(line, wakeTestPrivate) {
+		t.Fatalf("want one error line that names %s, the family and sequence %d, and not the private subject:\n%s", wakeTestPublicProject, wake.Sequence, logs)
+	}
+}
+
+// In consumer_names: fresh, a project wake reader whose consume ends after a delivery with the
+// header Nats-Pin-Id looks its durable up again under its literal name and reads on, through Run.
+func TestFreshProjectWakeReadersReadOnAfterAPinnedWake(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js := testnats.JetStream(t)
+	id := consumernames.FreshName("stream")
+	config := wakeTestConfig()
+	config.Metadata = map[string]string{consumernames.StreamIdentityMetadataKey: id}
+	stream := testnats.CreateStream(t, js, config)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	readers := []struct{ name, subject, event string }{
+		{wakeTestPublicProject, "notifications.legion.capture.wake", "public"},
+		{wakeTestProject, wakeTestPrivate, "private"},
+	}
+	boundary := publishWakeTestFact(t, js, readers[0].subject, "before-boundary")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
+		StreamID: id, Sequence: boundary.Sequence})
+	applied := make(chan string, 8)
+	defer runConsumers(t, openIntake(t, js, pool, spec), wakeTestHandler(applied))()
+	receive := func(stage string, want []string) {
+		t.Helper()
+		got := make([]string, 0, len(want))
+		for range want {
+			got = append(got, testwait.ReceiveWithin(t, testwait.Bounded(t, time.Minute, time.Second), stage, "each reader reads on after its pinned wake", applied))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: applied %v, want %v", stage, got, want)
+		}
+	}
+	for _, reader := range readers {
+		message := &nats.Msg{Subject: reader.subject, Header: nats.Header{pinHeader: {"x"}},
+			Data: envelopeJSON(t, "pinned-"+reader.event, "envoy", `{"kind":"agent_message","session":"real","at":1793610000000}`)}
+		if _, err := js.PublishMsg(ctx, message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive("the pinned wakes", []string{"pinned-private", "pinned-public"})
+	after := make([]*jetstream.PubAck, len(readers))
+	for i, reader := range readers {
+		after[i] = publishWakeTestFact(t, js, reader.subject, "after-pin-"+reader.event)
+	}
+	receive("the wakes after the pinned ones", []string{"after-pin-private", "after-pin-public"})
+	for i, reader := range readers {
+		assertAcknowledgedThrough(t, stream, reader.name, after[i])
+	}
+}
+
 func TestMissingSharedWakeDurableRestartsAtItsStoredTimeAndWarns(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -1376,11 +1540,12 @@ func TestFreshProjectWakeDurablesKeepTheirLiteralNamesAndResumeAfterTheirSavedFl
 		}
 	}
 	for _, reader := range readers {
-		// A reader whose consume ends after a pinned delivery looks its durable up again (consumeOwn).
 		if _, err := first.names.again(ctx, reader.name); err == nil {
 			t.Fatalf("control: the fresh naming found %s under its literal name, so this check cannot tell the lookups apart", reader.name)
 		}
-		again, err := lookUpAgain(ctx, first.lookup(reader.name), reader.name, spec.Logger)
+		lookup, stopLookup := context.WithTimeout(ctx, testwait.Bounded(t, 30*time.Second, time.Second))
+		again, err := lookUpAgain(lookup, first.lookup(reader.name), reader.name, spec.Logger)
+		stopLookup()
 		if err != nil {
 			t.Fatalf("the lookup of project wake durable %s after its consume ended: %v", reader.name, err)
 		}

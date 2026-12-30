@@ -354,7 +354,7 @@ func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 	}
 	r.store(t, "the intake", 1, nats.Header{"Nats-Pin-Id": {"x"}})
 	names := stoppedInLookup{consumerNaming: &fixedNaming{stream: r.stream}, entered: make(chan struct{}), stopped: make(chan struct{})}
-	reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
+	reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) error { _ = message.Ack(); return nil })
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -382,8 +382,9 @@ func (n *answersToLookups) again(context.Context, string) (jetstream.Consumer, e
 func TestALookupWithNoAnswerIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, last := range map[string]error{
-		"until the server answers":       jetstream.ErrConsumerNotFound,
-		"until its connection is closed": nats.ErrConnectionClosed,
+		"until the server answers":                       jetstream.ErrConsumerNotFound,
+		"until its connection is closed":                 nats.ErrConnectionClosed,
+		"until it finds a wake reader on another filter": fmt.Errorf("project wake durable reader: %w", errWakeReaderFilter),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
