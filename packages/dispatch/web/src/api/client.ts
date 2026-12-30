@@ -2328,6 +2328,16 @@ export class DispatchApiClient {
     );
   }
 
+  getReferencedByPage(
+    query: Query<"/api/v1/reference-rows", "get">,
+    options: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v1/reference-rows", {}, query, options);
+  }
+
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
   getGitHubSnippet(
     owner: string,
     repo: string,
