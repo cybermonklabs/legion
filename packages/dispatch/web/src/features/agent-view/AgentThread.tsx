@@ -16,7 +16,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { GrowingTextarea } from "@legion/design/ui";
+import { Button, GrowingTextarea, IconButton } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -38,7 +38,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -59,10 +59,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  linkHoverText,
-  linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -109,6 +105,7 @@ import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-view
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
 import { ToolPart } from "./tool-parts";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
@@ -178,9 +175,13 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
 
 const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
 
+const PERSON_PARTS = {
+  by_name: { ...PICTURE_PARTS.by_name, [SHELL_OUTPUT_PART]: ShellOutputPart },
+};
+
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MessagePrimitive.Parts components={{ data: PICTURE_PARTS, Text: MarkdownText }} />
+    <MessagePrimitive.Parts components={{ data: PERSON_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
   );
@@ -992,17 +993,16 @@ export function AgentTranscript({
           />
         </ThreadPrimitive.Viewport>
         {follow.atEnd ? null : (
-          // biome-ignore lint/plugin/native-control: the design's buttons take no class, so none can float this jump control over the transcript
-          <button
-            // biome-ignore lint/plugin/literal-style: this layer lifts the jump control over its own transcript only, below the design's popup and dialog layers
-            className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-            data-testid="jump-to-latest"
-            onClick={follow.jumpToEnd}
-            ref={jumpRef}
-            type="button"
-          >
-            Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-          </button>
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
+            <Button
+              data-testid="jump-to-latest"
+              onClick={follow.jumpToEnd}
+              ref={jumpRef}
+              variant="primary"
+            >
+              {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
+            </Button>
+          </div>
         )}
       </div>
     </ErrorBoundary>
@@ -1244,16 +1244,16 @@ export function AgentThread({
             </button>
             {}
             {phone && (typing || !boxEmpty) ? (
-              <button
-                aria-label={keyboardLabel}
-                className={composerIconButton}
-                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                onMouseDown={(event) => event.preventDefault()}
-                title={keyboardLabel}
-                type="button"
-              >
-                <ChevronIcon expanded={!typing} />
-              </button>
+              <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
+                <IconButton
+                  icon="chevron-down"
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
+              </span>
             ) : null}
             {}
             <RefusableButton
@@ -1293,14 +1293,13 @@ export function AgentThread({
                 The page reloaded before it could add every file reference. Attach any missing files
                 again.
               </p>
-              <button
+              <Button
                 aria-label="Dismiss attachment notice"
-                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
                 onClick={() => views.dismissInterruptedAttachment(sessionId)}
-                type="button"
+                variant="link"
               >
                 Dismiss
-              </button>
+              </Button>
             </div>
           ) : null}
           {}
