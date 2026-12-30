@@ -8,7 +8,7 @@ with declared as (
   left join (pg_index i join pg_class x on x.oid = i.indexrelid) on i.indrelid = t.oid and x.relname = d.index_name
   where not coalesce(i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build), false)
   union all
-  -- The server's job also builds an index that no row declares, as one dropped by hand, and holds this key (OWEDIDXB) while it builds.
+  -- The server also builds an index that no row declares, as one dropped by hand, and holds this key (OWEDIDXB) while it builds.
   select 'a session holds the owed index build''s advisory lock' where exists (select from pg_locks l
     join pg_database b on b.oid = l.database and b.datname = current_database()
     where l.locktype = 'advisory' and l.objsubid = 1 and l.granted
