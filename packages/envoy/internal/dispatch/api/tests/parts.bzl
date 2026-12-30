@@ -343,6 +343,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_rows_test": _part(
+        ["edit_time_rows"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -486,6 +491,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
+    "edit_time_rows",
     "either_ranker",
     "norace",
     "pg_stat",

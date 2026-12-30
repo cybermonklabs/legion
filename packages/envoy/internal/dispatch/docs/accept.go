@@ -56,7 +56,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with)
+	next = settleAccepted(valid, next, found, with, nil)
 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
@@ -94,8 +94,8 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	)}
 }
 
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
+	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "", kept)
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
@@ -126,11 +126,11 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 }
 
 func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).read)
 }
 
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).shape)
 }
 
 func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, check func(*pmdoc.Node) error) error {
@@ -227,7 +227,7 @@ func acceptSpliceRefusal(err error) error {
 }
 
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
-	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
+	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
@@ -283,20 +283,116 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
+type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
 
-func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
+type readBackKey struct{ block, beside *pmdoc.Node }
 
-func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
+type tablePair struct{ before, after *pmdoc.Node }
+
+type blockReader func(*pmdoc.Node) pmdoc.BlockReadBack
+
+func (read blockReader) read(block *pmdoc.Node) error { return read(block).Read }
+
+func (read blockReader) shape(block *pmdoc.Node) error { return read(block).Shape }
 
 func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
-	if back, read := backs[block]; read {
+	key := readBackKey{block: block}
+	if back, read := backs[key]; read {
 		return back
 	}
 	back := pmdoc.ReadBackBlock(block)
 	countBlockReadBack()
-	backs[block] = back
+	backs[key] = back
 	return back
+}
+
+func (backs blockReadBacks) ofPair(pair tablePair) (pmdoc.BlockReadBack, pmdoc.BlockReadBack) {
+	before := readBackKey{block: pair.before, beside: pair.after}
+	after := readBackKey{block: pair.after, beside: pair.before}
+	if _, read := backs[before]; !read {
+		backs[before], backs[after] = pmdoc.ReadBackBlockPair(pair.before, pair.after, backs.of)
+	}
+	return backs[before], backs[after]
+}
+
+func (backs blockReadBacks) across(pairs ...tablePair) blockReader {
+	paired := make(map[*pmdoc.Node]tablePair, 2*len(pairs))
+	for _, pair := range pairs {
+		paired[pair.before], paired[pair.after] = pair, pair
+	}
+	return func(block *pmdoc.Node) pmdoc.BlockReadBack {
+		pair, found := paired[block]
+		if !found {
+			return backs.of(block)
+		}
+		before, after := backs.ofPair(pair)
+		if block == pair.before {
+			return before
+		}
+		return after
+	}
+}
+
+func (backs blockReadBacks) replaced(before, after *pmdoc.Node, found matchBlocks) blockReader {
+	if found.first != found.last || len(after.Children) != found.blocks {
+		return backs.of
+	}
+	pair := tablePair{before: before.Children[found.first], after: after.Children[found.first]}
+	if pair.before.Type != "table" || pair.after.Type != "table" {
+		return backs.of
+	}
+	return backs.across(pair)
+}
+
+func (backs blockReadBacks) edited(before, after *pmdoc.Node) blockReader {
+	var pairs []tablePair
+	held := tablesByID(before)
+	for id, table := range tablesByID(after) {
+		if previous := held[id]; previous != nil && table != nil && previous != table {
+			pairs = append(pairs, tablePair{before: previous, after: table})
+		}
+	}
+	if len(pairs) == 0 {
+		return backs.of
+	}
+	ambiguousBefore, ambiguousAfter := repeatedIDs(before), repeatedIDs(after)
+	ambiguousBefore[""] = true
+	return backs.across(slices.DeleteFunc(pairs, func(pair tablePair) bool {
+		return holdsCellNamed(pair.before, ambiguousBefore) || holdsCellNamed(pair.after, ambiguousAfter)
+	})...)
+}
+
+func repeatedIDs(tree *pmdoc.Node) map[string]bool {
+	repeated := map[string]bool{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			_, seen := repeated[id]
+			repeated[id] = seen
+		}
+		return true
+	})
+	return repeated
+}
+
+func holdsCellNamed(table *pmdoc.Node, ids map[string]bool) bool {
+	return slices.ContainsFunc(table.Children, func(row *pmdoc.Node) bool {
+		return slices.ContainsFunc(row.Children, func(cell *pmdoc.Node) bool { return ids[cell.ID()] })
+	})
+}
+
+func tablesByID(tree *pmdoc.Node) map[string]*pmdoc.Node {
+	tables := map[string]*pmdoc.Node{}
+	for _, block := range tree.Children {
+		id := block.ID()
+		if block.Type != "table" || id == "" {
+			continue
+		}
+		if _, repeated := tables[id]; repeated {
+			block = nil
+		}
+		tables[id] = block
+	}
+	return tables
 }
 
 func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {

@@ -11,6 +11,7 @@ type Layout struct {
 	ends        []uint32
 	flags       []blockFlags
 	spanCells   int
+	schema      Schema
 	incremental bool
 }
 
@@ -36,10 +37,12 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+	schema := ServedSchema()
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
+	r.layout.schema = schema
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
@@ -197,12 +200,29 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 	return append(runs, BlockRun{Edit: edit, Blocks: blocks})
 }
 
-func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
-	if l != nil && keepsEvery(runs, len(l.ends)) {
-		return markdown, offsets, l, true
+// Splice is RenderWithLayout of the document that runs make of the rendered one, for the cost of the
+// blocks that they change or insert. l, markdown and offsets are what rendering the document before
+// the edit gave. read answers a top-level block of the document after the edit by its index there.
+//
+// was answers a top-level block of the rendered document by its index there. Splice asks it for each
+// changed table, and copies the lines of the rows that the edit left alone. A caller that has no
+// tree of the rendered document gives nil, and each changed table is then rendered whole.
+//
+// ok is false where the caller must render the document whole. This is so where a changed block can
+// change how another one is written, where read or was fails, and where the process serves another
+// block schema than the one that l was made under, even if runs keep every block.
+func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+	if l == nil {
+		return "", nil, nil, false
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read)
-	if err != nil || spliced == nil {
+	spliced := &splicedRendering{markdown: markdown, offsets: offsets, layout: l}
+	if !keepsEvery(runs, len(l.ends)) {
+		var err error
+		if spliced, err = l.splice(markdown, offsets, runs, read, was); err != nil || spliced == nil {
+			return "", nil, nil, false
+		}
+	}
+	if l.schema != ServedSchema() {
 		return "", nil, nil, false
 	}
 	return spliced.markdown, spliced.offsets, spliced.layout, true
@@ -247,9 +267,9 @@ type splicedRendering struct {
 	layout   *Layout
 }
 
-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
-	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
+	if !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, nil
 	}
 	blocks, ok := newBlocks(runs, len(l.ends))
@@ -261,12 +281,13 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		return nil, nil
 	}
 	next := newLayout(blocks)
-	next.spanCells = l.spanCells
+	next.spanCells, next.schema = l.spanCells, l.schema
 	s := &splicer{
 		l:        l,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
+		was:      was,
 		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
 		next:     next,
 	}
@@ -379,6 +400,7 @@ type splicer struct {
 	markdown string
 	offsets  []BlockOffset
 	read     func(index int) (*Node, error)
+	was      func(index int) (*Node, error)
 	r        *renderer
 	next     *Layout
 	markers  listMarkers
@@ -458,9 +480,17 @@ func (s *splicer) render(old int) bool {
 	r.otherListMarker = other
 	spans := r.spanBudget
 	r.breakLineHTML = htmlOnBreakLines(node, written)
+	r.rowLines, r.copied = nil, 0
+	if old >= 0 && s.was != nil && node.Type == "table" {
+		before, err := s.was(old)
+		if err != nil || before == nil {
+			return false
+		}
+		r.rowLines = unchangedRowLines(before, node, written, s.markdown[s.l.start(old):s.l.ends[old]])
+	}
 	start := r.b.Len()
 	r.block(written, "")
-	countBlockWork(r.b.Len() - start)
+	countBlockWork(r.b.Len() - start - r.copied)
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}

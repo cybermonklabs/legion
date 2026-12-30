@@ -119,6 +119,7 @@ go_test(
         "edit_schema_install_test.go",
         "edit_time_measure_hooks_test.go",
         "edit_time_rig_hooks_test.go",
+        "edit_time_rows_hooks_test.go",
         "empty_document_test.go",
         "every_content_write_test.go",
         "every_document_route_admitted_test.go",
