@@ -117,6 +117,12 @@ func TestAnEdgeReadsTheClaimOfTheLongestRoleASharedListenerWrites(t *testing.T) 
 			if _, err := edge.roles().Update(longest, claim.Value(), claim.Revision()); err != nil {
 				t.Errorf("the edge cannot renew the claim of a role of %d bytes: %v", len(longest), err)
 			}
+			outage := errors.New("the list of private projects did not answer")
+			for _, sessionID := range []string{"ses_live", strings.Repeat("s", 3960)} {
+				if recorded := edge.RecordRenewalFailures(sessionID, outage, nil, HolderEpochs{longest: 1}); !slices.Equal(recorded, []string{longest}) {
+					t.Errorf("the edge recorded %d roles of an outage for a session id of %d bytes that states a role of %d bytes, want that role", len(recorded), len(sessionID), len(longest))
+				}
+			}
 			sweep, err = edge.ReapRoleClaims(t.Context(), func(string) bool { return false }, 0, 0)
 			if err != nil || sweep.Reaped != 1 {
 				t.Errorf("the edge's role reaper = %+v, %v; want the longest role's claim deleted", sweep, err)

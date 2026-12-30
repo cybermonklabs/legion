@@ -31,6 +31,53 @@ from release_workflows_test import (
 )
 
 
+class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
+    artifact = "merge-proofs-image-oci-amd64"
+    archive = "envoy-merge-proofs-amd64.oci.tar"
+    image = f"{LISTENER_IMAGE}-merge-proofs"
+
+    def test_merge_proofs_archive_is_required_before_listener_publication(self):
+        world = self.world("merge-proofs-missing")
+        missing = WorkflowRun("missing", world, plant={self.artifact: lambda _: {}})
+        self.assertEqual(missing.results["envoy_publish"]["result"], "failure", missing.ledger("failure"))
+        self.assertIn(self.archive, str(missing.ledger("failure")))
+        self.assertEqual(missing.ledger("index"), [])
+        self.assertFalse(any(row[1].startswith(LISTENER_IMAGE) for row in missing.ledger("image", "attest-image")))
+        self.assertEqual(set(missing.artifacts[self.artifact]), {self.archive})
+
+    def test_merge_proofs_archive_publishes_with_attestation(self):
+        world = self.world("merge-proofs-present")
+        present = WorkflowRun("present", world)
+        self.assertEqual(present.results["envoy_publish"]["result"], "success", present.ledger("failure"))
+        self.assertEqual({name for name in present.artifacts if name.startswith("merge-proofs-image-oci-")},
+                         {self.artifact})
+        self.assertEqual(set(present.artifacts[self.artifact]), {self.archive})
+        listener_indexes = [row for row in present.ledger("index-archives")
+                            if row[1] == LISTENER_IMAGE or row[1].startswith(f"{LISTENER_IMAGE}-")]
+        self.assertCountEqual(listener_indexes, [
+            ("index-archives", LISTENER_IMAGE, "envoy-amd64.oci.tar", "envoy-arm64.oci.tar"),
+            ("index-archives", f"{LISTENER_IMAGE}-merge-window",
+             "envoy-merge-window-amd64.oci.tar", "envoy-merge-window-arm64.oci.tar"),
+            ("index-archives", f"{LISTENER_IMAGE}-intake-receiver",
+             "envoy-intake-receiver-amd64.oci.tar", "envoy-intake-receiver-arm64.oci.tar"),
+            ("index-archives", self.image, self.archive),
+        ])
+        [build] = [row for row in present.ledger("image-input") if row[1] == "merge_proofs_docker"]
+        self.assertEqual(build[2:4], (present.sha, present.sha))
+        self.assertIn(f"LEGION_COMMIT={present.sha}", build)
+        rows = present.ledger()
+        order = [rows.index(row) for row in (("index", self.image), ("attest-image", self.image, IMAGE_DIGEST),
+                                              ("image", f"{self.image}:{present.sha}"))]
+        self.assertEqual(order, sorted(order))
+
+    def test_merge_proofs_build_failure_skips_publication(self):
+        world = self.world("merge-proofs-build-failed")
+        failed = WorkflowRun("build-failed", world, failures=["merge_proofs_docker"])
+        self.assertEqual(failed.results["merge_proofs_docker"]["result"], "failure")
+        self.assertEqual(failed.results["envoy_publish"]["result"], "skipped")
+        self.assertEqual(failed.ledger("index"), [])
+
+
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
@@ -47,7 +94,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
-                world.missing = {selected: (*missing, ".github/release-version-args.json")} if missing else {}
+                world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
