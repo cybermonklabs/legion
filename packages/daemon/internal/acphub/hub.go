@@ -11,7 +11,9 @@
 // The lines are in files that have no name, and in memory the hub keeps only where each line ends. A
 // client is a place in them. So a slow client holds up nobody and costs no memory, and the lines go
 // when the process ends. The hub keeps the newest 128 MiB and drops the oldest quarter of that when it
-// needs room. A client that was so slow that its next line is gone loses its connection.
+// needs room. A client that was so slow that its next line is gone loses its connection. When the disk
+// is full, the hub drops all but the newest quarter. A line that still finds no room is lost, and its
+// number stays free, so a client sees that it misses one. The agent does not wait for it.
 //
 // One connection is one client. What it says of the person behind it, and of the right to write, is
 // believed, so only programs that may say this can reach the socket.
@@ -21,7 +23,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -59,19 +60,16 @@ type Hub struct {
 	program acp.InitializeResponse
 	turn    string
 	state   map[topic]standing
+	losing  bool
 	closed  bool
 }
 
-// New gives a hub that keeps its lines in a file in dir, which exists.
-func New(dir string, agent Agent, log *slog.Logger) (*Hub, error) {
-	kept, err := openLines(dir)
-	if err != nil {
-		return nil, fmt.Errorf("make the file for the lines of the agent's clients: %w", err)
-	}
+// New gives a hub that keeps its lines in files in dir.
+func New(dir string, agent Agent, log *slog.Logger) *Hub {
 	return &Hub{
 		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
-		lines: kept, changed: make(chan struct{}), state: make(map[topic]standing),
-	}, nil
+		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing),
+	}
 }
 
 // Serve serves the clients that connect, until ctx or listener ends, and returns when none is left. The
@@ -163,8 +161,8 @@ func (h *Hub) forget() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-	if err := h.lines.close(); err != nil {
-		h.log.Warn("the files with the lines did not close", "error", err)
+	for _, p := range h.lines.parts {
+		_ = p.file.Close()
 	}
 }
 
@@ -191,13 +189,15 @@ func (h *Hub) add(params json.RawMessage) {
 		at = time.Now()
 	}
 	numbered, err := number(params, h.lines.last()+1, at)
-	if err == nil {
-		err = h.lines.add(numbered)
-	}
 	if err != nil {
 		h.log.Error("the agent's clients do not get an update", "error", err)
 		return
 	}
+	err = h.lines.add(numbered)
+	if err != nil && !h.losing {
+		h.log.Error("a line for the agent's clients is lost, and more until one can be written", "line", h.lines.last(), "error", err)
+	}
+	h.losing = err != nil
 	h.keep(params, at)
 	h.notify()
 }

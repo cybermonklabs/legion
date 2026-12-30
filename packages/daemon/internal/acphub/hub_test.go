@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -101,11 +102,13 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigIn(t, t.TempDir())
+}
+
+func newRigIn(t *testing.T, dir string) *rig {
+	t.Helper()
 	agent := &stops{}
-	hub, err := acphub.New(t.TempDir(), agent, slog.New(slog.NewTextHandler(t.Output(), nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	r := &rig{t: t, hub: hub, agent: agent, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
 	ctx, end := context.WithCancel(context.Background())
 	go func() {
@@ -493,6 +496,61 @@ func TestAClientLosesItsConnectionWhenItsNextLineIsGone(t *testing.T) {
 	})
 }
 
+func (c *client) numbers(from, to int64) (numbers []int64) {
+	c.t.Helper()
+	part := call[legionacp.SessionHistoryResult[line]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": from, "to": to})
+	for _, line := range part.Updates {
+		numbers = append(numbers, line.Meta.Line)
+	}
+	return numbers
+}
+
+func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "later")
+		r := newRigIn(t, dir)
+		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		early, _ := r.join("watch")
+		r.says("lost")
+		r.update(session, `{"sessionUpdate":"plan","entries":[]}`)
+		early.silent()
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.says("kept")
+		if got := early.line(); got.Meta.Line != 3 || got.Update.Content.Text != "kept" {
+			t.Fatalf("the next line is %+v, want the number 3, which shows that two are missing", got)
+		}
+		late, state := r.join("watch")
+		if state.Meta.Last != 3 || len(state.Meta.State) != 1 {
+			t.Fatalf("the join says %+v, want 3 as the last line and the plan, which is in memory", state.Meta)
+		}
+		if got := late.numbers(1, 3); !slices.Equal(got, []int64{3}) {
+			t.Fatalf("the history has the lines %v, want only 3", got)
+		}
+	})
+}
+
+func TestAFullDiskGetsTheOldLinesBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		for i := range 80 {
+			r.says(fmt.Sprint(i))
+		}
+		c, before := r.join("watch")
+		if err := r.hub.FillDisk(); err != nil {
+			t.Fatal(err)
+		}
+		r.says("no room")
+		_, after := r.join("watch")
+		if before.Meta.First != 1 || after.Meta.First < 40 || after.Meta.Last != 81 {
+			t.Fatalf("the first line was %d and is %d, and the last one is %d, want that all but the newest part went from the disk", before.Meta.First, after.Meta.First, after.Meta.Last)
+		}
+		c.silent()
+	})
+}
+
 func TestAClientThatTakesNothingHoldsUpNobody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
@@ -871,10 +929,7 @@ func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 func TestTheLinesLeaveNoFileBehind(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		hub, err := acphub.New(dir, &stops{}, slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
+		hub := acphub.New(dir, &stops{}, slog.New(slog.DiscardHandler))
 		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
 		left, err := os.ReadDir(dir)
 		if err != nil || len(left) != 0 {

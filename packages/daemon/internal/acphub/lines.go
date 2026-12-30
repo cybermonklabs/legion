@@ -37,38 +37,34 @@ type span struct {
 	begin, end int64
 }
 
-func openLines(dir string) (*lines, error) {
-	l := &lines{dir: dir, most: keptBytes / keptParts}
-	return l, l.open(0)
+func newLines(dir string) *lines {
+	return &lines{dir: dir, most: keptBytes / keptParts, parts: []*part{{}}}
 }
 
-func (l *lines) open(before int64) error {
+func (l *lines) make() (*os.File, error) {
 	file, err := os.CreateTemp(l.dir, "lines-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.Remove(file.Name()); err != nil {
-		return errors.Join(err, file.Close())
+		return nil, errors.Join(err, file.Close())
 	}
-	l.parts = append(l.parts, &part{file: file, before: before})
-	if len(l.parts) > keptParts {
-		err = l.parts[0].file.Close()
-		l.parts = slices.Delete(l.parts, 0, 1)
-	}
-	return err
+	return file, nil
 }
 
-func (l *lines) close() error {
-	var failed error
-	for _, p := range l.parts {
-		failed = errors.Join(failed, p.file.Close())
+func (l *lines) keep(newest int) {
+	old := max(len(l.parts)-newest, 0)
+	for _, p := range l.parts[:old] {
+		_ = p.file.Close()
 	}
-	return failed
+	l.parts = slices.Delete(l.parts, 0, old)
 }
 
 func (l *lines) first() int64 { return l.parts[0].before + 1 }
 
-func (l *lines) last() int64 { return l.parts[len(l.parts)-1].last() }
+func (l *lines) last() int64 { return l.newestPart().last() }
+
+func (l *lines) newestPart() *part { return l.parts[len(l.parts)-1] }
 
 func (l *lines) holds(line int64) *part {
 	i := len(l.parts) - 1
@@ -92,15 +88,34 @@ func (p *part) end(line int64) int64 { return p.ends[line-p.before-1] }
 func (l *lines) add(params []byte) error {
 	line := make([]byte, 0, len(head)+len(params)+len(tail))
 	line = append(append(append(line, head...), params...), tail...)
-	next := l.last() + 1
-	p := l.parts[len(l.parts)-1]
-	if begin := p.begin(next); begin > 0 && begin+int64(len(line)) > l.most {
-		if err := l.open(p.last()); err != nil {
+	err := l.write(line)
+	if err != nil {
+		l.keep(1)
+		err = l.write(line)
+	}
+	if err != nil {
+		p := l.newestPart()
+		p.ends = append(p.ends, p.begin(p.last()+1))
+	}
+	return err
+}
+
+func (l *lines) write(line []byte) error {
+	p := l.newestPart()
+	begin := p.begin(p.last() + 1)
+	if p.file == nil || begin > 0 && begin+int64(len(line)) > l.most {
+		file, err := l.make()
+		if err != nil {
 			return err
 		}
-		p = l.parts[len(l.parts)-1]
+		if p.file == nil {
+			p.file = file
+		} else {
+			p, begin = &part{file: file, before: p.last()}, 0
+			l.parts = append(l.parts, p)
+			l.keep(keptParts)
+		}
 	}
-	begin := p.begin(next)
 	if _, err := p.file.WriteAt(line, begin); err != nil {
 		return err
 	}
@@ -110,6 +125,9 @@ func (l *lines) add(params []byte) error {
 
 func (s span) read() ([]byte, error) {
 	data := make([]byte, s.end-s.begin)
+	if len(data) == 0 {
+		return data, nil
+	}
 	if _, err := s.file.ReadAt(data, s.begin); err != nil {
 		return nil, fmt.Errorf("read the lines again: %w", err)
 	}
