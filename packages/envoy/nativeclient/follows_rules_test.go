@@ -85,6 +85,15 @@ func (r *followRun) hears(a native.SessionListResult) {
 	r.f.answered(r.f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &a}, r.now)
 }
 
+func (r *followRun) isOvertaken(a native.SessionListResult, pause time.Duration) {
+	r.Helper()
+	r.hears(a)
+	if at := r.now.Add(pause); r.f.call.at != at {
+		r.Fatalf("the list goes again after %s, want %s", r.f.call.at.Sub(r.now), pause)
+	}
+	r.now = r.now.Add(pause)
+}
+
 func (r *followRun) isRefused(code string, retryAfterMs uint64) {
 	r.f.answered(r.f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: code, RetryAfterMs: retryAfterMs}}, r.now)
 }
@@ -229,7 +238,7 @@ func TestFollows_FO4_GoneEmptiesTheSavedList(t *testing.T) {
 			r.hears(changedIn(run.stay, 5, topicC, topicB))
 			r.brings("save l2:5 [c b], "+isBack, "list start, on l2:5")
 			r.saves()
-			r.hears(changedIn(9, 6, topicA))
+			r.isOvertaken(changedIn(9, 6, topicA), 5*time.Second)
 			r.brings("asks the host")
 			r.f.hostList(nil, false, r.now)
 			r.brings("save l2:6 [a]", "list start, on l2:6")
@@ -510,10 +519,11 @@ func TestFollows_FO23_EachForeignListNeedsAFreshTokenForAChange(t *testing.T) {
 	r.saves()
 	followed := r.wishes(topicA, false)
 	r.brings("list add a, on l1:12")
-	for seq := uint64(13); seq < 17; seq += 2 {
+	for i, pause := range []time.Duration{0, 5 * time.Second} {
+		seq := uint64(13 + 2*i)
 		foreign := changedList("l1", seq, topicC)
 		foreign.ContextID = "theirs"
-		r.hears(foreign)
+		r.isOvertaken(foreign, pause)
 		r.brings("asks for a token", "save "+listText("l1", seq, topicC))
 		r.saves()
 		r.brings()
@@ -1862,7 +1872,7 @@ func TestFollows_FO4_TheEmptyListCountsInItsOwnStayAndUntilTheNextList(t *testin
 		hostHasNone(r)
 		r.brings("save l2:5 [b]", "list start, on l2:5")
 		r.saves()
-		r.hears(changedIn(7, 6, topicC))
+		r.isOvertaken(changedIn(7, 6, topicC), 5*time.Second)
 		hostHasNone(r)
 		r.brings("save l2:6 [c]", "list start, on l2:6")
 	})
@@ -2412,7 +2422,7 @@ func TestFollows_LO3_ALiveCopyOfAnotherLogSignsInAlsoWhileTheHostIsAsked(t *test
 		answers(r)
 		r.brings("save l1:9 [c]", "list start")
 		r.saves()
-		r.hears(changedList("l2", 5, topicC))
+		r.isOvertaken(changedList("l2", 5, topicC), 5*time.Second)
 		r.brings("save l2:5 [c]", "list start, on l2:5")
 	})
 	t.Run("a live copy of the log of the list that waits", func(t *testing.T) {
@@ -2587,6 +2597,7 @@ func TestFollows_FO21_AWishThatWasAnsweredBehindASlowSaveExplainsNothing(t *test
 		brings(r, storedList("l1", 15, topicB, topicC))
 		r.wishes(topicD, false)
 		brings(r, changedList("l1", 16, topicB))
+		r.now = r.now.Add(5 * time.Second)
 		r.saves()
 		r.brings("save l1:16 [b], off c changed_elsewhere, "+ended+", "+followed, "list add d, saved a, on l1:16")
 	})
@@ -2613,6 +2624,7 @@ func TestFollows_FO21_AWishThatWasAnsweredBehindASlowSaveExplainsNothing(t *test
 		r.isRefused(native.SessionCallRefusalListTooLarge, 0)
 		r.wishes(topicD, false)
 		brings(r, changedList("l1", 14, topicB, topicC))
+		r.now = r.now.Add(5 * time.Second)
 		r.saves()
 		r.brings("save l1:14 [b c], on c changed_elsewhere, "+strings.Replace(followed, "followed", native.SessionCallRefusalListTooLarge, 1), "list saved a, on l1:14")
 	})
