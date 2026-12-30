@@ -149,6 +149,8 @@ class _Load:
     def ask(self, path: str) -> None:
         self.note("link", path)
 
+    opens_directory = ask
+
     def looks_in(self, folder: str) -> bool:
         if self._counts is None:
             return True

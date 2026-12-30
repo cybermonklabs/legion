@@ -21,7 +21,8 @@
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
 // order. A record whose bit 31 stays set had a writer that was killed: a reader steps over it and counts it as lost.
 //
-//   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call;
+//   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call,
+//                          and r also what could not be opened to read. A directory that was opened is an l (or a y);
 //                          w only where it worked. w is also the new name of a rename or a link, after the call, where
 //                          it worked. A truncate is w where it cut to nothing, else b
 //   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
@@ -1067,14 +1068,18 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
 
 // After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
 // write anew only where it worked, since one that was there is not new; where it failed, what that depended on. One that
-// asks for a directory and finds none reads nothing: it is a look. An unnamed file (O_TMPFILE) asks for its directory.
+// asks for a directory and finds none reads nothing: it is a look, and so is one that opens a directory, whose names a
+// list gives. An unnamed file (O_TMPFILE) asks for its directory.
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
+    struct stat s;
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
     if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
     else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))
         failed_at(error, 0, OPENS, dir, path, from);
+    else if (fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))
+        took(answer, 'l', OPENS, dir, path, from);
     else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }

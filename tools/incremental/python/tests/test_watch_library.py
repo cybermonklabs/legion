@@ -386,7 +386,8 @@ def test_an_open_that_asks_for_a_directory_reads_no_file(
         assert found.stdout == answer
     assert stage.kinds("s") == [str(tmp_path / "absent")]
     assert stage.kinds("l") == [str(tmp_path / "file.txt")]
-    assert str(tmp_path / "folder") in stage.kinds("r")
+    assert stage.kinds("y") == [str(tmp_path / "folder")]
+    assert str(tmp_path / "folder") not in stage.kinds("r")
     assert str(tmp_path / "file.txt") not in stage.kinds("r")
 
 
@@ -543,8 +544,16 @@ def test_a_look_says_whether_it_found_a_directory_or_a_file(
     stage.run("sh", "-c", f"{looks}; mkdir directory/. link file; :", cwd=tmp_path)
     stage.read()
     notes, _ = read(stage.notes, tells=True)
-    said = {name: {k for k, path in notes if path == str(tmp_path / name)} & {*"slyz"} for name in names}
-    assert said == {"file": {"z"}, "directory": {"y"}, "link": {"l"}, "pipe": {"l"}, "nothing": {"s"}}
+    said = {
+        name: {k for k, path in notes if path == str(tmp_path / name)} & {*"slyz"} for name in names
+    }
+    assert said == {
+        "file": {"z"},
+        "directory": {"y"},
+        "link": {"l"},
+        "pipe": {"l"},
+        "nothing": {"s"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -2111,7 +2120,7 @@ cell("open-both open-change fopen-r+", "yes", Note("b", "file"))
 cell("open-both open-append fopen-a", "no", asks("absent/new"))
 cell("open-change fopen-r+", "no", asks("absent"))
 cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
-cell("open-directory", "yes", Note("rd", "dir"))
+cell("open-directory", "yes", Note("y", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
 cell("open-tmpfile", "yes", Note("sl", "dir"))

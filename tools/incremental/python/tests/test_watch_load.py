@@ -103,8 +103,9 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
         ("[e.is_file() for e in os.scandir('links')]", {"link": ["links/one"], "dir": ["links"]}),
         (
             "at = os.open('sub', os.O_RDONLY); os.stat('one.txt', dir_fd=at)",
-            {"file": ["sub", "sub/one.txt"]},
+            {"link": ["sub"], "file": ["sub/one.txt"]},
         ),
+        ("os.listdir(os.open('sub', os.O_RDONLY))", {"link": ["sub"], "dir": ["sub"]}),
         ("open('/proc/self/cwd/data.txt').read()", {"file": ["data.txt"]}),
         (
             "import sqlite3; sqlite3.connect('data.txt')",
