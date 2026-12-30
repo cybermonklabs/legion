@@ -21,7 +21,6 @@ go_library(
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
-        "//packages/envoy/internal/dispatch/toolspec",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -31,7 +30,6 @@ go_test(
     srcs = [
         "calls_test.go",
         "kept_test.go",
-        "observe_test.go",
         "plan_test.go",
         "review_test.go",
         "translate_test.go",
@@ -42,6 +40,5 @@ go_test(
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
-        "//packages/envoy/internal/dispatch/model",
     ],
 )

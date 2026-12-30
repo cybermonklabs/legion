@@ -3,11 +3,7 @@ package goingplan
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 // These projections describe the fields consumed from Dispatch route JSON.
@@ -46,48 +42,16 @@ type externalLink struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-type askTarget struct {
-	ID       string  `json:"id"`
-	IssueKey *string `json:"issue_key"`
-}
-
-type askFollower struct {
-	SessionID string `json:"session_id"`
-}
-
 // Observe reads the proposed change through the person's lookups. It never sends the change.
 func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
-	if IsCall(row.Tool) {
-		return observeCall(ctx, lookups, row)
+	if !IsCall(row.Tool) {
+		return Observation{}, boundRowRefusal(row)
 	}
-	tool, args, err := fieldArguments(row)
-	if err != nil {
-		return Observation{}, err
-	}
-	change, err := prepareFieldChange(ctx, lookups, row, tool, args)
-	if err != nil {
-		return Observation{}, err
-	}
-	shown := Observation{Item: change.ask.ID, Fields: []string{"following"}, Undoable: tool.Undo != goingtools.NotUndone}
-	if change.ask.IssueKey != nil {
-		shown.Issue = *change.ask.IssueKey
-	}
-	followers, err := readPlanItem[struct {
-		Followers *[]askFollower `json:"followers"`
-	}](ctx, lookups, "ask_followers", change.ask.ID)
-	if err != nil {
-		return Observation{}, err
-	}
-	if followers.Followers == nil {
-		return Observation{}, fmt.Errorf("ask %s's read did not return its followers", change.ask.ID)
-	}
-	shown.Before, err = json.Marshal(followingValue(slices.ContainsFunc(*followers.Followers, func(item askFollower) bool {
-		return item.SessionID == lookups.SessionID
-	})))
-	if err != nil {
-		return Observation{}, err
-	}
-	return observationAfter(shown, followingValue(change.route.Method == http.MethodPut))
+	return observeCall(ctx, lookups, row)
+}
+
+func boundRowRefusal(row Row) error {
+	return refusal("%s is no write the command bar makes: a plan row calls the dispatch tool", row.Tool)
 }
 
 // FilterRelationships limits displayed values, never the arguments used by Translate.
@@ -195,10 +159,6 @@ func issueHolder(issue *issueSnapshot) *Holder {
 		return nil
 	}
 	return &issue.Claim.Actor
-}
-
-func followingValue(following bool) map[string]bool {
-	return map[string]bool{"following": following}
 }
 
 func issueValues(issue *issueSnapshot, fields []string) map[string]any {

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -878,24 +877,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation := goingMutation(r.Context()); mutation != nil {
-		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
-			mutation.document == nil || mutation.item != comment.Anchor.ArtifactID || mutation.documentIssue != *comment.IssueKey {
-			s.writeHandlerError(w, r, errGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = goingValue(struct {
-				ID string `json:"id"`
-			}{comment.ID})
-			return mutation.keep(ctx, tx, &goingplan.Effect{
-				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
-				Comment: comment.ID, Fields: []string{"suggestion"},
-			}, http.StatusCreated)
-		}
-	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -128,15 +128,6 @@ func RefusalText(err error) (string, bool) {
 	}
 }
 
-var registeredWrites = func() map[string]goingtools.Tool {
-	writes := goingtools.Writes()
-	byName := make(map[string]goingtools.Tool, len(writes))
-	for _, tool := range writes {
-		byName[tool.Spec.Name] = tool
-	}
-	return byName
-}()
-
 // Build validates the complete proposal before inspection and checks the person's permission for
 // each operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
@@ -174,10 +165,7 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		if shown.Item == "" {
 			return Plan{}, changeError(index, change.Tool, errors.New("backend did not identify the item"))
 		}
-		class := registeredWrites[change.Tool].Class
-		if IsCall(change.Tool) {
-			class = cmp.Or(shown.Keeps, goingtools.Call)
-		}
+		class := cmp.Or(shown.Keeps, goingtools.Call)
 		plan.Rows = append(plan.Rows, Row{
 			Number: index, Tool: change.Tool, Class: class, State: agentwire.StateWaiting,
 			Arguments: change.Arguments, Needs: change.Needs, Observation: shown,
@@ -222,8 +210,7 @@ type proposalInput struct {
 func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 	inputs := make([]proposalInput, len(changes))
 	for index, change := range changes {
-		tool, ok := registeredWrites[change.Tool]
-		if !ok && !IsCall(change.Tool) {
+		if !IsCall(change.Tool) {
 			return nil, changeError(index, change.Tool, refusal("not a registered write"))
 		}
 		needs := slices.Clone(change.Needs)
@@ -235,15 +222,8 @@ func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 			}
 		}
 		arguments, err := decodeArguments(change.Arguments)
-		switch {
-		case err != nil:
-		case IsCall(change.Tool):
+		if err == nil {
 			_, err = checkCallInput(change.Arguments, needs, changes[:index])
-		default:
-			err = checkArguments(tool, arguments)
-			if err == nil {
-				err = checkIssueRefs(tool, arguments)
-			}
 		}
 		if err != nil {
 			return nil, changeError(index, change.Tool, err)

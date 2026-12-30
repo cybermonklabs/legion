@@ -420,7 +420,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 	if !operation.Undo.Made() {
 		return effect, nil
 	}
-	undo, err := undoCall(operation, values, before)
+	undo, err := undoCall(operation, values, before, answer)
 	if err != nil {
 		return nil, err
 	}
@@ -465,12 +465,21 @@ func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, err
 	return true, nil
 }
 
-func undoCall(operation goingapi.Operation, values map[string]string, before map[string]json.RawMessage) (goingapi.Call, error) {
+func undoCall(operation goingapi.Operation, values map[string]string, before map[string]json.RawMessage, answer json.RawMessage) (goingapi.Call, error) {
 	path, err := goingapi.Path(operation.Undo.Pattern, values)
 	if err != nil {
 		return goingapi.Call{}, err
 	}
 	undo := goingapi.Call{Method: operation.Undo.Method, Path: path, Body: map[string]any{}}
+	if member := operation.Undo.Answer; member != "" {
+		var answered map[string]json.RawMessage
+		var body map[string]any
+		_ = json.Unmarshal(answer, &answered)
+		if err := json.Unmarshal(answered[member], &body); err != nil || len(body) == 0 {
+			return goingapi.Call{}, fmt.Errorf("the answer of %s holds no %q object to undo it with", operation.Name, member)
+		}
+		undo.Body = body
+	}
 	for member, value := range operation.Undo.Body {
 		undo.Body[member] = value
 	}

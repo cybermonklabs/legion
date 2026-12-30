@@ -58,7 +58,7 @@ func registerGoingWrite(mounts map[[2]string]bool, goingWrites *http.ServeMux, r
 	if route.Method == http.MethodGet {
 		return
 	}
-	if goingWriteRoute(route.Method, route.Pattern) || mounts[[2]string{route.Method, route.Pattern}] {
+	if mounts[[2]string{route.Method, route.Pattern}] {
 		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }
