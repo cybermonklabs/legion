@@ -333,10 +333,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	return deps, nil
 }
 
-// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
-// package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
-// reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in tests a
+// routing.RecordingMux, which also keeps the pattern of each. A write mounted beside the table runs
+// outside keyedWrites.
 type RouteMux interface {
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
@@ -1463,15 +1462,3 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		serveAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}
 }
-
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check
-// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
-// person's answer text would stop the person answering the ask, which the rule exists to keep
-// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-)

@@ -129,8 +129,6 @@ var ServerReadIssuePageForTest = func(apiMoveServer *server, arg0 apiMoveContext
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
 
-var ServerReadVerifiedCloseChecksForTest = (*server).ReadVerifiedCloseChecks
-
 var ServerRepairIssueAsksOnTickForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 *apiMoveTime.Time, arg2 []string) (*apiMoveTime.Time, []string) {
 	return (&usecases.Server{Server: apiMoveServer.Server}).RepairIssueAsksOnTick(arg0, arg1, arg2)
 }

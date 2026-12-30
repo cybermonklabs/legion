@@ -31,7 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs:      core.V2DocumentIDs(),
 		Refusals: core.AskOpenRefusals(core.ProjectDocumentRefusals()...),
-
-		DecisionBlockExempt: core.AskExemption,
 	}
 })

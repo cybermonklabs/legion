@@ -274,15 +274,15 @@ func (s *Server) WriteBroadcast(
 		return BroadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+		return BroadcastRead{}, nil, err
+	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return BroadcastRead{}, nil, err
-	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return BroadcastRead{}, nil, err
 	}
 	events := make([]model.Event, 0, len(recipients))
@@ -357,6 +357,9 @@ func (s *Server) WriteBroadcast(
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
 			SessionID: recipient.sessionID, Message: core.NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
 		})
+	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+		return broadcastRead{}, nil, err
 	}
 	if s.BeforeDeliveryCommit != nil {
 		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{

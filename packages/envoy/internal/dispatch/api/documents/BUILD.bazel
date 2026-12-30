@@ -158,7 +158,6 @@ go_library(
         "safe_delete_test_hooks.go",
         "schema.go",
         "seed_events.go",
-        "server.go",
         "server_embedding.go",
         "sight.go",
         "spec_form.go",

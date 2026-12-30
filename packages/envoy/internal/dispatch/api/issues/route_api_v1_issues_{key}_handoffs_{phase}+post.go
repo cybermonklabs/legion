@@ -36,5 +36,4 @@ var RoutePostV1IssuesKeyHandoffsPhase = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: model.HandoffSummary{}, Request: createHandoffInput{},
 	},
-	DecisionBlockExempt: handoffExemption,
 })
