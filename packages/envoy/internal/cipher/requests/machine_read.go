@@ -715,7 +715,17 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 		if err := checkRecipient(); err != nil {
 			return err
 		}
-		if err := m.auditGrantUsed(ctx, grantID, checked, use, read); !errors.Is(err, errGrantRowBusy) {
+		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read); {
+		case errors.Is(err, errGrantRowBusy):
+		case errors.Is(err, errPolicyHeadBusy):
+			if err := m.awaitPolicyHead(ctx); err != nil {
+				return err
+			}
+		case errors.Is(err, errGoogleTokenBusy):
+			if err := m.awaitGoogleTokens(ctx, read); err != nil {
+				return err
+			}
+		default:
 			return err
 		}
 	}

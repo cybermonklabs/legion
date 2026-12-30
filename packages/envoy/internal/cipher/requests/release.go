@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // MintMessage is logged, at INFO, once for each credential the broker mints for a grant: each
@@ -681,6 +682,21 @@ func (m *Machine) confirmGoogleToken(ctx context.Context, tx pgx.Tx, grantID str
 	if expiry.Before(released.expires) {
 		expiry = expiry.Add(time.Microsecond)
 	}
+	var held int
+	err := tx.QueryRow(ctx, `select 1 from google_account_live_tokens where account = $1 and reservation_id = $2 for update skip locked`,
+		reservation.account, reservation.id).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var present bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from google_account_live_tokens where account = $1 and reservation_id = $2)`,
+			reservation.account, reservation.id).Scan(&present); err != nil {
+			return err
+		}
+		if present {
+			return errGoogleTokenBusy
+		}
+	} else if err != nil {
+		return err
+	}
 	updated, err := tx.Exec(ctx, `update google_account_live_tokens set released = true, expires_at = $4
 		where account = $1 and grant_id = $2 and reservation_id = $3 and not released
 			and expires_at > statement_timestamp() and $4 > statement_timestamp()`,
@@ -690,6 +706,29 @@ func (m *Machine) confirmGoogleToken(ctx context.Context, tx pgx.Tx, grantID str
 	}
 	if updated.RowsAffected() != 1 {
 		return fmt.Errorf("%w: the mint reservation or token expired before release", ErrMintFailed)
+	}
+	return nil
+}
+
+var errGoogleTokenBusy = errors.New("a writer holds a reserved Google account's row")
+
+func (m *Machine) awaitGoogleTokens(ctx context.Context, read []releasedName) error {
+	for _, released := range read {
+		reservation := released.reservation
+		if reservation.id == "" {
+			continue
+		}
+		err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			if err := boundGoogleTokenHold(ctx, tx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `select 1 from google_account_live_tokens where account = $1 and reservation_id = $2 for update`,
+				reservation.account, reservation.id)
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -780,6 +819,38 @@ func releasedNames(read []releasedName) []string {
 	return names
 }
 
+var errPolicyHeadBusy = errors.New("a policy writer holds the policy head")
+
+func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fencedTx, error) {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	var held int
+	err = tx.QueryRow(ctx, `select 1 from policy_head where singleton for share skip locked`).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errPolicyHeadBusy
+	}
+	if err == nil {
+		err = m.fence(ctx, tx, set, true)
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return &fencedTx{Tx: tx, m: m}, nil
+}
+
+func (m *Machine) awaitPolicyHead(ctx context.Context) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, err = store.SharePolicyHead(ctx, tx)
+	return err
+}
+
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding the fields use records beside the reason of the grant's request
 // (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
@@ -804,15 +875,19 @@ func releasedNames(read []releasedName) []string {
 // (enroll's handOver), and a pod in the middle of a release must stay one it can hand to. The line
 // follows the commit, so a release whose row or commit failed logs nothing.
 //
-// The transaction's first read takes the policy head for share and compares it with the set the
-// release captured, needing its shared full validation too (fence): a head that moved while the
-// values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
-// errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
-// runs again or refuses. Then the stored values are checked against the live policy
+// The transaction's first read takes the policy head for share without waiting and compares it
+// with the set the release captured, needing its shared full validation too (fence): a head that
+// moved while the values were read or minted, or an observation PolicyAgeLimit old, writes no row
+// and answers errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted
+// before it runs again or refuses. Then the stored values are checked against the live policy
 // (recheckStoredSources), whose end of the grant commits in this transaction. A release that
-// reserved a Google account confirms its token here, which locks the account's row, so its
-// transaction takes boundGoogleTokenHold's limits; no other release's does. That lock can wait
-// past the grant's end, so such a release reads the grant's liveness again once it holds it.
+// reserved a Google account confirms its token here, which locks the account's row without
+// waiting, so its transaction takes boundGoogleTokenHold's limits; no other release's does. A
+// writer that holds the policy head or a reserved account's row answers errPolicyHeadBusy or
+// errGoogleTokenBusy, as one that holds the grant's row answers errGrantRowBusy, and the caller
+// waits for that writer outside any transaction and checks the recipient and the legacy owner's
+// deadline again before it comes back here. So nothing this transaction does waits for another
+// after that check.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
@@ -825,16 +900,12 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
-	// read after the grant's lock must see what a writer the lock waited for committed, where
-	// REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.beginFenced(ctx, checked.set, true)
+	tx, err := m.beginReleaseFenced(ctx, checked.set)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	reserved := slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" })
-	if reserved {
+	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
 		if err := boundGoogleTokenHold(ctx, tx); err != nil {
 			return err
 		}
@@ -853,11 +924,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	for _, released := range read {
 		if err := m.confirmGoogleToken(ctx, tx, grantID, released); err != nil {
-			return err
-		}
-	}
-	if reserved {
-		if err := grantReleaseLive(ctx, tx, grantID, checked.enrollmentID); err != nil {
 			return err
 		}
 	}
