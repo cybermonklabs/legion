@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,8 +61,8 @@ import (
 //     the line holds it past the peer bytes it hides (logmask.HidePeerBytes).
 //
 // The cut is for the caller's text, never for the server's own. One row more panics a handler of
-// the inner server (serveBound, through the clock the rig hands the proxy, whose first reading
-// panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
+// the inner server (serveBound, through the clock the rig hands the proxy, whose first reading by
+// valuesFor panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
 // panicked. That line is the one record of where the panic happened, so it holds the first line
 // of net/http's text as its error, cut as every other error is, and the stack after it whole in
 // its stack field, which must name the handler that panicked; net/http bounds the stack it
@@ -393,10 +394,10 @@ func clientHelloOffering(suites []uint16) []byte {
 	return append(record, message...)
 }
 
-// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time,
-// which panics with value. On a bound call the proxy's first reading is the one valuesFor takes
-// before it locks the proxy's held values, so it is a handler of the inner server that panics,
-// and every later reading, a second call's among them, is the clock's own.
+// panicsOnce is the panic row's clock: the clock under it, but for the first reading that valuesFor
+// takes, which panics with value. On a bound call valuesFor takes it before it locks the proxy's held
+// values, so it is a handler of the inner server that panics, and every other reading, a second
+// call's among them, is the clock's own.
 type panicsOnce struct {
 	clock.Clock
 	value    any
@@ -404,7 +405,7 @@ type panicsOnce struct {
 }
 
 func (c *panicsOnce) Now() time.Time {
-	if c.panicked.CompareAndSwap(false, true) {
+	if reader, _, _, _ := runtime.Caller(1); strings.HasSuffix(runtime.FuncForPC(reader).Name(), ").valuesFor") && c.panicked.CompareAndSwap(false, true) {
 		panic(c.value)
 	}
 	return c.Clock.Now()

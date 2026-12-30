@@ -1,0 +1,14 @@
+# service-end-unread-late-request-refused: a request that waited is refused where its second read says nothing about its grant
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestThatWaitedReadsItsGrantAgainAsItsCallOpens/a_grant_that_cannot_be_read_then_carries_it
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -130,7 +130,7 @@
+ 	ctx, endRead := s.watchReads(ctx)
+ 	defer endRead()
+ 	if _, removed, err := s.readConnection(ctx, placeholder); err != nil {
+-		if s.carryRead(ctx, "connection", err) == nil {
++		if false && s.carryRead(ctx, "connection", err) == nil {
+ 			return admitted, 0, nil
+ 		}
+ 		return admission{}, removed, err
