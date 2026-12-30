@@ -572,6 +572,7 @@ go_library(
         "search_pools.go",
         "search_profile.go",
         "search_record.go",
+        "search_recounts.go",
         "search_sampler.go",
         "search_times.go",
         "seed.go",
@@ -586,6 +587,7 @@ go_library(
         "seedfinish.go",
         "seedfinish_image.go",
         "seedfinish_image_trees.go",
+        "seedfinish_upkeep.go",
         "seedissuelists.go",
         "seedlists.go",
         "seedtokens.go",
@@ -1093,6 +1095,7 @@ go_test(
         "slot_readings_test.go",
         "step_files_test.go",
         "stepprobe_test.go",
+        "stubembed_serve_test.go",
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
@@ -1486,6 +1489,7 @@ go_test(
         "copy_search_counts_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "credential_file_test.go",
         "recall_guard_test.go",
         "testmain_test.go",
     ],
@@ -1696,6 +1700,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -2815,6 +2820,7 @@ go_test_part(
 )
 
 # gazelle:exclude attribution_pass_test.go
+# gazelle:exclude background_embedding_raise_test.go
 # gazelle:exclude background_held_test.go
 # gazelle:exclude background_phase_order_test.go
 # gazelle:exclude background_phase_setup_test.go
@@ -2824,6 +2830,7 @@ go_test_part(
 # gazelle:exclude background_test.go
 # gazelle:exclude background_workflow_test.go
 # gazelle:exclude cilane_read_test.go
+# gazelle:exclude embedding_queue_fixture_test.go
 # gazelle:exclude fleet_peers_test.go
 # gazelle:exclude locksampler_test.go
 # gazelle:exclude mix_credentials_mint_test.go
@@ -2836,6 +2843,7 @@ go_test(
     size = "medium",
     srcs = [
         "attribution_pass_test.go",
+        "background_embedding_raise_test.go",
         "background_held_test.go",
         "background_phase_order_test.go",
         "background_phase_setup_test.go",
@@ -2847,6 +2855,7 @@ go_test(
         "cilane_read_test.go",
         "copy_test_target_test.go",
         "credential_file_test.go",
+        "embedding_queue_fixture_test.go",
         "fleet_peers_test.go",
         "go_source_test.go",
         "isolated_database_test.go",
@@ -2857,6 +2866,7 @@ go_test(
         "opendocs_lists_test.go",
         "prheads_test.go",
         "replay_seed_creator_test.go",
+        "stubembed_serve_test.go",
         "testmain_test.go",
     ],
     data = ["//packages/envoy:go_tree"],
@@ -2880,6 +2890,9 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
@@ -2924,6 +2937,7 @@ go_test(
 # gazelle:exclude seedfinish_test.go
 # gazelle:exclude seedfinish_image_test.go
 # gazelle:exclude seedfinish_totals_test.go
+# gazelle:exclude seedfinish_upkeep_test.go
 # gazelle:exclude signin_e2e_test.go
 # gazelle:exclude standins_test.go
 # gazelle:exclude stubbroker_test.go
@@ -2945,6 +2959,7 @@ go_test(
         "cluster_settings_test.go",
         "cluster_signin_test.go",
         "credential_file_test.go",
+        "embedding_queue_fixture_test.go",
         "fixture_json_test.go",
         "go_source_test.go",
         "guard_fixture_test.go",
@@ -2962,6 +2977,7 @@ go_test(
         "seedfinish_bootwork_test.go",
         "seedfinish_test.go",
         "seedfinish_totals_test.go",
+        "seedfinish_upkeep_test.go",
         "shown_fixture_test.go",
         "signin_e2e_test.go",
         "standins_test.go",
@@ -3016,6 +3032,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/files",
@@ -3031,6 +3048,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/logging",
@@ -3042,6 +3060,7 @@ go_test(
         "//packages/envoy/loadtest/signin",
         "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -4065,6 +4084,31 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude search_recounts_server_test.go
+# keep
+go_test(
+    name = "loadtest_recount_statements_test",
+    size = "small",
+    srcs = [
+        "search_recounts_server_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = ["postgres_pg_stat"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
     ],
 )
 
