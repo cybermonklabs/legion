@@ -17,6 +17,10 @@ import (
 
 var storedMemoryRun atomic.Int64
 
+func storedCopyKey(shape admittedShape) string {
+	return fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
+}
+
 type storedReading struct {
 	uploadResult
 	peak int64
@@ -25,8 +29,7 @@ type storedReading struct {
 func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
-	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
-	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
+	return memorySnapshotFromSeed(t, storedCopyKey(shape), func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
 		writer := h.start(t)
@@ -47,20 +50,22 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
-	return storedCopy(t, shape, func(reading storedReading) {
-		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound asserts it)",
-			shape.name, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
-	})
+	return routedStoredCopy(t, shape, storedCopyKey(shape), nil)
 }
 
 func fullMarginStoredCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct{}) memoryTemplate[string] {
+	t.Helper()
+	return routedStoredCopy(t, shape, "full-margin stored "+shape.name, documentIndexSlot)
+}
+
+func routedStoredCopy(t *testing.T, shape admittedShape, key string, documentIndexSlot chan struct{}) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
 	seed := &seededMemory
 	if documentIndexSlot != nil {
 		seed = mediumMemorySeed(t)
 	}
-	return memorySnapshot(t, "full-margin stored "+shape.name, seed, func(t *testing.T, h *memoryHarness) string {
+	return memorySnapshot(t, key, seed, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
 		body, err := json.Marshal(map[string]any{
