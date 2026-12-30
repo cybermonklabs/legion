@@ -1019,9 +1019,6 @@ func TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten(t *testing.T) {
 	}
 }
 
-// partialConn is the connection of a process that freezes while it sends: of the write that holds
-// marker it hands over all but the last missing bytes, and then neither sends more nor closes until
-// thawed is closed.
 type partialConn struct {
 	net.Conn
 	marker  []byte
@@ -1042,8 +1039,9 @@ func (c partialConn) Write(p []byte) (int, error) {
 }
 
 // A process can freeze, or its machine can be lost, once a part of its record is on its way: within
-// the statement that writes, or before the message that ends the transaction. Its connection stands,
-// so the database must let go of the batch's events by itself for a successor to record them.
+// the statement that writes, or before the message that ends the transaction. Its connection then
+// carries nothing more and does not close, so the database must let go of the batch's events by
+// itself for a successor to record them.
 func TestARecordThatArrivesInPartLetsGoOfItsEvents(t *testing.T) {
 	t.Parallel()
 	const syncMessageBytes = 5
