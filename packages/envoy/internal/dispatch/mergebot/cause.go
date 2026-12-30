@@ -276,7 +276,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				if rule.packages == nil {
 					rule = newReachRule(f)
 				}
-				if staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) > 0 {
+				if staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) >= 0 {
 					named := rule.namedReach(t)
 					for _, m := range members {
 						if rule.reachesNamed(m, named) {
