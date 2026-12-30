@@ -171,6 +171,7 @@
 ["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300
 ["TestACommentOfLoneCarriageReturnsIsStoredWithLineFeeds"]	300
 ["TestACommentOwnedByALongRefKeyLeavesOutItsTuple"]	300
+["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300
 ["TestACommentPostedAgainUnderItsKeyLandsOnce"]	300
 ["TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText"]	300
 ["TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor"]	300
@@ -4112,7 +4113,6 @@
 ["TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch"]	300
 ["TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor"]	300
 ["TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid"]	300
-["TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget"]	300
 ["TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals"]	300
 ["TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft"]	300
 ["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300

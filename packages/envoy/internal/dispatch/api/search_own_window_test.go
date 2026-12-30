@@ -166,7 +166,7 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	}
 }
 
-func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
+func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})

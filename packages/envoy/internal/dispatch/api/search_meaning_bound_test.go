@@ -677,7 +677,7 @@ func (b *backendStatements) statements() []backendStatement {
 
 var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 
-func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+func unboundedBecause(seen []backendStatement, at int, apart, timeLeft bool, setting string, more ...string) string {
 	settings := append([]string{setting}, more...)
 	pid := seen[at].pid
 	missing := slices.Clone(settings)
@@ -706,7 +706,9 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
 			held := strings.Split(text, "; ")
 			holds := func(wanted string) bool {
-				return slices.ContainsFunc(held, func(setting string) bool { return setting == wanted || statementTimeoutWithin(setting, wanted) })
+				return slices.ContainsFunc(held, func(setting string) bool {
+					return setting == wanted || timeLeft && statementTimeoutWithin(setting, wanted)
+				})
 			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
@@ -788,9 +790,10 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len(searchStatementsByKinds)
-	texts := map[string]string{}
+	texts, keywordTexts := map[string]string{}, map[string]bool{}
 	want := 0
 	for set := range searchKinds(sets) {
+		keywordTexts[set.statements().keyword] = true
 		fields := set.statements().fields()
 		want += len(fields)
 		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
@@ -941,6 +944,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			seen := on.statements.statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
+			opensWithTimeLeft := shape.degraded || !keywordTexts[shape.statement]
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].sql]
 				if !ok {
@@ -953,7 +957,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					}
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
+				if why := unboundedBecause(seen, at, false, opensWithTimeLeft, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					coveredMu.Lock()

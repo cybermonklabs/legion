@@ -256,6 +256,10 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 			t.Fatalf("drop %s: %v", index.Name, err)
 		}
 	}
+	before, err := database.MissingSearchIndexes(ctx)
+	if err != nil || before == 0 {
+		t.Fatalf("with every search index dropped, MissingSearchIndexes answered %b, %v; want missing indexes and no error", before, err)
+	}
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -288,8 +292,8 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 		if answer := decodeBody[searchIndexAnswer](t, response); answer.Degraded != contracts.SearchDegradedIndexesBuilding || len(answer.Results) != 0 {
 			t.Fatalf("a search while the key holds the build off answered %+v, degraded %q; want no hit, marked %s", answer.Results, answer.Degraded, contracts.SearchDegradedIndexesBuilding)
 		}
-		if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing == 0 {
-			t.Fatalf("after try %d with the key held, MissingSearchIndexes answered %b, %v; want missing indexes and no error", try, missing, err)
+		if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing != before {
+			t.Fatalf("after try %d with the key held, MissingSearchIndexes answered %b, %v; want %b, as before the first try, and no error", try, missing, err, before)
 		}
 		if try == 2 {
 			var freed bool
