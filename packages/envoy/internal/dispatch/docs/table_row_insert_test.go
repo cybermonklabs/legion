@@ -256,6 +256,50 @@ func generatedCell(random *rand.Rand, depth int) string {
 
 var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
+// rowInsertTable is the table the generated inserts write into: a header row h1, h2, ... over
+// delimiters, then bodyRows rows whose cells name their row and column (r1c1, r1c2, ...).
+func rowInsertTable(delimiters []string, bodyRows int) []string {
+	header := make([]string, len(delimiters))
+	for column := range header {
+		header[column] = fmt.Sprintf("h%d", column+1)
+	}
+	table := []string{"| " + strings.Join(header, " | ") + " |", "| " + strings.Join(delimiters, " | ") + " |"}
+	for row := range bodyRows {
+		cells := make([]string, len(delimiters))
+		for column := range cells {
+			cells[column] = fmt.Sprintf("r%dc%d", row+1, column+1)
+		}
+		table = append(table, "| "+strings.Join(cells, " | ")+" |")
+	}
+	return table
+}
+
+// rowInsertParses holds the parse of each document the generated inserts write into, by its text.
+// The inserts draw a few hundred documents for thousands of inserts, so each document is parsed
+// once, and each insert writes into a copy of its own (fresh): applyAlone writes into the tree it
+// is given.
+type rowInsertParses map[string]*pmdoc.Node
+
+// fresh is a copy of document's parse with block ids of its own, minted on the blocks a parse
+// mints them on, as a parse of its own would give it.
+func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
+	parsed, ok := parses[document]
+	if !ok {
+		var err error
+		if parsed, err = parseInput(document); err != nil {
+			return nil, err
+		}
+		parses[document] = parsed
+	}
+	tree := pmdoc.CloneTree(parsed)
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		node.Attrs.BlockID = pmdoc.Attr[string]{}
+		return true
+	})
+	pmdoc.EnsureBlockIDs(tree)
+	return tree, nil
+}
+
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
 	const insertsPerHost, storedPerHost = 1200, 1000
@@ -270,28 +314,20 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Logf("the inserts' seed is %d: DOCS_ROW_INSERT_SEED=%d draws them again", seed, seed)
 	random := rand.New(rand.NewPCG(seed, 0))
 	started := time.Now()
+	parses := rowInsertParses{}
 	misread, refused, refusedOtherwise, storedAll, inserts := 0, 0, 0, 0, 0
 	for _, host := range rowInsertHosts {
 		stored := 0
 		for range insertsPerHost {
 			inserts++
 			width, bodyRows := 1+random.IntN(4), 1+random.IntN(3)
-			header, delimiters := make([]string, width), make([]string, width)
+			delimiters := make([]string, width)
 			aligned := random.IntN(width)
 			for column := range width {
-				header[column] = fmt.Sprintf("h%d", column+1)
 				delimiters[column] = generatedDelimiters[random.IntN(len(generatedDelimiters))]
 				if column == aligned {
 					delimiters[column] = generatedDelimiters[1+random.IntN(3)]
 				}
-			}
-			table := []string{"| " + strings.Join(header, " | ") + " |", "| " + strings.Join(delimiters, " | ") + " |"}
-			for row := range bodyRows {
-				cells := make([]string, width)
-				for column := range width {
-					cells[column] = fmt.Sprintf("r%dc%d", row+1, column+1)
-				}
-				table = append(table, "| "+strings.Join(cells, " | ")+" |")
 			}
 			cells := make([]string, 1+random.IntN(width))
 			for column := range cells {
@@ -308,8 +344,8 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 			} else {
 				op.After = quote
 			}
-			document := host.write(table)
-			tree, err := parseInput(document)
+			document := host.write(rowInsertTable(delimiters, bodyRows))
+			tree, err := parses.fresh(document)
 			if err != nil {
 				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
 			}
@@ -351,9 +387,70 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 		}
 		storedAll += stored
 	}
-	t.Logf("%d inserts in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
-		inserts, time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
+	t.Logf("%d inserts into %d documents in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
+		inserts, len(parses), time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
 	if misread > 0 {
 		t.Errorf("seed %d: %d of %d stored inserts read back otherwise, want none", seed, misread, storedAll)
 	}
+}
+
+// The generated inserts write into copies of one parse of each document (rowInsertParses). On each
+// host, a table of every alignment with one to three body rows holds every node kind and attribute
+// those documents hold. There a copy reads as a parse of its own: the same tree, with block ids of
+// its own on the same blocks. An insert into the copy leaves the parse it came from as it was.
+func TestARowInsertsCopyOfItsDocumentReadsAsItsOwnParse(t *testing.T) {
+	t.Parallel()
+	for _, host := range rowInsertHosts {
+		for bodyRows := 1; bodyRows <= 3; bodyRows++ {
+			document := host.write(rowInsertTable(generatedDelimiters, bodyRows))
+			parses := rowInsertParses{}
+			first, err := parses.fresh(document)
+			if err != nil {
+				t.Fatalf("the document %q does not parse: %v", document, err)
+			}
+			parsed := parses[document]
+			parsedIDs := blockIDsOf(parsed)
+			own, err := parseInput(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied, err := parses.fresh(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !copied.Equal(own) {
+				t.Fatalf("in %s, a copy of the parse of %q reads otherwise than a parse of its own", host.name, document)
+			}
+			taken := make(map[string]bool)
+			for _, id := range slices.Concat(parsedIDs, blockIDsOf(first)) {
+				taken[id] = id != ""
+			}
+			ownIDs := blockIDsOf(own)
+			for index, id := range blockIDsOf(copied) {
+				if (id == "") != (ownIDs[index] == "") {
+					t.Fatalf("in %s, node %d of a copy of the parse of %q holds block id %q, and %q in a parse of its own", host.name, index, document, id, ownIDs[index])
+				}
+				if taken[id] {
+					t.Fatalf("in %s, node %d of a copy of the parse of %q holds block id %q, which the parse or another copy holds too", host.name, index, document, id)
+				}
+				taken[id] = id != ""
+			}
+			if _, err := applyAlone(copied, model.EditOp{Op: "insert", After: "h1", Markdown: "| new |"}); err != nil {
+				t.Fatalf("in %s, insert a row into a copy of the parse of %q: %v", host.name, document, err)
+			}
+			if !parsed.Equal(own) || !slices.Equal(blockIDsOf(parsed), parsedIDs) {
+				t.Fatalf("in %s, an insert into a copy of the parse of %q changed the parse", host.name, document)
+			}
+		}
+	}
+}
+
+// blockIDsOf lists the block id of each node of tree in Walk's order, "" for a node without one.
+func blockIDsOf(tree *pmdoc.Node) []string {
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		ids = append(ids, node.ID())
+		return true
+	})
+	return ids
 }
