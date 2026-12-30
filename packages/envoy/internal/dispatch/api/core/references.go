@@ -175,9 +175,9 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.WholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects, Documents: true})
+	whole, err := s.WholeID(r.Context(), s.Deps.Store.Pool, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects, Documents: true})
 	if err != nil {
-		s.WriteIDPrefixError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	if whole == "" {

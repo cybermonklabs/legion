@@ -16,7 +16,7 @@ import (
 
 func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 
 	type valueCase struct {
 		raw  string
@@ -38,7 +38,7 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"P0"`, code: apicode.InvalidPriority},
 		}},
 		{"assignee", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return api.ServerParseIssueAssigneeForTest(served, t.Context(), raw, "")
+			return core.ParseIssueAssigneeForTest(t.Context(), database.Pool, raw, "")
 		}), nil, []valueCase{
 			{raw: `"null"`, code: apicode.AssigneeNotAllowed},
 			{raw: `" Alice "`, want: "alice"},

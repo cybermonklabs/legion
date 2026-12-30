@@ -116,21 +116,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
 			return rebuiltDocument{}, err
 		}
-		var closedStates *issueAskStateWrites
+		wroteClosedStates := false
 		if !open {
-			// kept for one release: roll-window-attributes
 			// kept for one release: stored-ask-state
-			twoBuilds, err := anotherBuildServes(ctx, tx)
+			closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
 			if err != nil {
 				return rebuiltDocument{}, err
 			}
-			closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, twoBuilds)
-			if err != nil {
-				return rebuiltDocument{}, err
-			}
-			if !closedStates.apply(tree) {
-				closedStates = nil
-			}
+			wroteClosedStates = closedStates.repairLive(tree)
 		}
 		canonical, offsets, err := renderTreeWithOffsets(tree)
 		if err != nil {
@@ -170,13 +163,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err != nil {
 			return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 		}
-		return rebuiltDocument{tree: tree, canonical: canonical, offsets: offsets, seed: seed, closedStates: closedStates}, nil
+		return rebuiltDocument{tree: tree, canonical: canonical, offsets: offsets, seed: seed, wroteClosedStates: wroteClosedStates}, nil
 	}
 	rebuilt, err := underDocumentSchema(ctx, artifactID, prepare)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	tree, canonical, offsets, seed, closedStates := rebuilt.tree, rebuilt.canonical, rebuilt.offsets, rebuilt.seed, rebuilt.closedStates
+	tree, canonical, offsets, seed := rebuilt.tree, rebuilt.canonical, rebuilt.offsets, rebuilt.seed
 
 	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
@@ -184,7 +177,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if closedStates != nil {
+	if rebuilt.wroteClosedStates {
 		owed, err := updateOwedStatement(artifactID, owedUpdates{})
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
@@ -192,8 +185,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := owed.exec(ctx, tx); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		// kept for one release: roll-window-attributes
-		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
 	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil
@@ -295,9 +286,9 @@ func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string)
 }
 
 type rebuiltDocument struct {
-	tree         *pmdoc.Node
-	canonical    string
-	offsets      []pmdoc.BlockOffset
-	seed         []byte
-	closedStates *issueAskStateWrites
+	tree              *pmdoc.Node
+	canonical         string
+	offsets           []pmdoc.BlockOffset
+	seed              []byte
+	wroteClosedStates bool
 }
