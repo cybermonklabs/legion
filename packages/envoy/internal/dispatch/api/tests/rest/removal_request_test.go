@@ -798,7 +798,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 		"DISPATCH_AGENT_TOKEN=" + removalAgentToken, "DISPATCH_SIGNING_KEY=removal-signing-key",
 		"DISPATCH_IDENTITY=header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(held.Port),
-		"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_POOL_BUDGET=" + strconv.Itoa(store.MinBudget()),
+		"DISPATCH_TEST_POOL_BUDGET=" + strconv.Itoa(store.MinBudget()),
 		"DISPATCH_TEST_HORIZON_STALL_AFTER=" + horizontest.StallWarning.String(),
 		"DISPATCH_TEST_HORIZON_WARN_EVERY=" + horizontest.StallWarning.String(),
 	}

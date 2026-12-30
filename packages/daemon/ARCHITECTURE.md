@@ -62,6 +62,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
+Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
@@ -91,6 +92,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   This path takes the pool's fact gate before it borrows a connection.
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
+
+- Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
+  A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
+  Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
+  These locks keep such a write apart from both.
+  One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
+  A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
+  Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
+
+- A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
+  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
+  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
@@ -173,14 +187,25 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
   The state word of an operator claim answer, and whether it holds `inTurn`, follow only the contract its request states: a request that states none, or an invalid one, is answered the stored state and no `inTurn`, as before the claim words, because a `legion claims` of that time states none and refuses a key it does not know.
   The current `legion` states its own contract on every request to an operator route, so it is answered the claim word and `inTurn`, the form the mirror declares.
+  The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
+  Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
 - Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
+  The reason of an ordinary status is a durable row of its own, so replacing a status assertion does not discard its reason.
+  An ordinary status row from an older daemon holds its reason inside; where that row is dropped or ends without posting it, the reason takes the row's id and creation time as a row of its own.
+  A reason that Dispatch refuses for good is the exception: the architect's `message-refused` notice tells it.
+  A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
+  Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
+  A close request that a step, a second `close_root` or a move of the issue drops can no longer close the issue, so a person who takes the issue back is not overruled.
+  Its row stays only to look: under the same id, it posts its reason where that request had closed the issue before its answer was lost, and otherwise it ends.
+  That row is due at once, because the issue's later status rows wait behind it.
+  A dropped close request without a reason is deleted.
   One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
   Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
   The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
-  A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.
+  A receiver that does not serve the notice route leaves the row pending.
   The fixed intake fence and generic comment callers keep the ordinary comment route.
 
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
@@ -557,9 +582,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A failed forward or receipt timeout queues the notice again at most three times.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
-  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
-  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
   The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
@@ -570,6 +594,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+  The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
+  The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
+  The first one owes again only what the daemon forgot for that catch-up, which its settlement records (`record.KeptForgottenSource`).
+  That a catch-up told a decision does not say so: the issue can move to another tree while the catch-up is on its way, and then a message of that tree tells the decision.
+  What the daemon did not forget for it is still owed, or another message told it.
+  A mark written with a new told mark says that this record is kept (`record.MarkKeptTold`).
+  Without it an older daemon told the catch-up, or a rollback came in between and its way back deleted the mark.
+  Then all that the catch-up told is owed again, with a warning in the log.
+  A kept approval can outlast the run of the tree that was told it.
+  A settlement of an earlier run forgets it only while its own row claims it.
+  An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
+  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
+  A late report of the listener about it queues no copy either.
+  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
@@ -607,7 +646,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the daemon enqueues a copy of an older id-only notice key, it records that origin in `processed_events`, under its own source and keyed by the physical copy row, in the same transaction that enqueues it.
   Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
   That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.
-  The origin mark survives a rollback and has no expiry: outbox ids are not reused, so a mark left after its physical row ends is inert and cannot affect another copy.
+  The origin mark survives a rollback and has no expiry: notice copies receive fresh outbox ids, so a mark left after its physical row ends is inert and cannot affect another copy.
   An architect-notice copy queued by an older release before upgrade or during a permitted rollback, with neither a legacy-origin mark nor any saved first publication, instead starts under `legion-outbox:<original row>:<physical copy created_at>`.
   Both older enqueue paths qualify: a listener exception report and a saved id-only publication answered `504 receipt_timeout`.
   The daemon does not recover its copied key from a surviving source record; an id-only original and its inherited timed copy can deliver the same notice twice.
