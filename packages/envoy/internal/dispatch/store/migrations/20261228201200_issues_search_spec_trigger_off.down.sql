@@ -56,7 +56,6 @@ begin
   return null;
 end $function$;
   commit and chain;
-  set local lock_timeout = '500ms';
 
   v_left := array(select key from issues order by key);
   for pass in 1..3 loop
@@ -67,18 +66,21 @@ end $function$;
          and i.search is distinct from issue_search_vector(i.key, i.title, issue_embedding_spec(i.key));
       if found then
         begin
+          set local lock_timeout = '500ms';
           perform 1 from issues where key = v_key for no key update;
           -- Read in a statement of its own: the statement that waited for the row still reads the
           -- document as it was before the wait.
           select issue_search_vector(key, title, issue_embedding_spec(key)) into v_words
             from issues where key = v_key;
           update issues set search = v_words where key = v_key and search is distinct from v_words;
+          -- This update notifies, so its commit waits for each notifying commit ahead of it and that
+          -- commit's flush to disk. A timeout there would end the run: no handler can catch it.
+          set local lock_timeout = 0;
         exception when lock_not_available then
           v_locked := v_locked || v_key;
         end;
       end if;
       commit and chain;
-      set local lock_timeout = '500ms';
     end loop;
     v_left := v_locked;
     exit when v_left = '{}';

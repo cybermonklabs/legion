@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -495,6 +497,60 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	}
 	if !matchesIssue(t, ctx, store, locked, "Tyrrhenian") || slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
 		t.Error("the second run did not finish the issue the first one left")
+	}
+}
+
+func TestTheSpecTriggersDownFileWaitsLongerToCommitThanForAnIssue(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	// A repair notifies, so its commit waits for each notifying commit ahead of it. No SQL holds the
+	// lock of that wait, so this trigger makes the commit wait for one that SQL can hold.
+	if _, err := store.Pool.Exec(ctx, `
+		create function wait_at_commit() returns trigger language plpgsql as $body$
+		begin
+		  perform pg_advisory_xact_lock(736410);
+		  return null;
+		end $body$;
+		create constraint trigger wait_at_commit after update of search on issues
+		  deferrable initially deferred for each row execute function wait_at_commit()`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(736410)"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	ran := make(chan error, 1)
+	text := readMigrationText(t, downCommitsInItsDo)
+	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
+	testwait.UntilBeforeAnswer(t, "the repair's commit to wait for longer than the file waits for an issue", "the down file", ran, func() (bool, bool) {
+		var waited bool
+		if err := store.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks
+			where pid = $1 and not granted and clock_timestamp() - waitstart > interval '1 second')`,
+			int32(conn.PgConn().PID())).Scan(&waited); err != nil {
+			t.Fatal(err)
+		}
+		return waited, waited
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	if !matchesIssue(t, ctx, store, key, "Tyrrhenian") || slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the down file did not finish after its commit waited")
 	}
 }
 
