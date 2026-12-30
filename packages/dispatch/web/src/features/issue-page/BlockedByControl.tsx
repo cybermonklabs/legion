@@ -8,7 +8,7 @@ import { pageFailedText, pageField } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
-import { FormActions } from "./IssueFieldForms";
+import { FormActions, formBox } from "./IssueFieldForms";
 import { PageButton } from "./PageButton";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
@@ -48,6 +48,7 @@ export function BlockedByControl({
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const isClosed = issue.closed_at !== null;
+  const closedId = isClosed ? "issue-blocked-by-closed" : undefined;
   useEffect(() => {
     if (editing) input.current?.focus();
   }, [editing]);
@@ -106,7 +107,7 @@ export function BlockedByControl({
           ref={editorLeft}
         >
           <input
-            aria-describedby="issue-blocked-by-help"
+            {...formBox("issue-blocked-by-help", closedId)}
             aria-label={`Issues ${issue.key} waits on`}
             className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
             onChange={(event) => onDraft(event.target.value)}
@@ -116,6 +117,7 @@ export function BlockedByControl({
           />
           <FormActions
             cancel={close}
+            closedId={closedId}
             saveLabel={write.pending ? ANSWER_LINES.saving_field : CONTROL_LABELS.save_blocked_by}
             saving={write.pending}
             waiting={write.pending}

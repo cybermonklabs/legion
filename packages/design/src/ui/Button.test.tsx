@@ -43,8 +43,8 @@ test.each([
         ...colour,
         "text-sm",
         "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
+        "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+        "any-pointer-coarse:before:min-w-[min(44px,2.75rem)]",
         "not-aria-disabled:hover:underline",
         "aria-disabled:opacity-60",
       ])
@@ -131,6 +131,22 @@ for (const [state, held] of [
     expect(sent).not.toHaveBeenCalled();
   });
 }
+
+test("a press on a held submit button asks for nothing in a form that validates its own values", () => {
+  const sent = mock(() => {});
+  const asked = mock(() => {});
+  render(
+    <form noValidate onSubmit={sent}>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button pending type="submit">
+        Add source
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+  expect(asked).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(
