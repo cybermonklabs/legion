@@ -61,6 +61,9 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				a.IssueCreateScope = true
 				a.IssueCreateOutageProjects = []string{"LEGION", "ACME"}
 			}), []string{"DISPATCH_ISSUE_CREATE_SCOPE", "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"}},
+			{"outside-task architect session", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+				a.RequireOutsideTaskArchitectSession = true
+			}), []string{"DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION"}},
 			{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 				a.MergeWindowImage = dispatchMergeWindowImage
 				a.MergeWindowRepos = []string{"owner-a/repo-a"}
