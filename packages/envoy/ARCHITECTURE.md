@@ -72,6 +72,16 @@ The three share one module, which pins their dependency versions, and one image;
   Wildcard matching of IP addresses is supported by Chromium, Firefox and WebKit but not promised by [CSP's host-matching rule](https://w3c.github.io/webappsec-csp/#match-hosts); a stricter browser refuses the build instead of admitting uploads.
   An answer to a form that the browser sends by itself redirects to no other site, which `form-action 'self'` would refuse: it is a page that goes on (`writeOnwardPage`).
 
+- Every ordinary HTTP request carries one limit of ten minutes from its arrival, including work that outlives its client.
+  A shorter operation limit still applies, and a read's connection write deadline bounds a client that stops taking the answer.
+  Event streams, WebSockets and the server's own health and metrics routes keep their own lifetimes.
+  Settlement alone may run past the limit, each step under a bound of its own of 5 to 30 seconds from when it starts (`SettlingFor`, `internal/runlimit`).
+  It gives back a queue place, a claim or a lease, an idempotency key's with the answer already made; it records that work failed; or it records or revokes a token that GitHub already exchanged.
+  Beyond that answer it writes no text of a project, and it publishes nothing and starts no work.
+  So a definition that misses the limit is recorded as failed without its meanings, and a rewrite without `ask.rewrite_failed`, since that event and a refusal's reason hold words of the project.
+  Those two failures are recorded under the server's lifetime, not `SettlingFor`: a server that stops writes neither, so another process resumes the definition, and the rewrite reads as stopped.
+  The bound of a conditional edit's release starts after its wait for the document's other releases, because one request's limit can end the whole queue at once.
+
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
@@ -535,7 +545,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
   The relay withholds every session's list (`notifications.envoy.list.`) by its subject too, the session's own included, so no old filter brings a list to a session.
-  The relay writes two headers of its own on each frame, never a stored message's: `Envoy-Subject`, the session's agent subject for a copy on its own form, since every deployed client takes a frame as its own only there, and `Envoy-Scope-Subject`, the subject the copy's projects are read from where that is not the shown subject: the form, or a trusted origin that is a form, an agent subject, or a role subject or kept role lane that names a project.
+  The relay writes two headers of its own on each frame, never a stored message's: `Envoy-Subject`, the session's agent subject for a copy on its own form, since every deployed client takes a frame as its own only there, and `Envoy-Scope-Subject`, the subject the copy's projects are read from where that is not the shown subject: the form, or a trusted origin that is a form, an agent subject, a Slack subject, or a role subject or kept role lane that names a project.
   An edge socket ends a frame whose scope subject it cannot read, and the message is lost, so a release that writes a new kind of scope subject follows one that reads it.
   Dispatch's form preserves a direct Send's first-handling proof for its named session, with the same enrollment checks and separate authenticated origin record as the legacy subject; the other forms do not qualify as a direct Send.
   The private rule, the edge rule and the edge socket judge one scope of a copy that one function derives (`copyScopeOf`, `cmd/listener/copy_scope.go`): its session from the subject it is stored and shown under, its projects and repository from the subject it was first read on.
@@ -545,7 +555,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
   The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or one on the merge-state form, whose repository the edge rule reads from the payload.
+  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or a Slack channel that its topic does not name, or one on the merge-state form, whose repository the edge rule reads from the payload.
   The bus decides that, and the private-project rule and the edge rule judge the copy by code of their own, so one test runs both rules over every subject family and refuses a header that the bus would drop and a reader needs.
   For such a header the listener stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
@@ -587,6 +597,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  Recorded channel facts distinguish a message with no Slack channel from an older record whose channels are unknown.
+  An unknown record waits while the list is unreadable or a possible private owner is one the session may not read; it stays recorded until the reader may be told.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
@@ -605,6 +617,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`kvwatch.ReadListed`) and no absent record.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
+  The provisioner also gives the bucket its identity (`envoy_stream_id`), a new one at each making, and Dispatch only reads it: a bucket without one completes no switch to private.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
@@ -616,6 +629,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Other failed reads keep the last list for 30 seconds from the start of its read, after which the listener refuses acts for projects the token does not name.
   The listener lists the bucket again within ten seconds from the start of its last complete listing, even when the stream appears unchanged, so a lost update cannot preserve an old list indefinitely.
   Both ages use the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
+  Each complete listing replaces the stored channel values even when the project keys stay the same.
+  Dispatch's pass and the listener share the entry codec; a missing channel array is unknown and an empty array names no channels.
+  The shared subject classifier assigns channel and thread messages to every private project naming their literal channel ID.
+  Unknown ownership holds only messages whose possible owners the session may not read, and broad subscriptions keep their public traffic.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
@@ -636,10 +653,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The late own-claim check judges the authority of the refreshed registration even when no private project is lost, and its known-scope write keeps that checked identity through compare-and-set retries.
   New registration tokens bind their nonce to principal and registration key; old opaque tokens stay readable and keep their earlier authority behavior until a new listener replaces the registration.
   A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
+  A registration without a token says that its session may see no private project only where the listener read the session's known-session record, or where a live entry of known scope stands: one accepted while that record cannot be read leaves an entry that records no scope, and one over a record that names a private project is refused.
+  An entry left so stays without a scope through heartbeats, renewals and a claim's refresh until a registration with a token, or one without a token after the record can be read, replaces it.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
 
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
+  A missing committed entry starts a newer preparation before any entry is written, and a restore preserves the entry's historical row before adding its newer preparation.
+  A preparation ends only after the process has read its exact stored entry and observed thirty uninterrupted minutes of current copies in one leader term, with a fresh quiet answer at the end.
+  The process then checks the event store and database prerequisites and confirms the entry again under the project's lock before appending its committed row.
+  Missing prerequisites leave the switch unfinished, and every process runs the overdue-switch timer independently of the comparison pass.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
@@ -1004,6 +1027,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
+
+- `privacy-entry.md`: the private-project entry codec shared by Dispatch's pass and the listener.
 
 - [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
 

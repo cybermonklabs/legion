@@ -5,11 +5,14 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,6 +96,57 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 			t.Fatalf("%s kept the document's idle conditional edit gate", name)
 		}
 	}
+}
+
+func TestConditionalEditsGiveBackTheirPlacesAfterTheirRequestsLimit(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.runRoomSync(t)
+	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	runs := clocktest.New(start)
+	request, endRequest := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(context.Background())
+	defer endRequest()
+	release, err := taskA.AcquireConditionalEdit(request, artifactID)
+	if err != nil {
+		t.Fatalf("acquire the first conditional edit on task A: %v", err)
+	}
+	waited := make(chan error, maxQueuedConditionalEdits-1)
+	for range maxQueuedConditionalEdits - 1 {
+		go func() {
+			release, err := taskA.AcquireConditionalEdit(request, artifactID)
+			if err == nil {
+				release()
+			}
+			waited <- err
+		}()
+	}
+	waitFor(t, roomWait(t), "task A's 32 conditional edits to be admitted", func() bool {
+		queued, _ := queuedAcrossProcesses(t, database, artifactID)
+		return queued == maxQueuedConditionalEdits
+	})
+	if _, err := taskB.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
+		t.Fatalf("a conditional edit on task B beside task A's 32 = %v, want ErrPreconditionBusy", err)
+	}
+
+	runs.Advance(10 * time.Minute)
+	for range maxQueuedConditionalEdits - 1 {
+		if err := testwait.Receive(t, "a waiting conditional edit to end at its request's limit", waited); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a conditional edit that waited past its request's limit = %v, want deadline exceeded", err)
+		}
+	}
+	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 1 || rows != 1 {
+		t.Fatalf("after the waiting edits ended at the limit, the queue holds %d edits in %d rows, want the held one alone", queued, rows)
+	}
+	release()
+	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
+		t.Fatalf("after the held edit left past the limit, the queue holds %d edits in %d rows, want none", queued, rows)
+	}
+	next, err := taskB.AcquireConditionalEdit(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("a conditional edit on task B once task A's left = %v, want it admitted", err)
+	}
+	next()
 }
 
 func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {

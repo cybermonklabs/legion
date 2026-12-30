@@ -244,6 +244,7 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	RunLimitClock  clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
@@ -802,6 +803,7 @@ func (s *server) background() Background {
 		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
+		LimitRun:                  s.limitRequest,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
@@ -877,6 +879,7 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	LimitRun func(http.HandlerFunc) http.HandlerFunc
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -907,17 +910,6 @@ func (s *server) waitBackground() {
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
-}
-
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
-// which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
-func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -1225,7 +1217,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	handler = s.limitRun(route, s.decideServiceToken(s.decideBrokerToken(routeContext(handler))))
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}

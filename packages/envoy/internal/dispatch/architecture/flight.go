@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -93,7 +94,8 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := context.WithoutCancel(ctx)
+	detached, endDetached := runlimit.Outliving(ctx)
+	defer endDetached()
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err

@@ -685,6 +685,38 @@ func TestASessionMutationChecksAVisibleBoundCallersContinuity(t *testing.T) {
 	}
 }
 
+func TestARegistryWriteWaitsForAPrivateAgentsUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	const registrationUnanswered = "registration unanswered"
+	for _, unreadable := range []string{registrationUnanswered, knownStoreGone, knownStoreNotOpen, knownStoreUnanswered} {
+		t.Run(unreadable, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			owner, _ := mailAuthorizationClaimant(t, rig, "PRIV")
+			rig.makePrivate(t, "PRIV")
+			if unreadable == registrationUnanswered {
+				t.Cleanup(rig.deps.sessions.SetStoredByWriterSeamForTest(privOwner, session.SessionEntry{}, false, errors.New("registration leader read failed")))
+			} else {
+				requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+privOwner, ""), http.StatusOK, "stop the private agent")
+				mailAuthorizationKnownStore(t, rig, unreadable)
+			}
+			before := registryState(t, rig)
+			writes := registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), registryEntry(privOwner, "infra", "INFRA-31", "tester"))
+			for name, call := range registryOutsiders(t, rig) {
+				for _, write := range writes {
+					asked := name + " writing " + write.form
+					answer := call(http.MethodPut, write.path, write.body)
+					requireNoPrivateAgentNamed(t, answer, asked)
+					if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+						t.Errorf("%s: status %d, Retry-After %q (%s), want 503 to retry", asked, answer.Code, answer.Header().Get("Retry-After"), strings.TrimSpace(answer.Body.String()))
+					}
+					requireRegistryState(t, rig, before, asked)
+				}
+			}
+		})
+	}
+}
+
 func TestASessionCanStillMutateItselfWhileTheKnownSessionStoreIsUnavailable(t *testing.T) {
 	t.Parallel()
 	for _, known := range []string{knownStoreGone, knownStoreNotOpen} {

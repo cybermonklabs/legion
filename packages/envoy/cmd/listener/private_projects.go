@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -187,6 +188,7 @@ var errPrivateProjectsUnknown = errors.New("the listener cannot read which proje
 
 type privateProjectsView struct {
 	projects []string
+	slack    []contracts.PrivateProject
 	readAt   time.Time
 	known    bool
 	absent   bool
@@ -207,6 +209,7 @@ type privateProjects struct {
 	listed        bus.StreamState
 	listedAt      time.Time
 	haveListed    bool
+	slackChannels map[string][]string
 	seenSynced    bool
 	leftAbsent    bool
 	refusedOn     *nats.Conn
@@ -256,11 +259,14 @@ func (p *privateProjects) fresh() *privateProjectsView {
 }
 
 func (p *privateProjects) current() ([]string, bool) {
-	view := p.fresh()
-	if view == nil {
+	return p.fresh().current()
+}
+
+func (v *privateProjectsView) current() ([]string, bool) {
+	if v == nil {
 		return nil, false
 	}
-	return view.projects, true
+	return v.projects, true
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -380,7 +386,7 @@ func (p *privateProjects) reportUnknown() {
 
 func (p *privateProjects) recordRead(projects []string, none string, readAt time.Time) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, readAt: readAt, known: true})
+	p.view.Store(&privateProjectsView{projects: projects, slack: slackProjects(projects, p.slackChannels), readAt: readAt, known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
 		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
 	}
@@ -425,6 +431,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, readAt time
 		return nil, err
 	}
 	projects := make([]string, 0, len(entries))
+	channels := make(map[string][]string, len(entries))
 	synced := false
 	for _, entry := range entries {
 		if entry.Key() == bus.PrivateProjectsSyncedKey {
@@ -432,12 +439,16 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, readAt time
 			continue
 		}
 		projects = append(projects, entry.Key())
+		if stored, ok := privacyentry.Decode(entry.Value()); ok {
+			channels[entry.Key()] = stored.SlackChannels
+		}
 	}
 	if !synced {
 		p.haveListed = false
 		return nil, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
+	p.slackChannels = channels
 	p.listed, p.listedAt, p.haveListed = listed, readAt, true
 	return slices.Compact(projects), nil
 }
@@ -543,6 +554,9 @@ func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
 }
 
 func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
+	if strings.HasPrefix(topic, "notifications.slack.") {
+		return h.slackTopicRefused(topic)
+	}
 	if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 		return false, nil
 	}

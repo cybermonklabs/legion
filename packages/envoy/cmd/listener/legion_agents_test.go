@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,10 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/pace"
 )
 
@@ -821,6 +824,405 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 		testwait.Receive(t, "the retry to end once its open returns", registry.retried)
 		if n := opens.Load(); n != 2 {
 			t.Fatalf("the registry opened %d times, want no open after close", n)
+		}
+	})
+}
+
+type registryCall = func(method, path, body string) *httptest.ResponseRecorder
+
+type registryWrite struct{ form, path, body string }
+
+func registryEntry(sessionID, project, issue, role string) legionagents.Entry {
+	return legionagents.Entry{
+		SessionID: sessionID, LegionProject: project, Issue: issue, Role: role,
+		RoleToken: legionclaim.RoleToken(project, issue, role), Title: "Legion " + role + " · " + issue,
+		Harness: "omp", StartedAt: "2026-10-26T03:00:00Z",
+	}
+}
+
+func registryWrites(t *testing.T, good, entry legionagents.Entry) []registryWrite {
+	t.Helper()
+	encode := func(value any) string {
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encode a registry write: %v", err)
+		}
+		return string(body)
+	}
+	return []registryWrite{
+		{"one entry", "/v1/legion/agents/sessions/" + entry.SessionID, encode(entry)},
+		{"a batch", "/v1/legion/agents", encode(listenerwire.LegionAgentBatch{Entries: []legionagents.Entry{good, entry}})},
+	}
+}
+
+func registryDaemonToken(rig *privateRig, project string) string {
+	token := "registry-token-of-the-daemon-of-" + project
+	rig.broker.Says(token, daemonAnswer(project, "ada@example.com", rig.caller.JKT()))
+	return token
+}
+
+func registryDaemon(t *testing.T, rig *privateRig, project string) registryCall {
+	t.Helper()
+	token := registryDaemonToken(rig, project)
+	return func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.call(t, method, token, path, body)
+	}
+}
+
+func registryOutsiders(t *testing.T, rig *privateRig) map[string]registryCall {
+	t.Helper()
+	outsiders := rig.services(t)
+	outsiders["INFRA's Legion daemon"] = registryDaemon(t, rig, "INFRA")
+	return outsiders
+}
+
+func registryState(t *testing.T, rig *privateRig) map[string]string {
+	t.Helper()
+	kv, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatalf("open the legion agent bucket: %v", err)
+	}
+	keys, err := kv.Keys()
+	if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+		t.Fatalf("list the legion agent bucket: %v", err)
+	}
+	state := make(map[string]string, len(keys))
+	for _, key := range keys {
+		row, err := kv.Get(key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		state[key] = fmt.Sprintf("%d %s", row.Revision(), row.Value())
+	}
+	return state
+}
+
+func requireRegistryState(t *testing.T, rig *privateRig, before map[string]string, asked string) {
+	t.Helper()
+	if after := registryState(t, rig); !maps.Equal(after, before) {
+		t.Errorf("%s changed the registry: before %v, after %v", asked, before, after)
+	}
+}
+
+func requireNoPrivateAgentNamed(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
+	t.Helper()
+	if text := answer.Body.String(); strings.Contains(text, "PRIV") || strings.Contains(text, "architect") {
+		t.Errorf("%s was told of the private agent: %d %s", asked, answer.Code, text)
+	}
+}
+
+func requireHeldRegistryWrite(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
+	t.Helper()
+	requireNoPrivateAgentNamed(t, answer, asked)
+	if answer.Code != http.StatusBadRequest {
+		t.Errorf("%s: status %d (%s), want 400, after which a daemon goes on with its next write", asked, answer.Code, strings.TrimSpace(answer.Body.String()))
+	}
+}
+
+func TestAnOutsiderWritesNothingForAPrivateAgent(t *testing.T) {
+	t.Parallel()
+	good := registryEntry("ses_registry_good", "infra", "INFRA-32", "tester")
+	forged := registryEntry(privOwner, "infra", "INFRA-31", "tester")
+	for _, row := range []struct {
+		name     string
+		projects []string
+		stopped  bool
+	}{
+		{"running for PRIV alone", []string{"PRIV"}, false},
+		{"stopped, for PRIV alone", []string{"PRIV"}, true},
+		{"running for PRIV and INFRA", []string{"INFRA", "PRIV"}, false},
+		{"stopped, for PRIV and INFRA", []string{"INFRA", "PRIV"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			owner := rig.personToken(privOwner, row.projects...)
+			requireStatus(t, rig.subscribe(t, owner, privOwner), http.StatusOK, "register the private agent")
+			if row.stopped {
+				requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+privOwner, ""), http.StatusOK, "stop the private agent")
+			}
+			rig.makePrivate(t, "PRIV")
+			withoutEntry := map[string]string{}
+			for _, entered := range []bool{false, true} {
+				callers := registryOutsiders(t, rig)
+				if entered {
+					putLegionAgent(t, rig.agents, registryEntry(privOwner, "priv", "PRIV-7", "architect"))
+				} else if slices.Contains(row.projects, "INFRA") {
+					callers = rig.services(t)
+				}
+				before := registryState(t, rig)
+				for name, call := range callers {
+					for _, write := range registryWrites(t, good, forged) {
+						asked := fmt.Sprintf("%s writing %s, the agent's entry stored %t", name, write.form, entered)
+						answer := call(http.MethodPut, write.path, write.body)
+						requireHeldRegistryWrite(t, answer, asked)
+						requireRegistryState(t, rig, before, asked)
+						if !entered {
+							withoutEntry[name+write.form] = answer.Body.String()
+						} else if first, seen := withoutEntry[name+write.form]; seen && first != answer.Body.String() {
+							t.Errorf("%s writing %s learns whether the agent has an entry: %s without one, %s with one", name, write.form, first, answer.Body.String())
+						}
+					}
+				}
+				rig.private.view.Store(nil)
+				for name, call := range callers {
+					for _, write := range registryWrites(t, good, forged) {
+						asked := fmt.Sprintf("%s writing %s with an unknown private list, the agent's entry stored %t", name, write.form, entered)
+						answer := call(http.MethodPut, write.path, write.body)
+						requireNoPrivateAgentNamed(t, answer, asked)
+						requirePrivateProjectsUnknown(t, answer, asked)
+						requireRegistryState(t, rig, before, asked)
+					}
+				}
+				rig.read(t)
+			}
+			for name, call := range registryOutsiders(t, rig) {
+				requireStatus(t, call(http.MethodPut, "/v1/legion/agents/sessions/"+good.SessionID, registryWrites(t, forged, good)[0].body), http.StatusOK, name+" writing the good entry alone")
+			}
+		})
+	}
+}
+
+func TestACallerWithoutATokenStoresNoAgentOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	stored := registryEntry(privOwner, "priv", "PRIV-7", "architect")
+	putLegionAgent(t, rig.agents, stored)
+	rig.makePrivate(t, "PRIV")
+	changed := stored
+	changed.Title = "another title"
+	controller := registryEntry("ses_registry_new", "priv", "", "controller")
+	controller.RoleToken = "legion-priv-controller"
+	before := registryState(t, rig)
+	for _, row := range []struct {
+		name  string
+		entry legionagents.Entry
+	}{
+		{"a new session of PRIV", registryEntry("ses_registry_new", "priv", "PRIV-8", "tester")},
+		{"PRIV's controller", controller},
+		{"a changed copy of a stored entry", changed},
+		{"an entry of INFRA that names an issue of PRIV", registryEntry("ses_registry_new", "infra", "PRIV-7", "tester")},
+		{"an entry of PRIV that names an issue of INFRA", registryEntry("ses_registry_new", "priv", "INFRA-31", "tester")},
+	} {
+		for name, call := range rig.services(t) {
+			for _, write := range registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), row.entry) {
+				asked := name + " writing " + row.name + " as " + write.form
+				requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), asked)
+				requireRegistryState(t, rig, before, asked)
+			}
+		}
+	}
+}
+
+func TestAStoppedPrivateAgentsMessageIsHandedToNoOtherProjectsDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const infraAgent, colleague = "ses_registry_infra_stopped", "ses_registry_colleague"
+	withLegionAgent(t, rig.deps, registryEntry(infraAgent, "infra", "INFRA-30", "implementer"))
+	rig.rebuildRoutes()
+	sender, owner := rig.personToken(colleague, "PRIV"), rig.personToken(privOwner, "PRIV")
+	requireStatus(t, rig.subscribe(t, sender, colleague), http.StatusOK, "register the agent that sends")
+	requireStatus(t, rig.subscribe(t, owner, privOwner), http.StatusOK, "register the agent that stops")
+	requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+privOwner, ""), http.StatusOK, "stop the agent")
+	rig.makePrivate(t, "PRIV")
+	good := registryEntry("ses_registry_good", "infra", "INFRA-32", "tester")
+	for name, call := range registryOutsiders(t, rig) {
+		for _, write := range registryWrites(t, good, registryEntry(privOwner, "infra", "INFRA-31", "tester")) {
+			requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), name+" writing "+write.form)
+		}
+	}
+	for _, target := range []struct {
+		agent string
+		want  uint64
+	}{{infraAgent, 1}, {privOwner, 0}} {
+		answer := rig.call(t, http.MethodPost, sender, sendRoute,
+			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"a question for a stopped agent"}`, target.agent, colleague))
+		if count, _ := handoffs(t, rig.harness.client, target.agent); count != target.want {
+			t.Errorf("the stream holds %d hand-offs of %s to INFRA's daemon, want %d; the send answered %d %s", count, target.agent, target.want, answer.Code, answer.Body.String())
+		}
+	}
+}
+
+func TestAnOutsiderStatesNothingForAPrivateProjectsDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	state := func(answering bool) string {
+		return fmt.Sprintf(`{"answering":%t,"updated_at":"2026-10-26T04:00:00Z"}`, answering)
+	}
+	const path = "/v1/legion/projects/priv"
+	daemon := registryDaemon(t, rig, "PRIV")
+	for _, answering := range []bool{true, false} {
+		requireStatus(t, daemon(http.MethodPut, path, state(answering)), http.StatusOK, "PRIV's daemon stating whether it answers")
+		before := registryState(t, rig)
+		for name, call := range registryOutsiders(t, rig) {
+			asked := fmt.Sprintf("%s stating answering %t over %t", name, !answering, answering)
+			answer := call(http.MethodPut, path, state(!answering))
+			requireRegistryState(t, rig, before, asked)
+			if answer.Code != http.StatusForbidden {
+				t.Errorf("%s: status %d (%s), want 403", asked, answer.Code, strings.TrimSpace(answer.Body.String()))
+			}
+		}
+	}
+	rig.private.view.Store(nil)
+	before := registryState(t, rig)
+	for name, call := range rig.services(t) {
+		asked := name + " stating answering with an unknown private list"
+		requirePrivateProjectsUnknown(t, call(http.MethodPut, path, state(true)), asked)
+		requireRegistryState(t, rig, before, asked)
+	}
+}
+
+func TestALegionDaemonStoresWhatItMayWrite(t *testing.T) {
+	t.Parallel()
+	daemonOf := func(project string) func(*testing.T, *privateRig) map[string]registryCall {
+		return func(t *testing.T, rig *privateRig) map[string]registryCall {
+			t.Helper()
+			return map[string]registryCall{project + "'s Legion daemon": registryDaemon(t, rig, project)}
+		}
+	}
+	withoutToken := func(t *testing.T, rig *privateRig) map[string]registryCall {
+		t.Helper()
+		return rig.services(t)
+	}
+	dispatch := func(t *testing.T, rig *privateRig) map[string]registryCall {
+		t.Helper()
+		return map[string]registryCall{"Dispatch": func(method, path, body string) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.callDispatch(t, method, path, body)
+		}}
+	}
+	for _, row := range []struct {
+		name            string
+		project         string
+		agents, private []string
+		unknown         bool
+		writers         func(*testing.T, *privateRig) map[string]registryCall
+	}{
+		{"PRIV's daemon while PRIV is private", "PRIV", []string{"PRIV"}, []string{"PRIV"}, false, daemonOf("PRIV")},
+		{"PRIV's daemon while a second project is private", "PRIV", []string{"PRIV"}, []string{"PRIV", "OTHER"}, false, daemonOf("PRIV")},
+		{"PRIV's daemon with an unknown private list", "PRIV", []string{"PRIV"}, []string{"PRIV"}, true, daemonOf("PRIV")},
+		{"INFRA's daemon while PRIV is private", "INFRA", []string{"INFRA"}, []string{"PRIV"}, false, daemonOf("INFRA")},
+		{"INFRA's daemon for agents that name PRIV too", "INFRA", []string{"INFRA", "PRIV"}, []string{"PRIV"}, false, daemonOf("INFRA")},
+		{"INFRA's daemon for agents that name PRIV too, with an unknown private list", "INFRA", []string{"INFRA", "PRIV"}, []string{"PRIV"}, true, daemonOf("INFRA")},
+		{"callers without a token for INFRA while PRIV is private", "INFRA", nil, []string{"PRIV"}, false, withoutToken},
+		{"callers without a token for PRIV while no project is private", "PRIV", nil, nil, false, withoutToken},
+		{"Dispatch while PRIV is private", "PRIV", []string{"PRIV"}, []string{"PRIV"}, false, dispatch},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			const running, stopped = "ses_registry_running", "ses_registry_stopped"
+			for _, id := range []string{running, stopped} {
+				if row.agents == nil {
+					requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(id, "epoch-1")), http.StatusOK, "register "+id)
+				} else {
+					requireStatus(t, rig.subscribe(t, rig.personToken(id, row.agents...), id), http.StatusOK, "register "+id)
+				}
+			}
+			requireStatus(t, rig.callDispatch(t, http.MethodDelete, "/v1/sessions/"+stopped, ""), http.StatusOK, "stop "+stopped)
+			for _, project := range row.private {
+				rig.makePrivate(t, project)
+			}
+			if row.unknown {
+				rig.private.view.Store(nil)
+			}
+			project := strings.ToLower(row.project)
+			good := registryEntry("ses_registry_good", project, row.project+"-32", "tester")
+			writer := 0
+			for name, call := range row.writers(t, rig) {
+				writer++
+				for _, id := range []string{running, stopped, fmt.Sprintf("ses_registry_unrecorded_%d", writer)} {
+					entry := registryEntry(id, project, row.project+"-31", "tester")
+					for _, write := range registryWrites(t, good, entry) {
+						requireStatus(t, call(http.MethodPut, write.path, write.body), http.StatusOK, name+" writing "+write.form+" for "+id)
+					}
+					for _, want := range []legionagents.Entry{entry, good} {
+						if stored, err := rig.agents.Entry(testwait.Context(t), want.SessionID); err != nil || stored.Issue != want.Issue || stored.LegionProject != project {
+							t.Errorf("%s left %s's entry %+v (%v), want its own", name, want.SessionID, stored, err)
+						}
+					}
+				}
+				controller := registryEntry("ses_registry_controller", project, "", "controller")
+				controller.RoleToken = "legion-" + project + "-controller"
+				for _, write := range registryWrites(t, good, controller) {
+					for range 2 {
+						requireStatus(t, call(http.MethodPut, write.path, write.body), http.StatusOK, name+" writing "+write.form+" for the project's controller")
+					}
+				}
+				for _, answering := range []bool{true, false} {
+					requireStatus(t, call(http.MethodPut, "/v1/legion/projects/"+project, fmt.Sprintf(`{"answering":%t,"updated_at":"2026-10-26T04:00:00Z"}`, answering)), http.StatusOK, name+" stating whether it answers")
+					if record, found, err := rig.agents.Project(testwait.Context(t), project); err != nil || !found || record.Answering != answering {
+						t.Errorf("%s left the project's record %+v, found %t (%v), want answering %t", name, record, found, err, answering)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestARegistryConflictNamesNoPrivateAgentToAnOutsider(t *testing.T) {
+	t.Parallel()
+	good := registryEntry("ses_registry_good", "infra", "INFRA-32", "tester")
+	t.Run("an entry stored under another session's key", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivateRig(t)
+		const id = "ses_registry_other_key"
+		misplaced, err := json.Marshal(registryEntry(privOwner, "priv", "PRIV-7", "architect"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+		if err != nil {
+			t.Fatalf("open the legion agent bucket: %v", err)
+		}
+		if _, err := kv.Put("session."+id, misplaced); err != nil {
+			t.Fatalf("store the misplaced entry: %v", err)
+		}
+		rig.makePrivate(t, "PRIV")
+		before := registryState(t, rig)
+		writes := registryWrites(t, good, registryEntry(id, "infra", "INFRA-31", "tester"))
+		for name, call := range registryOutsiders(t, rig) {
+			for _, write := range writes {
+				asked := name + " writing " + write.form
+				requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), asked)
+				requireRegistryState(t, rig, before, asked)
+			}
+		}
+		control := rig.callDispatch(t, http.MethodPut, writes[0].path, writes[0].body)
+		requireStatus(t, control, http.StatusConflict, "Dispatch writing over the misplaced entry")
+		if !strings.Contains(control.Body.String(), "PRIV-7 architect") {
+			t.Errorf("Dispatch's conflict is %s, want it to name PRIV-7 architect", control.Body.String())
+		}
+	})
+	t.Run("an entry stored while a batch is written", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivateRig(t)
+		proxy := testnats.StartProxy(t, rig.url)
+		writing, err := legionagents.Open(t.Context(), setupPublishTestClientOn(t, proxy.URL()).Conn,
+			legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
+		if err != nil {
+			t.Fatalf("open the registry the batch writes through: %v", err)
+		}
+		rig.deps.legionAgents = newLegionAgentRegistry(writing)
+		rig.rebuildRoutes()
+		rig.makePrivate(t, "PRIV")
+		held := proxy.Withhold("$KV."+bus.LegionAgentBucket+".session."+good.SessionID, "")
+		t.Cleanup(held.Release)
+		batch := registryWrites(t, good, registryEntry(privOwner, "infra", "INFRA-31", "tester"))[1]
+		answered := serveOnItsOwn(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodPut, batch.path, registryDaemonToken(rig, "INFRA"), batch.body))
+		testwait.Receive(t, "the batch to write its first entry", held.Held())
+		private := registryEntry(privOwner, "priv", "PRIV-7", "architect")
+		putLegionAgent(t, rig.agents, private)
+		held.Release()
+		answer := testwait.Receive(t, "the batch to answer", answered)
+		requireHeldRegistryWrite(t, answer, "INFRA's daemon whose batch lost the session to PRIV's")
+		if failure := decodeLegion[legionAgentBatchFailure](t, answer.Body.String()); failure.Written != 1 {
+			t.Errorf("the batch answers %s, want the one entry it wrote counted", answer.Body.String())
+		}
+		if stored, err := rig.agents.Entry(testwait.Context(t), privOwner); err != nil || stored.Issue != private.Issue {
+			t.Errorf("the batch left the private agent's entry %+v (%v), want PRIV-7's", stored, err)
 		}
 	})
 }

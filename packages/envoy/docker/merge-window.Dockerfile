@@ -16,11 +16,13 @@ RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
 
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/merge-window ./cmd/merge-window
+COPY packages/envoy/clock ./clock
 COPY packages/envoy/checknames ./checknames
 COPY packages/envoy/cievidence ./cievidence
 COPY packages/envoy/commitid ./commitid
 COPY packages/envoy/httpoutage ./httpoutage
 COPY packages/envoy/internal/contracts ./internal/contracts
+COPY packages/envoy/internal/runlimit ./internal/runlimit
 COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
 COPY packages/envoy/internal/id ./internal/id
 COPY packages/envoy/internal/logging ./internal/logging

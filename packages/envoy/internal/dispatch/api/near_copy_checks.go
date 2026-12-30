@@ -150,7 +150,7 @@ func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 }
 
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
-	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	ctx, cancel := s.outlivingFor(ctx, nearCopyRecordTimeout)
 	defer cancel()
 	if err := s.writeNearCopyCheckApart(ctx, row, check); err != nil {
 		slog.Warn("dispatch: the near-copy refusal's record was not written, so the create goes in unrecorded",
@@ -165,13 +165,13 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 		return
 	}
 	write := func(ctx context.Context) error { return s.writeNearCopyCheckApart(ctx, row, check) }
-	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	first, cancel := s.outlivingFor(ctx, nearCopyRecordTimeout)
 	err := write(first)
 	cancel()
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 

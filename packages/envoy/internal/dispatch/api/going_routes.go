@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -123,7 +124,8 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	if input.Context != nil {
 		page = strings.TrimSpace(input.Context.Issue)
 	}
-	answering, err := poolguard.ForConcurrentRead(detachedFrom(r.Context()))
+	detached, _ := detachedFrom(runlimit.Without(r.Context()))
+	answering, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -10,11 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -289,7 +293,7 @@ func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
 	`, issue.Key); err != nil {
 		t.Fatalf("write a comment: %v", err)
 	}
-	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(project)); result.Err != nil {
+	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(t.Context(), project)); result.Err != nil {
 		t.Fatalf("the check's refresh failed: %v", result.Err)
 	}
 	if queued := queuedChanges(t, database); queued != 0 {
@@ -730,4 +734,52 @@ func termItemVectors(t *testing.T, database *store.Store, statement, project str
 	}
 	slices.Sort(vectors)
 	return vectors
+}
+
+func TestARefreshFromTheRelatedCheckEndsAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{tracer: gate})
+	const project = "ENSURE"
+	createInteractionIssue(t, handler, project, "Astrolabe survey", "The astrolabe measures altitude.\n")
+	awaitTermStatsRefresh(t, srv, project)
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table search_term_stats in access exclusive mode`); err != nil {
+		t.Fatalf("hold the term statistics: %v", err)
+	}
+	runs := clocktest.New(fakeClockEpoch)
+	client, leave := context.WithCancel(t.Context())
+	defer leave()
+	limit := fakeClockEpoch.Add(10 * time.Minute)
+	request, end := (runlimit.Limit{Clock: runs, Until: limit}).End(client)
+	defer end()
+	started := make(chan context.Context, 1)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return query.SQL == searchTermStatsStep || query.SQL == searchTermStatsClear
+	}, func(ctx context.Context, _ *pgx.Conn) { started <- ctx })
+	refreshed := srv.ensureSearchTermStats(request, project)
+	waitForDatabaseLocks(t, holder, 1)
+	refreshing := testwait.Receive(t, "the held refresh's database statement to begin", started)
+	leave()
+	runs.Set(limit.Add(-time.Nanosecond))
+	if err := refreshing.Err(); err != nil {
+		t.Fatalf("the held refresh's database context ended before its request's limit after the client left: %v", err)
+	}
+	select {
+	case early := <-refreshed:
+		t.Fatalf("the held refresh ended before its request's limit after the client left: %+v", early)
+	default:
+	}
+	runs.Set(limit)
+	if err := refreshing.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the held refresh's database context at its request's limit = %v, want context.DeadlineExceeded", err)
+	}
+	if result := testwait.Receive(t, "the held refresh to end at its request's limit", refreshed); !errors.Is(result.Err, context.DeadlineExceeded) {
+		t.Fatalf("the held refresh ended with %v, want context.DeadlineExceeded", result.Err)
+	}
 }

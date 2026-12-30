@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A stopped session that starts without a token keeps the waiting messages, topics and roles of a private project its last registration named.
+  A shared listener refuses such a start with 403 where the session's known-session record names a private project but holds no registration key, as it does where the record holds one.
+  While the listener cannot read that record it accepts the start, delivers public messages, and lets private ones wait until a registration can be judged.
+  A session whose readable record names no private project, or that has none, still has private messages dropped.
+time: 2026-12-29T22:30:00Z
+custom:
+    Issue: INFRA-9504

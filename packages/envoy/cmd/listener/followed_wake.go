@@ -133,7 +133,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		if !last.known {
 			last = sessionScope{known: true}
 		}
-		switch privateFrameVerdict(last, cfg.private.current, published()).action {
+		switch privateFrameVerdictWithSlack(last, cfg.private, published()).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown

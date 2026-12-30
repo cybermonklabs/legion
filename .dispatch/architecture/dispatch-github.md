@@ -5,6 +5,7 @@ depends_on:
   clock: build
   dispatch-lib: build
   dispatch-platform: build
+  envoy: build
   envoy-ci-evidence: build
 paths:
   - packages/envoy/internal/dispatch/githubapi

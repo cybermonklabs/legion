@@ -130,6 +130,10 @@ func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
 func (a Admission) HeldKey() string { return a.keyThumbprint }
 
+// Registration returns the principal, scope and key of the record the admission read, as they stood
+// before it cleared the principal. It is empty where no record stood or none could be decoded.
+func (a Admission) Registration() KnownSession { return leaderRegistration(a.head) }
+
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
 }

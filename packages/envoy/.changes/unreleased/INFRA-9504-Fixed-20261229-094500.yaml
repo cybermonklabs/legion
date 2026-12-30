@@ -1,0 +1,5 @@
+kind: Fixed
+body: Private-project repairs preserve their historical switch and ask stores to prepare again. Slow key writes share a two-second budget and continue without the normal pass interval; completion markers use conditional writes during rollout.
+time: 2026-12-29T09:45:00Z
+custom:
+  Issue: INFRA-9504

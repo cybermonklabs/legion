@@ -520,3 +520,99 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 		}
 	})
 }
+
+func TestTheListenerBesideDispatchStopsNoAgentForTheSharedKey(t *testing.T) {
+	t.Parallel()
+	_, adminURL, besideURL, _ := grantedHub(t)
+	beside := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: true}, time.Now)
+	rig := newPrivateRigWith(t, privateRigOptions{url: adminURL})
+	rig.relays.setOwned(false)
+	const agent, topic = "ses_beside_stopped", "notifications.team.beside"
+	owner := rig.personToken(agent, "PRIV")
+	requireStatus(t, rig.subscribe(t, owner, agent, privTopic, topic), http.StatusOK, "register the agent at the listener with the list")
+	requireStatus(t, rig.claimAs(t, owner, agent, privRole), http.StatusOK, "claim the agent's role")
+	rig.makePrivate(t, "PRIV")
+	waiting, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-7.comment.created")
+
+	type held struct {
+		registered bool
+		holder     string
+		topics     []string
+	}
+	stored := func() held {
+		t.Helper()
+		ctx := testwait.Context(t)
+		_, registered, err := rig.deps.sessions.StoredByWriter(ctx, agent)
+		if err != nil {
+			t.Fatalf("read the agent's registration: %v", err)
+		}
+		row, _, err := rig.deps.registry.FromLeader(ctx, agent)
+		if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("read the agent's topics: %v", err)
+		}
+		return held{registered, rig.holder(t, privRole), row.Topics}
+	}
+	logger := beside.deps.delivery.logger
+	call := func(auth listenerAPIAuth, authorization, method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		auth.logger = logger
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Host = "127.0.0.1:9020"
+		request.Header.Set("Content-Type", "application/json")
+		if authorization != "" {
+			request.Header.Set("Authorization", authorization)
+		}
+		recorder := httptest.NewRecorder()
+		apiAuth(auth, beside.mux).ServeHTTP(recorder, request)
+		return recorder
+	}
+	type operation struct{ name, method, path, body string }
+	unsubscribe := func(topics string) string {
+		return fmt.Sprintf(`{"session_id":%q,"topics":%s}`, agent, topics)
+	}
+	one := operation{"unsubscribe from one topic", http.MethodPost, "/v1/interests/unsubscribe", unsubscribe(`["` + topic + `"]`)}
+	every := operation{"unsubscribe with an empty list", http.MethodPost, "/v1/interests/unsubscribe", unsubscribe(`[]`)}
+	stop := operation{"stop", http.MethodDelete, "/v1/sessions/" + agent, ""}
+	conditional := operation{"stop one client instance", http.MethodDelete, "/v1/sessions/" + agent + "?client_instance_id=beside", ""}
+
+	before := stored()
+	if !before.registered || before.holder != agent || !slices.Contains(before.topics, topic) || !slices.Contains(before.topics, privTopic) {
+		t.Fatalf("precondition: the agent holds %+v, want its registration, role and topics", before)
+	}
+	identity := listenerAPIAuth{verifier: rig.issuer.verifier}
+	for _, caller := range []struct {
+		name, authorization string
+		auth                listenerAPIAuth
+	}{
+		{"the shared bearer", "Bearer " + privShared, listenerAPIAuth{token: privShared}},
+		{"an identity token", "Bearer " + rig.issuer.token(t, listenerTestSubject), identity},
+		{"no token", "", listenerAPIAuth{}},
+	} {
+		for _, asked := range []operation{one, every, stop, conditional} {
+			answer := call(caller.auth, caller.authorization, asked.method, asked.path, asked.body)
+			if after := stored(); after.registered != before.registered || after.holder != before.holder || !slices.Equal(after.topics, before.topics) {
+				t.Fatalf("%s: %s was answered %d and left the agent %+v, want %+v", caller.name, asked.name, answer.Code, after, before)
+			}
+			requireStatus(t, answer, http.StatusForbidden, caller.name+": "+asked.name)
+		}
+	}
+
+	standIn := startSessionStandIn(t, adminURL, agent, answerDone)
+	rig.relays.setOwned(true)
+	requireStatus(t, rig.subscribe(t, owner, agent), http.StatusOK, "register the agent again, naming no topic and no role")
+	requireFrames(t, standIn.receive(t, 1), waiting)
+
+	dispatch := "Bearer " + rig.issuer.token(t, listenerListedSubject)
+	requireStatus(t, call(identity, dispatch, one.method, one.path, one.body), http.StatusOK, "Dispatch: "+one.name)
+	if after := stored(); slices.Contains(after.topics, topic) || !slices.Contains(after.topics, privTopic) {
+		t.Errorf("Dispatch's removal of %s left the topics %v", topic, after.topics)
+	}
+	requireStatus(t, call(identity, dispatch, every.method, every.path, every.body), http.StatusOK, "Dispatch: "+every.name)
+	if after := stored(); len(after.topics) != 0 {
+		t.Errorf("Dispatch's removal of every topic left %v", after.topics)
+	}
+	requireStatus(t, call(identity, dispatch, stop.method, stop.path, stop.body), http.StatusOK, "Dispatch: "+stop.name)
+	if stored().registered {
+		t.Error("Dispatch's stop left the agent registered")
+	}
+}

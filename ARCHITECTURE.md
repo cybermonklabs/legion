@@ -108,6 +108,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - An agent session reaches the Envoy listener through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
   The `dispatch` command bundle is in `@legion/dispatch-client`, which pi-dispatch and claude-envoy build on; its source modules are in envoy-client until a later map moves them.
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
+  Dispatch's private-project pass and the listener share the private-entry codec inside Envoy; the listener classifies channel subjects from stored entries without reading Dispatch's database.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
 

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -13,7 +14,7 @@ func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMes
 	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
 		Projects: slices.Compact(slices.Sorted(slices.Values(named))), Unread: unread,
-		EdgeRules: slices.Concat(event, place),
+		SlackChannels: scope.slackChannels(), EdgeRules: slices.Concat(event, place),
 	}
 	referenced, referencesUnread := scope.references()
 	if referencesUnread != "" {
@@ -49,8 +50,8 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if m.private == nil {
 		return framePasses()
 	}
-	held := m.privateScope(sessionID)
-	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(private []string, readable bool) frameVerdict {
+	held, view := m.privateScope(sessionID), m.private.fresh()
+	verdict := privateAccessVerdict(held, view.current, facts.Projects, facts.Unread, func(private []string, readable bool) frameVerdict {
 		if facts.ReferencesUnread != "" {
 			return frameDrops(facts.ReferencesUnread)
 		}
@@ -64,4 +65,16 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 		}
 		return framePasses()
 	})
+	if verdict.action != framePass {
+		return verdict
+	}
+	if facts.SlackChannels == nil {
+		if view == nil || slices.ContainsFunc(view.slack, func(project contracts.PrivateProject) bool {
+			return (project.SlackChannels == nil || len(project.SlackChannels) > 0) &&
+				(!held.known || !slices.Contains(held.projects, project.Project))
+		}) {
+			return frameGivesBack()
+		}
+	}
+	return privateSlackVerdict(held, view, facts.SlackChannels)
 }

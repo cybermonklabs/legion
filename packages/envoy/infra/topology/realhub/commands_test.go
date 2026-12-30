@@ -189,6 +189,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
 		}},
 		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")

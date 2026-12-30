@@ -8,7 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -103,7 +105,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 	if pending == nil {
 		pending = &pendingResponse{done: make(chan struct{})}
 		c.pending[key] = pending
-		go c.fetchResponse(context.WithoutCancel(ctx), key, pending, stales, fetch)
+		go c.fetchResponse(ctx, key, pending, stales, fetch)
 	}
 	c.mu.Unlock()
 	select {
@@ -115,7 +117,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 }
 
 func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
-	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
+	ctx, cancel := runlimit.OutlivingFor(ctx, clock.Real(), c.readTimeout)
 	defer cancel()
 	c.mu.Lock()
 	var held *proxyResponse

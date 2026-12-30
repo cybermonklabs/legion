@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `DISPATCH_PRIVATE_SWITCH=on` lets a project's owner or an administrator ask Dispatch to make the
+  project private. It is off by default, and a switch is then refused
+  `409 PRIVATE_SWITCH_UNAVAILABLE` as before.
+  With the setting on, a start fails, naming the setting, where `DISPATCH_PRIVACY_STORES` lists no
+  store, where Dispatch runs without NATS or connects as a static NATS user, and where its NATS login
+  may not write the bucket `envoy_private_projects`. Where NATS does not answer the check in 5
+  seconds, Dispatch starts and logs a WARN line.
+  A switch is refused `409 PRIVATE_SWITCH_ROW_RULES` where the database's row rules do not hide the
+  project, which is every switch in this release, and `409 PRIVATE_SWITCH_SLACK_CHANNEL` where one of
+  the project's Slack channels belongs to another private project.
+  A private project's access answers carry `closing` while its switch has not ended, and after a start
+  until Dispatch has compared Envoy's list of private projects once: the time of the click and the
+  names of what is still missing.
+time: 2026-12-29T10:15:00Z
+custom:
+  Issue: INFRA-9504

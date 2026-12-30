@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type gitHubSnippetQuery struct {
@@ -462,7 +463,9 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+			outlived, endOutliving := runlimit.Outliving(ctx)
+			defer endOutliving()
+			readCtx, cancel := context.WithTimeout(outlived, store.GitHubSnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
 			c.mu.Lock()

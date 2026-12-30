@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -293,9 +294,11 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 	})
 }
 
-func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
+func (s *server) ensureSearchTermStats(request context.Context, project string) <-chan singleflight.Result {
 	return s.termStats.DoChan(project, func() (any, error) {
-		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
+		refreshing, endRefreshing := runlimit.Within(request, s.lifetime)
+		defer endRefreshing()
+		ctx, cancel := context.WithTimeout(refreshing, SearchTermStatsInterval)
 		defer cancel()
 		started := time.Now()
 		result, err := refreshSearchTermStats(ctx, s.deps.Store.Pool, project)
@@ -481,7 +484,7 @@ func (s *server) pickRelatedTerms(
 	if items != nil {
 		picked.Items = *items
 	} else if probe {
-		s.ensureSearchTermStats(project)
+		s.ensureSearchTermStats(ctx, project)
 	}
 
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {

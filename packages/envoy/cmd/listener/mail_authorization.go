@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -95,11 +97,6 @@ func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *s
 	return admission, err
 }
 
-func registrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) error {
-	_, err := checkedRegistrationAuthority(ctx, r, known, sessionID, proof)
-	return err
-}
-
 func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID string, unavailable func() error) (session.Admission, bool, error) {
 	admission, err := checkedRegistrationAuthority(ctx, r, known, sessionID, "")
 	if !errors.Is(err, session.ErrKnownSessionsUnavailable) {
@@ -114,10 +111,14 @@ func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.Kn
 }
 
 func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string) error {
-	if err := registrationAuthority(ctx, r, d.known, sessionID, proof); err != nil {
+	admission, err := checkedRegistrationAuthority(ctx, r, d.known, sessionID, proof)
+	if err != nil {
 		return err
 	}
-	return unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
+	if err := unboundRegistrationAuthority(ctx, r, d.sessions, sessionID); err != nil {
+		return err
+	}
+	return unboundRecordAuthority(r, d.privateProjects.holdOf(r), admission)
 }
 
 func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {
@@ -131,6 +132,36 @@ func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions
 		}
 	}
 	return nil
+}
+
+var identityPrincipalPrefix = strings.TrimSuffix(ciphertoken.IdentityPrincipal("-"), "-")
+
+func unboundRecordAuthority(r *http.Request, hold *privateHold, admission session.Admission) error {
+	if _, bound := brokerCaller(r); bound || hold == nil {
+		return nil
+	}
+	record := admission.Registration()
+	projects := record.ScopeProjects()
+	unscopedToken := record.Scope == nil && record.Principal != "" && !strings.HasPrefix(record.Principal, identityPrincipalPrefix)
+	if len(projects) == 0 && !unscopedToken {
+		return nil
+	}
+	private, err := hold.unnamed()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(private, func(project string) bool { return unscopedToken || slices.Contains(projects, project) }) {
+		return errRegistrationContinuity
+	}
+	return nil
+}
+
+func unboundScopeUnknown(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string) (bool, error) {
+	entry, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return !found || !mailScope(entry, hold.source.now()).known, nil
 }
 
 var errPrivateScopeLoss = errors.New("the claim or registration would remove a stored private project while the known-session store is unavailable")

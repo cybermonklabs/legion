@@ -28,6 +28,8 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	marked := func(topic, mark string) contracts.Envelope { return contracts.Envelope{Topic: topic, Role: mark} }
 	agentSubject := contracts.AgentSubject("ACME", "ses_"+strings.Repeat("s", 400))
 	const mergeState = native.GithubMergeStatePrefix + "ses_fit_previous._._.7"
+	const slack = "notifications.slack.T123.C123.message"
+	const thread = "notifications.slack.T123.C123.thread.1700000000_000100.message"
 	const keeps, loses, refuses, fails = "keeps its origin", "loses its origin", "is refused for its origin", "is too large either way"
 	for _, row := range []struct {
 		name, origin string
@@ -49,6 +51,11 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		{"a copy whose role mark has a dot too many, so no reader finds its project there", roleSubject(long), marked(roleSubject("fit"), "ACME.fit.x"), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose role topic has a dot too many", roleSubject(long), marked(roleSubject("ACME.fit.x"), ""), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose agent topic names its project, which the private-project rule does not read", agentSubject, marked(agentSubject, "fit"), stored(agentSubject) + 1, refuses},
+		{"a Slack origin at its limit", slack, marked(agentSubject, ""), stored(slack), keeps},
+		{"a Slack origin that alone names the channel", slack, marked(agentSubject, ""), stored(slack) + 1, refuses},
+		{"a thread origin that alone names the channel", thread, marked(agentSubject, ""), stored(thread) + 1, refuses},
+		{"a Slack origin naming another channel", slack, marked("notifications.slack.T123.C456.message", ""), stored(slack) + 1, refuses},
+		{"a Slack origin whose topic names the same channel", slack, marked("notifications.slack.T999.C123.thread.1700000000_000100.message", ""), stored(slack) + 1, loses},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

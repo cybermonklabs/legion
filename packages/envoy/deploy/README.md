@@ -230,9 +230,12 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
 2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
 
-3. On an old backup, now restore the database and raise its event ids, as the upgrade guide says.
+3. On an old backup, [stop every Dispatch process before restoring the database](../infra/docs/gcp-dispatch-operations.md#restoring-the-database), then restore it and raise its event ids as the upgrade guide says.
 
-4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
+4. Before starting `legion-envoy-v51.1.1`, give it a NATS login that cannot write `envoy_private_projects`, or keep that list elsewhere until the current build runs.
+   Preserve the original bucket's records through the restore and return them to the current build.
+   No older build may delete a private project's entry.
+   Then pull and start the older release with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
 5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.
    `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.
@@ -455,6 +458,15 @@ The provisioning Job's `envoy-infra topology apply` creates `envoy_private_proje
 The services may roll out in any order, but the topology service gets its grant from the auth service, so `envoy-infra topology apply` can create the private-projects row only after the auth service runs this release.
 Rerun an apply that failed on that row before the auth service update.
 The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing, but for one with `ENVOY_STREAMS_OPERATOR_MADE=1`, which is unknown until then.
+That apply also gives an existing `envoy_private_projects` its identity (`envoy_stream_id`); until it has run, no project's switch to private completes.
+
+The stream `KV_envoy_private_projects` carries that identity in its metadata key `envoy_stream_id`, by which Dispatch tells a bucket that was made again from the one it replaced.
+`apply` makes the bucket with a new random identity, and keeps the identity that an existing bucket holds.
+To a bucket without one it gives an identity derived from the bucket's name and creation time, so two applies at once give the same one; until then `check` names `metadata.envoy_stream_id`.
+`apply` also keeps each metadata key of this bucket that starts `envoy_recovery.`, where an operator's recovery records the identity before it.
+It gives no new identity to a bucket that holds one, so a restored snapshot comes back with the identity it had.
+An `apply` of a release that does not know these keys removes them, so run none on the hub after this release's.
+`check` skips these identity and recovery keys and the metadata keys that start `_nats.`, which the server sets itself.
 
 A listener that is not an edge listener is in one of three states:
 
@@ -492,18 +504,25 @@ It raises no followed-topic wake, since the shared listeners judge stopped follo
 
 ### Restoring Dispatch's database
 
+Stop every Dispatch process before restoring the database.
+
 `envoy_private_projects` and Dispatch's Postgres have separate backups, so a restored database can call a project public that a person has made private since the backup.
-The first comparison after the restore makes each such project private again.
-A Dispatch that starts on the restored database makes it before it serves a request, unless it logs the third line below.
+The first comparison after the restore makes each such project private again and begins its wait again.
+A Dispatch that starts on the restored database makes it before it serves a request, unless it logs that it is serving without having compared the list.
 One that ran through the restore makes it within 10 seconds while NATS answers, or, where another write holds the project locked for longer, as soon as that write has ended.
 Keep the bucket as it is during a restore of the database: it is the only record of those projects.
 
-Alert on these three WARN lines, and after a restore read each one:
+Alert on these four WARN lines, and after a restore read each one:
 
 - `dispatch: restored a private project in the database` names a project that is private again, with `found`, what the restored database said of it: `public`, `no project`, or `private, without its switch`.
   Its owner or an administrator decides whether it stays private.
   Check its people: somebody removed after the backup may be a member again.
   A project found as `no project` was made again empty, and an administrator owns it.
+
+- `dispatch: a private project's entry was lost from the private-projects bucket` names the project in `project`.
+  It is going private again.
+  A project made public since the backup can be private again after the restore, with this line.
+  Its owner or an administrator decides whether to make it public in Dispatch.
 
 - `dispatch: a private project is missing from the database, and no administrator who has signed in can own it` names a key that Dispatch keeps for a project it could not make again.
   Until an administrator in `DISPATCH_ADMINS` signs in, any full member can create a project under that key, and then sees what Envoy still holds for the old one.
@@ -516,6 +535,11 @@ Until a comparison has taken that key up, it also reverses a person who makes th
 
 An SQL statement alone cannot make a project public: the next comparison makes it private again.
 Make it public through Dispatch (`PUT /api/v2/projects/{key}/access`), or write its newer `cancelled` row in `project_privacy_preparations` in the same transaction.
+
+Each Dispatch process also logs `dispatch: a project has been going private for more than 90 minutes` at WARN once a minute for each overdue switch.
+The 90 minutes start at the newest `preparing` row's time in the database, so a restart does not reset them.
+The timer runs while NATS is away too.
+Read every such line: `project` names the project, `since` the start, and `missing` the stores or checks still needed; `envoy` and `event_store` give further errors.
 
 ### Listener settings
 

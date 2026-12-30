@@ -9,8 +9,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/runlimit",
     ],
 )
 

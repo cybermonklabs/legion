@@ -17,8 +17,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -492,4 +494,27 @@ func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 			t.Fatalf("valid metadata after unreadable metadata = %+v after %d reads; want both capabilities after two reads", got, reads)
 		}
 	})
+}
+
+func TestAMetadataReadOutlivesItsClientAndEndsAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	runs := clocktest.New(start)
+	leaving, leave := context.WithCancel(t.Context())
+	defer leave()
+	request, end := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(leaving)
+	defer end()
+	client := New("http://broker.example", tokenFile(t, "account-token"))
+	var left, limited error
+	client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+		leave()
+		left = r.Context().Err()
+		runs.Advance(10 * time.Minute)
+		limited = r.Context().Err()
+		return nil, errors.New("the broker is away")
+	})
+	client.Capabilities(request)
+	if left != nil || !errors.Is(limited, context.DeadlineExceeded) {
+		t.Fatalf("the metadata read ended with %v as its client left and %v at the limit, want nil and its deadline passed", left, limited)
+	}
 }

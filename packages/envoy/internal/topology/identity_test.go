@@ -1,0 +1,358 @@
+package topology_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const identityField = "metadata." + bus.StreamIDMetadataKey
+
+type identityHub struct {
+	conn *nats.Conn
+	js   nats.JetStreamContext
+	row  topology.Store
+}
+
+func TestAStoresIdentity(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &identityHub{conn: conn, js: js, row: withBucket(rowNamed(t, "KV_"+topology.PrivateProjectsBucket), func(c *nats.KeyValueConfig) { c.Replicas = 1 })}
+	for _, row := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"IsMadeWithTheStoreAndKeptByTheNextApply", h.madeAndKept},
+		{"IsMadeByCreateOnly", h.madeByCreateOnly},
+		{"StaysThroughAnUpdateOfAnotherSetting", h.staysThroughAnUpdate},
+		{"IsNewForAStoreMadeAgain", h.newForAStoreMadeAgain},
+		{"IsGivenToAStoreThatHoldsNone", h.givenToAStoreThatHoldsNone},
+		{"IsNotDerivedWithoutACreationTime", h.notDerivedWithoutACreationTime},
+		{"IsTheFirstMakersWhereTwoAppliesCreateAtOnce", h.theFirstMakers},
+		{"IsOneWhereTwoAppliesGiveItAtOnce", h.oneWhereTwoGiveIt},
+		{"StaysWithTheRecoveryKeysAndNoOtherUndeclaredOne", h.staysWithTheRecoveryKeys},
+		{"ComesBackWithARestoredSnapshot", h.comesBackWithASnapshot},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := js.DeleteStream(h.row.Name()); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+				t.Fatalf("clear %s: %v", h.row.Name(), err)
+			}
+			row.run(t)
+		})
+	}
+}
+
+func (h *identityHub) applyOn(t *testing.T, conn reconcile.Requester) []changeKey {
+	t.Helper()
+	changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	return changeKeys(changes)
+}
+
+func (h *identityHub) apply(t *testing.T, want ...changeKey) {
+	t.Helper()
+	if got := h.applyOn(t, h.conn); !slices.Equal(got, want) {
+		t.Fatalf("Apply changed %v, want %v", got, want)
+	}
+	if left := h.differences(t); len(left) > 0 {
+		t.Fatalf("after Apply Check finds %v, want nothing", left)
+	}
+}
+
+func (h *identityHub) differences(t *testing.T) []changeKey {
+	t.Helper()
+	differences, err := reconcile.Check(testwait.Context(t), h.conn, []topology.Store{h.row})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	return differenceKeys(differences)
+}
+
+func (h *identityHub) changed(field string) changeKey {
+	return changeKey{stream: h.row.Name(), field: field}
+}
+
+func (h *identityHub) info(t *testing.T) *nats.StreamInfo {
+	t.Helper()
+	info, err := h.js.StreamInfo(h.row.Name())
+	if err != nil {
+		t.Fatalf("read %s: %v", h.row.Name(), err)
+	}
+	return info
+}
+
+func (h *identityHub) identity(t *testing.T) string {
+	t.Helper()
+	info := h.info(t)
+	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		t.Fatalf("%s holds the metadata %v, want an identity", h.row.Name(), info.Config.Metadata)
+	}
+	return identity
+}
+
+func (h *identityHub) makeWithout(t *testing.T) {
+	t.Helper()
+	config := h.row.Config()
+	if _, err := h.js.AddStream(&config); err != nil {
+		t.Fatalf("make %s without an identity: %v", config.Name, err)
+	}
+	if held := h.info(t).Config.Metadata[bus.StreamIDMetadataKey]; held != "" {
+		t.Fatalf("the row's own configuration made %s with the identity %s, want none", config.Name, held)
+	}
+}
+
+func (h *identityHub) put(t *testing.T, key string) {
+	t.Helper()
+	if _, err := h.js.Publish("$KV."+h.row.Bucket.Bucket+"."+key, []byte("private")); err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+}
+
+func (h *identityHub) remove(t *testing.T) {
+	t.Helper()
+	if err := h.js.DeleteStream(h.row.Name()); err != nil {
+		t.Fatalf("delete %s: %v", h.row.Name(), err)
+	}
+}
+
+func (h *identityHub) madeAndKept(t *testing.T) {
+	h.apply(t, h.changed(""))
+	made := h.identity(t)
+	var replies []recordedReply
+	if changed := h.applyOn(t, rememberReplies(h.conn, &replies)); len(changed) > 0 {
+		t.Fatalf("the second Apply changed %v, want nothing", changed)
+	}
+	for _, reply := range replies {
+		if !strings.HasPrefix(reply.subject, "$JS.API.STREAM.INFO.") {
+			t.Fatalf("the second Apply sent %s, want reads alone", reply.subject)
+		}
+	}
+	if kept := h.identity(t); kept != made {
+		t.Fatalf("the second Apply changed the identity from %s to %s", made, kept)
+	}
+}
+
+func (h *identityHub) madeByCreateOnly(t *testing.T) {
+	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), h.conn, h.row)
+	if err != nil || len(differences) > 0 || !slices.Equal(changeKeys(changes), []changeKey{h.changed("")}) {
+		t.Fatalf("CreateOnly made %v and found %v (%v), want the store made as declared", changes, differences, err)
+	}
+	h.identity(t)
+	if left := h.differences(t); len(left) > 0 {
+		t.Fatalf("after CreateOnly Check finds %v, want nothing", left)
+	}
+}
+
+func (h *identityHub) staysThroughAnUpdate(t *testing.T) {
+	h.apply(t, h.changed(""))
+	h.put(t, "PRIV")
+	made := h.identity(t)
+	config := h.info(t).Config
+	config.AllowDirect = false
+	testnats.UpdateStream(t, h.js, config)
+	h.apply(t, h.changed("allow_direct"))
+	if kept := h.identity(t); kept != made {
+		t.Fatalf("an update of allow_direct changed the identity from %s to %s", made, kept)
+	}
+	if stored := h.info(t).State.Msgs; stored != 1 {
+		t.Fatalf("after the update the store holds %d entries, want 1", stored)
+	}
+}
+
+func (h *identityHub) newForAStoreMadeAgain(t *testing.T) {
+	h.apply(t, h.changed(""))
+	first := h.identity(t)
+	h.remove(t)
+	h.apply(t, h.changed(""))
+	if second := h.identity(t); second == first {
+		t.Fatalf("the store made again holds the identity %s of the one it replaced", second)
+	}
+}
+
+func (h *identityHub) givenToAStoreThatHoldsNone(t *testing.T) {
+	h.makeWithout(t)
+	h.put(t, "PRIV")
+	before := h.info(t)
+	want := []changeKey{h.changed(identityField)}
+	if found := h.differences(t); !slices.Equal(found, want) {
+		t.Fatalf("Check finds %v, want %v", found, want)
+	}
+	h.apply(t, want...)
+	first, after := h.identity(t), h.info(t)
+	if !after.Created.Equal(before.Created) || after.State.Msgs != 1 {
+		t.Fatalf("after Apply the store was created at %s and holds %d entries, want %s and 1", after.Created, after.State.Msgs, before.Created)
+	}
+	h.remove(t)
+	h.makeWithout(t)
+	h.apply(t, want...)
+	if second := h.identity(t); second == first {
+		t.Fatalf("the store made again without an identity was given %s, the one of the store it replaced", second)
+	}
+}
+
+func (h *identityHub) notDerivedWithoutACreationTime(t *testing.T) {
+	h.makeWithout(t)
+	conn := requestFunc(func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+		if !strings.HasPrefix(subject, "$JS.API.STREAM.INFO.") {
+			t.Errorf("Apply sent %s after a read with no creation time", subject)
+		}
+		reply, err := h.conn.RequestWithContext(ctx, subject, body)
+		if err != nil {
+			return nil, err
+		}
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return nil, err
+		}
+		delete(answer, "created")
+		data, err := json.Marshal(answer)
+		return &nats.Msg{Subject: reply.Subject, Data: data}, err
+	})
+	changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row})
+	if err == nil || !strings.Contains(err.Error(), "creation time") || len(changes) > 0 {
+		t.Fatalf("Apply returned the changes %v and %v, want no change and an error that names the creation time", changes, err)
+	}
+}
+
+func (h *identityHub) afterFirstRead(run func()) requestFunc {
+	read := false
+	return func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+		reply, err := h.conn.RequestWithContext(ctx, subject, body)
+		if !read && subject == "$JS.API.STREAM.INFO."+h.row.Name() {
+			read = true
+			run()
+		}
+		return reply, err
+	}
+}
+
+func (h *identityHub) theFirstMakers(t *testing.T) {
+	var first string
+	changed := h.applyOn(t, h.afterFirstRead(func() {
+		h.apply(t, h.changed(""))
+		h.put(t, "PRIV")
+		first = h.identity(t)
+	}))
+	if len(changed) > 0 {
+		t.Fatalf("the second Apply changed %v, want nothing", changed)
+	}
+	if held := h.identity(t); held != first {
+		t.Fatalf("the store holds the identity %s, want the first maker's %s", held, first)
+	}
+	if stored := h.info(t).State.Msgs; stored != 1 {
+		t.Fatalf("after both applies the store holds %d entries, want 1", stored)
+	}
+}
+
+func (h *identityHub) oneWhereTwoGiveIt(t *testing.T) {
+	h.makeWithout(t)
+	var first string
+	h.applyOn(t, h.afterFirstRead(func() {
+		h.apply(t, h.changed(identityField))
+		first = h.identity(t)
+	}))
+	if held := h.identity(t); held != first {
+		t.Fatalf("the second Apply changed the identity from %s to %s", first, held)
+	}
+}
+
+func (h *identityHub) staysWithTheRecoveryKeys(t *testing.T) {
+	h.apply(t, h.changed(""))
+	recovered := map[string]string{
+		bus.StreamIDMetadataKey:                     "recovered-store",
+		topology.RecoveryMetadataPrefix + "before":  h.identity(t),
+		topology.RecoveryMetadataPrefix + "through": "7",
+	}
+	config := h.info(t).Config
+	maps.Copy(config.Metadata, recovered)
+	config.Metadata["envoy.test.undeclared"] = "set"
+	testnats.UpdateStream(t, h.js, config)
+	want := []changeKey{h.changed("metadata.envoy.test.undeclared")}
+	if found := h.differences(t); !slices.Equal(found, want) {
+		t.Fatalf("Check finds %v, want %v", found, want)
+	}
+	h.apply(t, want...)
+	if held := bus.OwnMetadata(h.info(t).Config.Metadata, 0); !maps.Equal(held, recovered) {
+		t.Fatalf("after Apply the store holds the metadata %v, want %v", held, recovered)
+	}
+}
+
+func (h *identityHub) comesBackWithASnapshot(t *testing.T) {
+	h.apply(t, h.changed(""))
+	h.put(t, "PRIV")
+	made := h.identity(t)
+	snapshot, err := testnats.SnapshotStream(testwait.Context(t), h.conn, h.row.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.remove(t)
+	if err := testnats.RestoreStream(testwait.Context(t), h.conn, h.row.Name(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	h.apply(t)
+	if restored := h.identity(t); restored != made {
+		t.Fatalf("the restored store holds the identity %s, want the snapshot's %s", restored, made)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestApplysReadAfterARefusedCreateWritesItsLine(t *testing.T) {
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	row := withBucket(rowNamed(t, "KV_"+topology.PrivateProjectsBucket), func(c *nats.KeyValueConfig) { c.Replicas = 1 })
+	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}); err != nil {
+		t.Fatalf("make the store: %v", err)
+	}
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	lagging := &laggingMember{Requester: conn, missing: map[string]string{streamInfoSubject(row): streamNotFound}, always: true}
+	changes, err := reconcile.Apply(testwait.Context(t), lagging, []topology.Store{row})
+	if err == nil || len(changes) > 0 {
+		t.Fatalf("Apply, whose second read found no store, made %v and ended with %v, want nothing made and an error", changes, err)
+	}
+	want := []eventlinetest.APIError{
+		{Family: "STREAM.INFO", Caller: "applyStore", Code: 10059},
+		{Family: "STREAM.CREATE", Caller: "makeStream", Code: 10058},
+		{Family: "STREAM.INFO", Caller: "applyStore", Code: 10059},
+	}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Fatalf("Apply wrote the API error lines %+v, want %+v", got, want)
+	}
+}
+
+func TestNewStreamAddsAnIdentityOfItsOwnToEachCreate(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, "KV_"+topology.PrivateProjectsBucket)
+	first, second := reconcile.NewStream(row), reconcile.NewStream(row)
+	one, two := first.Metadata[bus.StreamIDMetadataKey], second.Metadata[bus.StreamIDMetadataKey]
+	if one == "" || two == "" || one == two {
+		t.Fatalf("two creates carry the identities %q and %q, want two of their own", one, two)
+	}
+	if other := reconcile.NewStream(eventsRow(t)); len(other.Metadata) > 0 {
+		t.Fatalf("a create of %s carries the metadata %v, want none", other.Name, other.Metadata)
+	}
+}

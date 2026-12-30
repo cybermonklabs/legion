@@ -502,8 +502,8 @@ callout ([A reload, not a replacement](#a-reload-not-a-replacement)). Beside `pr
 waits on the hub pods' NetworkPolicy, so no pod takes the tag, by reload or by restart, before the
 policy that closes 8222 is applied. On `gcp:NatsHub` the VM takes the demands and the tag when the
 group replaces the VM. Switch no Dispatch project to private (its owner's or an administrator's
-`PUT /api/v2/projects/{key}/access` naming `"visibility": "private"`, which the release that adds
-that route still refuses `409 PRIVATE_SWITCH_UNAVAILABLE`) until the hub's update has completed on
+`PUT /api/v2/projects/{key}/access` naming `"visibility": "private"`, which Dispatch refuses
+`409 PRIVATE_SWITCH_UNAVAILABLE` unless `DISPATCH_PRIVATE_SWITCH` is `on`) until the hub's update has completed on
 every server: every pod of the clustered hub has restarted, or the VM hub's new VM is up.
 
 Turn the hub's `privateProjects` off only after every project is public again; a project switched

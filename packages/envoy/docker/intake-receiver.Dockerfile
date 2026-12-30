@@ -21,6 +21,7 @@ COPY packages/envoy/internal/prtext/*.go ./internal/prtext/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
 COPY packages/envoy/tlsalert/*.go ./tlsalert/
 COPY packages/envoy/internal/redact/*.go ./internal/redact/
+COPY packages/envoy/internal/privacyentry/*.go ./internal/privacyentry/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/
 COPY packages/envoy/commitid/*.go ./commitid/
@@ -34,6 +35,7 @@ COPY packages/envoy/internal/fold/*.go ./internal/fold/
 COPY packages/envoy/internal/cipher/githubname/*.go ./internal/cipher/githubname/
 COPY packages/envoy/internal/cipher/proof/*.go ./internal/cipher/proof/
 COPY packages/envoy/internal/cipher/record/*.go ./internal/cipher/record/
+COPY packages/envoy/internal/runlimit/*.go ./internal/runlimit/
 COPY packages/envoy/natsurl/*.go ./natsurl/
 COPY packages/envoy/internal/oidc/*.go ./internal/oidc/
 COPY packages/envoy/internal/redirects/*.go ./internal/redirects/

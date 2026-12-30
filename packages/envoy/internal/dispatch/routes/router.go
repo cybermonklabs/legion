@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -451,20 +452,20 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
-	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
-	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
-	dashboardPath.HandleFunc(mux, r.staticHandler)
+	authStartPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares)))
+	authCallbackPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares)))
+	authLogoutPath.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
+	githubLinkStartRoute.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
+	githubLinkCallbackRoute.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares)))
+	githubLinkRelayRoute.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	authWhoamiPath.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
+	cspReportsPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares)))
+	rumForwardRoute.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	githubRESTPath.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares))))
+	dashboardPath.HandleFunc(mux, background.LimitRun(r.staticHandler))
 	if ctx.devSignInHost != "" {
-		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
+		devSignInPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares)))
 	}
 	return r, background
 }
@@ -841,7 +842,7 @@ func (r *router) readRetainedAsset(ctx context.Context, list string, keys []stri
 		if answered, asset, ok := r.assets.lookup(list, keys); ok {
 			return retainedAnswer{key: answered, asset: asset}, nil
 		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
+		readCtx, cancel := runlimit.OutlivingFor(ctx, clock.Real(), retainedAssetFetchTimeout)
 		defer cancel()
 		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {

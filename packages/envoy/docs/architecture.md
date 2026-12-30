@@ -129,7 +129,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   One request, pass or walk counts each message once, by its event id and source, however often it sends it; a later one that sends it again counts again.
   The bus gives the report the envelope that it sends, so a retry that sends an earlier stored frame again reports that frame and not its own message.
   So a Dispatch direct message of no project that a successor is handed without it reaches only a successor that every project's frames reach.
-  A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
+  A header that names a project or a repository that the copy's own role and topic do not name, or a Slack channel that its topic does not name, is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   Neither is one on the merge-state form, whatever repository it names: the edge rule reads that copy's repository from the payload, and only for the form.
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
@@ -152,13 +152,13 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   It withholds each session's list (`bus.ListTopicPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes a list in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
-  The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
+  The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, a Slack subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
   It writes both headers itself and passes no header a stored message carries, in any case of its name.
   An edge listener's relay socket trusts that header as it trusts `Envoy-Subject`, with no read of the stream: it reads it first on every frame, an ordinary frame and a claimed notice alike, and derives the copy's scope from the two headers with the relay's function (`relaySocket.frameVerdict`).
   A frame that names the header more than once or in another case, empty, or as a subject no relay names beside its `Envoy-Subject` (`bus.RelayFrameCopy`: the form of the session whose agent subject is shown, or another subject of that list beside a shown subject `bus.KeepOf` trusts an origin on), is answered `done` and counted under `reason="scope_subject"`, and a gap the frame marked is owed to the session's next frame; the socket strips every case of the header before a frame reaches the host.
   Where only this header takes a frame past the max payload, the relay sends the frame whole without it, by the frame's real size (`sessionRelays.sendFrame`).
   A Dispatch direct message of no project that was handed over from another session is then withheld at the edge, since only this header shows the socket that the message was that session's.
-  The relay keeps the header where the frame could otherwise reach a session it may not, or be refused as no subject of its own (`scopeDecides`): for an origin that names a project or a repository that the message's own role and topic do not, and for a copy stored on a per-session form; such a message reaches the session as its notice.
+  The relay keeps the header where the frame could otherwise reach a session it may not, or be refused as no subject of its own (`scopeDecides`): for an origin that names a project or a repository that the message's own role and topic do not, or a Slack channel that its topic does not, and for a copy stored on a per-session form; such a message reaches the session as its notice.
 
 - A notice at the edge: an edge listener's relay socket (`cmd/listener/relay_socket_notice.go`) judges a frame that claims to be a notice (its exact `source` is `envoy` and its `dedupe_key` begins `envoy.too_large.` or is named in a way readers disagree on: `relayNoticeClaimed`) by the message the stream holds, not by the notice's own fields, which a bare notice does not keep and which anyone the edge's grant lets publish on the relay subject can write (`relaySocket.noticeVerdict`).
   A frame whose `Envoy-Subject` is under a per-session form's prefix, a claimed notice among them, is no frame the relay sends, since the relay shows every copy on a form and its notice under the session's agent subject: the socket withholds it first, answered `done` and counted under `reason="shown_form_subject"`, and a gap the frame marked is owed to the session's next frame.
@@ -322,7 +322,13 @@ More than 1,024 waiting messages fill that window and hold all later mail until 
 Lists, sends and role checks use the recorded project scope without applying the mail age.
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
+A registration without a broker token over a known-session record that names a private project is answered 403, as over a record that holds a registration key, whether or not it names topics (`unboundRecordAuthority`).
+A record of a token's registration that records no scope is answered the same while a private project exists.
+The session's waiting private messages, its stored topics and its roles then stay for its next registration with a token.
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
+A registration without a broker token that the listener accepts then, over no live entry or over one of unknown scope, records no credential (`unboundScopeUnknown`, `session.SessionEntry.WithoutCredential`).
+Private messages wait for such a session and public ones reach it, and its stored private topics and roles stay and are left out of the answer.
+Once the store answers, a record that names a private project still refuses a registration without a token, while no record, or one that names none, lets it record that the session may see no private project, and the waiting private messages are dropped.
 Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
 A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
 An unavailable optional known-session bucket permits own-session claims, unsubscribe and deletion as registration does, with the existing warning and no handover.
@@ -1251,8 +1257,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The notice also stands for mail that the walk passed while it could not read the record, even where the mail expires after the notice.
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
-  The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
-  Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
+  The facts are what the frame rules read of the message itself: its projects, its Slack channels, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
+  Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `copyScope.slackChannels`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
   A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
@@ -1260,6 +1266,10 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
   `TestNoOrderOfEventsLeavesALossUntold` walks through every order of the steps around two and three messages against a truth of its own, the server's own steps among them, with a restart of the listener, a relay that restarts or a session that stops while a judgement goes on, and a failed write.
   `TestEachPartOfTheRuleIsNeeded` takes one part of the rule out at a time and finds an order that then goes wrong.
+  A stored `slack_channels` array is empty for a message with no Slack channel; a missing or null field leaves the channels unknown.
+  A loss with unknown channels waits while the private-project list is unreadable or a private project with unknown or nonempty channels is one the session may not read.
+  Its notice becomes readable once every possible private owner is permitted or has no channels, and the recorded loss stays until then.
+  Older listeners ignore and can remove these channel facts, so every listener and the rollback build must read them before private-project switching is enabled.
 
 - **What proves that a session has read its mail:** the listener searches nothing for that.
   A relay keeps each message that it takes until the session answers it, whatever its age, and counts the consumer's delivery numbers without a gap (`session.ExpiryProgress`).
@@ -1596,7 +1606,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
 
-- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a caller other than Dispatch needs that list for a topic of a project its own broker token does not name, answered 503 with `Retry-After: 1`; fault-only
+- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a caller other than Dispatch needs that list for a topic of a project its own broker token does not name, or, with no broker token, for a registration over a known-session record that names a project or records no scope for a token, answered 503 with `Retry-After: 1`; fault-only
   The listener holds no list only while no read of `envoy_private_projects` has answered since its start or for longer than 30 s, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing (with `ENVOY_STREAMS_OPERATOR_MADE=1`, while either is missing at any read), or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`).
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), or continuity could not be checked before private-topic refusal cleanup or a registration that would remove stored private scope, answered 503 with `Retry-After: 1`.

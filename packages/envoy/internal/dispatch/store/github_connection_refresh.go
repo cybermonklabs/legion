@@ -8,8 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -47,7 +49,9 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 		if err != nil {
 			return s.endRefresh(ctx, claimed, claimant, err)
 		}
-		tokens, err := provider.Refresh(context.WithoutCancel(ctx), token)
+		refreshing, endRefreshing := runlimit.Outliving(ctx)
+		tokens, err := provider.Refresh(refreshing, token)
+		endRefreshing()
 		switch {
 		case errors.Is(err, githuboauth.ErrUnsent), errors.Is(err, githuboauth.ErrClient):
 			return s.releaseRefresh(ctx, claimed, claimant, err)
@@ -90,11 +94,11 @@ var errRefreshCommit = errors.New("commit the refreshed GitHub token")
 func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubConnection, claimant string, tokens githuboauth.Tokens, provider GitHubProvider) (GitHubConnection, error) {
 	access, refresh := s.sealTokens(githubConnectionOwner(claimed.ReaderKey), tokens)
 	principal := auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject}
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+	record, cancel := runlimit.SettlingFor(ctx, clock.Real(), githubRefreshOutcomeTimeout)
 	defer cancel()
 	wrote, err := s.writeRefresh(record, claimed, claimant, access, refresh, tokens)
 	if errors.Is(err, errRefreshCommit) {
-		settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+		settle, cancelSettle := runlimit.SettlingFor(ctx, clock.Real(), githubRefreshOutcomeTimeout)
 		defer cancelSettle()
 		stands, readErr := s.refreshStands(settle, principal, access)
 		if readErr != nil {
@@ -149,7 +153,7 @@ func (s *GitHubConnections) refreshStands(ctx context.Context, principal auth.Pr
 }
 
 func (s *GitHubConnections) endRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+	record, cancel := runlimit.SettlingFor(ctx, clock.Real(), githubRefreshOutcomeTimeout)
 	defer cancel()
 	if _, err := s.pool.Exec(record, `update github_connections set state = 'reconnect_required', access_token = null,
 		refresh_token = null, refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
@@ -162,7 +166,7 @@ func (s *GitHubConnections) endRefresh(ctx context.Context, claimed GitHubConnec
 }
 
 func (s *GitHubConnections) releaseRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+	record, cancel := runlimit.SettlingFor(ctx, clock.Real(), githubRefreshOutcomeTimeout)
 	defer cancel()
 	if _, err := s.pool.Exec(record, `update github_connections set refresh_claimant = null, refresh_claim_until = null
 		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid`, claimed.Issuer, claimed.Subject, claimant); err != nil {

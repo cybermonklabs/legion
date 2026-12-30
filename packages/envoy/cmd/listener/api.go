@@ -2956,7 +2956,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, projectsCheckedAt, notice, move, admissionPrincipal, admissionKey)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, projectsCheckedAt, hold.scopeIsUnknown(), notice, move, admissionPrincipal, admissionKey)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3029,6 +3029,7 @@ func (d *listenerDeps) registerPass(
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool,
 	projectsCheckedAt int64,
+	scopeUnknown bool,
 	notice *registrationGap,
 	move *registrationMove,
 	admissionPrincipal, admissionKey string,
@@ -3073,6 +3074,9 @@ func (d *listenerDeps) registerPass(
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.ProjectsCheckedAt = projectsCheckedAt
 	entry.AdmissionToken = session.NewAdmissionToken(admissionPrincipal, admissionKey)
+	if scopeUnknown {
+		entry = entry.WithoutCredential()
+	}
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written uint64
 	var registeredAt int64
@@ -3129,6 +3133,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
 		for _, left := range registered.leftOut {
+			if hold.hides(left.topic) || slices.ContainsFunc(left.mates, hold.hides) {
+				continue
+			}
 			warnings = append(warnings, left.warning(body.SessionID))
 		}
 		logFilterLeftOutLimited(logger, &registrationLeftOutLogs, body.SessionID, registered.leftOut, leftOutByRegistration)
@@ -3203,6 +3210,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				warnings = append(warnings, warning)
 			}
 		}
+		if hold.scopeIsUnknown() {
+			item.Topics = slices.DeleteFunc(slices.Clone(item.Topics), hold.hides)
+		}
 		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.SupersededRoles(), statedNames), SubagentDirect: true}, uncaptured, renewal
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -3267,6 +3277,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				writeJSONError(w, http.StatusForbidden, err.Error())
 				return
 			}
+			if errors.Is(err, errPrivateProjectsUnknown) {
+				d.registry.RecordRenewalFailures(body.SessionID, err)
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, err)
+				return
+			}
 			w.Header().Set("Retry-After", "1")
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 		}
@@ -3325,22 +3340,26 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				if err := registrationContinuity(held, caller, keyThumbprint, presentedProof); err != nil {
 					return err
 				}
+				if err := unboundRecordAuthority(r, d.privateProjects.holdOf(r), held); err != nil {
+					return err
+				}
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return nil
 			})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
-			if errors.Is(err, errRegistrationContinuity) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
-				return
+			if !errors.Is(err, errRegistrationContinuity) && !errors.Is(err, errPrivateProjectsUnknown) {
+				logger.Warn("listener refused a registration whose principal it could not record first",
+					slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 			}
-			logger.Warn("listener refused a registration whose principal it could not record first",
-				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
-			w.Header().Set("Retry-After", "1")
-			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
+			authorityFailure(err)
 			return
 		}
 		if err == nil && hold != nil && hold.private != nil && !brokerToken {
 			if authorityErr := unboundRegistrationAuthority(ctx, r, d.sessions, body.SessionID); authorityErr != nil {
+				authorityFailure(authorityErr)
+				return
+			}
+			if authorityErr := unboundRecordAuthority(r, hold.private, admission); authorityErr != nil {
 				authorityFailure(authorityErr)
 				return
 			}
@@ -3350,6 +3369,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if err = admittedWithoutKnownSessions(ctx, d, hold.private, body.SessionID); err != nil {
 				authorityFailure(err)
 				return
+			}
+			if !brokerToken {
+				if hold.scopeUnknown, err = unboundScopeUnknown(ctx, d, hold.private, body.SessionID); err != nil {
+					authorityFailure(err)
+					return
+				}
 			}
 		} else {
 			released, err = hold.releaseRefusedRoles(ctx, d.registry)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -58,6 +59,7 @@ func (s *server) issueStreamBound() time.Duration {
 
 func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *routeRoster) {
 	line := accesslog.StartStream(r.Context())
+	deadline = runlimit.Before(r.Context(), deadline)
 	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
 	}

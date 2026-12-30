@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const maxQueuedConditionalEdits = 32
@@ -156,18 +157,18 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		gate.turn <- struct{}{}
 	}
 	defer s.leaveConditionalGate(artifactID, gate)
-	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
-	defer cancel()
 	gate.write.Lock()
 	defer gate.write.Unlock()
 	gate.mu.Lock()
 	queued := gate.queued
 	gate.mu.Unlock()
+	settling, cancel := runlimit.SettlingFor(ctx, s.clock, conditionalEditReleaseTimeout)
+	defer cancel()
 	var err error
 	if queued == 0 {
-		_, err = s.store.Pool.Exec(ctx, conditionalEditQueueClear, artifactID, s.processID)
+		_, err = s.store.Pool.Exec(settling, conditionalEditQueueClear, artifactID, s.processID)
 	} else {
-		_, err = s.store.Pool.Exec(ctx, conditionalEditQueueWrite, artifactID, s.processID, queued)
+		_, err = s.store.Pool.Exec(settling, conditionalEditQueueWrite, artifactID, s.processID, queued)
 	}
 	if err != nil {
 		s.log().Warn("dispatch: write this process's queued conditional edits of a document; the other processes count the last one written until the next",

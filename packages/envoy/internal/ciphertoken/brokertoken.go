@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -522,7 +523,9 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
+		work, end := runlimit.Outliving(ctx)
+		defer end()
+		answer, sent, err := v.introspect(work, token)
 		if err != nil {
 			return timedAnswer{}, err
 		}

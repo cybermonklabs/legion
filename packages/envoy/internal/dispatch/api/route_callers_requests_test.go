@@ -136,9 +136,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		})
 		written[name] = nil
 	}
-	// Red control: drop one of these entries and callerRequests fails on the missing mount; make
-	// importTaskWorkflow or continueTaskImport refuse the caller its fixture proves (the project's
-	// daemon) and callerUnadmittedProblems names the mount. The wait mounts are added above.
 	for name, request := range map[string]callerRequest{
 		"PUT /api/v2/issues/{key}/workflow/import":              callerWorkflowImport,
 		"PUT /api/v2/issues/{key}/workflow/import/continuation": callerWorkflowImport,
@@ -187,7 +184,10 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
-					w.reopenPrivacyPreparation(t, built.target.project)
+					revision := w.currentPrivacyRevision(t, built.target.project)
+					built.send = callerBodyEdited(t, built.send, func(body map[string]any) {
+						body["revision"] = revision
+					})
 					return built
 				}
 			}
@@ -266,11 +266,15 @@ func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 	}
 }
 
-func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
+func (w *callerWorld) currentPrivacyRevision(t *testing.T, project string) int64 {
 	t.Helper()
-	if _, err := w.database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
-		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
+	var revision int64
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select revision from project_privacy_preparations
+		where project_key = $1 order by revision desc limit 1`, project).Scan(&revision); err != nil {
+		t.Fatalf("read %s's newest privacy revision: %v", project, err)
 	}
+	return revision
 }
 
 func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
@@ -342,9 +346,6 @@ func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, se
 	}
 }
 
-// callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
-// them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
-// the handler's provesProjectDaemon(workflow.Project) admit.
 func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
@@ -387,12 +388,6 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 	})
 }
 
-// callerWorkflowWait sends the ask wait writes as workflow_people_test.go sends them. The issue's
-// architect is the world's session, the one session-own presents, which writeWorkflowWait alone
-// admits. The fixture opens the ask with the token session-own presents, signed with the world's
-// key (sessionCaller, w.key). It must not bind the session's name to a new key on each build as
-// peopleSession does: the server keeps the broker's answer for a token for 8 seconds, so the next
-// build's proof is checked against the earlier key and refused BROKER_TOKEN_KEY_MISMATCH.
 func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()

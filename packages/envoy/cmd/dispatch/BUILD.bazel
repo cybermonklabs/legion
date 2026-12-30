@@ -922,6 +922,7 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

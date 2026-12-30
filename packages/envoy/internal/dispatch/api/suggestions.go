@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -786,8 +787,8 @@ const relatedCheckInsert = `
 	on conflict (id) do nothing
 `
 
-func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
-	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
+func (s *server) recordRelatedChecks(request context.Context, rows ...relatedCheckRecord) {
+	ctx, cancel := s.outlivingFor(request, relatedRecordTimeout)
 	defer cancel()
 	var inserts [][]any
 	for _, row := range rows {
@@ -816,11 +817,11 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(request, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(request context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		s.log().Warn(message, logged(err)...)
@@ -833,7 +834,9 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
+		retrying, endRetrying := runlimit.Within(request, s.lifetime)
+		defer endRetrying()
+		ctx, cancel := s.clock().WithTimeout(retrying, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.log().Warn(message, logged(err)...)

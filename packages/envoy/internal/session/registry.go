@@ -81,7 +81,8 @@ type SessionEntry struct {
 
 	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 
-	unknown map[string]json.RawMessage
+	unknown        map[string]json.RawMessage
+	uncredentialed bool
 }
 
 // ToldResumePoint names a session's resume point whose gap a registration's answer told
@@ -135,6 +136,13 @@ func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
 
 func (e SessionEntry) CredentialRecorded() bool {
 	return e.CredentialAt != 0 && e.CredentialAt == e.UpdatedAt
+}
+
+// WithoutCredential returns e marked so that the registration that writes it (PutWithin,
+// PutSettingTold) records no credential, and CredentialRecorded answers false for the entry stored.
+func (e SessionEntry) WithoutCredential() SessionEntry {
+	e.uncredentialed = true
+	return e
 }
 
 type TmuxPlace = listenerwire.TmuxPlace

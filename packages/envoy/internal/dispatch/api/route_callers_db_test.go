@@ -50,6 +50,8 @@ const (
 		"the router's refusal of a keyed write names no key and stores nothing under it"
 	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
 		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
+	decisionBeforeProject = "decided difference in S1 of dispatch://INFRA-9504/spec#b-r-click-hides: " +
+		"the membership answer and the privacy state refuse a caller they do not serve before they read the project"
 )
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
@@ -93,6 +95,12 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	if rule.Kind == CallerResultSupersession {
 		// Supersession keeps hidden results missing and echoes keys on caller refusals.
 		return "", callerReply{}, false
+	}
+	if rule.Kind == callerAccessAccount || rule.Kind == callerPrivacyStore {
+		if seen, ok := public(kind.id); ok && want.Projects == "" && want.reply() != seen.reply() &&
+			seen.Status == http.StatusForbidden && seen.Code == mount.codeName(callerRuleRefusalCode(rule)) {
+			return decisionBeforeProject, want.reply().refusedAs(seen.reply()), true
+		}
 	}
 	if code := callerRuleRefusalCode(rule); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
 		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {

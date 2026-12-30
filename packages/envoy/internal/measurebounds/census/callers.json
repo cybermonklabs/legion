@@ -481,7 +481,7 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.HeldEntries",
+    "Function": "KeyValue.listEntries",
     "Helper": "KeyValue.ReadStreamState",
     "Calls": 1,
     "RecoversIn": "HeldEntries' caller; returns the failed stream read",

@@ -7,41 +7,30 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/privacyentry"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjectsListedFor is how long a Sync trusts the list of an earlier one whose stream reads
-// as unmoved. Where NATS loses a message that the list read, the stream can read as it did before
-// the list, so only another list shows the loss. It has to stay below privateprojects.Interval, so
-// that each timed pass lists in full.
+// PrivateProjectsListedFor is the longest a Sync trusts an unchanged remembered list.
 const PrivateProjectsListedFor = 3 * time.Second
 
 const privateProjectsWriteWait = 2 * time.Second
-
-const (
-	switchPreparing = "preparing"
-	switchCommitted = "committed"
-	switchCancelled = "cancelled"
-)
 
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type PrivateProjects struct {
 	client *Client
 
-	mu     sync.Mutex
+	mu     privateProjectsGate
 	kv     KeyValue
 	listed *privateProjectsListed
 }
@@ -50,37 +39,62 @@ type privateProjectsListed struct {
 	began    time.Time
 	named    map[string]int64
 	projects map[string]ProjectPrivacy
+	entries  map[string]StoredPrivateProject
 	state    StreamState
 }
 
-// ProjectPrivacy is what the database says of one project: whether its switches explain it and its
-// key, and the revision and the state of the newest one. The zero value is a project the database
-// does not have.
+// ProjectPrivacy is the database's newest switch and its project's Slack channels.
+// Deferred holds an entry whose project lock another transaction owns.
 type ProjectPrivacy struct {
-	Explained   bool
-	Newest      int64
-	NewestState string
+	Explained     bool
+	Newest        int64
+	NewestState   string
+	NewestAt      time.Time
+	SlackChannels []string
+	Deferred      bool
 }
 
-// UnexplainedProject is a project whose key and whose rows in the database no person's switch
-// explains together. Revision and State are what its key names: 0 where the bucket holds no key. A
-// key that somebody wrote by hand has no state, and stands for a switch to private at the
-// microsecond at which NATS stored it, so it too is repaired once.
+// UnexplainedProject names an entry whose project or historical switch needs repair.
+// An operator's value has no state and names the microsecond at which NATS stored it.
 type UnexplainedProject struct {
 	Project  string
 	Revision int64
 	State    string
 }
 
+// MissingProject names a newest switch whose missing entry needs a new preparation.
+type MissingProject struct {
+	Project  string
+	Revision int64
+	State    string
+}
+
+// StoredPrivateProject is an entry read from the store or acknowledged by it.
+type StoredPrivateProject struct {
+	Revision uint64
+	Entry    privacyentry.Entry
+}
+
+// PrivateProjectsSync reports the comparison and the exact entries and store it observed.
+// Again asks the caller to continue unfinished work without its normal interval.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
 	Unexplained  []UnexplainedProject
+	Entries      map[string]StoredPrivateProject
+	StoreID      string
+	Again        bool
+	Missing      []string
+	MissingRows  map[string]int64
 }
 
-// ReadPrivacy reads what the database says of every project that is private, that has a newest
-// switch other than a cancelled one, or that named names, each with the revision its key names.
-type ReadPrivacy = func(ctx context.Context, named map[string]int64) (map[string]ProjectPrivacy, error)
+// ReadPrivacy reads every private project, every unfinished switch and the named entries.
+type ReadPrivacy = func(context.Context, map[string]int64) (map[string]ProjectPrivacy, error)
+
+// PreparePrivacy appends needed preparations before any entry is written. A held lock
+// returns that project's previous state with Deferred set, for the caller to retry last.
+// An error leaves out each project whose preparation failed and keeps the others' answers.
+type PreparePrivacy = func(context.Context, []MissingProject) (map[string]ProjectPrivacy, error)
 
 const PrivateProjectsNoGrantBackoff = time.Minute
 
@@ -101,30 +115,25 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 
 func (p *PrivateProjects) Close() { p.client.Close() }
 
-// Sync compares the bucket's project keys with what read answers, writes each key a switch in the
-// database explains and deletes each key a cancelled one ends, and answers the projects neither
-// explains, also where a write failed. It never deletes the key of one of those. The completion
-// marker waits for each private project to have its key and not for an explanation: a listener that
-// has read no marker since it started takes every project for public.
-func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	conn := p.client.ConnectedConn()
-	if conn == nil {
-		return PrivateProjectsSync{}, ErrReconnecting
+// Sync compares entries before reading the database, prepares lost switches before writes,
+// and writes only at the stored revisions it read. All key writes share two seconds:
+// 2 + 5 + 2 stays inside the ten-second repair bound, and two seconds plus the lock wait
+// stays inside the five-second startup wait. Unfinished key writes continue immediately.
+// A failed preparation holds back its own project's key and the list's marker alone: Sync
+// returns its error with Compared set and with every other project's result.
+func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy, prepare ...PreparePrivacy) (PrivateProjectsSync, error) {
+	if err := p.mu.lock(ctx); err != nil {
+		return PrivateProjectsSync{}, err
 	}
-	if wait := CopiedBucketGrantWait(conn, PrivateProjectsBucket); wait > 0 {
-		return PrivateProjectsSync{}, fmt.Errorf("KV_%s: %w: asks again in %s, when the backoff after the refusal of its open ends (%w)",
-			PrivateProjectsBucket, ErrPublishDenied, wait.Round(time.Second), ErrCopiedBucketGrantBackoff)
+	defer p.mu.unlock()
+	if err := p.open(ctx); err != nil {
+		return PrivateProjectsSync{}, err
 	}
-	if p.kv.Conn() != conn {
-		kv, err := OpenKeyValue(ctx, conn, p.client.JS(), PrivateProjectsBucket)
-		if err != nil {
-			return PrivateProjectsSync{}, fmt.Errorf("open KV bucket %s: %w", PrivateProjectsBucket, err)
-		}
-		p.kv = kv
+	var prepareRows PreparePrivacy
+	if len(prepare) != 0 {
+		prepareRows = prepare[0]
 	}
-	synced, err := p.sync(ctx, read)
+	synced, err := p.sync(ctx, read, prepareRows)
 	if err != nil && !synced.readFailed {
 		p.kv = KeyValue{}
 	}
@@ -136,8 +145,7 @@ type privateProjectsPass struct {
 	readFailed bool
 }
 
-func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privateProjectsPass, error) {
-	var pass privateProjectsPass
+func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare PreparePrivacy) (pass privateProjectsPass, resultErr error) {
 	began := p.client.ownClock().Now()
 	if last := p.listed; last != nil && began.Sub(last.began) < PrivateProjectsListedFor {
 		projects, err := read(ctx, last.named)
@@ -150,101 +158,189 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		if err != nil {
 			return pass, err
 		}
-		if maps.Equal(projects, last.projects) && state.Unchanged(last.state) {
+		if maps.EqualFunc(projects, last.projects, samePrivacy) && state.Unchanged(last.state) {
 			pass.Compared = true
+			pass.StoreID = state.StreamID
+			pass.Entries = maps.Clone(last.entries)
 			return pass, nil
 		}
 	}
+	p.listed = nil
 	standing, err := p.listStanding(ctx, read, &pass)
 	if err != nil {
 		return pass, err
 	}
 	pass.Compared = true
-	ctx, cancel := clock.WithShownTimeout(p.client.ownClock(), ctx, privateProjectsWriteWait)
-	defer cancel()
-	compared := standing.compared()
-	complete := true
-	for _, project := range compared {
-		if key, says := standing.keys[project], standing.projects[project]; key.act(says) == leaveKey {
-			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{
-				Project: project, Revision: key.revision, State: key.state,
-			})
-			complete = complete && key.at != 0
+	pass.StoreID = standing.state.StreamID
+	pass.Entries = map[string]StoredPrivateProject{}
+	recovering := standing.state.RecoveryBefore != "" && (standing.state.StreamID == "" || standing.confirmed != standing.state.StreamID)
+	defer func() {
+		if recovering {
+			pass.StoreID = ""
+			pass.Entries = nil
+		}
+	}()
+	for project, key := range standing.keys {
+		if key.present {
+			pass.Entries[project] = StoredPrivateProject{Revision: key.at, Entry: key.entry}
 		}
 	}
-	var failed []error
+	compared := standing.compared()
+	pass.MissingRows = map[string]int64{}
+	var missing []MissingProject
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
-		var err error
-		switch key.act(says) {
-		case writeKey:
-			if err = p.write(ctx, project, key.at, standing.state.LastSeq, says); err == nil {
-				pass.Put = append(pass.Put, project)
-			}
-		case deleteKey:
-			if err = p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(key.at)); err == nil {
-				pass.Deleted = append(pass.Deleted, project)
+		if says.Explained && !key.present && (says.NewestState == privacyentry.Preparing || says.NewestState == privacyentry.Committed) {
+			pass.Missing = append(pass.Missing, project)
+			pass.MissingRows[project] = says.Newest
+			if says.NewestState == privacyentry.Committed || says.NewestState == privacyentry.Preparing && key.created.After(says.NewestAt) {
+				missing = append(missing, MissingProject{Project: project, Revision: says.Newest, State: says.NewestState})
 			}
 		}
-		if IsCASConflict(err) {
+	}
+	var unprepared error
+	if len(missing) > 0 {
+		var prepared map[string]ProjectPrivacy
+		if prepare != nil {
+			prepared, unprepared = prepare(ctx, missing)
+		}
+		for _, project := range missing {
+			says, answered := prepared[project.Project]
+			if !answered {
+				says = standing.projects[project.Project]
+				says.Deferred = true
+			}
+			standing.projects[project.Project] = says
+			pass.Again = pass.Again || says.Deferred && (answered || unprepared == nil)
+		}
+	}
+	complete := unprepared == nil
+	for _, project := range compared {
+		key, says := standing.keys[project], standing.projects[project]
+		if says.Deferred {
 			complete = false
 			continue
 		}
+		if key.act(says) == leaveKey {
+			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{Project: project, Revision: key.entry.Revision, State: key.entry.State})
+			complete = complete && key.present
+		}
+	}
+	writeCtx := ctx
+	cancel := func() {}
+	started := false
+	beginWrites := func() {
+		if !started {
+			writeCtx, cancel = privateProjectsWrites(ctx, p.client.ownClock())
+			started = true
+		}
+	}
+	defer func() { cancel() }()
+	slices.SortStableFunc(compared, func(a, b string) int {
+		priority := func(project string) int {
+			key, says := standing.keys[project], standing.projects[project]
+			if key.act(says) == writeKey && !key.present {
+				return 0
+			}
+			return 1
+		}
+		return priority(a) - priority(b)
+	})
+	var failed []error
+	for _, project := range compared {
+		key, says := standing.keys[project], standing.projects[project]
+		if says.Deferred {
+			continue
+		}
+		var err error
+		switch key.act(says) {
+		case writeKey:
+			beginWrites()
+			var revision uint64
+			revision, err = p.write(writeCtx, project, key.at, says)
+			if err == nil {
+				pass.Put = append(pass.Put, project)
+				pass.Entries[project] = StoredPrivateProject{Revision: revision, Entry: entryOf(says)}
+			}
+		case deleteKey:
+			beginWrites()
+			err = p.kv.DeleteWithin(writeCtx, project, jetstream.LastRevision(key.at))
+			if err == nil {
+				pass.Deleted = append(pass.Deleted, project)
+				delete(pass.Entries, project)
+			}
+		}
+		if IsCASConflict(err) {
+			pass.Again, complete = true, false
+			delete(pass.Entries, project)
+			continue
+		}
 		if err != nil {
+			delete(pass.Entries, project)
 			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
 			if _, answered := errors.AsType[*nats.APIError](err); !answered {
+				pass.Again = pass.Again || writeCtx.Err() != nil
 				break
 			}
 		}
 	}
 	if len(failed) > 0 {
-		return pass, errors.Join(failed...)
+		return pass, errors.Join(append(failed, unprepared)...)
 	}
 	if !complete {
+		pass.readFailed = unprepared != nil
+		return pass, unprepared
+	}
+	if recovering {
 		return pass, nil
 	}
 	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
-		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		beginWrites()
+		if _, err := p.kv.UpdateWithin(writeCtx, PrivateProjectsSyncedKey, []byte(p.client.ownClock().Now().UTC().Format(time.RFC3339Nano)), standing.marker); err != nil {
+			if IsCASConflict(err) {
+				pass.Compared, pass.Again = false, true
+				return pass, nil
+			}
+			pass.Again = pass.Again || writeCtx.Err() != nil
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
 		return pass, nil
 	}
 	if len(pass.Unexplained) == 0 {
-		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, state: standing.state}
+		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, entries: pass.Entries, state: standing.state}
 	}
 	return pass, nil
 }
 
-func (p *PrivateProjects) write(ctx context.Context, project string, at, listed uint64, says ProjectPrivacy) error {
-	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
-	_, err := p.kv.UpdateWithin(ctx, project, value, at)
-	if at != 0 || !IsCASConflict(err) {
-		return err
-	}
-	marker, readErr := p.kv.newestMarkerWithin(ctx, project)
-	if readErr != nil {
-		return fmt.Errorf("read its delete marker: %w", readErr)
-	}
-	if marker == 0 || marker > listed {
-		return err
-	}
-	_, err = p.kv.UpdateWithin(ctx, project, value, marker)
-	return err
+func entryOf(says ProjectPrivacy) privacyentry.Entry {
+	return privacyentry.Entry{Revision: says.Newest, State: says.NewestState, SlackChannels: says.SlackChannels}
+}
+
+func samePrivacy(a, b ProjectPrivacy) bool {
+	return a.Explained == b.Explained && a.Deferred == b.Deferred && a.NewestAt.Equal(b.NewestAt) && privacyentry.Equal(entryOf(a), entryOf(b))
+}
+
+func (p *PrivateProjects) write(ctx context.Context, project string, at uint64, says ProjectPrivacy) (uint64, error) {
+	return p.kv.UpdateWithin(ctx, project, privacyentry.Encode(entryOf(says)), at)
 }
 
 type projectKey struct {
-	at       uint64
-	revision int64
-	state    string
+	at      uint64
+	present bool
+	created time.Time
+	entry   privacyentry.Entry
 }
 
 func readProjectKey(entry nats.KeyValueEntry) projectKey {
-	number, state, _ := strings.Cut(string(entry.Value()), " ")
-	revision, err := strconv.ParseInt(number, 10, 64)
-	if err != nil || revision <= 0 || state != switchPreparing && state != switchCommitted {
-		revision, state = entry.Created().UnixMicro(), ""
+	key := projectKey{at: entry.Revision(), present: entry.Operation() == nats.KeyValuePut, created: entry.Created()}
+	if key.present {
+		var ok bool
+		key.entry, ok = privacyentry.Decode(entry.Value())
+		if !ok {
+			key.entry.Revision = entry.Created().UnixMicro()
+		}
 	}
-	return projectKey{at: entry.Revision(), revision: revision, state: state}
+	return key
 }
 
 type keyAct int
@@ -260,48 +356,77 @@ func (k projectKey) act(says ProjectPrivacy) keyAct {
 	switch {
 	case !says.Explained:
 		return leaveKey
-	case k.at != 0 && says.NewestState == switchCancelled:
+	case k.present && says.NewestState == privacyentry.Cancelled:
 		return deleteKey
-	case says.NewestState == switchCancelled, k.revision == says.Newest && k.state == says.NewestState:
+	case says.NewestState != privacyentry.Preparing && says.NewestState != privacyentry.Committed, k.present && privacyentry.Equal(k.entry, entryOf(says)):
 		return keepKey
 	}
 	return writeKey
 }
 
 type privateProjectsStanding struct {
-	keys     map[string]projectKey
-	projects map[string]ProjectPrivacy
-	marked   bool
-	state    StreamState
+	keys      map[string]projectKey
+	projects  map[string]ProjectPrivacy
+	marked    bool
+	marker    uint64
+	confirmed string
+	state     StreamState
 }
 
 func (s privateProjectsStanding) named() map[string]int64 {
 	named := make(map[string]int64, len(s.keys))
 	for project, key := range s.keys {
-		named[project] = key.revision
+		if key.present {
+			named[project] = key.entry.Revision
+		}
 	}
 	return named
 }
 
 func (s privateProjectsStanding) compared() []string {
-	projects := slices.AppendSeq(slices.Collect(maps.Keys(s.keys)), maps.Keys(s.projects))
+	projects := slices.Collect(maps.Keys(s.projects))
+	for project, key := range s.keys {
+		if key.present {
+			projects = append(projects, project)
+		}
+	}
 	slices.Sort(projects)
 	return slices.Compact(projects)
 }
 
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
-		listed, held, err := p.kv.HeldEntries(ctx, ">")
+		listed, held, err := p.kv.ListedEntries(ctx, ">")
 		if err != nil {
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
 		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(held)), state: listed}
+		changed := false
 		for _, entry := range held {
-			if entry.Key() == PrivateProjectsSyncedKey {
-				standing.marked = true
-			} else if projectKeyPattern.MatchString(entry.Key()) {
+			switch {
+			case entry.Key() == PrivateProjectsSyncedKey:
+				standing.marker = entry.Revision()
+				if entry.Operation() == nats.KeyValuePut {
+					block, err := p.client.StoredHeaderBlock(ctx, listed.Name, entry.Revision())
+					if errors.Is(err, ErrNoMessage) {
+						changed = true
+						continue
+					}
+					if err != nil {
+						return privateProjectsStanding{}, err
+					}
+					standing.marked = listenerwire.CheckOperatorEndKey(block) == nil
+				}
+			case entry.Key() == "confirmed":
+				if entry.Operation() == nats.KeyValuePut {
+					standing.confirmed = string(entry.Value())
+				}
+			case projectKeyPattern.MatchString(entry.Key()):
 				standing.keys[entry.Key()] = readProjectKey(entry)
 			}
+		}
+		if changed {
+			continue
 		}
 		if standing.projects, err = read(ctx, standing.named()); err != nil {
 			pass.readFailed = true
@@ -316,4 +441,39 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			return standing, nil
 		}
 	}
+}
+
+// Confirm reads the entry between two leader store reads and accepts only its exact identity.
+func (p *PrivateProjects) Confirm(ctx context.Context, project, storeID string, expected StoredPrivateProject) (bool, error) {
+	if err := p.mu.lock(ctx); err != nil {
+		return false, err
+	}
+	defer p.mu.unlock()
+	if p.kv.Conn() == nil || p.kv.Conn() != p.client.ConnectedConn() {
+		return false, ErrReconnecting
+	}
+	before, err := p.kv.ReadStreamState(ctx)
+	eventline.APIError("PrivateProjects.Confirm", "STREAM.INFO", err)
+	if err != nil {
+		return false, err
+	}
+	if storeID == "" || before.StreamID != storeID {
+		return false, nil
+	}
+	entry, err := p.kv.NewestFromLeader(ctx, project)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	after, err := p.kv.ReadStreamState(ctx)
+	eventline.APIError("PrivateProjects.Confirm", "STREAM.INFO", err)
+	if err != nil {
+		return false, err
+	}
+	value, ok := privacyentry.Decode(entry.Value())
+	return after.Unchanged(before) &&
+		entry.Operation() == nats.KeyValuePut && entry.Revision() == expected.Revision &&
+		ok && privacyentry.Equal(value, expected.Entry), nil
 }

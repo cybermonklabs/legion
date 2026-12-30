@@ -134,7 +134,7 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 }
 
 func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {
-	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	ctx, cancel := s.outlivingFor(r.Context(), keyedBookkeeping)
 	defer cancel()
 	return s.ownerlessRefusal(ctx, requested)
 }
@@ -170,7 +170,7 @@ func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFu
 			handler(w, r)
 			return
 		}
-		ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+		ctx, cancel := s.outlivingFor(r.Context(), keyedBookkeeping)
 		defer cancel()
 		var ownerless *bool
 		var message bool

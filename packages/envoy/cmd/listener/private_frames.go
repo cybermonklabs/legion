@@ -31,7 +31,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return framePasses()
 	}
 	held := m.privateScope(sessionID)
-	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
+	return privateFrameVerdictWithSlack(held, m.private, messageScope(sessionID, msg))
 }
 
 func (m *sessionRelays) privateScope(sessionID string) sessionScope {

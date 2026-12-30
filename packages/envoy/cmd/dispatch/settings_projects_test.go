@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -122,6 +123,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, settings, "no issuer")
 		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
 		refusedWith(t, settings, "more than one store")
+	},
+	"DISPATCH_PRIVATE_SWITCH": func(t *testing.T) {
+		stores := map[string]string{"DISPATCH_PRIVACY_STORES": "archive/system:serviceaccount:stores:archive"}
+		with := func(value string) map[string]string {
+			settings := maps.Clone(stores)
+			settings["DISPATCH_PRIVATE_SWITCH"] = value
+			return settings
+		}
+		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+			if options := appContextOptions(resolveWith(t, with(value)), routes.AppContextOptions{}); options.PrivateSwitch != on {
+				t.Errorf("DISPATCH_PRIVATE_SWITCH=%q: PrivateSwitch = %t, want %t", value, options.PrivateSwitch, on)
+			}
+		}
+		for _, value := range []string{"ON", "true", "1"} {
+			refusedWith(t, with(value), `DISPATCH_PRIVATE_SWITCH="`+value+`"`)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": "on"}, "DISPATCH_PRIVATE_SWITCH=on needs a store in DISPATCH_PRIVACY_STORES")
 	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {

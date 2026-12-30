@@ -33,10 +33,10 @@ type CreatedProject struct {
 // CreateProject creates a project of the default visibility under its owner lock and appends
 // project.created in tx.
 func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, by model.Actor) (CreatedProject, model.Event, error) {
-	return createProject(ctx, tx, ev, project, false, by)
+	return createProject(ctx, tx, ev, project, false, "", by)
 }
 
-func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, again bool, by model.Actor) (CreatedProject, model.Event, error) {
+func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, reuseRank bool, initialVisibility string, by model.Actor) (CreatedProject, model.Event, error) {
 	refused := func(err error) (CreatedProject, model.Event, error) { return CreatedProject{}, model.Event{}, err }
 	if err := lockProject(ctx, tx, project.Key); err != nil {
 		return refused(err)
@@ -50,7 +50,7 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	switch {
 	case exists:
 		return refused(fmt.Errorf("%w: %s", ErrProjectExists, project.Key))
-	case ranked && !again:
+	case ranked && !reuseRank:
 		return refused(fmt.Errorf("%w: %s", ErrRankOrderHeld, project.Key))
 	}
 	owner, err := OwnerAllowed(ctx, tx, project.DefaultAssignee)
@@ -58,7 +58,7 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 		return refused(err)
 	}
 	insert := `insert into projects (key, name, default_assignee) values ($1, $2, $3)`
-	if again {
+	if initialVisibility == model.ProjectPrivate {
 		insert = `insert into projects (key, name, default_assignee, visibility) values ($1, $2, $3, 'private')`
 	}
 	var created CreatedProject
