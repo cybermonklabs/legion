@@ -1293,6 +1293,29 @@ impl World {
         }
     }
 
+    /// What a process reads about itself in one of these files says where the root is, if the root is in it: a variable that it
+    /// was started with can hold it, and each file that it has mapped stands there by its whole path.
+    fn own_text(&self, tid: i32, who: i32, name: &[u8]) {
+        if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) || mem::group(tid) != mem::group(who) {
+            return;
+        }
+        let root = self.settings.root.as_os_str().as_encoded_bytes();
+        let roots = [Some(root.to_vec()), mem::realpath(root)].map(Option::unwrap_or_default);
+        let holds = |text: &[u8]| {
+            let is_in = |root: &Vec<u8>| !root.is_empty() && text.windows(root.len()).any(|at| at == root);
+            roots.iter().any(is_in)
+        };
+        let is_told = if name == b"environ" {
+            std::fs::read(format!("/proc/{who}/environ")).map_or(true, |all| holds(&all))
+        } else {
+            // All three name the same files.
+            mem::mapped(who).is_none_or(|files| files.iter().any(|path| holds(path)))
+        };
+        if is_told {
+            self.whole(tid, root);
+        }
+    }
+
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
@@ -1339,6 +1362,7 @@ impl World {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
             name if OF_ITSELF.contains(&name) => {
+                self.own_text(tid, who, name);
                 if name == b"status" {
                     self.host(tid, "cpus");
                 }

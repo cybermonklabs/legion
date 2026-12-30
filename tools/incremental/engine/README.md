@@ -423,6 +423,7 @@ So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the r
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
 - a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
+- a process of the unit read its own `environ`, `maps`, `smaps` or `numa_maps` in `/proc`, where the engine watched, and the location of the place is in it: in a variable that it was started with, or as the path of a file that it has mapped, other than its own program;
 - the value of a variable that it used, or an argument of your program, holds the location of the place: whoever has that can make a whole path of its own;
 - one of its outputs holds the path in its bytes.
 
