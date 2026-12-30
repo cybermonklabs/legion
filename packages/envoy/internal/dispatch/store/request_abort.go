@@ -90,7 +90,9 @@ const AbortedStatementBound = 3 * time.Second
 const requestAbortKey = "dispatch.request_abort"
 
 func cancelOnRequestAbort(config *pgxpool.Config) {
-	config.ConnConfig.BuildContextWatcherHandler = requestAbortHandler
+	config.ConnConfig.BuildContextWatcherHandler = func(pgConn *pgconn.PgConn) ctxwatch.Handler {
+		return newRequestAbort(pgConn, &cancelCounts{})
+	}
 	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
 	config.ConnConfig.DialFunc = dialAbortable(config.ConnConfig.DialFunc)
 	config.ShouldPing = shouldPing
@@ -108,7 +110,7 @@ func closeWhenContextEnds(config *pgxpool.Config) {
 	}
 }
 
-func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
+func newRequestAbort(pgConn *pgconn.PgConn, counts *cancelCounts) *requestAbort {
 	transport := pgConn.Conn()
 	if secured, ok := transport.(*tls.Conn); ok {
 		transport = secured.NetConn()
@@ -117,7 +119,7 @@ func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
 	if !ok {
 		socket = &pooledSocket{Conn: transport}
 	}
-	abort := &requestAbort{pgConn: pgConn, socket: socket}
+	abort := &requestAbort{pgConn: pgConn, socket: socket, counts: counts}
 	pgConn.CustomData()[requestAbortKey] = abort
 	return abort
 }
@@ -125,6 +127,7 @@ func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
 type requestAbort struct {
 	pgConn *pgconn.PgConn
 	socket *pooledSocket
+	counts *cancelCounts
 	mu     sync.Mutex
 	cancel *sentCancel
 }
@@ -132,6 +135,7 @@ type requestAbort struct {
 type sentCancel struct {
 	answered     chan struct{}
 	sent         bool
+	refused      bool
 	delivered    bool
 	acknowledged bool
 }
@@ -158,6 +162,7 @@ func (a *requestAbort) HandleCancel(ctx context.Context) {
 		defer stop()
 		if err := a.pgConn.CancelRequest(cancelCtx); err != nil {
 			if now := time.Now(); now.Before(deadline) {
+				cancel.refused = true
 				_ = conn.SetDeadline(now)
 			}
 			return
@@ -170,27 +175,43 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.mu.Lock()
 	cancel := a.cancel
 	a.mu.Unlock()
-	if cancel != nil {
-		<-cancel.answered
-	}
-	if a.pgConn.IsClosed() {
-		return
-	}
 	if cancel == nil {
-		a.keep()
+		if !a.pgConn.IsClosed() {
+			a.keep()
+		}
 		return
 	}
+	<-cancel.answered
 	a.mu.Lock()
-	acknowledged := cancel.acknowledged
 	a.cancel = nil
 	a.mu.Unlock()
+	outcome := a.outcomeOf(cancel)
+	a.counts.dropped[outcome].Add(1)
 	switch {
-	case cancel.sent && cancel.delivered && acknowledged:
+	case outcome == DroppedKept:
 		a.keep()
-	case a.socket.metDeadline.Load():
+	case a.pgConn.IsClosed(), a.socket.metDeadline.Load():
 	default:
 		_ = a.socket.Close()
 		_ = a.pgConn.Close(context.Background())
+	}
+}
+
+func (a *requestAbort) outcomeOf(cancel *sentCancel) DroppedStatementOutcome {
+	closed, delivered := a.pgConn.IsClosed(), cancel.sent && cancel.delivered
+	switch {
+	case !closed && delivered && cancel.acknowledged:
+		return DroppedKept
+	case cancel.refused:
+		return DroppedCancelRefused
+	case a.socket.metDeadline.Load():
+		return DroppedPastBound
+	case closed:
+		return DroppedConnectionLost
+	case !delivered:
+		return DroppedCancelUndelivered
+	default:
+		return DroppedEndedFirst
 	}
 }
 
@@ -286,6 +307,8 @@ func (a *requestAbort) noteError(err *pgconn.PgError) {
 	a.mu.Lock()
 	if a.cancel != nil {
 		a.cancel.acknowledged = true
+	} else {
+		a.counts.foreign.Add(1)
 	}
 	a.mu.Unlock()
 }

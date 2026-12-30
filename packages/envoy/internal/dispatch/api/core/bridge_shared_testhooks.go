@@ -1302,7 +1302,7 @@ const SearchSinceForTest = searchSince
 
 const SearchStatementBoundForTest = SearchStatementBoundForAPI
 
-var SearchStatementEndedForTest = searchStatementEnded
+var SearchStatementEndedForTest = SearchStatementEnded
 
 func SearchStatementsKeywordForTest(v *searchStatements) string { return v.keyword }
 

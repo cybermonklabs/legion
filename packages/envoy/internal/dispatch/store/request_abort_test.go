@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
@@ -84,6 +85,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if !cancelRequested(err) {
 				t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
 			}
+			requireDropped(t, pool, name, DroppedKept)
 		})
 	}
 
@@ -301,6 +303,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 					got.backend, slices.Contains(lockerBackends, got.backend), got.err)
 			}
 		}
+		requireDropped(t, pool, "requests", DroppedEndedFirst, DroppedEndedFirst, DroppedKept, DroppedKept)
 	})
 
 	t.Run("(c) a statement another session cancels while the server's cancel is held keeps no connection", func(t *testing.T) {
@@ -334,6 +337,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the one whose cancel was never delivered", after-before)
 		}
 		requireNoSecondCancel(t, proxy)
+		requireDropped(t, pool, "requests", DroppedCancelUndelivered)
 	})
 
 	t.Run("(c) a statement timeout while the server's cancel is held keeps no connection", func(t *testing.T) {
@@ -378,6 +382,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			t.Errorf("the pool dialed %d connections after the statement's timeout, want 1", after-before)
 		}
 		requireNoSecondCancel(t, proxy)
+		requireDropped(t, pool, "requests", DroppedEndedFirst)
 	})
 
 	t.Run("(d) an aborted connection whose cancel is refused closes at once", func(t *testing.T) {
@@ -421,6 +426,29 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if got := proxy.AcceptedCount(); got != accepted+1 {
 			t.Errorf("the proxy carried %d new connections, want 1", got-accepted)
 		}
+		requireDropped(t, pool, "requests", DroppedCancelRefused)
+	})
+
+	t.Run("(e) a statement that outlasts a cancel the server took closes its connection at the bound", func(t *testing.T) {
+		pool := abortPool(t, database, nil)
+		warmConnections(t, pool.pool, 1)
+		const marker = "abort row e, the cancel caught"
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			_, err := pool.Exec(ctx, "do $do$ begin perform pg_sleep(30) /* "+marker+" */; exception when query_canceled then perform pg_sleep(30); end $do$")
+			return err
+		})
+		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+		request.End()
+		if err := request.Answer(t, "the statement that caught its cancel"); err == nil {
+			t.Fatal("the statement that caught its cancel answered no error")
+		}
+		if took := time.Since(request.Ended()); took < AbortedStatementBound {
+			t.Errorf("the statement that caught its cancel answered %s after its request ended, want at the %s bound", took, AbortedStatementBound)
+		}
+		if next := backendRunning(t, pool.pool); next == backend {
+			t.Errorf("the next statement ran on backend %d, whose statement outlasted the bound, want a new connection", next)
+		}
+		requireDropped(t, pool, "requests", DroppedPastBound)
 	})
 
 	t.Run("(e) an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
@@ -466,6 +494,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
 		}
 		requireNoSecondCancel(t, proxy)
+		requireDropped(t, pool, "requests", DroppedPastBound)
 	})
 
 	serverTLS, roots := abortTestCertificates(t)
@@ -517,6 +546,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				if !cancelRequested(err) {
 					t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
 				}
+				requireDropped(t, pool, "requests", DroppedKept)
 			})
 		}
 
@@ -563,6 +593,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
 			}
 			requireNoSecondCancel(t, proxy)
+			requireDropped(t, pool, "requests", DroppedPastBound)
 		})
 
 		t.Run("TLS ("+mode.name+"): a statement another session cancels while the server's cancel is held keeps no connection", func(t *testing.T) {
@@ -596,6 +627,50 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the one whose cancel was never delivered", after-before)
 			}
 			requireNoSecondCancel(t, proxy)
+			requireDropped(t, pool, "requests", DroppedCancelUndelivered)
+		})
+	}
+
+	for _, lost := range []struct {
+		name string
+		lose func(t *testing.T, backend uint32, socket net.Conn)
+	}{
+		{"backend is terminated", func(t *testing.T, backend uint32, _ net.Conn) {
+			if _, err := watch.Exec(ctx, `select pg_terminate_backend($1)`, backend); err != nil {
+				t.Fatalf("terminate backend %d: %v", backend, err)
+			}
+		}},
+		{"socket breaks", func(t *testing.T, _ uint32, socket net.Conn) {
+			if err := socket.Close(); err != nil {
+				t.Fatalf("break the statement's socket: %v", err)
+			}
+		}},
+	} {
+		t.Run("an aborted statement whose "+lost.name+" counts as a lost connection", func(t *testing.T) {
+			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+			pool := abortPool(t, database, proxy.Carries(1))
+			warmConnections(t, pool.pool, 1)
+			marker := "abort row, " + lost.name
+			sockets := make(chan net.Conn, 1)
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				conn, err := pool.pool.Acquire(ctx)
+				if err != nil {
+					return err
+				}
+				defer conn.Release()
+				sockets <- conn.Conn().PgConn().Conn()
+				_, err = conn.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+				return err
+			})
+			backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+			request.End()
+			held := testwait.Receive(t, "the server's cancel at the proxy", proxy.Held)
+			lost.lose(t, backend, testwait.Receive(t, "the statement's socket", sockets))
+			if err := request.Answer(t, "the statement whose connection is lost"); err == nil {
+				t.Error("the statement whose connection is lost answered no error")
+			}
+			requireDropped(t, pool, "requests", DroppedConnectionLost)
+			proxy.Forward(t, held)
 		})
 	}
 
@@ -905,6 +980,11 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 			t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the closed one", after-before)
 		}
 		requireNoSecondCancel(t, proxy)
+		if refused {
+			requireDropped(t, pool, "requests", DroppedCancelRefused)
+		} else {
+			requireDropped(t, pool, "requests", DroppedEndedFirst)
+		}
 	}
 
 	plaintext := func(proxy *aborttest.CancelProxy) func(*pgxpool.Config) { return proxy.Carries(1) }
@@ -1055,6 +1135,7 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 	if n := sessions(); n > places {
 		t.Errorf("a pool of %d holds %d sessions once its given-up statements have ended, want at most %d", places, n, places)
 	}
+	requireDropped(t, pool, "requests", DroppedPastBound, DroppedPastBound)
 }
 
 // TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone: a batch's connection meets the bound, pgx
@@ -1106,6 +1187,68 @@ func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
 		t.Fatalf("end the batch's sleep on its backend: %v", err)
 	}
 	awaitPlacesFree(t, pool.pool)
+	requireDropped(t, pool, "requests", DroppedPastBound)
+}
+
+// TestAForeignCancelIsCountedOnItsPool: the count takes a statement that another session cancels,
+// and neither one that ends at its statement_timeout nor one that this process cancels as its client
+// leaves. A pool that closes its connections as their context ends has no count.
+func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	watch, pool := database.Pool, servingPool(t, database)
+	rooms := pooledByName(t, pool, "rooms")
+	sleep := func(raw *pgxpool.Pool, marker string) *aborttest.Request {
+		return aborttest.Serve(t, func(ctx context.Context) error {
+			_, err := raw.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+			return err
+		})
+	}
+	cancelledElsewhere := func(raw *pgxpool.Pool, marker string) {
+		request := sleep(raw, marker)
+		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+		if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
+			t.Fatalf("cancel backend %d from another session: %v", backend, err)
+		}
+		if err := request.Answer(t, "the sleep another session cancelled"); !cancelRequested(err) {
+			t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
+		}
+	}
+
+	if err := rooms.AcquireFunc(context.Background(), func(conn *pgxpool.Conn) error {
+		if _, err := conn.Exec(context.Background(), `set statement_timeout = '50ms'`); err != nil {
+			return err
+		}
+		_, err := conn.Exec(context.Background(), `select pg_sleep(30)`)
+		if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || cancelRequested(err) {
+			return fmt.Errorf("the timed sleep answered %w, want statement_timeout's 57014", err)
+		}
+		_, err = conn.Exec(context.Background(), `reset statement_timeout`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireDropped(t, pool, "rooms")
+
+	const left = "foreign cancel, the client leaves"
+	request := sleep(rooms, left)
+	awaitRunning(t, watch, left, false, 1, request)
+	request.End()
+	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
+		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
+	}
+	requireDropped(t, pool, "rooms", DroppedKept)
+
+	cancelledElsewhere(rooms, "foreign cancel on rooms")
+	if got := cancelsOn(t, pool, "rooms"); got == nil || got.Foreign != 1 || got.Dropped[DroppedKept] != 1 {
+		t.Errorf("the rooms pool counts %+v after another session's cancel, want 1 foreign cancel beside the 1 kept", got)
+	}
+	requireDropped(t, pool, "requests")
+
+	cancelledElsewhere(pooledByName(t, pool, "room-appends"), "foreign cancel on room-appends")
+	if got := cancelsOn(t, pool, "room-appends"); got != nil {
+		t.Errorf("the room-appends pool counts %+v, want no count: its connections close as their context ends", got)
+	}
 }
 
 type terminateWatch struct {
@@ -1186,7 +1329,8 @@ func abortPoolsOf(class abortClass) []string {
 
 func abortPool(t *testing.T, database *Store, configure func(*pgxpool.Config)) *Pool {
 	t.Helper()
-	config := database.Pool.Config()
+	config, cancels := database.Pool.Config(), &poolCancels{}
+	cancels.countAs(poolTable[sharedPool].Name, config)
 	if configure != nil {
 		configure(config)
 	}
@@ -1195,6 +1339,7 @@ func abortPool(t *testing.T, database *Store, configure func(*pgxpool.Config)) *
 		t.Fatalf("open a pool on the test's database: %v", err)
 	}
 	pool := NewPool(opened)
+	pool.cancels = cancels
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the abort row's pool to come back, so the pool closes", pool.Close)
 	})
@@ -1345,6 +1490,37 @@ func requireKeptByTheAbort(t *testing.T, pool *pgxpool.Pool, backend uint32, bef
 	}
 	if !cancelRequested(err) {
 		t.Errorf("the aborted batch answered %v, want the 57014 of a cancel request", err)
+	}
+}
+
+func cancelsOn(t *testing.T, pool *Pool, name string) *StatementCancels {
+	t.Helper()
+	for _, stats := range pool.Stats() {
+		if stats.Name == name {
+			return stats.Cancels
+		}
+	}
+	t.Fatalf("Pool.Stats names no pool %q", name)
+	return nil
+}
+
+func requireDropped(t *testing.T, pool *Pool, name string, outcomes ...DroppedStatementOutcome) {
+	t.Helper()
+	var want StatementCancels
+	for _, outcome := range outcomes {
+		want.Dropped[outcome]++
+	}
+	got := cancelsOn(t, pool, name)
+	if got == nil {
+		t.Fatalf("the %s pool has no count of its statements' cancels", name)
+	}
+	if got.Foreign != 0 {
+		t.Errorf("the %s pool counts %d foreign cancels, want none", name, got.Foreign)
+	}
+	for outcome, n := range got.Dropped {
+		if n != want.Dropped[outcome] {
+			t.Errorf("the %s pool counts %d dropped statements as %s, want %d", name, n, DroppedStatementOutcome(outcome), want.Dropped[outcome])
+		}
 	}
 }
 
