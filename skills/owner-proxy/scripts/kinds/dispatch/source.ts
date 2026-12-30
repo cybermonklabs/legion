@@ -1,6 +1,20 @@
 import type { ProxyConfig } from "../../lib/config.ts";
-import type { EventIndexRow, Source, SourceEvent, SourceResult, SourceScope } from "../registry.ts";
-import { askItem, object, text, timestamp, type WireKind } from "./shape.ts";
+import type { EventIndexRow, Source, SourceEvent, SourceScope } from "../registry.ts";
+import { readDispatchInbox } from "./inbox-source.ts";
+import {
+  type ShadowDispatchFallback,
+  shadowEventDetail,
+  shadowEventKind,
+} from "./shadow-compat.ts";
+import {
+  askItem,
+  inProjectScope,
+  object,
+  scopedAskQuery,
+  text,
+  timestamp,
+  type WireKind,
+} from "./shape.ts";
 import { type DispatchRead, readAsDispatchOwner } from "./transport.ts";
 
 export const EVENT_PAGE_SIZE = 1000;
@@ -27,13 +41,16 @@ export async function readDispatchEventHead(
 export async function readDispatchEventIndex(
   config: ProxyConfig,
   cursor: number,
-  read: DispatchRead = readAsDispatchOwner
+  read: DispatchRead = readAsDispatchOwner,
+  fallback?: ShadowDispatchFallback
 ): Promise<EventIndexRow[]> {
   let prior = eventId(cursor, "event cursor");
-  const rows = await read(
-    config,
-    `/api/v1/events/log?view=ids&after=${prior}&limit=${EVENT_PAGE_SIZE}`
-  );
+  const query = `after=${prior}&limit=${EVENT_PAGE_SIZE}`;
+  const legacyRoute = `/api/v1/events/log?${query}`;
+  const rows = fallback
+    ? await fallback.request(read, config, legacyRoute, ["owner", "human turn", "kind", "project"])
+    : await read(config, `/api/v1/events/log?view=ids&${query}`);
+  const pageUrl = fallback?.receiptUrl(legacyRoute);
   if (!Array.isArray(rows) || rows.length > EVENT_PAGE_SIZE) {
     throw new Error("Dispatch event log did not return a page of IDs");
   }
@@ -43,53 +60,19 @@ export async function readDispatchEventIndex(
     const type = text(row?.type);
     if (!type || id <= prior) throw new Error("Dispatch event IDs are invalid or out of order");
     prior = id;
-    const kind = text(row?.kind);
+    if (!fallback && row && Object.hasOwn(row, "payload")) {
+      throw new Error("Dispatch returned full events for the scoped ID projection");
+    }
+    const kind = fallback ? shadowEventKind(type, row) : text(row?.kind);
     const project = text(row?.project);
-    return { id, type, ...(kind && { kind }), ...(project && { project }) };
+    return {
+      id,
+      type,
+      ...(kind && { kind }),
+      ...(project && { project }),
+      ...(pageUrl && kind && row && { shadowDetail: { row, pageUrl } }),
+    };
   });
-}
-
-function queryOf(scope: SourceScope, kind: WireKind, inbox: boolean): URLSearchParams {
-  const query = new URLSearchParams({ assignee: "me", kind: kind === "question" ? "ask" : kind });
-  if (inbox) query.set("waiting_on", "human");
-  for (const project of scope.projects ?? []) query.append("project", project);
-  for (const project of scope.excludeProjects ?? []) query.append("exclude_project", project);
-  return query;
-}
-
-function inScope(scope: SourceScope, project: string): boolean {
-  return (scope.projects?.includes(project) ?? true) && !scope.excludeProjects?.includes(project);
-}
-
-async function readInbox(
-  read: DispatchRead,
-  scope: SourceScope,
-  kind: WireKind,
-  keysOnly: boolean
-): Promise<SourceResult> {
-  if (scope.projects?.length === 0) return { ok: true, count: 0, items: [] };
-  const query = queryOf(scope, kind, true);
-  if (keysOnly) query.set("view", "keys");
-  query.set("confirm_empty", "true");
-  try {
-    const rows = await read(scope.config, `/api/v1/inbox?${query}`);
-    if (object(rows)?.status === "none_waiting")
-      return { ok: true, count: 0, items: [], emptyConfirmed: true };
-    if (!Array.isArray(rows)) throw new Error("Dispatch Inbox did not return a list");
-    const claims = kind === "question" ? await scope.claimedGraphAsks?.() : undefined;
-    const items = rows.flatMap((row) => {
-      const item = askItem(row, kind);
-      if (!inScope(scope, item.project)) {
-        throw new Error("Dispatch Inbox returned an item outside the project scope");
-      }
-      return claims?.has(text(object(row)?.id) ?? "") ? [] : [item];
-    });
-    if (rows.length > 0 && items.length === 0)
-      return { ok: true, count: 0, items, emptyConfirmed: true };
-    return { ok: true, count: items.length, items };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
 }
 
 async function readEvent(
@@ -101,12 +84,16 @@ async function readEvent(
   if (
     scope.projects?.length === 0 ||
     event.kind !== kind ||
-    (event.project && !inScope(scope, event.project))
+    (event.project && !inProjectScope(scope, event.project))
   ) {
     return null;
   }
   const id = eventId(event.id, "event ID");
-  const value = await read(scope.config, `/api/v2/events/${id}?${queryOf(scope, kind, false)}`);
+  const fallback = scope.dispatchFallback;
+  const shadow = fallback && (await shadowEventDetail(read, fallback, scope, event, kind));
+  const value = fallback
+    ? shadow?.row
+    : await read(scope.config, `/api/v2/events/${id}?${scopedAskQuery(scope, kind)}`);
   if (value === undefined) return null;
   const detail = object(value);
   const ask = object(detail?.payload);
@@ -118,7 +105,7 @@ async function readEvent(
     detail.type !== event.type ||
     !project ||
     (event.project && project !== event.project) ||
-    !inScope(scope, project)
+    !inProjectScope(scope, project)
   ) {
     throw new Error(`Dispatch returned invalid detail for event ${event.id}`);
   }
@@ -151,6 +138,7 @@ async function readEvent(
     at: timestamp(detail.created_at, "event time"),
     item,
     state,
+    ...(state === "closed" && shadow && { closureRead: shadow.receipt }),
   };
   const actor = object(detail.actor);
   const answer = object(ask.answer);
@@ -178,7 +166,8 @@ async function readEvent(
           : selected === "Request changes"
             ? "changes_requested"
             : undefined;
-    if (outcome) result.answer = { at, receipt: `/api/v2/events/${id}`, outcome };
+    const receipt = result.closureRead?.event_url ?? `/api/v2/events/${id}`;
+    if (outcome) result.answer = { at, receipt, outcome };
     if (outcome && author === scope.config.owner.email.toLowerCase() && !actor.act && !answer.act)
       result.ownerAnswer = answer;
     if (result.ownerAnswer && object(ask.previous_answer))
@@ -190,8 +179,8 @@ async function readEvent(
 function source(kind: Source["kind"], wireKind: WireKind, read: DispatchRead): Source {
   return {
     kind,
-    readWaiting: (scope) => readInbox(read, scope, wireKind, true),
-    readFull: (scope) => readInbox(read, scope, wireKind, false),
+    readWaiting: (scope) => readDispatchInbox(read, scope, wireKind, true),
+    readFull: (scope) => readDispatchInbox(read, scope, wireKind, false),
     fromEvents: (event, scope) => readEvent(read, scope, wireKind, event),
   };
 }
@@ -201,3 +190,12 @@ export function createDispatchKindSources(read: DispatchRead): readonly [Source,
 }
 
 export const dispatchKindSources = createDispatchKindSources(readAsDispatchOwner);
+
+export function dispatchReplaySource(config: ProxyConfig, fallback?: ShadowDispatchFallback) {
+  return {
+    pageSize: EVENT_PAGE_SIZE,
+    prefetch: !fallback,
+    head: () => readDispatchEventHead(config),
+    events: (cursor: number) => readDispatchEventIndex(config, cursor, undefined, fallback),
+  };
+}

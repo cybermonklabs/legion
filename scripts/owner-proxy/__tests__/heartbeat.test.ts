@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { datadogMonitoring } from "../../../skills/owner-proxy/scripts/lib/datadog-monitoring.ts";
 import { heartbeatSeries } from "../../../skills/owner-proxy/scripts/lib/heartbeat.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const identity = {
   owner: "example-owner",
@@ -167,7 +168,7 @@ if (command === "api") {
             OMP_SESSION_ID: session,
             AGENT_SESSION_POD_NAME: "fixture-pod",
             AGENT_SESSION_NODE_NAME: "fixture-node",
-            DISPATCH_URL: "http://127.0.0.1",
+            ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
             OWNER_PROXY_DOWNTIME_ISSUE: downtimeIssue,
             METRIC_LOG: log,
             COMMENT_LOG: comment,

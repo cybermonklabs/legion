@@ -76,7 +76,9 @@ export async function judgeCommand<WorkItem>(
   const ref = values.ledger;
   const result = await startJudge(
     { ...item, entry_id: null, free_at: null, mode: "shadow" },
-    { ...config, ledger: ref }
+    config,
+    undefined,
+    ref
   );
   await result.completion;
   const entry = (await openLedger(ref).readDays()).findLast(

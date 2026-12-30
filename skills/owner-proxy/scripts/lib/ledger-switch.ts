@@ -22,7 +22,7 @@ function byID(records: readonly ProxyEntry[]) {
 export async function switchLedgerCommand(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
-  requireReportDestination(config);
+  await requireReportDestination(config);
   const from = readLedgerLocation(config.path);
   const to = ledgerRef(config.ledger);
   if (!from) throw new Error("Start the owner proxy before switching its ledger");

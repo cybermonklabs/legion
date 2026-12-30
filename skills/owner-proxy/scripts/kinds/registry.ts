@@ -1,5 +1,6 @@
 import type { Mode, ProxyConfig } from "../lib/config.ts";
 import type { ProxyEntry } from "../lib/entry.ts";
+import type { ShadowDispatchFallback } from "./dispatch/shadow-compat.ts";
 
 export type JsonValue =
   | null
@@ -13,6 +14,7 @@ export interface SourceScope {
   config: ProxyConfig;
   mode?(project?: string): Mode;
   claimedGraphAsks?(): Promise<ReadonlySet<string>>;
+  dispatchFallback?: ShadowDispatchFallback;
   projects?: readonly string[];
   excludeProjects?: readonly string[];
 }
@@ -47,6 +49,7 @@ export interface EventIndexRow {
   type: string;
   kind?: string;
   project?: string;
+  shadowDetail?: { row: Record<string, unknown>; pageUrl: string };
 }
 
 export interface SourceEvent {
@@ -56,6 +59,7 @@ export interface SourceEvent {
   state: "waiting" | "closed" | "agent";
   ownerAnswer?: unknown;
   previousAnswer?: unknown;
+  closureRead?: { event_url: string; event_id: number; pre_close_url?: string };
   answer?: {
     at: string;
     receipt: string;
