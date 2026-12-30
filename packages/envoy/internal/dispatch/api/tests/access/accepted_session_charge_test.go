@@ -237,7 +237,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")
 			if listener != nil {
 				listener.Mu.Lock()
-				listener.Interests[pathSession] = []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"}
+				listener.Interests[pathSession] = []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")}
 				listener.Mu.Unlock()
 			}
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)

@@ -375,7 +375,19 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+  A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
+  A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
+
+- The merge window reads a legacy CI settlement's completion times only for an open pull request at its recorded head, before the write transaction.
+  The transaction checks eligibility and the CI serving mode again.
+  If it needs completion times that the earlier check left unread, the delivery returns to NATS without committing its window writes.
+  A settlement that creates the pull request's first window-facts row commits that unread row without journalling or handing the delivery back.
+
+- Build announcements publish under a session advisory lock that excludes the announcing transactions of every process.
+  The publisher holds no transaction during a bus call and marks each acknowledgement on the connection that holds that lock.
+  A publish pass ends at the first failure so announcements reach the stream in their order.
+  A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
@@ -692,6 +704,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  It claims a delivery in one transaction, calls the push service with no transaction open, and records the outcome in another only while its claim stands.
+  A sign-out never waits on the push service.
   When the push service accepts a message and the process stops, loses its hold or gets no answer before it commits the send, the message can be sent again.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.

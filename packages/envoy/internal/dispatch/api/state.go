@@ -200,8 +200,8 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
 		return core.UserIssueState{}, model.Event{}, err
 	}
-	return value, core.ProjectOwner(project).Event(
-		"user_state.updated", actor, map[string]any{"login": actor.ID, "state": value, "changed": changed},
+	return value, model.UserStateUpdated.New(
+		model.Event{ProjectKey: &project}, actor, model.UserStateEventPayload{Login: actor.ID, State: &value, Changed: changed},
 	), nil
 }
 
@@ -242,11 +242,7 @@ type userAgentStateInput struct {
 }
 
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
-	return model.Event{
-		Type:    "user_agent_state.updated",
-		Actor:   actor,
-		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
-	}
+	return model.UserAgentStateUpdated.New(model.Event{}, actor, model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID})
 }
 
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
