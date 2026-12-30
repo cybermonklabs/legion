@@ -19,7 +19,7 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, func(error) {}, false)
+	return p.introspectAs(ctx, token, reader, func(error) {}, noPath)
 }
 
 // IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
@@ -27,10 +27,11 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 // not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
 // not called for a token that no record can match.
 func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, read, false)
+	return p.introspectAs(ctx, token, reader, read, noPath)
 }
 
-func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), storedPath bool) (oauthwire.Introspection, error) {
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, error) {
+	asked := p.validityNow()
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		read(err)
@@ -40,8 +41,8 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	if storedPath {
-		answer = p.withStoredPath(ctx, answer)
+	if asks != noPath {
+		answer = p.withStoredPath(ctx, answer, asks, asked)
 	}
 	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
 	p.mailProjects(ctx, answers)
