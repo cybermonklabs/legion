@@ -130,8 +130,15 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		{name: "a thread leaver whose mention fails", seed: threadLeaver, refused: true},
 		{name: "a thread leaver whose mention is sent", seed: threadLeaver},
 	} {
-		for reading, marked := range map[string]bool{"with a mark": true, "with no mark": false} {
-			t.Run(row.name+", "+reading, func(t *testing.T) {
+		for _, reading := range []struct {
+			name               string
+			marked, unreadable bool
+		}{
+			{name: "with a mark", marked: true},
+			{name: "with a mark and a payload that cannot be read", marked: true, unreadable: true},
+			{name: "with no mark"},
+		} {
+			t.Run(row.name+", "+reading.name, func(t *testing.T) {
 				t.Parallel()
 				answer := answersStored
 				if row.refused {
@@ -139,7 +146,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if marked {
+				if reading.marked {
 					rig.broker.RecordRecipients()
 				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
@@ -150,8 +157,11 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 					`select exists (select from event_recipients_written where event_id = $1)`, created).Scan(&hasMark); err != nil {
 					t.Fatalf("read the mark of event %d: %v", created, err)
 				}
-				if hasMark != marked {
-					t.Fatalf("event %d has a mark=%t before the relay runs, want %t", created, hasMark, marked)
+				if hasMark != reading.marked {
+					t.Fatalf("event %d has a mark=%t before the relay runs, want %t", created, hasMark, reading.marked)
+				}
+				if reading.unreadable {
+					makePayloadUnreadable(t, rig.database, created)
 				}
 				rig.published.setNote(func(to string, item contracts.Envelope) string {
 					if to != session || item.EventID != envelopeKey(created) {

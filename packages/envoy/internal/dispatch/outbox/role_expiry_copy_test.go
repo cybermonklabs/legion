@@ -132,6 +132,33 @@ func TestANoticeOfACopyTheStreamNoLongerHoldsKeepsItsEventAgain(t *testing.T) {
 	}
 }
 
+func TestAnExpiredCopyOfAMarkedEventWithAnUnreadablePayloadIsKeptAgain(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	rig.broker.RecordRecipients()
+	const role = "expiry-copy-unreadable"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	makePayloadUnreadable(t, rig.database, event.ID)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	kept := keptLane(t, rig.client, role)
+	if len(kept) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies of the event it is recorded for, want one", role, len(kept))
+	}
+	expire(t, rig.client, role, kept[0])
+
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+		t.Fatalf("event %d's expiries are %+v, want its one row settled kept", event.ID, rows)
+	}
+	key := fmt.Sprintf("dispatch-%d", event.ID)
+	if lane := keptLane(t, rig.client, role); len(lane) != 2 || lane[1].MsgID != envoybustest.KeptAttemptMsgID(key, role, 2) {
+		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's and the event's second keep", role, len(lane), lastMsgID(lane))
+	}
+}
+
 func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyKeepsItsOwnEventAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
