@@ -1515,10 +1515,13 @@ The proof names that copy stream and the epoch recorded in the reference.
 Its session-serving NATS grant holds the exact `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside the existing copy GET.
 `natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base shared by Host and Dispatch.
 The [capability and deployment rules](../deploy/README.md#rolling-out-the-exact-copy-absence-proof) cover static rendering, callout renewal and account imports.
-Only a proven absence acknowledges the frame as `ci_copy_absent`; a readable copy or unknown final proof keeps it unacknowledged, logs the cause and uses the existing NAK retry.
+Only a proven absence acknowledges the frame as `ci_copy_absent`.
+A final proof that the copy stream's leader answers at an epoch other than the reference's counts as proven absence too (`bus.ErrStreamEpochChanged`): the stream that held the copy was made again, so the copy is gone.
+A readable copy, a missing copy stream, or a final proof that is unanswered, not from the leader, or otherwise unknown keeps the frame unacknowledged, logs the cause and uses the existing NAK retry.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
+An epoch change on that response leaves the selected receipts unresolved.
 Processing stops at the first unresolved selected debt without advancing its cursor past that position.
 The independent prefix-recovery path keeps its own coverage proof.
 An unknown receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.

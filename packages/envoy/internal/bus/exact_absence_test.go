@@ -164,6 +164,89 @@ func TestExactSequenceAbsenceRequiresCompleteFinalMetadata(t *testing.T) {
 	}
 }
 
+func TestExactSequenceTellsAStreamMadeAgainFromAMissingOrUnansweredOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		changed bool
+		cause   error
+		prepare func(rig *exactAbsenceRig, cancel context.CancelFunc, ended <-chan struct{})
+	}{
+		{name: "held by its leader at a newer epoch", changed: true},
+		{name: "newer epoch answered by another peer", cause: bus.ErrNotFromLeader, prepare: func(rig *exactAbsenceRig, _ context.CancelFunc, _ <-chan struct{}) {
+			rig.info.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {
+				if !detailed {
+					return data, nil
+				}
+				var response map[string]any
+				if err := json.Unmarshal(data, &response); err != nil {
+					return nil, err
+				}
+				response["cluster"] = map[string]any{"leader": "other", "replicas": []any{map[string]any{"name": "other", "current": true}}}
+				return json.Marshal(response)
+			})
+		}},
+		{name: "creation time missing", prepare: func(rig *exactAbsenceRig, _ context.CancelFunc, _ <-chan struct{}) {
+			rig.info.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {
+				if !detailed {
+					return data, nil
+				}
+				var response map[string]any
+				if err := json.Unmarshal(data, &response); err != nil {
+					return nil, err
+				}
+				delete(response, "created")
+				return json.Marshal(response)
+			})
+		}},
+		{name: "stream missing", cause: natsgo.ErrStreamNotFound, prepare: func(rig *exactAbsenceRig, _ context.CancelFunc, _ <-chan struct{}) {
+			rig.info.Hooks(func(detailed bool) error {
+				if detailed {
+					return rig.js.DeleteStream(bus.Stream)
+				}
+				return nil
+			}, nil)
+		}},
+		{name: "final proof unanswered", cause: context.Canceled, prepare: func(rig *exactAbsenceRig, cancel context.CancelFunc, ended <-chan struct{}) {
+			rig.info.Hooks(func(detailed bool) error {
+				if detailed {
+					cancel()
+					<-ended
+				}
+				return nil
+			}, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExactAbsenceRig(t)
+			if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			ended := make(chan struct{})
+			if row.prepare != nil {
+				row.prepare(rig, cancel, ended)
+			}
+			results := rig.client.ReadSequencePresence(ctx, bus.Stream, bus.SequenceBinding{Epoch: rig.epoch - 1}, []bus.SequenceTarget{{Sequence: 4}})
+			close(ended)
+			if len(results) != 1 || results[0].Presence != bus.SequenceUnknown || results[0].Err == nil {
+				t.Fatalf("a deleted sequence bound to an earlier epoch read as %+v, want it unresolved", results)
+			}
+			if changed := errors.Is(results[0].Err, bus.ErrStreamEpochChanged); changed != row.changed {
+				t.Errorf("the read answered %v, which tells an epoch change=%t, want %t", results[0].Err, changed, row.changed)
+			}
+			if row.cause != nil && !errors.Is(results[0].Err, row.cause) {
+				t.Errorf("the read answered %v, want it to carry %v", results[0].Err, row.cause)
+			}
+			if got := rig.info.Detailed(); got != 1 {
+				t.Errorf("the read asked for %d detailed snapshots, want one", got)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestExactSequenceWritesOneLineForEachErrorAnswer(t *testing.T) {
 	rig := newExactAbsenceRig(t)

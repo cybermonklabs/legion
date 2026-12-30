@@ -44,6 +44,10 @@ type SequenceResult struct {
 	Err      error
 }
 
+// ErrStreamEpochChanged is wrapped by the error of an unresolved SequenceResult whose final observation the stream's
+// leader answered at an epoch other than the binding's: the stream that held the target has been made again since.
+var ErrStreamEpochChanged = errors.New("the stream's leader holds it at another epoch")
+
 // ReadSequencePresence collects exact reads from stream before one final absence observation; no observation is reusable by another invocation.
 func (c *Client) ReadSequencePresence(ctx context.Context, stream string, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
 	results := make([]SequenceResult, len(targets))
@@ -225,8 +229,10 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 		if response.Config.Metadata[StreamIDMetadataKey] != binding.StreamID {
 			return sequenceSnapshot{}, errors.New("stream metadata identity changed or is missing")
 		}
-	} else if response.Created.IsZero() || StreamEpoch(response.Created) != binding.Epoch {
-		return sequenceSnapshot{}, errors.New("stream epoch changed or is missing")
+	} else if response.Created.IsZero() {
+		return sequenceSnapshot{}, errors.New("stream creation time is missing")
+	} else if epoch := StreamEpoch(response.Created); epoch != binding.Epoch {
+		return sequenceSnapshot{}, fmt.Errorf("%w: %d, not %d", ErrStreamEpochChanged, epoch, binding.Epoch)
 	}
 	state := response.State
 	if state == nil || state.Messages == nil || state.First == nil || state.Last == nil {

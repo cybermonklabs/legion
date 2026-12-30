@@ -2,6 +2,8 @@ kind: Fixed
 body: |-
   The session listener keeps a CI-copy reference for retry when an exact read answers
   not-found without leader-authoritative proof that the copy was removed.
+  A reference whose copy stream the stream's leader reports at another epoch is acknowledged as absent,
+  since that stream was made again without the copy; a missing copy stream still keeps it for retry.
   Session-serving Listener, ListenerHost and Edge grants now include only the copy stream's exact
   INFO request beside their existing GET, so an expired copy can settle on the same leader and epoch proof.
   Deploy the updated auth service or rendered static grants before those listeners reconnect;
