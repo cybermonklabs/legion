@@ -2,6 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
@@ -1729,7 +1730,7 @@ test.each([
               onVersionChange={() => {}}
               owner={{ key: issue.key, kind: "issue" }}
               showDiff={false}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
+              user={{ kind: "user", login: "alice" }}
             />
           </KeymapProvider>
         </DocumentRuntime.Provider>
@@ -3383,8 +3384,19 @@ for (const press of ["Send", "Retry"] as const) {
       const decided = {
         ...root,
         resolved: true,
+        resolved_at: "2026-09-10T00:02:00Z",
+        resolved_by: { id: "alice", kind: "user" } as const,
         suggestion: { ...root.suggestion, accepted: true },
       };
+      answerRequests(
+        http.get(`/api/v2/comments/${root.id}`, () =>
+          Response.json({
+            ...decided,
+            replies: [],
+            suggestion_decision: { actor: decided.resolved_by, at: decided.resolved_at },
+          })
+        )
+      );
       const reply = documentComment(`reply-${press}`, "A reply", root.id);
       const refused = Promise.withResolvers<Comment>();
       const sent = Promise.withResolvers<Comment>();
