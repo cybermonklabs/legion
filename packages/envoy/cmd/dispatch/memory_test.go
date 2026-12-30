@@ -453,23 +453,42 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	})
 }
 
+// TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold holds three write-growth shapes, and
+// TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold holds the other four. Each Bazel part
+// that runs them has at most four leaves, one for each processor of CI's runner: a leaf that waits for a free slot ends
+// later, and the 60-second case cap counts from its test's first leaf to its last.
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	const spec = "Before sentinel.\n"
-	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) }
-	for _, shape := range []struct {
-		name, spec, after, chunk string
-		inserts                  int
-		byBytes                  bool
-	}{
-		{"900 KB of prose", spec, "end", prose(900_000), 32, true},
-		{"900 KB of a code block's text", spec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, true},
-		{"42 KB of )_", spec, "end", strings.Repeat(")_", 21_000), 5, false},
-		{"a thousand headings", spec, "end", strings.Repeat("# a\n", 1_000), 18, false},
-		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
-		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, false},
-		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
-	} {
+	requireWritesCannotGrowADocument(t, []writeGrowthShape{
+		{"900 KB of prose", writeGrowthSpec, "end", growthProse(900_000), 32, true},
+		{"900 KB of a code block's text", writeGrowthSpec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, true},
+		{"42 KB of )_", writeGrowthSpec, "end", strings.Repeat(")_", 21_000), 5, false},
+	})
+}
+
+func TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
+	t.Parallel()
+	requireWritesCannotGrowADocument(t, []writeGrowthShape{
+		{"a thousand headings", writeGrowthSpec, "end", strings.Repeat("# a\n", 1_000), 18, false},
+		{"two thousand hard breaks", writeGrowthSpec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
+		{"three thousand list items", writeGrowthSpec, "end", strings.Repeat("- a\n", 3_000), 6, false},
+		{"a thousand table rows", writeGrowthSpec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
+	})
+}
+
+const writeGrowthSpec = "Before sentinel.\n"
+
+func growthProse(bytes int) string { return strings.Repeat("word ", bytes/5) }
+
+type writeGrowthShape struct {
+	name, spec, after, chunk string
+	inserts                  int
+	byBytes                  bool
+}
+
+func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
+	t.Helper()
+	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)
@@ -496,7 +515,7 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			text := server.text(t, issue.PrimaryArtifactID)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
-					if answer := server.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "insert", "after": "end", "markdown": prose(fill)}); answer.status != http.StatusOK {
+					if answer := server.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "insert", "after": "end", "markdown": growthProse(fill)}); answer.status != http.StatusOK {
 						t.Errorf("fill the document to the cap: %d %.300s, want 200", answer.status, answer.body)
 					}
 				}
