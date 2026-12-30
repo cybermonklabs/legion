@@ -5531,7 +5531,7 @@ Without the URL, the broker keeps the record and sends nothing.
 
 The migration reads the stored tokens, the narrowed tokens, the grants, the facts that the broker kept of ended tokens, and the sessions from before it kept any.
 It writes at most two rows for each different use among them, and that takes most of the time.
-On a test machine it took half a second for 2,000 such rows, 5 seconds for 20,000 and a minute for 200,000: half of them were tokens, each with a session of its own, and half were kept facts.
+On test machines it took at most about one second for 2,000 such rows, 11 seconds for 20,000 and 100 seconds for 200,000: half of them were tokens, each with a session of its own, and half were kept facts.
 This counts the rows of a database:
 
 ```sql
