@@ -39,17 +39,16 @@ type loginDatabase struct {
 	ready   chan struct{}
 	joins   chan struct{}
 	join    func()
-	asked   chan struct{}
+	waits   chan struct{}
+	wait    func()
 	due     bool
 	told    sync.Once
-
-	heldBack sync.Once
 }
 
 func newLoginDatabase(database *logindb.Database, metrics *natscallout.Metrics) *loginDatabase {
-	joins := make(chan struct{})
-	return &loginDatabase{Database: database, process: rand.Text(), metrics: metrics,
-		ready: make(chan struct{}), joins: joins, join: sync.OnceFunc(func() { close(joins) }), asked: make(chan struct{})}
+	joins, waits := make(chan struct{}), make(chan struct{})
+	return &loginDatabase{Database: database, process: rand.Text(), metrics: metrics, ready: make(chan struct{}),
+		joins: joins, join: sync.OnceFunc(func() { close(joins) }), waits: waits, wait: sync.OnceFunc(func() { close(waits) })}
 }
 
 func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
@@ -71,6 +70,8 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	return newLoginDatabase(database, metrics), nil
 }
 
+// start answers a refusal of the database. One that comes after another answer has let the start go on ends the
+// process.
 func (l *loginDatabase) start(ctx context.Context) error {
 	if !l.Apart() {
 		return l.prepareOverSilence(ctx)
@@ -81,9 +82,17 @@ func (l *loginDatabase) start(ctx context.Context) error {
 	case err := <-refused:
 		return err
 	case <-l.joins:
-	case <-l.asked:
+	case <-l.waits:
 	case <-ctx.Done():
 	}
+	go func() {
+		select {
+		case err := <-refused:
+			fatal(err)
+		case <-l.ready:
+		case <-ctx.Done():
+		}
+	}()
 	return nil
 }
 
@@ -97,8 +106,10 @@ func (l *loginDatabase) prepareOverSilence(ctx context.Context) error {
 	}
 }
 
+// keepPreparing sends a refusal to refused, except where the copy joined the hub because the database was away: by
+// the time that it answers, such a copy has let the operator in and given out tokens for a while.
 func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error) {
-	failing, refusing, unanswered := false, false, 0
+	failing, refusing, away, unanswered := false, false, false, 0
 	for {
 		err := l.prepare(ctx)
 		refusal := pgmigrate.IsRefusal(err)
@@ -108,7 +119,7 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 		case err == nil:
 			slog.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
 			return
-		case refusal:
+		case refusal && !away:
 			select {
 			case refused <- err:
 			default:
@@ -119,6 +130,7 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 			failing, refusing = true, refusal
 		}
 		if unanswered++; unanswered >= loginDatabaseAway && !l.due {
+			away = true
 			l.join()
 		}
 		if !paused(ctx, loginDatabasePause) {
@@ -168,7 +180,7 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 
 func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	checking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
-	due, err := l.MigrationDue(checking)
+	due, askable, err := l.MigrationDue(checking)
 	cancel()
 	if err != nil {
 		return err
@@ -179,8 +191,12 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	l.told.Do(func() { slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema) })
 	migrating, stop := context.WithCancel(ctx)
 	defer stop()
-	if l.Apart() {
+	switch {
+	case !l.Apart():
+	case askable:
 		go l.joinWhereNoneServes(migrating)
+	default:
+		l.wait()
 	}
 	if err := l.Migrate(migrating); err != nil {
 		return err
@@ -198,7 +214,7 @@ func (l *loginDatabase) joinWhereNoneServes(ctx context.Context) {
 			l.join()
 			return
 		}
-		l.heldBack.Do(func() { close(l.asked) })
+		l.wait()
 		if !paused(ctx, loginDatabasePause) {
 			return
 		}
