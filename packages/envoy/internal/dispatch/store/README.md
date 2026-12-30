@@ -709,7 +709,9 @@ Until the pass states a post's node, the post resolves by its owner row's read r
 
 **A moved post's windows are its comment's own.**
 A comment made from a message written during the rollout owes its windows at once, as a new comment does, and one the copy makes owes none.
-A delete that crosses the bridge deletes the other record's windows of the post and their stamp (`embeddings`, `embedding_window_states`), so neither keeps a deleted text.
+A delete that crosses the bridge deletes the other record's windows of the post, their texts that still wait and their stamp (`embeddings`, `embedding_queue`, `embedding_window_states`), so neither keeps a deleted text.
+It takes the owner's search upkeep slot first.
+Where a build that does not know `embedding_queue` deletes a message, the bridge takes the message's own waiting texts out of it too.
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector from either build.
 The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
 Its owner locks share the same 500 ms server-enforced bound and retry pauses as the copy and the block-text drain.
