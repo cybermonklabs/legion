@@ -404,8 +404,19 @@ func TestACopyThatHoldsAnotherPrivateProjectOrALimitedMemberIsRefused(t *testing
 	}
 	if err := check(); err == nil || !strings.Contains(err.Error(), "private projects: THIRD") || strings.Contains(err.Error(), "OPEN") {
 		t.Errorf("a copy whose one private project is THIRD answered %v, want a refusal naming THIRD alone", err)
+	} else if strings.Contains(err.Error(), "switch") {
+		t.Errorf("a private project with no switch answered %v, want no word of a switch", err)
+	}
+	const switches = `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values `
+	exec(switches + `('THIRD', 1, 'committed', 'alice', now()), ('OPEN', 1, 'preparing', 'alice', now()), ('OPEN', 2, 'cancelled', 'alice', now())`)
+	if err := check(); err == nil || !strings.Contains(err.Error(), "(private projects: THIRD; projects whose switch to private stands: THIRD)") {
+		t.Errorf("a copy whose private project has a standing switch answered %v, want a refusal naming THIRD for both", err)
 	}
 	exec(`update projects set visibility = 'public' where key = 'THIRD'`)
+	if err := check(); err == nil || !strings.Contains(err.Error(), "(projects whose switch to private stands: THIRD)") || !strings.Contains(err.Error(), "project_privacy_preparations") {
+		t.Errorf("a copy whose one hidden project is public with a standing switch answered %v, want a refusal naming THIRD and the table that ends the switch", err)
+	}
+	exec(switches + `('THIRD', 2, 'cancelled', 'alice', now())`)
 	if err := check(); err != nil {
 		t.Errorf("a copy with no private project and no limited member is refused: %v", err)
 	}

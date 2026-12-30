@@ -19,7 +19,8 @@
 -- Three counts stop a copy. The scrub is not relied on for a project that is not public, whoever names
 -- it, nor for an issue or a document that only its author may read, also where it was removed: its graph
 -- node stays, in state gone. And the multiply breaks a packed version, one that is stored as its
--- difference from a later one. The other counts are reported.
+-- difference from a later one. The other counts are reported. A project whose newest switch to private is not
+-- cancelled is not public here, whatever its visibility says: the server hides it (store.HiddenProjectSQL).
 --
 -- A row is private by the rules of the scrub (copyIDSchema.private and PrivateScrubWhere in copyRules):
 -- it belongs to a private project, or to an item that only its author may read. A login is public where
@@ -48,6 +49,9 @@ declare
   -- How many versions one statement reads, on several workers at once. Only where that statement fails
   -- is each of its versions tried by itself, so that one unreadable version hides no other.
   versions_at_once constant integer := 5000;
+
+  -- The projects whose switch to private stands.
+  switching text[] := '{}';
 
   -- What is private: $1 to $7 of each statement, in this order.
   projects text[];
@@ -104,8 +108,14 @@ declare
   author_only jsonb;
   refusals jsonb;
 begin
-  select coalesce(array_agg(key), '{}'), count(*) filter (where visibility <> 'public') into projects, not_public
-    from public.projects where visibility <> 'public' or key = any (named_projects);
+  if to_regclass('public.project_privacy_preparations') is not null then
+    select coalesce(array_agg(newest.project_key), '{}') into switching
+      from (select distinct on (s.project_key) s.project_key, s.state
+              from public.project_privacy_preparations s order by s.project_key, s.revision desc) newest
+     where newest.state <> 'cancelled';
+  end if;
+  select coalesce(array_agg(key), '{}'), count(*) filter (where visibility <> 'public' or key = any (switching)) into projects, not_public
+    from public.projects where visibility <> 'public' or key = any (switching) or key = any (named_projects);
 
   for pass in 1..2 loop
     owners := case pass when 2 then projects else '{}' end;
