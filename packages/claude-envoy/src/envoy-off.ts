@@ -15,6 +15,7 @@ export function inboundOffChannelSession(options: {
   const stopping = (): boolean => shutDown || options.stopping()
   return {
     delivery: { enqueue: async () => false, inbox: () => [] },
+    ensureRegistered: async () => undefined,
     topics: () => [],
     async follow() {
       throw new Error(`inbound messages are off for this session: ${why}`)

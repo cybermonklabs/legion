@@ -10,11 +10,12 @@ import {
 } from "@legion/cipher-client/wire"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
+import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration"
 import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import type { z } from "zod"
@@ -627,6 +628,7 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
     },
     clientInstanceID: "active-envoy-instance",
     session: {
+      ensureRegistered: async () => undefined,
       async rememberRole(role) {
         held.push(role)
       },
@@ -676,7 +678,7 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
   expect(held).toEqual([claimToken])
 })
 
-test("the Codex attachment deadline cancels an outstanding Envoy role request", async () => {
+async function publishedRole(): Promise<string> {
   const home = scratch()
   const marker = join(home, "thread.json")
   const transcriptPath = join(home, "sessions", `rollout-example-${threadId}.jsonl`)
@@ -686,7 +688,14 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
     JSON.stringify({ threadId, claimToken: registration.claimToken }),
     { mode: 0o600 },
   )
+  return marker
+}
+
+test("the Codex server's stop cancels an outstanding Envoy role request", async () => {
+  const marker = await publishedRole()
   const requests: string[] = []
+  const asked = Promise.withResolvers<void>()
+  const stopping = new AbortController()
   let aborted = false
   const client = createEnvoyClient({
     baseUrl: "http://envoy.fixture",
@@ -698,35 +707,73 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
       signal.addEventListener(
         "abort",
         () => {
-          aborted = true
+          aborted = stopping.signal.aborted
           reject(signal.reason)
         },
         { once: true },
       )
+      asked.resolve()
       return promise
     },
   })
   const held: string[] = []
-  await expect(
-    attachCodexEnvoyRole({
-      marker,
-      sessionID: () => threadId,
-      client,
-      clientInstanceID: "active-envoy-instance",
-      session: {
-        async rememberRole(role) {
-          held.push(role)
-        },
-        stopping: () => false,
+  const attaching = attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    client,
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      ensureRegistered: async () => undefined,
+      async rememberRole(role) {
+        held.push(role)
       },
-      signal: new AbortController().signal,
-      timeoutMs: 500,
-      log: () => undefined,
-    }),
-  ).rejects.toThrow("Timed out attaching the Codex Envoy role")
+      stopping: () => false,
+    },
+    signal: stopping.signal,
+    log: () => undefined,
+  })
+  await settled("the role request to reach the listener", asked.promise)
+  stopping.abort()
+  await settled("the attachment to end", attaching)
   expect(requests).toEqual(["http://envoy.fixture/v1/roles/set"])
   expect(aborted).toBe(true)
   expect(held).toEqual([])
+})
+
+test("a Codex thread whose session cannot register until after the attachment deadline registers first, then claims its role once", async () => {
+  const marker = await publishedRole()
+  const steps: string[] = []
+  const lines: string[] = []
+  await attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    client: {
+      async setRole() {
+        steps.push("claim")
+        return {
+          claimed: true,
+          interest: { session_id: threadId, machine_id: "fixture", dir: "/work", topics: [] },
+          warnings: [],
+        }
+      },
+    },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      async ensureRegistered() {
+        steps.push("register")
+        if (steps.length === 1) throw new NoRelaySubjectError("this session has no relay subject")
+      },
+      async rememberRole() {
+        steps.push("remember")
+      },
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    timeoutMs: 500,
+    log: (line) => lines.push(line),
+  })
+  expect(steps).toEqual(["register", "register", "claim", "remember"])
+  expect(lines).toEqual([expect.stringContaining("this session has no relay subject")])
 })
 
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {
