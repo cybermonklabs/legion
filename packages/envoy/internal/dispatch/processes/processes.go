@@ -31,7 +31,9 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// before it takes any lock (EarlierRankLockOrder); server_process_graph_source_locks records whether
+// it takes the locks on the sources of a graph write (GraphSourceLocks), which the start of the key
+// fill waits for; and server_process_version_forms records the
 // highest version form the process reads (VersionForms, migration 20261222010750), which the
 // version pass reads before it writes a delta row (LackingVersionForms). admit writes each in the
 // statement that writes the process's server_processes row, and deregister and prune delete each
@@ -245,6 +247,12 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 // first and then only tries the board rank keys. A process with no registration row, or a row at
 // 0, is of an earlier build, which takes its project's rank lock before the owner locks.
 const RankLockOrder = 1
+
+// GraphSourceLocks is what this build registers in server_process_graph_source_locks (admit): 1, a
+// write of graph rows first locks the rows that their keys come from (store.QueueGraphSourceLocks).
+// A process with no row there is of an earlier build, whose write beside a change of such a row can
+// store the keys from before that change.
+const GraphSourceLocks = 1
 
 const selectEarlierRankLockOrder = `
 	select exists (
@@ -622,6 +630,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
 			select instance, $14::integer from registered
 			on conflict (instance) do nothing
+		), sources as (
+			insert into server_process_graph_source_locks (instance, graph_source_locks)
+			select instance, $16::bigint from registered
+			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
@@ -644,7 +656,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape, GraphSourceLocks); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -837,6 +849,8 @@ const deregisterStatement = `
 		returning instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
+	), sources as (
+		delete from server_process_graph_source_locks g using removed where g.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), upkeep as (
@@ -879,6 +893,8 @@ const pruneStatement = `
 		returning instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
+	), sources as (
+		delete from server_process_graph_source_locks g using pruned where g.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), upkeep as (

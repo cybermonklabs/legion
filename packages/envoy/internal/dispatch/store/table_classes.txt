@@ -394,6 +394,7 @@ search_word_projects server content
 server_build_announcements none issues
 server_process_excerpts_owed_by_document none content
 server_process_fence_protocols none content
+server_process_graph_source_locks none content
 server_process_keyword_spec_vectors none content
 server_process_mergeable_barriers none content
 server_process_rank_lock_order none content
