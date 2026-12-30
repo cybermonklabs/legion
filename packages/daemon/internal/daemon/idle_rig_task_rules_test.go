@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -52,6 +53,20 @@ func taskFakeBindStale(given idleRigTaskGiven, attempt string, binding report.Bi
 		return fmt.Sprintf("the bind names the team run %q, and the attempt %s is the team run %q's", binding.TeamRun, attempt, given.team)
 	case binding.ReadinessRevision != given.revision:
 		return fmt.Sprintf("the bind names the readiness revision %d, and the %s task's is %d", binding.ReadinessRevision, given.key, given.revision)
+	}
+	return ""
+}
+
+func taskFakeRebindStale(row dispatch.WorkflowLaunch, binding report.Binding) string {
+	p := row.Placement
+	switch {
+	case p == nil:
+		return fmt.Sprintf("launch %d has no placement, so a bind of it again is stale", row.Number)
+	case binding.Repository != "" && !strings.EqualFold(binding.Repository, p.Repository),
+		binding.Revision != "" && binding.Revision != p.Revision,
+		binding.PullRequest != 0 && binding.PullRequest != p.PullRequest:
+		return fmt.Sprintf("launch %d is placed in %s at %q for the pull request %d, so a bind of it in %s at %q for %d is stale",
+			row.Number, p.Repository, p.Revision, p.PullRequest, binding.Repository, binding.Revision, binding.PullRequest)
 	}
 	return ""
 }

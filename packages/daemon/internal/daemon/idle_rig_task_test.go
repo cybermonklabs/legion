@@ -336,23 +336,26 @@ func (w *idleRigTaskWork) refuse(rw http.ResponseWriter, req *http.Request, stat
 	w.write(rw, req, status, map[string]string{"code": code, "error": refused})
 }
 
-func (w *idleRigTaskWork) answer(rw http.ResponseWriter, req *http.Request, body any) {
-	w.write(rw, req, http.StatusOK, body)
+func (w *idleRigTaskWork) answer(rw http.ResponseWriter, req *http.Request, body any) bool {
+	return w.write(rw, req, http.StatusOK, body)
 }
 
-func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, status int, body any) {
+func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, status int, body any) bool {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		w.fail("encode the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
-		return
+		return false
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(status)
-	if _, err := rw.Write(encoded); err != nil && req.Context().Err() == nil &&
-		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
-		w.fail("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
+	if _, err := rw.Write(encoded); err != nil {
+		if req.Context().Err() == nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+			w.fail("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
+		}
+		return false
 	}
+	return true
 }
 
 func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
@@ -396,6 +399,9 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 		return placement, ""
 	}
 	row := rows[at]
+	if refused := taskFakeRebindStale(row, binding); refused != "" {
+		return report.Placement{}, refused
+	}
 	if row.BindingID != binding.BindingID || row.Session != "" && binding.Session != "" && row.Session != binding.Session ||
 		row.Agent != "" && binding.AgentKey != "" && row.Agent != binding.AgentKey {
 		return report.Placement{}, fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session)
@@ -463,7 +469,9 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 		return
 	}
 	folded := w.foldTasks(key, &snapshot)
-	w.answer(rw, req, snapshot)
+	if !w.answer(rw, req, snapshot) {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, attempt := range folded {
