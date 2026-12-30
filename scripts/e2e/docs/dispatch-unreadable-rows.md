@@ -24,7 +24,7 @@ Before it starts a server, the test holds its route list to the route declaratio
 A route, state, body form or row kind that the list lacks, or holds beyond them, fails it.
 
 Its `conversation-rule` subtest runs first.
-It asks the head's read check with each caller's own credential, through a test hook that a third process of the head's build serves on the head's database, since the two servers that answer the pairs run without test hooks.
+It asks the head's read check with each caller's own credential, through a test hook that a third process of the head's build serves on the head's database, since the two servers that answer the pairs start without `DISPATCH_TEST_HOOKS`.
 The read check must refuse every caller each row of both session conversations, and must admit a row of the readable issue to exactly the callers the test sends a readable row.
 The full member's two-person thread comparisons require read admission independently of the hook's answer; the message whose parties are absent follows the head's actual read rule.
 If it fails, no other subtest runs.
