@@ -130,9 +130,6 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 		return DispatchSessionAccessAnswer{}, err
 	}
 	question := &nats.Msg{Subject: s.subject, Data: data}
-	if err := s.client.checkSend(question); err != nil {
-		return DispatchSessionAccessAnswer{}, err
-	}
 	message, err := askOnOwnReply(ctx, s.client, repliesUnder(s.replies), question)
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, s.client.refused(err, question)
