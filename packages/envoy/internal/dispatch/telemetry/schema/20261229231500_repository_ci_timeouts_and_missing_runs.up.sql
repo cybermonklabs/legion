@@ -10,10 +10,12 @@
 -- delivery names no repository is in no repository's views and in no public view of jobs, and the
 -- completeness view counts it.
 --
--- A run attempt with no job counts as a run of its head's wait. It has no end, so it gives no wait, and
--- the wait of a head whose jobs are not all held reads not measured, never 0. A run whose file posts a
--- required check is one of its head's before that check has a job, since GitHub queues a job only once the
--- jobs it needs have ended.
+-- A run attempt with no job counts as a run of its head's wait. It has no end, so it gives no wait, and a
+-- head with no job that ran in a run with a required check of its own reads open or not measured, never 0.
+-- A head does not read so for every job that the store lacks: the comment on events.repository_ci_heads
+-- says which missing rows withhold its wait, and which can leave it measured and too short. A run whose
+-- file posts a required check is one of its head's before that check has a job, since GitHub queues a job
+-- only once the jobs it needs have ended.
 --
 -- Every statement can run again over what it made: CREATE OR REPLACE VIEW, which keeps the grants.
 
@@ -155,9 +157,13 @@ FROM (
 --   file posted a required check before it in those days or on the head. A first attempt's job named as a
 --   required check is never left out, and no time of a later attempt is part of a wait. The jobs are read
 --   from events.ci_jobs_by_head, which holds no job stored before that table was made until its one-time
---   fill. A run with no row and no job in the store leaves no sign, and neither does a job of a held run that
---   has no row of its own, unless it is a required check: the head can then read measured with a wait that is
---   too short.
+--   fill. A run with neither a row nor a job of this repository leaves no sign in state. Neither does a job
+--   of a held run that has no row of its own, unless it is a required check that the run's file is known to
+--   post: a run is not held to a check that its file is not known to post, and is not counted where its file
+--   is not known to post any. The head can then read measured with a wait that is too short. checks reads not
+--   measured for a required check so lost, unless another job of that name ran. Such a job or run can still be
+--   counted in events.repository_ci_completeness, by the hour and not by the head: in markers where a delivery
+--   of it was too large to store whole, and in withheld_jobs where a job's delivery names no repository.
 -- It is measured otherwise. The wait is null unless it is measured. checks gives the same reading for each
 -- required check: measured where a job of that name ran in those runs, open where none has and the head is
 -- open, and not measured otherwise, as for a check that GitHub skipped or that no Actions job posts.
