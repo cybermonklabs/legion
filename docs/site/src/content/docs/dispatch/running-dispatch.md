@@ -1971,11 +1971,9 @@ autoscaler whose target is at zero.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
-allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
-lock of an issue that a write names before it looks for that issue
-([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
-`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+allows, and otherwise fix the new version forward.
+Do not roll Dispatch back past `legion-envoy-v64.4.0` (`b571e96b429f`), the rollback floor and the first release that holds the room bus bridge.
+A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -1983,7 +1981,6 @@ Such a build stays excluded there until its own deployment release record links 
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
 
-Do not roll back past the first release that holds the room bus bridge: an older build does not hear on the bus that an issue closed or reopened, or that a document changed.
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
