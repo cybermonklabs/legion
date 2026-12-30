@@ -134,7 +134,7 @@ func TestAnInstallThatMovesADefaultUnderASettlementsVersionLeavesItToTheNextPass
 	pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
 	service, id := newResidentReadService(t, calloutsDocument)
 	settleNow(service, id)
-	editAsBrowserPeer(t, service, id, 1, reuseBob, appendUnidentifiedBlocks(t, ":::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+question+"\n:::\n"))
+	editAsBrowserPeer(t, service, id, 1, reuseBob, appendUnidentifiedBlocks(t, askingFor(question)))
 	waitForLandedAppends(t, service, id)
 	versions, _ := documentRowCounts(t, service, id)
 	installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
@@ -270,16 +270,16 @@ func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
 			service, id := newResidentReadService(t, ":::callout{#c1 kind=\"warning\"}\nInside the callout.\n:::\n\n"+
-				":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+				":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 			settleNow(service, id)
 			asked, approved := newestVersion(t, service, id)
-			if !strings.Contains(approved, ` kind="warning"`) || !strings.Contains(approved, ` state="open"`) {
-				t.Fatalf("version %d holds %q, want the callout's kind and the question's state", asked, approved)
+			if !strings.Contains(approved, ` kind="warning"`) || strings.Contains(approved, ` state="open"`) {
+				t.Fatalf("version %d holds %q, want the callout's kind and no state of the question", asked, approved)
 			}
 			test.open(t, service, id, asked)
 			editAsBrowserPeer(t, service, id, 1, reuseBob, func(tree *pmdoc.Node) *pmdoc.Node {
 				delete(tree.Children[0].Attrs.Block, "kind")
-				delete(tree.Children[1].Attrs.Block, "state")
+				tree.Children[1].Attrs.Block["state"] = "open"
 				return tree
 			})
 			waitForLandedAppends(t, service, id)
@@ -304,8 +304,8 @@ func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing
 				t.Fatalf("store the version between the two installs: %v", err)
 			}
 			version, stored := newestVersion(t, service, id)
-			if version != asked+1 || !strings.Contains(stored, ` kind="note"`) || strings.Contains(stored, ` state="open"`) {
-				t.Fatalf("version %d holds %q, want version %d with the first installed default and without the question's state", version, stored, asked+1)
+			if version != asked+1 || !strings.Contains(stored, ` kind="note"`) || !strings.Contains(stored, ` state="open"`) {
+				t.Fatalf("version %d holds %q, want version %d with the first installed default and the question's state", version, stored, asked+1)
 			}
 			if test.held(t, service, id, asked, version) {
 				t.Errorf("version %d, whose text says kind=\"note\", holds what version %d was given, whose text says kind=\"warning\"", version, asked)
