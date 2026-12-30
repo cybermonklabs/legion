@@ -87,6 +87,52 @@ test("a group of radios is one stop: the checked one, else the end that Tab come
   }
 });
 
+test("Tab goes on from a control that is out of the Tab order to the stop beside its place", () => {
+  document.body.innerHTML = `<div id="modal"><button id="cancel">Cancel</button>
+      <button id="middle" tabindex="-1">Middle</button><button id="retype">Retype</button>
+      <button aria-disabled="true" id="save" tabindex="-1">Save</button></div>
+    <div class="z-(--layer-notice)"><button id="retry">Retry</button></div>`;
+  const modal = open("modal");
+  const from = (id: string, backwards: boolean) => {
+    byId(id).focus();
+    return [moveAcrossModal(modal, byId(id), backwards), document.activeElement?.id];
+  };
+  expect(from("save", false)).toEqual([true, "retry"]);
+  expect(from("save", true)).toEqual([false, "save"]);
+  expect(from("middle", false)).toEqual([false, "middle"]);
+  expect(from("middle", true)).toEqual([false, "middle"]);
+  byId("cancel").tabIndex = -1;
+  expect(from("cancel", true)).toEqual([true, "retry"]);
+});
+
+test("Tab at an end of a dialog with nothing above it goes to the other end at once", () => {
+  document.body.innerHTML = `<div id="modal"><button id="name">Name</button>
+    <button id="cancel">Cancel</button><button id="save">Save</button></div>`;
+  const modal = open("modal");
+  const from = (id: string, backwards: boolean) => {
+    byId(id).focus();
+    return [moveAcrossModal(modal, byId(id), backwards), document.activeElement?.id];
+  };
+  expect(from("save", false)).toEqual([true, "name"]);
+  expect(from("name", true)).toEqual([true, "save"]);
+  expect(from("cancel", false)).toEqual([false, "cancel"]);
+  expect(from("cancel", true)).toEqual([false, "cancel"]);
+});
+
+test("a popup opened from a dialog keeps its own Tab, and a notice beside it stays in the ring", () => {
+  document.body.innerHTML = `<div id="modal"><button id="view">View</button></div>
+    <div class="z-(--layer-popup-in-modal)"><div data-anchored-panel><button id="choice">Newest</button></div></div>
+    <div class="z-(--layer-notice)"><button id="retry">Retry</button></div>`;
+  const modal = open("modal");
+  byId("choice").focus();
+  for (const backwards of [false, true]) {
+    expect(moveAcrossModal(modal, byId("choice"), backwards)).toBe(false);
+    expect(document.activeElement?.id).toBe("choice");
+  }
+  expect(moveAcrossModal(modal, byId("view"), false)).toBe(true);
+  expect(document.activeElement?.id).toBe("retry");
+});
+
 const OUT_OF_REACH = {
   "not visible": 'style="visibility: hidden"',
   "out of the Tab order": 'tabindex="-1"',

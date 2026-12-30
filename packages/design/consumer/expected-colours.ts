@@ -20,6 +20,7 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   success: ["oklch(50.8% .118 165.612)", "oklch(76.5% .177 163.223)"],
   "callout-success-line": ["oklch(90.5% .093 164.15)", "oklch(37.8% .077 168.94)"],
   progress: ["oklch(68.5% .169 237.323)", "oklch(68.5% .169 237.323)"],
+  backdrop: ["oklch(12.9% .042 264.695)", "oklch(12.9% .042 264.695)"],
   merged: ["#57534e", "#cad5e2"],
   "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
   "badge-info-raised": ["oklch(95.1% .026 236.824)", "oklch(39.1% .09 240.876)"],
