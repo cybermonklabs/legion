@@ -803,7 +803,7 @@ func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed
 		}
 		var hidden, missing, named []string
 		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(k.key order by k.key) filter (where k.hidden), '{}'),
-			coalesce(array_agg(k.key order by k.key) filter (where not k.hidden and not exists (
+			coalesce(array_agg(k.key order by k.key) filter (where not exists (
 				select from pg_inherits h join pg_class c on c.oid = h.inhrelid
 				 where h.inhparent = 'public.meaning_vectors'::regclass and c.relnamespace = 'public'::regnamespace
 				   and c.relname = public.meaning_vectors_partition_name(k.key))), '{}')
