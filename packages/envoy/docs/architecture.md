@@ -762,7 +762,7 @@ attempt:
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
 | Before that count, a listener with a report keeper is past the point of its stop where it waits for the requests that can still raise a report (`admitReports`) | `503 {"error":"envoy: the message was not sent, and may be sent again later: the listener is stopping"}` with `Retry-After: 1`, recorded `listener_stopping`, with nothing charged, reported or stored |
 
-Both routes hold the message to the max payload every send of their bus client is held to (`bus.Client.TooLargeToPublish`, then `measured` and `payloadLimit` in `internal/bus/payload_size.go`): the installed connection's own answer, read within `ConnLockWait` (100 ms) under `context.Background()` rather than the route's deadline, or the last limit that connection reported where a reconnect or a write holds nats.go's connection lock past that wait.
+Both routes hold the message to the max payload every send of their bus client is held to (`bus.Client.TooLargeToPublishAs`, or `SessionCopyTooLarge` for a message of Dispatch or for a role, then `measured` and `payloadLimit` in `internal/bus/payload_size.go`): the installed connection's own answer, read within `ConnLockWait` (100 ms) under `context.Background()` rather than the route's deadline, or the last limit that connection reported where a reconnect or a write holds nats.go's connection lock past that wait.
 So a message past that limit is the `413` above whatever is left of the route's deadline and while the lock is held, and a last reported limit left below the connection's own refuses nothing while the connection answers its read.
 Only a client that knows no max payload yet (0, before its first connection) refuses nothing there, and the route goes on to its usual answers.
 The check sends nothing, and a message it refuses is refused before the sender limit or any bus request.
@@ -983,7 +983,7 @@ The stamp's roles come from the claims view; an incomplete view (`store.ErrRoleV
 
 A publish whose caller's context has already ended puts nothing on the wire; on these two routes it
 is answered the 503 above, with one exception. The route's size check
-(`bus.Client.TooLargeToPublish`, then `measured` and `payloadLimit`) and every send's own
+(`refuseTooLargeToPublish`, then `measured` and `payloadLimit`) and every send's own
 (`checkSend`, `internal/bus/payload_size.go`) read the max payload before the send and before any
 context check, within `ConnLockWait`, and fall back to the last limit the connection reported when
 that read does not answer. A message past that limit is answered the 413 above (`bus.ErrTooLarge`)
@@ -1603,7 +1603,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
-- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), a message that the stored-frame door refuses (`copyrules.ReadStoredFrame`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
