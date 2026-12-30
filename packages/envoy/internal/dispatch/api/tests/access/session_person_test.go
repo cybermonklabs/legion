@@ -534,6 +534,45 @@ func TestAForeignSessionCannotReadADirectMessageEdgeFromAnIssueThread(t *testing
 	}
 }
 
+func TestAnAdmittedSessionReadsADirectMessageThatCitesADocument(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	handler := p.rig.Handler
+	document := testserver.CreateProjectDocument(t, handler, "OWN", "Design Notes", "# Design Notes\n")
+	const note = "The recipient's private **review note**."
+	sent := apitest.WantStatus(t, "send the citing message", apitest.DispatchRequest(t, handler,
+		http.MethodPost, "/api/v1/agents/"+apitest.BrokerTestSession+"/messages",
+		map[string]any{"body": note + "\n\nSee dispatch://" + document.RefKey, "delivery": "btw"}, apitest.BrokerTestPerson),
+		http.StatusCreated)
+	message := apitest.DecodeBody[model.Message](t, sent).ID
+	bob, alice := p.tokens(t, []string{})
+	authorized := apitest.BearerCaller("alice naming her session", alice.Token, apitest.BrokerTestSession)
+	foreign := apitest.BearerCaller("bob naming alice's session", bob.Token, apitest.BrokerTestSession)
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/artifacts/" + document.ID + "/references"
+		for _, trees := range []bool{false, true} {
+			probe := func(caller apitest.DirectReadCaller) (*httptest.ResponseRecorder, []model.ReferencedBy) {
+				response := apitest.WantStatus(t, caller.Name, apitest.ReadDirectAs(handler, caller, path, trees), http.StatusOK)
+				if version == "v2" {
+					return response, apitest.DecodeBody[core.Page[model.ReferencedBy]](t, response).Items
+				}
+				return response, apitest.DecodeBody[model.ArtifactReferences](t, response).ReferencedBy
+			}
+			_, visible := probe(authorized)
+			if !slices.ContainsFunc(visible, func(row model.ReferencedBy) bool {
+				return row.Kind == "message" && row.ID == message && strings.Contains(row.Excerpt, "review note")
+			}) {
+				t.Errorf("%s (trees %t) did not return the recipient's citing message %s: %+v", path, trees, message, visible)
+			}
+			response, hidden := probe(foreign)
+			if slices.ContainsFunc(hidden, func(row model.ReferencedBy) bool { return row.ID == message }) ||
+				strings.Contains(response.Body.String(), "review note") {
+				t.Errorf("%s (trees %t) returned the citing message to the wrong person: %s", path, trees, response.Body)
+			}
+		}
+	}
+}
+
 func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
