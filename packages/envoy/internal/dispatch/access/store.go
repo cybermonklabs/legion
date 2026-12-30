@@ -100,8 +100,8 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 // the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
 // write, seeing the delete committed, finds no group. Each lock of this package lifts the
 // session's default statement_timeout while keeping any bound the transaction set of its own
-// (store.ExecLockWait), since its holder may rightly hold it past the role's default, and the
-// statements after it run under the bound in force before.
+// (each through its row of advisorystore), since its holder may rightly hold it past the role's
+// default, and the statements after it run under the bound in force before.
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
