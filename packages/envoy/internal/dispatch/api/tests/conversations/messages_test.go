@@ -2002,6 +2002,7 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 				t.Errorf("reply from inside the send: status=%d body=%s", reply.Code, reply.Body.String())
 			}
 			replied++
+			time.Sleep(500 * time.Millisecond)
 			_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -2087,6 +2088,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 				t.Errorf("reply from inside the send: status=%d body=%s", reply.Code, reply.Body.String())
 			}
 			replied++
+			time.Sleep(500 * time.Millisecond)
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
 			w.WriteHeader(http.StatusNotFound)
