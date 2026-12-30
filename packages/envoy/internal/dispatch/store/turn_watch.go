@@ -112,7 +112,7 @@ func turnOpener() (opener string, test bool) {
 		frame, more := frames.Next()
 		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
 		name = turnClosure.ReplaceAllString(name, "")
-		if test := turnTestCode.MatchString(frame.File); ours && (test || !turnFrames.MatchString(name)) {
+		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
 			return name, test
 		}
 		if !more {
