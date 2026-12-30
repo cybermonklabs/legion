@@ -96,7 +96,7 @@ if $reserve; then
       [ "$source_tree" != "$main_tree" ] ||
         refuse "GitHub refused tag $tag, and .github/workflows is the same at $sha and at main $main."
       if $provider; then
-        refuse "GitHub refused tag $tag because workflow files on main changed after $sha. Nothing was reserved. The push that changed them starts this workflow again on a newer commit of main, and that run reserves the tag."
+        refuse "GitHub refused tag $tag because workflow files on main changed after $sha. Nothing was reserved. A push to main that changes a workflow file starts this workflow again at its commit. If no such run reserves the tag, push a change to main under packages/envoy/infra/aws-provider/ or .github/envoy-infra-targets.json, or to a workflow file."
       fi
       printf 'Deferred tag %s: .github/workflows differs between %s and main %s.\n' "$tag" "$sha" "$main" >&2
       echo state=deferred

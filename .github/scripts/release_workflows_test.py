@@ -2154,12 +2154,8 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
     def test_aws_provider_starts_again_after_any_workflow_change(self):
         doc = load_workflow("aws-provider.yaml")
         paths = doc.get("on", doc.get(True))["push"]["paths"]
-        changes = sorted(f".github/workflows/{path.name}" for path in WORKFLOWS.iterdir() if path.suffix in (".yaml", ".yml"))
-        self.assertGreater(len(changes), 1, changes)
-        def matches(pattern, path):
-            parts = re.split(r"(\*\*|\*)", pattern)
-            return re.fullmatch("".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part) for part in parts), path)
-        self.assertEqual([change for change in changes if not any(matches(pattern, change) for pattern in paths)], [], paths)
+        self.assertIn(".github/workflows/**", paths)
+        self.assertEqual([path for path in paths if path.startswith("!")], [])
 
     def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
         [step] = [step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
