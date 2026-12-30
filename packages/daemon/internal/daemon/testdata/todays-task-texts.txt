@@ -167,7 +167,7 @@ Use bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb as the base commit for this review.
 
 Assigned pull request: acme/widgets#17.
 
-`legion review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.
+`"$(which legion)" review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.
 
 Post your own GitHub review with `gh api repos/acme/widgets/pulls/17/reviews`. Set `commit_id` to `0123456789abcdef0123456789abcdef01234567` and supply the review `body` and inline `comments`. Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review. Check that GitHub's `base.repo.id` is `100` and pull request `id` is `200`. Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.
 
