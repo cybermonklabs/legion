@@ -434,14 +434,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if sha == "" || number <= 0 {
 			return nil
 		}
-	case "policy":
-		if err := recordReadinessPolicy(ctx, tx, source); err != nil {
-			return err
-		}
 	case "status":
-		if err := lockReadinessPolicyShared(ctx, tx, source.repo); err != nil {
-			return err
-		}
 		if s := source.readinessStatus; s.Run > 0 {
 			if err := recordRecentReadinessCheck(ctx, tx, source.repo, *s); err != nil {
 				return err
@@ -451,7 +444,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	default:
 		return nil
 	}
-	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
+	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
@@ -466,15 +459,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
-		cross join (
-			select max(recorded_at) as at from merge_window_readiness_policy_fences
-			where repo = $1 and $5 <> ''
-		) witness
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
-				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref) and
-				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
-				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
+				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
+				(f.github_readiness is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
 					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
 				)) as bootstrap
@@ -544,10 +532,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if h.o != nil {
 				h.o.Review = ""
 				h.o.NonCandidate = false
-			}
-		case "policy":
-			if h.o != nil {
-				h.o.Rules = nil
 			}
 		case "checks":
 			if h.o == nil {

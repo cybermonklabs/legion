@@ -138,7 +138,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `ci-lane-controls`
 - `ci-loss`
 - `merge-window-base`
-- `merge-window-readiness-policy`
 - `merge-window-readiness-check`
 - `push-waits`
 - `backlink-counts-expansion`

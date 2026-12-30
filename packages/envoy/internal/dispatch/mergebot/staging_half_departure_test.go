@@ -97,6 +97,9 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 		t.Fatal(err)
 	}
 	r.group = g
+	// The bot holds the judgment its group came from, as Bot.Step records a group and then holds its
+	// evaluation; it starts no group of a later judgment than it holds.
+	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = in.Evaluation.Judgement, now
 	return recorded
 }
 

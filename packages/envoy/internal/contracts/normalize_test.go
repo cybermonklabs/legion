@@ -3932,3 +3932,52 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 		}
 	}
 }
+
+// TestARulesetDeliveryWakesItsRepositoryOrItsOrganization holds GithubReadinessEnvelope's answer to
+// a repository_ruleset delivery: a repository's ruleset wakes that repository's readiness subject,
+// an organization's, which names no repository, wakes the organization's subject, and neither
+// carries the ruleset's rules.
+func TestARulesetDeliveryWakesItsRepositoryOrItsOrganization(t *testing.T) {
+	t.Parallel()
+	ruleset := map[string]any{"id": float64(71), "target": "branch", "rules": []any{map[string]any{"type": "required_status_checks"}}}
+	for _, tc := range []struct {
+		name    string
+		body    map[string]any
+		topic   string
+		payload map[string]string
+	}{
+		{"a repository's ruleset", map[string]any{"action": "edited", "repository_ruleset": ruleset,
+			"repository": map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}},
+			"notifications.github.acme.widgets.readiness",
+			map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}},
+		{"an organization's ruleset", map[string]any{"action": "deleted", "repository_ruleset": ruleset,
+			"organization": map[string]any{"login": "acme"}},
+			"notifications.github.acme." + GithubOrganizationSegment + ".readiness",
+			map[string]string{"kind": "ruleset", "action": "deleted", "ruleset_id": "71", "org": "acme"}},
+		{"no ruleset", map[string]any{"action": "edited", "repository": map[string]any{"full_name": "acme/widgets"}}, "", nil},
+		{"no repository and no organization", map[string]any{"action": "edited", "repository_ruleset": ruleset}, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item, ok := GithubReadinessEnvelope(GithubEnvelopeInput{Event: "repository_ruleset", Delivery: "d-1", EventID: "e-1", TraceID: "t-1", Body: tc.body})
+			if !ok {
+				if tc.topic != "" {
+					t.Fatal("no readiness envelope, want a wake-up")
+				}
+				return
+			}
+			if tc.topic == "" {
+				t.Fatalf("a wake-up on %q, want none", item.Topic)
+			}
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || item.Topic != tc.topic || !maps.Equal(payload, tc.payload) {
+				t.Fatalf("envelope on %q with payload %s (%v), want %q with %v", item.Topic, item.Payload, err, tc.topic, tc.payload)
+			}
+			if item.GithubBody != "" || strings.Contains(item.Payload, "required_status_checks") {
+				t.Fatalf("the wake-up carries the ruleset: %+v", item)
+			}
+			if err := item.Validate(); err != nil {
+				t.Fatalf("the wake-up is not a valid envelope: %v", err)
+			}
+		})
+	}
+}

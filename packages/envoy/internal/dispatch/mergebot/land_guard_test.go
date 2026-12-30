@@ -31,7 +31,7 @@ func recordedWaits(t *testing.T, r *stagingRig) mergebot.LandingWait {
 
 // Land mode posts no merge-bot check, in its landing or in its start sweep, and merges nothing
 // while the rules GitHub applies to main, as the window last read them, still hold a merge_queue
-// rule, do not require merge-bot, take it from another App, or are not read: the passed staging
+// rule, do not require merge-bot, take it from another App, allow no squash merge, or are not read: the passed staging
 // stays in flight, and the group the bot records says ruleset_not_cut_over. Each case's head-3
 // holds a success the journal does not hold, which the start sweep posts failure on once it may.
 // Once the rules are cut over, the same staging lands, and the next group waits for nothing. The
@@ -64,6 +64,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		{"merge-bot from both this App and another", cutOverBut(func(r *mergewindow.BranchRules) {
 			r.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp, actionsApp}
 		})},
+		{"merge methods without squash", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeMethods = []string{"merge", "rebase"} })},
 		{"rules not read", mergewindow.BranchRules{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -132,4 +133,24 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		r.landSteps(t, g, 4)
 		lands(t, r, g)
 	})
+}
+
+// The bot starts no group while the window judged without the rules of the default branch. Once
+// the window judges under read rules, the same group starts. Fails where the bot builds a staging
+// on rules it does not know.
+func TestMergeBotStartsNoGroupWithTheRulesUnread(t *testing.T) {
+	r := newStagingRig(t)
+	r.readiness.Snapshot.Rules = mergewindow.BranchRules{}
+	r.step(t)
+	if all := r.all(t); len(all) != 0 {
+		t.Fatalf("with the rules unread the bot started %d stagings: %+v", len(all), all)
+	}
+	if !strings.Contains(r.logs.String(), "the window judged without the rules of the default branch") {
+		t.Fatalf("the bot did not say why it started no group: %s", r.logs.String())
+	}
+	r.readiness.Snapshot.Rules = cutOverRules()
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("with the rules read the bot started %d stagings, want one: logs=%s", len(all), r.logs.String())
+	}
 }
