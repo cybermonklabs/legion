@@ -371,6 +371,7 @@ test("insert menu: a touch beside its rows keeps it, and the review that opens c
   await expect(insertMenu(page)).toBeVisible();
   await insertMenu(page).tap({ position: { x: 2, y: 20 } });
   await expect(insertMenu(page)).toBeVisible();
+  await expect(documentEditor(page)).toBeFocused();
   const review = page.getByTestId("margin-sheet").getByRole("button").first();
   await review.tap();
   await expect(review).toHaveAttribute("aria-expanded", "true");

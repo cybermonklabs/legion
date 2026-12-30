@@ -648,23 +648,17 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc .mark-insert,
-.dispatch-doc span[data-proof="suggestion"][data-kind="insert"] {
+:is(.dispatch-doc, .dispatch-markdown) span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
   border-bottom: 2px solid var(--color-mark-insert);
 }
 
 .dispatch-doc .mark-delete,
-.dispatch-doc span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
+:is(.dispatch-doc, .dispatch-markdown)
+  span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
+  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
   color: var(--color-mark-delete-ink);
   text-decoration: line-through;
-}
-
-.dispatch-doc .mark-delete,
-.dispatch-doc
-  span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]):not(
-    :has(.mark-delete)
-  ) {
-  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-summary] {
