@@ -154,7 +154,7 @@ export function useAskRewrite({
   const settled =
     (shownRewrite?.state === "rewritten" && !showingOriginal) || failed ? ask.question : undefined;
   const reveal = useDraftReveal(streamed?.body || undefined, settled, !inBlock);
-  const draft = inBlock && streamed === null ? ask.question : reveal.markdown;
+  const draft = reveal.markdown;
   const runs = isOpen && !isApproval && !rewriteRunning;
   const armKeyTarget = (keyTarget: Element | null | undefined, arm: (control: Element) => void) => {
     if (keyTarget != null && root?.contains(keyTarget) === true) arm(keyTarget);

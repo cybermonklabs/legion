@@ -1,11 +1,22 @@
-import { createContext, useLayoutEffect, useRef, useState } from "react";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { useQuery } from "@tanstack/react-query";
+import { createContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { api } from "../../api/client";
+import type { Ask, AskOption, TextWording } from "../../api/types";
+import { blockQuestionMarkdown } from "../inbox/block-question";
 import { renderWithEngine } from "../refs/markdown-engine";
+
+interface EditorQuestion {
+  readonly document: ProseMirrorNode;
+  readonly options: readonly AskOption[];
+  readonly text: string;
+}
 
 export const BlockQuestionSlot = createContext<{
   readonly slot: HTMLElement | null;
-  readonly editorQuestion: string;
+  readonly editorQuestion: EditorQuestion;
 } | null>(null);
 
 function comparable(text: string): string {
@@ -103,6 +114,115 @@ export function useBlockDraws(
   );
 }
 
+export function useBlockQuestionWording(
+  ask: Ask,
+  editor: EditorQuestion | undefined,
+  growing: boolean,
+  original: TextWording | undefined
+): { editorReady: boolean; saved: string | undefined; original: string | undefined } {
+  const artifact = ask.block_artifact?.id;
+  const block = ask.block_id;
+  const rewritten = ask.rewrite?.state === "rewritten";
+  const textMatches = editor !== undefined && comparable(editor.text) === comparable(ask.question);
+  const options = ask.options ?? [];
+  const optionsMatch =
+    editor?.options.length === options.length &&
+    options.every((option, index) => {
+      const shown = editor.options[index];
+      return (
+        shown !== undefined &&
+        comparable(shown.label) === comparable(option.label) &&
+        comparable(shown.description ?? "") === comparable(option.description ?? "")
+      );
+    });
+  const read = useQuery({
+    enabled:
+      editor !== undefined &&
+      artifact !== undefined &&
+      block != null &&
+      (rewritten || !textMatches),
+    queryFn: () => api.getArtifactTextWithBlocks(artifact ?? ""),
+    queryKey: ["artifact", artifact, "text-with-blocks", ask.edited_at],
+  }).data;
+  const markdown = useMemo(
+    () =>
+      read === undefined || block == null
+        ? undefined
+        : blockQuestionMarkdown(read.markdown, read.blocks ?? [], block),
+    [block, read]
+  );
+  const [drawn, setDrawn] = useState<{
+    readonly editor: ProseMirrorNode;
+    readonly live: string;
+    readonly markdown: string | undefined;
+    readonly saved: string | undefined;
+    readonly same: boolean;
+    readonly words: string;
+  }>();
+  useLayoutEffect(() => {
+    if (editor === undefined) return undefined;
+    return renderWithEngine(markdown ?? "", undefined, "space", "text", ({ engine, parsed }) => {
+      if (engine === undefined) return;
+      const live = engine.serialize(editor.document).trim();
+      const saved =
+        markdown !== undefined &&
+        parsed !== undefined &&
+        comparable(parsed.textBetween(0, parsed.content.size, " ", " ")) ===
+          comparable(ask.question)
+          ? markdown
+          : undefined;
+      setDrawn({
+        editor: editor.document,
+        live,
+        markdown,
+        saved,
+        same:
+          saved !== undefined && parsed !== undefined && engine.serialize(parsed).trim() === live,
+        words: ask.question,
+      });
+    });
+  }, [ask.question, editor, markdown]);
+  const current = drawn?.editor === editor?.document ? drawn : undefined;
+  const authoritative =
+    drawn?.markdown === markdown && drawn?.words === ask.question ? drawn.saved : undefined;
+  const committed = authoritative ?? current?.live;
+  const started = useRef(false);
+  const [before, setBefore] = useState<{ askId: string; words: string; markdown: string }>();
+  useLayoutEffect(() => {
+    if (growing && !started.current && committed !== undefined) {
+      setBefore({ askId: ask.id, words: ask.question, markdown: committed });
+      started.current = true;
+    } else if (!growing) {
+      started.current = false;
+    }
+  }, [ask.id, ask.question, committed, growing]);
+  const previous =
+    before?.askId === ask.id &&
+    ask.rewrite !== undefined &&
+    comparable(before.words) === comparable(ask.rewrite.original.body)
+      ? before.markdown
+      : undefined;
+  const originalMarkdown =
+    original === undefined
+      ? undefined
+      : before?.askId === ask.id && comparable(before.words) === comparable(original.body)
+        ? before.markdown
+        : editor !== undefined && comparable(editor.text) === comparable(original.body)
+          ? (current?.live ?? original.body)
+          : original.body;
+  return {
+    editorReady:
+      editor === undefined ||
+      (textMatches &&
+        (!rewritten || optionsMatch) &&
+        (authoritative !== undefined
+          ? current?.same === true
+          : !rewritten || artifact === undefined)),
+    original: originalMarkdown,
+    saved: authoritative ?? (rewritten && !growing ? previous : undefined) ?? current?.live,
+  };
+}
+
 interface Placement {
   readonly askId: string;
   readonly draft: string | undefined;
@@ -111,7 +231,7 @@ interface Placement {
   readonly original: string | undefined;
   readonly readingDraft: boolean;
   readonly root: Element | null;
-  readonly saved: string;
+  readonly saved: string | undefined;
   readonly slot: HTMLElement | null;
 }
 
@@ -134,14 +254,14 @@ export function useBlockQuestionPlacement({
   const previousStep = useRef(0);
   const own = held?.askId === askId ? held : undefined;
   const received = original ?? draft ?? (!editorReady && own !== undefined ? saved : undefined);
-  const wording = received ?? (growing && own?.text !== undefined ? saved : own?.text);
+  const wording = received ?? (own?.text === undefined ? undefined : (saved ?? own.text));
   useLayoutEffect(() => {
     if (
       slot === null ||
       (!growing && editorReady && own?.text === undefined && received === undefined)
     ) {
       setHeld(undefined);
-    } else if (received !== undefined || readingDraft) {
+    } else if (received !== undefined || growing || readingDraft) {
       setHeld((last) =>
         last?.askId === askId && (received === undefined || last.text === received)
           ? last

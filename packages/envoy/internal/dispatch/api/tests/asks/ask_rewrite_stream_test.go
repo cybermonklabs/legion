@@ -126,7 +126,7 @@ func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.PressStopped(id)
 	first := rig.RunRow(id).StartedAt
-	rig.AgeHeartbeat(id, core.RunHeartbeatLapseForTest+time.Second)
+	rig.AgeHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
 	rig.PressStopped(id)
 	second := rig.RunRow(id).StartedAt
 	if !second.After(first) {

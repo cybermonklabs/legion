@@ -64,6 +64,7 @@ import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
+import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -85,7 +86,12 @@ import {
   ASK_LINE_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
-import { BlockQuestionSlot, useBlockDraws, useBlockQuestionPlacement } from "./block-question";
+import {
+  BlockQuestionSlot,
+  useBlockDraws,
+  useBlockQuestionPlacement,
+  useBlockQuestionWording,
+} from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
@@ -332,33 +338,45 @@ export function AskBody({
   const questionSlot = inBlock ? (blockQuestionSlot?.slot ?? null) : null;
   const ownWording = original?.body ?? draft;
   const drafting = rewriting.running || rewriting.revealing;
-  const questionBox = useGrowingBox(!inBlock && drafting, !inBlock && ownWording !== undefined);
-  const optionsBox = useGrowingBox(
-    questionSlot === null ? !inBlock && drafting : rewriting.running,
-    drafting
+  const questionBox = useGrowingBox(
+    !inBlock && (drafting || draft !== undefined),
+    !inBlock && ownWording !== undefined
   );
   const active = completed === null && displayedAsk.state === "open";
   const growing = active && rewriting.running;
-  const editorWording =
-    active && !growing && original === undefined && shownRewrite?.state === "rewritten"
-      ? displayedAsk.question
-      : undefined;
-  const editorDrawn = useBlockDraws(
-    questionSlot?.parentElement ?? null,
-    editorWording,
-    blockQuestionSlot?.editorQuestion
+  const blockWording = useBlockQuestionWording(
+    displayedAsk,
+    questionSlot === null || !active ? undefined : blockQuestionSlot?.editorQuestion,
+    growing,
+    original
   );
+  const editorDrawn = useBlockDraws(
+    active && !growing ? (questionSlot?.parentElement ?? null) : null,
+    displayedAsk.question,
+    blockQuestionSlot?.editorQuestion.text
+  );
+  const editorReady = editorDrawn && blockWording.editorReady;
   const placement = useBlockQuestionPlacement({
     askId: displayedAsk.id,
     draft: active ? draft : undefined,
-    editorReady: editorWording === undefined || editorDrawn,
+    editorReady,
     growing,
-    original: active ? original?.body : undefined,
+    original: active ? blockWording.original : undefined,
     readingDraft: active && rewriting.readingDraft,
     root,
-    saved: displayedAsk.question,
+    saved: blockWording.saved,
     slot: questionSlot,
   });
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const holdOptions =
+    placement.wording !== undefined &&
+    shownRewrite?.state === "rewritten" &&
+    (!editorReady || reducedMotion);
+  const optionWording = original ?? (holdOptions ? shownRewrite?.original : undefined);
+  const optionsBox = useGrowingBox(
+    questionSlot === null ? !inBlock && drafting : growing || holdOptions,
+    drafting
+  );
   const decisionQuestion =
     questionSlot === null || placement.wording === undefined
       ? null
@@ -678,7 +696,7 @@ export function AskBody({
               focusReasonOnShow.current = requiresReason(option.label);
               selectRealOption(option.label);
             }}
-            option={original === undefined ? option : originalOption(option, original)}
+            option={optionWording === undefined ? option : originalOption(option, optionWording)}
             palette={palette}
             renderText={renderText}
             showHotkey={showOptionDigits}

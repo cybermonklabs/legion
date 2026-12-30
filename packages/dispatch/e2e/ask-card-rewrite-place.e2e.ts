@@ -13,6 +13,7 @@ import {
   keptRewrite,
   OPTIONS,
   openSurface,
+  PICTURE_LINE,
   PROJECT,
   REF_LINE,
   RUN_LINK,
@@ -52,9 +53,9 @@ function questionOf(paragraphs: readonly string[]): string {
   return `${FIRST_LINE}\n${first}\n\n${second}\n\n${third}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`;
 }
 
-async function seedBlock(): Promise<Seeded> {
+async function seedBlock(question = questionOf(PARAGRAPHS)): Promise<Seeded> {
   const options = OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n");
-  const spec = `# Flip audit\n\n${DEFINING_PARAGRAPH}\n\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${questionOf(PARAGRAPHS)}\n\n${options}\n:::\n`;
+  const spec = `# Flip audit\n\n${DEFINING_PARAGRAPH}\n\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${question}\n\n${options}\n:::\n`;
   const issue = await createIssue(
     { assignee: "alice", force: true, project: PROJECT, spec, title: "Flip audit" },
     asTester
@@ -173,6 +174,8 @@ async function placeBeforePress(page: Page, opened: Opened, place: Place): Promi
 interface Sample {
   readonly t: number;
   readonly options: number | null;
+  readonly optionsHeight?: number;
+  readonly rich?: boolean;
   readonly answer: number | null;
   readonly scrollY: number;
   readonly pane: number | null;
@@ -199,7 +202,7 @@ declare global {
 
 function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
   return page.evaluate(
-    ({ askId, cardSelector, frameSelector, marker }) => {
+    ({ askId, cardSelector, frameSelector, marker, runLink, failedPicture }) => {
       const samples: Sample[] = [];
       window.__placeSamples = samples;
       const focused = document.activeElement;
@@ -227,6 +230,17 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
         const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
           (copy) => copy !== card && !(frame?.contains(copy) ?? false)
         );
+        const chart = shown?.querySelector<HTMLImageElement>('img[alt="Flip rate"]');
+        const failed = shown?.querySelector<HTMLImageElement>(`img[alt="${failedPicture}"]`);
+        const rich =
+          chart !== null &&
+          chart !== undefined &&
+          chart.getBoundingClientRect().height > 0 &&
+          chart.naturalWidth > 0 &&
+          failed?.complete === true &&
+          failed.naturalWidth === 0 &&
+          shown?.querySelector(`a[href="${runLink}"]`)?.textContent === "audit report" &&
+          shown.querySelector("code")?.textContent === "flip-audit";
         samples.push({
           answer: topOf(card?.querySelector("[data-ask-answer]")),
           asked:
@@ -240,10 +254,13 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           holder: holderBox === undefined ? null : tenths(holderBox.top + scrolled),
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
           options: topOf(options),
+          optionsHeight:
+            options === undefined ? undefined : tenths(options.getBoundingClientRect().height),
           original,
           pane: pane === null ? null : pane.scrollTop,
           reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
           question: box === undefined ? null : tenths(box.top + scrolled),
+          rich,
           wording: slot?.getAttribute("data-ask-wording") ?? null,
           scrollY: window.scrollY,
           t,
@@ -260,6 +277,8 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
     },
     {
       askId,
+      failedPicture: FAILED_PICTURE_CAPTION,
+      runLink: RUN_LINK,
       cardSelector: opened.cardSelector,
       frameSelector: opened.frameSelector,
       marker: MARKER,
@@ -331,9 +350,14 @@ function noted(name: string, move: Move): Move {
   return move;
 }
 
-function firstWordsAt(samples: readonly Sample[]): number {
+function firstWordsAt(samples: readonly Sample[], marker?: string): number {
   const baseline = samples[0]?.asked ?? "";
-  const index = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== baseline);
+  if (marker !== undefined) expect(baseline).not.toContain(marker);
+  const index = samples.findIndex((sample) =>
+    marker === undefined
+      ? sample.asked !== "" && sample.asked !== baseline
+      : sample.asked.includes(marker)
+  );
   expect(index, "a frame drew the draft's first words").toBeGreaterThan(0);
   return index;
 }
@@ -434,6 +458,7 @@ interface Expected {
   readonly reduced: boolean;
   readonly margin: boolean;
   readonly end: string;
+  readonly firstWords?: string;
   readonly movesOnce?: boolean;
 }
 
@@ -475,7 +500,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       ),
     "each frame measures the real question and both controls"
   ).toBe(true);
-  const firstWords = firstWordsAt(samples);
+  const firstWords = firstWordsAt(samples, expected.firstWords);
   const ended = samples.findIndex((sample) => sample.badge === expected.end);
   expect(ended, `a frame drew the ${expected.end} badge`).toBeGreaterThan(firstWords);
   const first = noted(
@@ -616,6 +641,17 @@ test("the rows catch a move in the frame that draws the saved wording", () => {
   expect(() => expectNoJump(drawnSamples(10), 500, still)).toThrow(/saved wording/);
 });
 
+test("the saved-wording check catches the pane moving with the controls still", () => {
+  const expected: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
+  const frames = drawnSamples(0).map((sample) => ({ ...sample, pane: 9 }));
+  const saved = savedWordingAt(frames, 10);
+  expect(() => expectNoJump(frames, 500, expected)).not.toThrow();
+  const shifted = frames.map((sample, index) =>
+    index < saved ? sample : { ...sample, height: (sample.height ?? 0) - 3, pane: 6 }
+  );
+  expect(() => expectNoJump(shifted, 500, expected)).toThrow(/saved wording moves pane by -3 px/);
+});
+
 function stalledSamples(jump: number): Sample[] {
   const samples = drawnSamples(0);
   const stall = 200;
@@ -705,13 +741,17 @@ for (const { place, reduced } of ROWS) {
       const last = lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectNoJump(samples, last, {
         end: "Rewritten",
+        firstWords: inBlock ? "Before any" : "So the choice",
         inBlock,
         margin: place === "document page",
         reduced,
       });
+      const expectedQuestion = inBlock ? rewritten(question) : plainRewrite(question);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
-        if (question.includes(PARAGRAPHS[index] ?? "")) {
+        if (expectedQuestion.includes(paragraph)) {
           await expect(opened.question).toContainText(paragraph);
+        } else if (question.includes(PARAGRAPHS[index] ?? "")) {
+          await expect(opened.question).not.toContainText(paragraph);
         }
       }
       if (inBlock) {
@@ -722,6 +762,7 @@ for (const { place, reduced } of ROWS) {
           REWRITTEN_PARAGRAPHS[1]
         );
       } else {
+        await expect(opened.question).not.toContainText(PLAIN_BACKGROUND);
         await expectPlainQuestionDetails(opened.question);
       }
     } finally {
@@ -862,6 +903,147 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     await alice.close();
   }
 });
+
+const FAILED_PICTURE_CAPTION = "Unreadable flip chart";
+const FAILED_PICTURE = `![${FAILED_PICTURE_CAPTION}](data:image/png;base64,AA==)`;
+
+for (const scenario of [
+  "reduced motion",
+  "a motion switch",
+  "reduced motion without a draft",
+  "an option-only Rewrite",
+] as const) {
+  const switchMotion = scenario === "a motion switch";
+  const optionsOnly = scenario === "an option-only Rewrite";
+  const noDraft = scenario === "reduced motion without a draft" || optionsOnly;
+  // SLOW(>=2s): the model and editor are released separately to sample the settled and hand-back paints.
+  test(`a rich decision and reflowing options hand back together with ${scenario}`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const details = `Read the [audit report](${RUN_LINK}) and run \`flip-audit\`.`;
+    const original = questionOf(PARAGRAPHS).replace(`The run that found it: ${RUN_LINK}`, details);
+    const seeded = await seedBlock(`${original}\n${PICTURE_LINE}\n${FAILED_PICTURE}`);
+    const before = await askNow(seeded.askId);
+    const [first, second] = before.options ?? [];
+    if (first === undefined || second === undefined) throw new Error("the question has no options");
+    const shorter = `${FIRST_LINE}\n${MARKER}, check the mirror.\n${details}\n${REF_LINE}\n${PICTURE_LINE}\n${FAILED_PICTURE}`;
+    const long = `${second.description ?? ""}${LONGER.repeat(4)}`;
+    const saved = optionsOnly ? await recordedBody(seeded.askId) : shorter;
+    const reply = rewriteText(saved, [first, { ...second, description: long }], before.multiple);
+    const marker = optionsOnly ? PARAGRAPHS[0] : MARKER;
+    const pauseAfter = reply.indexOf(marker) + marker.length;
+    expect(pauseAfter).toBeGreaterThan(marker.length);
+    const rule = rewriteRule(reply, { delayMs: 500 });
+    await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
+    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+    const resumeStream = Promise.withResolvers<void>();
+    try {
+      const page = await alice.newPage();
+      const editor = await holdEditorMessages(page, seeded.artifactId);
+      let requestedStream = false;
+      if (noDraft) {
+        await page.route(
+          (url) => url.pathname === `/api/v1/asks/${seeded.askId}/rewrites/stream`,
+          async (route) => {
+            requestedStream = true;
+            await resumeStream.promise;
+            await route.continue().catch(() => undefined);
+          }
+        );
+      }
+      if (!switchMotion) await page.emulateMedia({ reducedMotion: "reduce" });
+      const opened = await openPlace(page, "document page", seeded);
+      await expect(opened.question.getByRole("img", { name: "Flip rate" })).toBeVisible();
+      await expect(opened.question.getByRole("link", { name: "audit report" })).toHaveAttribute(
+        "href",
+        RUN_LINK
+      );
+      await expect(opened.question.locator("code")).toHaveText("flip-audit");
+      await placeBeforePress(page, opened, "document page");
+      await startSampler(page, opened, seeded.askId);
+      editor.hold();
+      await pressRewrite(page, seeded.askId);
+      const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
+      if (noDraft) {
+        await expect.poll(() => requestedStream).toBe(true);
+        await expect(slot).toHaveCount(0);
+      } else {
+        await expect(slot).toContainText(marker);
+      }
+      if (switchMotion) await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect
+        .poll(releaseModelCalls, { message: "the real model response reaches its hold" })
+        .toBe(1);
+      await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+      resumeStream.resolve();
+      await expect.poll(editor.queued).toBeGreaterThan(0);
+      await expect(opened.question).toBeHidden();
+      await expect(slot).toContainText(marker);
+      const assertRich = async (scope: Locator) => {
+        await expect(scope.getByRole("img", { name: "Flip rate" })).toBeVisible();
+        const failed = scope.getByRole("img", { name: FAILED_PICTURE_CAPTION });
+        await expect(failed).toHaveAttribute("src", "data:image/png;base64,AA==");
+        await expect
+          .poll(() =>
+            failed.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth === 0)
+          )
+          .toBe(true);
+        await expect(scope.getByRole("link", { name: "audit report" })).toHaveAttribute(
+          "href",
+          RUN_LINK
+        );
+        await expect(scope.locator("code")).toHaveText("flip-audit");
+      };
+      await assertRich(slot);
+      await page.keyboard.press("w");
+      await expect(badgeOf(opened.frame)).toHaveText("Original");
+      await expect(slot).toContainText(PARAGRAPHS[0]);
+      await assertRich(slot);
+      await page.keyboard.press("w");
+      await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
+      await expect(slot).toContainText(marker);
+      await assertRich(slot);
+      await expect(opened.question).toBeHidden();
+      editor.release();
+      await expect(slot).toHaveCount(0);
+      await expect(opened.question).toContainText(marker);
+      await assertRich(opened.question);
+      await expect(opened.card.getByText(long)).toBeVisible();
+
+      const samples = await samplesOf(page);
+      const rewritten = samples.findIndex((sample) => sample.badge === "Rewritten");
+      expect(rewritten).toBeGreaterThan(1);
+      const handedBack = handBackAt(samples, rewritten);
+      expectMeasured(samples, handedBack);
+      const waiting = samples.slice(rewritten, handedBack + 1);
+      expect(
+        waiting.map((sample, index) => (sample.rich ? -1 : index)).filter((index) => index >= 0)
+      ).toStrictEqual([]);
+      const after = samples[handedBack];
+      const preceding = samples[handedBack - 1];
+      expect(after?.reduced).toBe(true);
+      if (!optionsOnly) {
+        expect((preceding?.height ?? 0) - (after?.height ?? Infinity)).toBeGreaterThan(16);
+      }
+      expect((after?.optionsHeight ?? 0) - (preceding?.optionsHeight ?? Infinity)).toBeGreaterThan(
+        16
+      );
+      expect(Math.abs((after?.answer ?? 0) - (preceding?.answer ?? 0))).toBeGreaterThan(STILL_PX);
+      const reflows = waiting.flatMap((sample, index) => {
+        const previous = samples[rewritten + index - 1];
+        return Math.abs((sample.optionsHeight ?? 0) - (previous?.optionsHeight ?? 0)) > STILL_PX
+          ? [rewritten + index]
+          : [];
+      });
+      expect(reflows, "option reflow is in the editor hand-back frame").toStrictEqual([handedBack]);
+    } finally {
+      resumeStream.resolve();
+      await resetFakeModel();
+      await alice.close();
+    }
+  });
+}
 
 for (const refused of [false, true]) {
   // SLOW(>=2s): two model responses, with the second held while the reader types.

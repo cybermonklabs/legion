@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useLayoutEffect, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -46,15 +46,15 @@ export const AskBlockCard = memo(function AskBlockCard({
   rowResolution,
   served,
 }: AskBlockCardProps): ReactNode {
-  const facts = askBlockFacts(host.node, served);
-  const editorQuestion = host.node.children
-    .filter((child) => child.type.name === "paragraph")
-    .map((paragraph) =>
-      paragraph.textBetween(0, paragraph.content.size, undefined, (leaf) =>
-        leaf.type.name === "hardbreak" ? "\n" : ""
-      )
-    )
-    .join(" ");
+  const facts = useMemo(() => askBlockFacts(host.node, served), [host.node, served]);
+  const editorQuestion = useMemo(() => {
+    const paragraphs = host.node.children.filter((child) => child.type.name === "paragraph");
+    const document = host.node.type.schema.topNodeType.create(null, paragraphs);
+    const text = document.textBetween(0, document.content.size, " ", (leaf) =>
+      leaf.type.name === "hardbreak" ? "\n" : ""
+    );
+    return { document, options: facts.options, text };
+  }, [facts.options, host.node]);
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
