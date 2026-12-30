@@ -626,7 +626,6 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
-	began := deps.now()
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -668,7 +667,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	if longest := began.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
+	if longest := req.Received.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
 		caller.Expiry = longest
 	}
 	grant, err := entryGrant(deps, *entry, caller.Issuer, req.ClientName)
