@@ -707,6 +707,9 @@ async function expectCopiedLink(page: Page, link: Locator, expected: string): Pr
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
 }
 
+// FOCUS PROBE v2: keep a full trace (with DOM snapshots) for this one case, pass or fail.
+test.describe("focus probe", () => {
+  test.use({ trace: { mode: "on", screenshots: true, snapshots: true, sources: true } });
 // SLOW(>=2s): walk real reference links in the reading pane and open the drawer over a project.
 test("k-link-copy: y on a focused link copies its address in the Inbox's reading pane and in the drawer, before the Inbox's own y", async ({
   context,
@@ -784,8 +787,22 @@ test("k-link-copy: y on a focused link copies its address in the Inbox's reading
         for (const n of r.addedNodes) if (holdsLink(n)) log(`ADDED ${describe(n)} to ${describe(r.target)}`);
       }
     }).observe(document.body, { childList: true, subtree: true });
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        const timing = e as PerformanceResourceTiming;
+        log(
+          `RESOURCE ${timing.initiatorType} ${timing.name.slice(0, 160)} start=${(timing.startTime - t0).toFixed(1)}ms end=${(timing.responseEnd - t0).toFixed(1)}ms`
+        );
+      }
+    }).observe({ type: "resource" });
     log(`recorder on; active=${describe(document.activeElement)}`);
   });
+  const net: string[] = [];
+  const netStart = Date.now();
+  page.on("request", (r) => net.push(`+${Date.now() - netStart}ms request ${r.method()} ${r.resourceType()} ${r.url().slice(0, 160)}`));
+  page.on("requestfinished", (r) => net.push(`+${Date.now() - netStart}ms finished ${r.method()} ${r.resourceType()} ${r.url().slice(0, 160)}`));
+  page.on("requestfailed", (r) => net.push(`+${Date.now() - netStart}ms FAILED ${r.method()} ${r.resourceType()} ${r.url().slice(0, 160)} ${r.failure()?.errorText ?? ""}`));
+  net.push(`+${Date.now() - netStart}ms TEST pressing i`);
   await pressOnceTheShellListens(page, "i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const question = drawer.locator(`[data-inbox-row="${seed.askId}"]`);
@@ -795,7 +812,9 @@ test("k-link-copy: y on a focused link copies its address in the Inbox's reading
     const probeLog = (window as unknown as { __log: (s: string) => void }).__log;
     probeLog("TEST: handle taken, calling locator.focus()");
   });
+  net.push(`+${Date.now() - netStart}ms TEST calling locator.focus()`);
   await drawerLink.focus();
+  net.push(`+${Date.now() - netStart}ms TEST locator.focus() returned`);
   await page.evaluate(() => {
     const probeLog = (window as unknown as { __log: (s: string) => void }).__log;
     probeLog("TEST: locator.focus() returned");
@@ -820,7 +839,15 @@ test("k-link-copy: y on a focused link copies its address in the Inbox's reading
     const recorded = (window as unknown as { __probe: string[] }).__probe;
     return recorded;
   });
-  const dump = [`FOCUSPROBE pid=${process.pid} at=${new Date().toISOString()}`, ...probe, "POLLS", ...polls].join("\n");
+  net.push(`+${Date.now() - netStart}ms TEST polls done`);
+  const dump = [
+    `FOCUSPROBE pid=${process.pid} at=${new Date().toISOString()}`,
+    ...probe,
+    "POLLS",
+    ...polls,
+    "NETWORK (node side, ms after the recorder)",
+    ...net,
+  ].join("\n");
   console.log(dump);
   const outDir = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
   if (outDir) {
@@ -828,6 +855,7 @@ test("k-link-copy: y on a focused link copies its address in the Inbox's reading
     writeFileSync(`${outDir}/focusprobe/probe-${process.pid}-${Date.now()}.txt`, dump);
   }
   await expectCopiedLink(page, drawerLink, AWAY);
+});
 });
 
 // SLOW(>=2s): create an earlier spec and a real quoted comment, then visit all three surfaces.
