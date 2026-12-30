@@ -4,7 +4,9 @@ body: |-
   and may no longer reach. The broker does not write it yet. A token that names its lost projects gains
   no rights in Dispatch when its list becomes empty: a `named` one is still refused the writes of the
   whole deployment, and a restricted member's reaches no project. A token that never named a project
-  keeps its rights.
+  keeps its rights. An open socket of `/ws/live` or `/ws/doc/{room}` closes when the broker's answer gives
+  its token other rights than it was opened with. A repeated `POST /api/v1/issues` or `POST /api/v2/issues`
+  answers 404 `NOT_FOUND` when its caller may no longer create in the issue's project.
 time: 2026-12-30T13:00:00Z
 custom:
     Issue: INFRA-9351
