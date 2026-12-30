@@ -116,6 +116,10 @@ class Record(TypedDict):
     """Where the stage looked after it had changed that itself, or below a directory that it made."""
     own_listed: list[str]
     """The directories that it made and then listed."""
+    own_lists: list[str] | None
+    """Where the stage changed names in a directory that it declared, or below one: each directory
+    of which it had the names at any time, declared or not, by its real name. None where nobody can
+    say that these are all, and where it changed no names there."""
 
 
 # They are other ones in each session, and say where the user is, not what the project does.
@@ -176,6 +180,7 @@ class Seen:
         self.reads: dict[str, None] = {}
         self.links: dict[str, None] = {}
         self.lists: dict[str, None] = {}
+        self.by_host: set[str] = set()  # directories that the host listed meanwhile
         self.variables: dict[str, None] = {}
         self.of_project: set[str] = set()
         self.set_by_project: set[str] = set()
@@ -317,6 +322,9 @@ class Seen:
         # What C code or a program wrote for it is known only when its notes are read.
         if found is not None and found.st_mtime_ns < self.began - _TICK_NS:
             self.read(path)
+
+    def host_lists(self, path: str) -> None:
+        self.by_host.add(path)
 
     def list(self, path: str) -> None:
         self.lists[path] = None
@@ -586,6 +594,8 @@ class _Forked:
 
     def append(self, path: str, *, is_log: bool) -> None:
         self._tell(b"w" if is_log else b"a", path)
+
+    def host_lists(self, path: str) -> None: ...
 
     def list(self, path: str) -> None:
         self._tell(b"d", path)
@@ -1360,6 +1370,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     if unseen := list(itertools.islice(others, _NAMED + 1)):
         words = ", ".join(map(short, unseen[:_NAMED]))
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
+    is_all_heard = not (seen.is_deaf or seen.missed or seen.unheard)
+    is_all_heard &= not (before.missed or before.unheard)
     found_in = dict[str, str | None]()
     for path, names in _found_in(seen, dirs, own_dirs).items():
         own_names = set(made_in.get(path, ()))
@@ -1409,7 +1421,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         **_rights(seen, counts, temporary),
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
         "found_in": {short(path): answer for path, answer in found_in.items()},
-        **_own(seen, counts),
+        **_own(seen, counts, is_all_heard=is_all_heard),
     }
 
 
@@ -1417,9 +1429,10 @@ class _Own(TypedDict):
     own_changed: list[str]
     own_seen: list[str]
     own_listed: list[str]
+    own_lists: list[str] | None
 
 
-def _own(seen: Seen, counts: _Counts) -> _Own:
+def _own(seen: Seen, counts: _Counts, *, is_all_heard: bool) -> _Own:
     real = functools.cache(os.path.realpath)
     root = os.path.join(real(_places.root), "")
 
@@ -1447,7 +1460,28 @@ def _own(seen: Seen, counts: _Counts) -> _Own:
         ),
         "own_seen": names(looks),
         "own_listed": names(filter(seen.is_in_own, seen.own_listed)),
+        "own_lists": _own_lists(seen, changed, root, real) if is_all_heard else None,
     }
+
+
+_MOST_LISTS = 1000  # to find the real name of each takes time
+
+
+def _own_lists(
+    seen: Seen, changed: set[str], root: str, real: Callable[[str], str]
+) -> list[str] | None:
+    def is_declared(folder: str) -> bool:
+        while folder and folder not in _dirs:
+            folder = folder.rpartition("/")[0]
+        return bool(folder)
+
+    if not _dirs or not any(map(is_declared, {_folder(path) for path in changed})):
+        return None
+    # What an earlier stage saw there, a module can have kept for this one.
+    lists = {*seen.lists, *_earlier.lists, *seen.by_host, *seen.before_python}
+    if len(lists) > _MOST_LISTS:
+        return None
+    return sorted((real(path) + "/").removeprefix(root).rstrip("/") or "." for path in lists)
 
 
 def _is_as_before(seen: Seen, path: str) -> bool:

@@ -107,6 +107,9 @@ class Listener(Protocol):
         """From now on these are two names of one file."""
 
     def list(self, path: str) -> None: ...
+    def host_lists(self, path: str) -> None:
+        """The host asked, as one of its loaders does: the stage can have got the names from it."""
+
     def gave(self, path: str, names: Sequence[Name] | None) -> None:
         """What the list gave of which `list` told last. Nobody says it where a program or C code
         lists, or where somebody took the function before it was heard."""
@@ -478,8 +481,12 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 if _is_removal():
                     return
                 path = posix.readlink(f"/proc/self/fd/{path}")
-            if not _is_import() and (told.hears_all or not _asker().startswith(own)):
-                path = _whole_from(None, path or ".")
+            if _is_import():
+                return
+            path = _whole_from(None, path or ".")
+            if not told.hears_all and _asker().startswith(own):
+                told.host_lists(path)
+            else:
                 if not _is_for_packages():
                     told.list(path)
                     _here.lists = path
