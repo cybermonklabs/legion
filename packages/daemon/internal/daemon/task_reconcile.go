@@ -1136,14 +1136,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
-	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
-	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
-		var superseded bool
-		if superseded, err = intake.TaskAdmissionSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision); err != nil {
-			return false, err
-		}
-		sessionTodo = !superseded
-	}
+	sessionTodo := snapshot.Parent != nil && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
