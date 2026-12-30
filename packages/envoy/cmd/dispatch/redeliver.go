@@ -48,7 +48,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		}
 		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
 	}
-	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, Limits: limits,
+	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, AwaitNATS: natsClient.AwaitConnected, Limits: limits,
 		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
 

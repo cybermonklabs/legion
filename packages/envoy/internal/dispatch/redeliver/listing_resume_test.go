@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -116,6 +117,223 @@ func ids(deliveries []githubtest.Delivery) []int64 {
 		ids = append(ids, delivery.ID)
 	}
 	return ids
+}
+
+func (h *harness) due(guid, event string, status, asked int, age time.Duration) githubtest.Delivery {
+	h.t.Helper()
+	now := h.clock.Now().UTC()
+	failed := h.deliverAt(guid, event, status, now.Add(-age))
+	entry := redeliver.PendingKey(now.Add(-time.Minute), guid)
+	stored := map[string]any{
+		"attempts": asked, "refusals": 0, "first_delivered_at": failed.DeliveredAt, "delivery": failed, "pending": entry,
+	}
+	if asked > 0 {
+		stored["last_attempt_at"], stored["next_attempt_at"] = now.Add(-2*time.Hour), now.Add(-time.Minute)
+	}
+	value, err := json.Marshal(stored)
+	if err != nil {
+		h.t.Fatalf("encode the record of %s: %v", guid, err)
+	}
+	if _, err := h.state.Create("guid."+guid, value); err != nil {
+		h.t.Fatalf("write the record of %s: %v", guid, err)
+	}
+	if _, err := h.state.Put(entry, nil); err != nil {
+		h.t.Fatalf("write the index entry of %s: %v", guid, err)
+	}
+	return failed
+}
+
+func (h *harness) sweptUpToNow() {
+	h.t.Helper()
+	at := h.clock.Now().UTC().Format(time.RFC3339)
+	for key, value := range map[string]string{"cursor": fmt.Sprintf(`{"at":%q,"indexed":true}`, at), "index": fmt.Sprintf(`{"at":%q}`, at)} {
+		if _, err := h.state.Put(key, []byte(value)); err != nil {
+			h.t.Fatalf("write the %s an earlier sweep left: %v", key, err)
+		}
+	}
+}
+
+func TestADeliveryNeverAskedForIsRequestedBeforeFourHundredRepeats(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, event string
+		status      int
+	}{
+		{"repeats last answered 422", "check_run", http.StatusUnprocessableEntity},
+		{"repeats last answered 503", "pull_request", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessWithoutRateStore(t)
+			h.sweptUpToNow()
+			for i := range 400 {
+				h.due(fmt.Sprintf("guid-repeat-%03d", i), "pull_request", tc.status, 3, 10*time.Hour+time.Duration(i)*time.Second)
+			}
+			never := h.due("guid-never", tc.event, http.StatusServiceUnavailable, 0, time.Hour)
+			report := h.sweep(redeliver.Options{})
+			got := h.requests()
+			if len(got) != 300 || got[0] != never.ID {
+				t.Fatalf("the sweep sent %d requests, the one never asked for at place %d of them; want 300 with it first", len(got), slices.Index(got, never.ID))
+			}
+			if report.Listed != 0 || report.IndexEntries != 401 || !report.Capped {
+				t.Fatalf("the sweep listed %d failures, read %d index entries and was capped %t; want none, 401 and true: the records alone say what was asked for", report.Listed, report.IndexEntries, report.Capped)
+			}
+		})
+	}
+}
+
+func TestASweepAsksForEveryEventBeforeCIResultsAndForExpiringCIResultsBeforeNewOnes(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.sweptUpToNow()
+	const down, refused = http.StatusServiceUnavailable, http.StatusUnprocessableEntity
+	last := []githubtest.Delivery{
+		h.due("guid-422-push", "push", refused, 0, 71*time.Hour),
+		h.due("guid-422-pr", "pull_request", refused, 5, 70*time.Hour),
+		h.due("guid-422-job", "workflow_job", refused, 0, 71*time.Hour),
+	}
+	before := []githubtest.Delivery{
+		h.due("guid-push", "push", down, 0, 9*time.Hour),
+		h.due("guid-review", "pull_request_review", down, 0, 8*time.Hour),
+		h.due("guid-run", "workflow_run", down, 0, 7*time.Hour),
+		h.due("guid-comment", "issue_comment", down, 0, 6*time.Hour),
+		h.due("guid-pr-asked", "pull_request", down, 1, 60*time.Hour),
+		h.due("guid-push-asked", "push", down, 9, 50*time.Hour),
+		h.due("guid-suite-expiring", "check_suite", down, 0, 71*time.Hour),
+		h.due("guid-job-expiring", "workflow_job", down, 0, 48*time.Hour+time.Minute),
+	}
+	after := []githubtest.Delivery{
+		h.due("guid-check", "check_run", down, 0, 20*time.Hour),
+		h.due("guid-job", "workflow_job", down, 0, 47*time.Hour),
+		h.due("guid-check-asked", "check_run", down, 1, 65*time.Hour),
+		h.due("guid-job-asked", "workflow_job", down, 1, 3*time.Hour),
+	}
+	gone := h.due("guid-gone", "push", down, 0, 73*time.Hour)
+	listed := h.deliverAt("guid-check-new", "check_run", down, h.clock.Now().Add(-time.Minute))
+	want := slices.Concat(ids(before), []int64{listed.ID}, ids(after), ids(last))
+
+	runningSweep(h.sweeper())
+	if got := h.requests(); !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: events before CI results and 422 last; in each group what was never asked for first; then the oldest first, but of the CI results with more than 24 hours left the newest first", got, want)
+	}
+	if requested(h.requests(), gone.ID) != 0 {
+		t.Fatalf("the sweep asked for %d, which GitHub no longer keeps", gone.ID)
+	}
+	line := []string{
+		" due_events=6 ", " due_ci_results=7 ", " due_answered_422=3 ",
+		" expired_events=1 ", " expired_ci_results=0 ", " expired_answered_422=0 ", " capped=false",
+	}
+	if h.logs.count("webhook redelivery sweep", line...) != 1 {
+		t.Fatalf("the pass line does not carry %v:\n%s", line, h.logs)
+	}
+}
+
+func TestADeliveryAnswered422WaitsUpToTwelveHoursAndIsAskedForUntilItExpires(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusUnprocessableEntity })
+	first := h.clock.Now()
+	h.deliverAt("guid-refused", "check_run", http.StatusServiceUnavailable, first)
+	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
+	sweep := func() redeliver.Outcome {
+		t.Helper()
+		sweeper := h.sweeper()
+		sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+			return envoybustest.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+		}
+		return outcome(runSweep(t, sweeper), "guid-refused")
+	}
+	if got := sweep(); got != redeliver.Redelivered {
+		t.Fatalf("the first sweep: outcome %q, want %q", got, redeliver.Redelivered)
+	}
+
+	due, expires := first, first.Add(72*time.Hour)
+	for i, wait := range []time.Duration{
+		2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, 64 * time.Minute,
+		128 * time.Minute, 256 * time.Minute, 512 * time.Minute, 12 * time.Hour, 12 * time.Hour, 12 * time.Hour,
+		12 * time.Hour, 12 * time.Hour, 12 * time.Hour,
+	} {
+		due = due.Add(duty.LeasePeriod(wait))
+		if last := expires.Add(-redeliver.Interval); due.After(last) {
+			due = last
+		}
+		h.clock.Set(due.Add(-time.Minute))
+		if got := sweep(); got == redeliver.Redelivered {
+			t.Fatalf("a minute before age %s, request %d was sent; want it a backoff of %s after the one before", due.Sub(first), i+2, wait)
+		}
+		scans, _ := counting.counts()
+		h.clock.Set(due)
+		if got := sweep(); got != redeliver.Redelivered {
+			t.Fatalf("at age %s: outcome %q, want %q, request %d a backoff of %s after the one before", due.Sub(first), got, redeliver.Redelivered, i+2, wait)
+		}
+		if after, _ := counting.counts(); after != scans {
+			t.Fatalf("at age %s the sweep read the whole bucket; want the index alone to bring the delivery back", due.Sub(first))
+		}
+	}
+	h.clock.Set(expires)
+	if got := sweep(); got != redeliver.Expired {
+		t.Fatalf("72 hours after the first attempt: outcome %q, want %q", got, redeliver.Expired)
+	}
+}
+
+func TestTheAnswerToARepeatDecidesHowLongTheNextOneWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		before, last int
+		want         time.Duration
+	}{
+		{"503 after 422", http.StatusUnprocessableEntity, http.StatusServiceUnavailable, time.Hour},
+		{"422 after 503", http.StatusServiceUnavailable, http.StatusUnprocessableEntity, 256 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessWithoutRateStore(t)
+			h.sweptUpToNow()
+			asked := h.clock.Now()
+			failed := h.due("guid-repeat", "check_run", tc.before, 7, 10*time.Hour)
+			h.webhook.SetRedeliver(func(githubtest.Attempt) int { return tc.last })
+			if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered {
+				t.Fatalf("the due repeat: outcome %q, want %q", got, redeliver.Redelivered)
+			}
+			h.clock.Advance(redeliver.Interval)
+			h.sweep(redeliver.Options{})
+			want := asked.Add(duty.LeasePeriod(tc.want)).UTC()
+			if got := h.record("", failed.GUID)["next_attempt_at"]; got != want.Format(time.RFC3339) {
+				t.Fatalf("after 8 requests, the last answered %d, the next is due at %v, want %s, nine tenths of %s on", tc.last, got, want.Format(time.RFC3339), tc.want)
+			}
+			if entries := h.indexEntries(failed.GUID); entries != 1 {
+				t.Fatalf("the delivery has %d index entries, want one: %v", entries, h.keys())
+			}
+		})
+	}
+}
+
+func TestThePassLineCountsTheOpenDeliveriesLastAnswered422(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
+		if attempt.GUID == "guid-down" {
+			return http.StatusServiceUnavailable
+		}
+		return http.StatusUnprocessableEntity
+	})
+	for _, guid := range []string{"guid-down", "guid-refused-a", "guid-refused-b"} {
+		h.fail(guid, http.StatusServiceUnavailable, time.Minute)
+	}
+	h.sweep(redeliver.Options{})
+	h.clock.Advance(time.Minute)
+	h.sweep(redeliver.Options{})
+	h.clock.Advance(redeliver.Lookback)
+	counted := h.clock.Now().UTC().Format(time.RFC3339)
+	sweeper := h.sweeper()
+	for range 2 {
+		runningSweep(sweeper)
+		h.clock.Advance(time.Minute)
+	}
+	if got := h.logs.count("webhook redelivery sweep", " open_answered_422=2 ", " open_answered_422_at="+counted); got != 2 {
+		t.Fatalf("%d pass lines carry the two open deliveries last answered 422, counted at %s; want 2:\n%s", got, counted, h.logs)
+	}
 }
 
 func TestASweepRedeliversExpiringPullRequestsAndWorkflowRunsBeforeTheBulkBacklog(t *testing.T) {
@@ -366,7 +584,7 @@ func TestAnOlderFirstSweepRequestsTheNewestAttemptOfADelivery(t *testing.T) {
 	}
 }
 
-func TestNewBulkFailuresAndDueRetriesUseTheBudgetBeforeQueuedBulkFailures(t *testing.T) {
+func TestADueRepeatUsesTheBudgetAfterEveryFailureNeverAskedFor(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWithoutRateStore(t)
 	sweep := func() redeliver.Report {
@@ -379,7 +597,7 @@ func TestNewBulkFailuresAndDueRetriesUseTheBudgetBeforeQueuedBulkFailures(t *tes
 		}
 		return report
 	}
-	due := h.fail("guid-due", http.StatusServiceUnavailable, time.Minute)
+	due := h.deliverAt("guid-due", "check_run", http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
 	sweep()
 	h.webhook.Refuse(due.ID, 0)
@@ -399,18 +617,16 @@ func TestNewBulkFailuresAndDueRetriesUseTheBudgetBeforeQueuedBulkFailures(t *tes
 	}
 
 	h.clock.Advance(redeliver.Interval)
-	fresh := h.fail("guid-new", http.StatusServiceUnavailable, 30*time.Second)
+	fresh := h.deliverAt("guid-new", "check_run", http.StatusServiceUnavailable, h.clock.Now().Add(-30*time.Second))
 	before := len(h.requests())
-	sweep()
-	if got := h.requests()[before:]; len(got) < 2 || got[0] != fresh.ID || got[1] != due.ID {
-		t.Fatalf("the sweep after the one the burst stopped asked for %v first, want %d, the newest failure, then %d, the due retry, before the backlog",
-			got[:min(len(got), 3)], fresh.ID, due.ID)
-	}
-	for range 8 {
-		h.clock.Advance(redeliver.Interval)
+	for range 9 {
 		sweep()
+		h.clock.Advance(redeliver.Interval)
 	}
 	requests := h.requests()
+	if first, last := requests[before], requests[len(requests)-1]; first != fresh.ID || last != due.ID {
+		t.Fatalf("the sweeps after the one the burst stopped asked for %d first and %d last, want %d, the newest failure, first and %d, the due repeat, last", first, last, fresh.ID, due.ID)
+	}
 	for _, id := range burst {
 		if n := requested(requests, id); n != 1 {
 			t.Fatalf("the burst's delivery %d was asked for %d times, want once: GitHub delivered it at the first", id, n)

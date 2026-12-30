@@ -262,7 +262,7 @@ func TestSweepAsksAgainForEveryFailedDeliveryUntilGitHubRecordsItOK(t *testing.T
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Redelivered {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.Redelivered)
 	}
-	for i, backoff := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour} {
+	for i, backoff := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, 64 * time.Minute} {
 		due := duty.LeasePeriod(backoff)
 		h.clock.Advance(due - time.Second)
 		if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Waiting {
@@ -1263,14 +1263,14 @@ func TestFirstSweepLooksBack72HoursThenResumesFromItsCursor(t *testing.T) {
 	recent := h.fail("guid-recent", http.StatusServiceUnavailable, 30*time.Minute)
 
 	h.sweep(redeliver.Options{})
-	if got, want := h.requests(), []int64{recent.ID, backlog.ID}; !slices.Equal(got, want) {
+	if got, want := h.requests(), []int64{backlog.ID, recent.ID}; !slices.Equal(got, want) {
 		t.Fatalf("first sweep requested %v, want the failures inside the 72 hours %v", got, want)
 	}
 
 	h.clock.Advance(3 * time.Hour)
 	inGap := h.fail("guid-in-gap", http.StatusServiceUnavailable, 2*time.Hour)
 	h.sweep(redeliver.Options{})
-	if got, want := h.requests(), []int64{recent.ID, backlog.ID, inGap.ID}; !slices.Equal(got, want) {
+	if got, want := h.requests(), []int64{backlog.ID, recent.ID, inGap.ID}; !slices.Equal(got, want) {
 		t.Fatalf("after a gap requested %v, want %v", got, want)
 	}
 	if h.logs.count("webhook redelivery sweep resuming after a gap") != 1 {
@@ -2364,8 +2364,8 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-second", http.StatusServiceUnavailable, 2*time.Minute)
-	h.fail("guid-first", http.StatusServiceUnavailable, time.Minute)
+	h.fail("guid-first", http.StatusServiceUnavailable, 2*time.Minute)
+	h.fail("guid-second", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		h.clock.Advance(time.Minute)
 		return http.StatusOK
