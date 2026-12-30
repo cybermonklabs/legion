@@ -9,11 +9,11 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 
-/** The session whose mail it is. */
 export const SESSION = "s";
 
 const PAGE_MAX = 2;
 const WAIT_MS = 3_000;
+const WAIT_LONG_MS = 30 * 24 * 60 * 60_000;
 
 interface Stored {
   readonly spot: SessionPlace;
@@ -41,7 +41,11 @@ export function isNewer(next: SessionHandled, old: SessionHandled | null, log: s
   return next.log_id === old.log_id ? next.log_seq > old.log_seq : next.log_id === log;
 }
 
-/** The mailbox of one session with its record, and the log and the list from which fan-out copies. */
+/**
+ * The mailbox of one session with its record, and the log and the list from which fan-out copies. A copy made again
+ * keeps the message's old place in the log. If the place fell and another program took the gap that tells it, only a
+ * page from the place still shows it (`isFallUntold`).
+ */
 export class MailService {
   store = "m1";
   log = "l1";
@@ -50,6 +54,8 @@ export class MailService {
   place = 0n;
   handled: SessionHandled | null = null;
   gaps: SessionMailPageGap[] = [];
+  isFallUntold = false;
+  late?: SessionLiveCopy;
   #stored: Stored[] = [];
   readonly #logPlaces = new Map<string, bigint>();
   #lost: string[] = [];
@@ -57,18 +63,15 @@ export class MailService {
   #logSeq = 0n;
   #losses = 0;
 
-  /** The messages that a page can show, by their numbers. */
   get visible(): readonly SessionMessageCopy[] {
     return this.#stored.flatMap(({ copy, isHidden }) =>
       copy === undefined || isHidden ? [] : [copy]
     );
   }
 
-  /** A copy of an older list counts under the number of that list. */
   stores(id = `x${++this.#ids}`, list_seq = this.list): SessionLiveCopy {
-    const key = `${this.log}:${id}`;
-    const spot = this.#next(this.#logPlaces.get(key));
-    this.#logPlaces.set(key, spot.log_seq);
+    const spot = this.#next(this.#logPlaces.get(id));
+    this.#logPlaces.set(id, spot.log_seq);
     const copy: SessionMessageCopy = {
       ...spot,
       session: SESSION,
@@ -88,15 +91,17 @@ export class MailService {
     return { mailbox_id: this.store, copy };
   }
 
-  /** Fan-out copies the same entry of the log once more, under a new number of the mailbox. */
   storesAgain(which: "first" | "last"): SessionLiveCopy | undefined {
-    const id = this.visible.at(which === "first" ? 0 : -1)?.message_id;
+    const ids = this.visible
+      .map(({ message_id: id }) => id)
+      .filter((id) => this.#logPlaces.has(id));
+    const id = ids.at(which === "first" ? 0 : -1);
     return id === undefined ? undefined : this.stores(id);
   }
 
   storesLost(): SessionLiveCopy | undefined {
     const id = this.#lost.shift();
-    return id === undefined ? undefined : this.stores(id);
+    return id === undefined || !this.#logPlaces.has(id) ? undefined : this.stores(id);
   }
 
   storesGap(): SessionLiveCopy {
@@ -120,16 +125,16 @@ export class MailService {
     return one !== undefined;
   }
 
-  /** Nothing where the request counts in another mailbox. */
   page(
     request: Omit<SessionMailRequest, "request_id">,
-    how: "whole" | "waits before a copy" | "behind"
+    how: "whole" | "waits before a copy" | "waits long before a copy" | "behind"
   ): SessionMailPage | undefined {
     if (request.mailbox_id !== undefined && request.mailbox_id !== this.store) return undefined;
     const from = request.after.get(SESSION) ?? this.place;
     const known = how === "behind" && this.last > from ? this.last - 1n : this.last;
     const all = this.visible.filter(({ seq }) => seq > from && seq <= known);
-    const unjudged = how === "waits before a copy" ? all.pop() : undefined;
+    const isLong = how === "waits long before a copy";
+    const unjudged = isLong || how === "waits before a copy" ? all.pop() : undefined;
     const copies = all.slice(0, PAGE_MAX);
     const more = all.length > copies.length;
     const end = more ? copies.at(-1)?.seq : unjudged?.before;
@@ -143,12 +148,11 @@ export class MailService {
       gaps: [...this.gaps],
       given_again: [],
       more,
-      ...(waits ? { retry_after_ms: WAIT_MS } : {}),
+      ...(waits ? { retry_after_ms: isLong ? WAIT_LONG_MS : WAIT_MS } : {}),
       ...(request.after.size === 0 && this.handled !== null ? { host_handled: this.handled } : {}),
     };
   }
 
-  /** Fan-out's row can hold a place back for a while. The rest of the receipt counts all the same. */
   receives(receipt: Receipt, isHeldBack: boolean): SessionPlace | undefined {
     if (receipt.store !== this.store) return undefined;
     if (!isHeldBack && receipt.spot !== undefined && receipt.spot.seq > this.place)
@@ -160,11 +164,17 @@ export class MailService {
     return this.spotAt(this.place);
   }
 
-  /** Another program of the session confirms one copy more, or all. */
   confirmsElsewhere(which: "one" | "all"): boolean {
     if (this.place === this.last) return false;
     this.place = which === "one" ? this.place + 1n : this.last;
     return true;
+  }
+
+  confirmsGapsElsewhere(): boolean {
+    const isGap = this.gaps.length > 0;
+    this.gaps = [];
+    this.isFallUntold ||= isGap;
+    return isGap;
   }
 
   restoresRecords(): boolean {
@@ -174,8 +184,9 @@ export class MailService {
     return true;
   }
 
-  /** The mailbox loses its end, and nobody knows how far its record still holds. */
   restoresMailboxes(): boolean {
+    const copy = this.visible.at(-1);
+    if (copy !== undefined) this.late = { mailbox_id: this.store, copy };
     this.store = `m${Number(this.store.slice(1)) + 1}`;
     const lost = this.#stored.splice(-2);
     this.#lost = lost.flatMap(({ copy }) => (copy === undefined ? [] : [copy.message_id]));
@@ -185,10 +196,10 @@ export class MailService {
     return true;
   }
 
-  /** The log ends lower under its new identity. The copies that the mailbox has keep their old places. */
   restoresLog(): boolean {
     this.log = `l${Number(this.log.slice(1)) + 1}`;
     this.#logSeq /= 2n;
+    for (const [id, place] of this.#logPlaces) if (place > this.#logSeq) this.#logPlaces.delete(id);
     this.list = 1n;
     this.notesGap();
     return true;

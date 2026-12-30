@@ -167,9 +167,9 @@ export function callReceipt(turn: Turn): void {
     return;
   const receipt = receiptOf(turn.state);
   if (receipt === undefined) return;
-  const isNew = isPlaceNew(turn.state.mailbox);
-  if (turn.state.lanes.receipt.isRepair && isNew) lane(turn, "receipt", {});
-  const isNews = isNew || receipt.handled !== null || receipt.gaps.length > 0;
+  if (turn.state.lanes.receipt.isRepair && isPlaceNew(turn.state.mailbox))
+    lane(turn, "receipt", {});
+  const isNews = receipt.handled !== null || receipt.gaps.length > 0;
   if (!(turn.state.lanes.receipt.isRepair && isNews) && !can(turn, turn.state.lanes.receipt))
     return;
   const row = turn.state.row.entries.flatMap(({ item }) =>
