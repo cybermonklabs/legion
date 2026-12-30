@@ -707,6 +707,25 @@ func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
 	}
 }
 
+func TestATerminalsViewDialsNothing(t *testing.T) {
+	l := startLauncher(t)
+	plugin := agentstream.NewMemory()
+	plugin.SetReplay(dispatchSession, agentstream.Frame(`{"v":1,"session_id":"`+dispatchSession+`","frames":[]}`))
+	plugin.SetHistory(dispatchSession, contracts.AgentStreamHistoryProbe, agentstream.Frame(`{"v":1,"kind":"history","session_id":"`+dispatchSession+`","frames":[]}`))
+	source := newSource(t, l, plugin)
+	v := watch(t, source)
+	v.replay()
+	for _, before := range []string{contracts.AgentStreamHistoryProbe, "a-place-of-the-plugin"} {
+		_, _ = source.History(t.Context(), dispatchSession, before)
+	}
+	_, _ = source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.dials != 0 {
+		t.Errorf("a session whose plugin answers was dialed %d times over ACP", l.dials)
+	}
+}
+
 func TestASessionNobodyServesKeepsTodaysStream(t *testing.T) {
 	l := startLauncher(t)
 	l.gone = true
