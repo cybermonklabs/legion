@@ -10,10 +10,12 @@ import {
 } from "../../components/focus-place";
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
+import { useWriteSelection } from "../writes/write-store";
 
 interface FormRefusal {
   readonly error: ApiError;
   readonly press: FormRefusalPress;
+  readonly row?: number;
   focusOwed: boolean;
   reasonOwed: boolean;
 }
@@ -173,12 +175,20 @@ export function settlePress(press: FormRefusalPress | undefined): void {
 
 export function setFormRefusal(
   key: string,
-  refusal: { readonly error: ApiError; readonly press: FormRefusalPress } | undefined
+  refusal: Pick<FormRefusal, "error" | "press" | "row"> | undefined
 ): void {
-  if (refusal === undefined && !refusals.has(key)) return;
-  if (refusal === undefined && watched?.press.at === refusals.get(key)?.press.at) endPressWatch();
-  if (refusal === undefined) refusals.delete(key);
-  else refusals.set(key, { ...refusal, focusOwed: refusal.press.byReader, reasonOwed: true });
+  const before = refusals.get(key);
+  if (refusal === undefined) {
+    if (before === undefined) return;
+    if (watched?.press.at === before.press.at) endPressWatch();
+    refusals.delete(key);
+  } else {
+    const again = before?.error === refusal.error;
+    const { byReader } = refusal.press;
+    if (again && !byReader) return;
+    const reasonOwed = again ? before.reasonOwed : true;
+    refusals.set(key, { ...refusal, focusOwed: byReader, reasonOwed });
+  }
   listeners.tell(key);
 }
 
@@ -188,7 +198,14 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
     [key]
   );
   const refusal = useSyncExternalStore(subscribe, () => refusals.get(key));
-  return refusal === undefined || refusal.press.versions !== versions ? undefined : refusal.error;
+  const row = refusal?.row;
+  const saidByRow = useWriteSelection(
+    `form-refusal:${row ?? ""}`,
+    row === undefined ? [] : [{ id: row }],
+    ([each]) => (each?.status === "refused" ? each.refusal : undefined)
+  );
+  if (refusal === undefined || refusal.press.versions !== versions) return undefined;
+  return row === undefined || saidByRow === refusal.error ? refusal.error : undefined;
 }
 
 export function takeFormRefusalFocus(

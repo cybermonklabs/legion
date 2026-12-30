@@ -4,12 +4,18 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
+import { FINAL_REFUSALS } from "../../__tests__/final-refusals";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
-import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
-import { answerAskRequest, api } from "../../api/client";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, answerAskRequest, api } from "../../api/client";
 import type { AskRead, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -18,7 +24,14 @@ import { AskCard } from "./AskCard";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
-import { inboxIssue, mockIssueReads, renderInbox, widenToReadingPane } from "./inbox-page-fixture";
+import {
+  inboxIssue,
+  mockIssueReads,
+  renderInbox,
+  selectedIds,
+  shortRow,
+  widenToReadingPane,
+} from "./inbox-page-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -31,6 +44,7 @@ const REFUSED = `${UNSURE} Dispatch's last answer: "This attempt was forbidden".
 const TEXT = "Ship it today.";
 
 const asked: InboxRow = inboxIssue("ask-a", "CORE-1", "Which approach?");
+const other: InboxRow = inboxIssue("ask-b", "CORE-2", "Which format?");
 const thread: AskRead = {
   answers: [],
   ask: asked,
@@ -43,6 +57,12 @@ const thread: AskRead = {
   route_status: null,
   route_status_reason: null,
 };
+
+const approval: InboxRow = inboxIssue("ask-a", "CORE-1", "Approve the plan?", {
+  kind: "approval",
+  options: [{ label: "Approve" }, { label: "Request changes" }],
+});
+const APPROVE = { ask: approval, selected: ["Approve"], text: "" };
 
 async function withKeptAnswer(
   where: "a card of its own" | "the Inbox",
@@ -80,12 +100,21 @@ async function withKeptWrite(
   ask: InboxRow = asked
 ): Promise<void> {
   const { key, kept } = await keptBeforeReload(write);
-  const { client } = reloadWith(key, kept);
+  await onPage(where, reloadWith(key, kept).client, body, ask);
+}
+
+async function onPage(
+  where: "a card of its own" | "the Inbox",
+  client: QueryClient,
+  body: (place: HTMLElement, client: QueryClient) => Promise<void>,
+  ask: InboxRow
+): Promise<void> {
   const inInbox = where === "the Inbox";
+  const read = { ...thread, ask };
   const width = widenToReadingPane();
   const mocks = [
-    spyOn(api, "getInbox").mockResolvedValue(inInbox ? [ask] : []),
-    mockAskReads([ask]),
+    spyOn(api, "getInbox").mockResolvedValue(inInbox ? [ask, other] : []),
+    mockAskReads([ask, other]),
     mockIssueReads(),
   ];
   const { unmount } = renderInbox(inInbox ? "/?item=ask-a" : "/", {
@@ -94,7 +123,7 @@ async function withKeptWrite(
         <PendingWritesIndicator />
         {inInbox ? null : (
           <section data-testid="own-card">
-            <AskCard ask={ask} getAskThread={async () => thread} initialThread={thread} />
+            <AskCard ask={ask} getAskThread={async () => read} initialThread={read} />
           </section>
         )}
       </>
@@ -122,64 +151,213 @@ test.each(["the Inbox", "a card of its own"] as const)(
   }
 );
 
-test("an answer kept over a reload says on a card of its own that it may have been saved, whoever sends it again and however that ends", async () => {
-  await withKeptAnswer("a card of its own", async (place, answers, client) => {
-    await within(place).findByRole("button", { name: "Retry" });
-    await onFakeClock(() =>
-      walkKeptRefusals({ client, doubt: UNSURE, place: () => place, sent: answers })
-    );
-  });
-});
-
-test("a question back kept over a reload says on a card of its own that it may have been sent, whoever sends it again and however that ends", async () => {
-  const comments = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  await withKeptWrite(
-    "a card of its own",
-    {
-      label: "Question back on “Which approach?”",
-      request: askCommentRequest(asked, "Ship what, exactly?"),
-      subject: "clarification:ask-a",
-    },
-    async (place, client) => {
+test.each([...KEPT_ORDERS])(
+  "an answer kept over a reload says on a card of its own what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    await withKeptAnswer("a card of its own", async (place, answers, client) => {
       await within(place).findByRole("button", { name: "Retry" });
       await onFakeClock(() =>
-        walkKeptRefusals({
-          client,
-          doubt: "Dispatch has not confirmed your clarification: it may have been sent.",
-          place: () => place,
-          sent: comments,
-        })
+        walkKeptRefusals({ client, doubt: UNSURE, place: () => place, sent: answers, steps })
       );
-    }
-  );
-});
+    });
+  }
+);
 
-test("a kept Approve that Pending changes sends again and Dispatch refuses for the form of The Spec puts the findings into the card's note, picks Request changes, and leaves no row", async () => {
-  const ask = inboxIssue("ask-a", "CORE-1", "Approve the plan?", {
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-  });
+test.each([...KEPT_ORDERS])(
+  "a question back kept over a reload says on a card of its own what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const comments = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    await withKeptWrite(
+      "a card of its own",
+      {
+        label: "Question back on “Which approach?”",
+        request: askCommentRequest(asked, "Ship what, exactly?"),
+        subject: "clarification:ask-a",
+      },
+      async (place, client) => {
+        await within(place).findByRole("button", { name: "Retry" });
+        await onFakeClock(() =>
+          walkKeptRefusals({
+            client,
+            doubt: "Dispatch has not confirmed your clarification: it may have been sent.",
+            place: () => place,
+            sent: comments,
+            steps,
+          })
+        );
+      }
+    );
+  }
+);
+
+test.each([...KEPT_ORDERS])(
+  "an approval kept over a reload says on a question card of its own what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    await withKeptAnswer(
+      "a card of its own",
+      async (place, answers, client) => {
+        await within(place).findByRole("button", { name: "Retry" });
+        await onFakeClock(() =>
+          walkKeptRefusals({ client, doubt: UNSURE, place: () => place, sent: answers, steps })
+        );
+      },
+      APPROVE
+    );
+  }
+);
+
+test.each([...FINAL_REFUSALS])(
+  "a kept answer that Dispatch refuses with $code has no Retry on the card and none in Pending changes",
+  async ({ refusal }) => {
+    await withKeptAnswer("the Inbox", async (place, answers) => {
+      answers.mockImplementation(() => Promise.reject(refusal()));
+      const user = userEvent.setup();
+      await user.click(await within(place).findByRole("button", { name: "Retry" }));
+      await within(place).findByRole("alert");
+      expect(within(place).queryByRole("button", { name: "Retry" })).toBeNull();
+      const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+      expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(within(row).getByRole("button", { name: "Discard" })).toBeInTheDocument();
+    });
+  }
+);
+
+const listed = () => within(screen.getByTestId("pending-writes")).getByRole("listitem");
+const FINDINGS = `${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Answer.`;
+
+function expectFindings(place: HTMLElement, unsure = false): void {
+  expect(place.textContent).toContain(unsure ? `${UNSURE} ${FINDINGS}` : FINDINGS);
+  if (!unsure) expect(place.textContent).not.toContain(UNSURE);
+  expect(within(place).getByRole("radio", { name: "Request changes" })).toBeChecked();
+  expect(within(place).getByLabelText("Reason (required)")).toHaveValue(
+    specFormRefusalBody.changes_reason
+  );
+  expect(within(place).queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(within(listed()).queryByRole("button", { name: "Retry" })).toBeNull();
+}
+
+test.each([
+  { first: undefined, last: "the card", when: "its one Retry from the card" },
+  { first: undefined, last: "Pending changes", when: "its one Retry from Pending changes" },
+  {
+    first: "the card",
+    last: "Pending changes",
+    when: "a Retry from Pending changes after one from the card",
+  },
+  {
+    first: "Pending changes",
+    last: "Pending changes",
+    when: "a second Retry from Pending changes",
+  },
+  {
+    first: "Pending changes",
+    last: "the card",
+    when: "a Retry from the card after one from Pending changes",
+  },
+] as const)(
+  "a kept Approve that Dispatch refuses for the form of The Spec at $when picks Request changes, puts the findings into the note, and keeps its row until Discard",
+  async ({ first, last }) => {
+    await withKeptAnswer(
+      "the Inbox",
+      async (place, answers) => {
+        const user = userEvent.setup();
+        await within(place).findByRole("button", { name: "Retry" });
+        const retryFrom = async (from: "the card" | "Pending changes") => {
+          const part = from === "the card" ? place : listed();
+          await user.click(within(part).getByRole("button", { name: "Retry" }));
+        };
+        if (first !== undefined) {
+          await retryFrom(first);
+          await waitFor(() => expect(place.textContent).toContain(REFUSED));
+        }
+        answers.mockImplementation(() => Promise.reject(specFormRefusal()));
+        await retryFrom(last);
+        await waitFor(() => expect(place.textContent).toContain(FINDINGS));
+        expectFindings(place, first !== undefined);
+
+        await user.click(within(listed()).getByRole("button", { name: "Discard" }));
+        await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+        expect(place.textContent).not.toContain(FINDINGS);
+      },
+      APPROVE
+    );
+  }
+);
+
+async function selectAsk(id: string): Promise<void> {
+  await userEvent.setup().click(shortRow(id));
+  await waitFor(() => expect(selectedIds()).toEqual([id]));
+}
+
+test("a kept Approve that Pending changes sends again while another question is selected gives its findings to the card once that is selected", async () => {
   await withKeptAnswer(
     "the Inbox",
     async (place, answers) => {
-      const user = userEvent.setup();
-      await user.click(await within(place).findByRole("button", { name: "Retry" }));
-      expect((await within(place).findByRole("alert")).textContent).toStartWith(REFUSED);
-
+      await within(place).findByRole("button", { name: "Retry" });
+      await selectAsk("ask-b");
       answers.mockImplementation(() => Promise.reject(specFormRefusal()));
-      const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
-      await user.click(within(row).getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
-      expect(within(place).getByRole("radio", { name: "Request changes" })).toBeChecked();
-      expect(within(place).getByLabelText("Reason (required)")).toHaveValue(
-        specFormRefusalBody.changes_reason
+      await userEvent.setup().click(within(listed()).getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(shortRow("ask-a").textContent).toContain(specFormRefusalBody.refusal.split("\n")[0])
       );
-      expect(within(place).getByRole("alert").textContent).toBe(
-        `${UNSURE} ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Answer.`
-      );
+      await selectAsk("ask-a");
+      const pane = screen.getByTestId("inbox-pane");
+      await waitFor(() => expect(pane.textContent).toContain(FINDINGS));
+      expectFindings(pane);
     },
-    { ask, selected: ["Approve"], text: "" }
+    APPROVE
   );
+});
+
+test("a kept Approve refused for the form of The Spec says so again after a second reload, and nothing sends it again", async () => {
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  await withKeptAnswer(
+    "the Inbox",
+    async (place, answers, client) => {
+      const retry = await within(place).findByRole("button", { name: "Retry" });
+      answers.mockImplementation(() => Promise.reject(specFormRefusal()));
+      await userEvent.setup().click(retry);
+      await waitFor(() => expect(place.textContent).toContain(FINDINGS));
+      key = writesOf(client).rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+    },
+    APPROVE
+  );
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+  const answers = answerAskAnswers();
+  const sends = answers.mock.calls.length;
+  const client = signedInClient();
+  writesOf(client).resume("alice");
+  await onPage(
+    "the Inbox",
+    client,
+    async (place) => {
+      await waitFor(() => expect(place.textContent).toContain(FINDINGS));
+      expectFindings(place);
+      expect(answers.mock.calls).toHaveLength(sends);
+    },
+    approval
+  );
+});
+
+test("Answer pressed anew takes the place of a kept answer that Dispatch refused", async () => {
+  await withKeptAnswer("the Inbox", async (place, answers, client) => {
+    const user = userEvent.setup();
+    const denied = "You may not answer this";
+    answers.mockImplementation(() =>
+      Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: denied }))
+    );
+    await user.click(await within(place).findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(listed().textContent).toContain(denied));
+    expect(writesOf(client).rows()).toMatchObject([{ status: "refused" }]);
+
+    answers.mockImplementation(() => new Promise<never>(() => {}));
+    await user.type(within(place).getByLabelText("Your answer"), " Then tell me.");
+    await user.click(within(place).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(writesOf(client).rows()).toMatchObject([{ status: "sending" }]));
+    expect(within(place).queryByRole("alert")).toBeNull();
+  });
 });
 
 test("Discard in Pending changes ends the Inbox's words about a kept answer that was refused again", async () => {

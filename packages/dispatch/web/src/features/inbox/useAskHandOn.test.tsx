@@ -17,7 +17,7 @@ import {
 } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ORDERS_WITHOUT_KEY, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, askHandOnRequest, NetworkError } from "../../api/client";
 import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
@@ -469,43 +469,47 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
   }
 });
 
-test("a hand-on kept over a reload says outside the Inbox that it may have been made, whoever sends it again and however that ends", async () => {
-  const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
-  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
-  const { key, kept } = await keptBeforeReload({
-    label: "Ask handed to bob",
-    request: askHandOnRequest("ask-1", "bob"),
-    subject: "hand-on:ask-1",
-  });
-  const { client, writes } = reloadWith(key, kept);
-  const view = render(
-    <>
-      <QueryClientProvider client={client}>
-        <PendingWritesIndicator />
-      </QueryClientProvider>
-      <div data-testid="hand-on">
-        <MemoryRouter>
-          <QueryClientProvider client={client}>
-            <AskHandOn ask={issueAsk({ id: "ask-1" })} assignee={null} />
-          </QueryClientProvider>
-        </MemoryRouter>
-      </div>
-    </>
-  );
-  try {
-    const place = () => screen.getByTestId("hand-on");
-    await within(place()).findByRole("button", { name: "Retry" });
-    await onFakeClock(() =>
-      walkKeptRefusals({
-        client,
-        doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
-        place,
-        sent,
-      })
+test.each([...ORDERS_WITHOUT_KEY])(
+  "a hand-on kept over a reload says outside the Inbox what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+    const { key, kept } = await keptBeforeReload({
+      label: "Ask handed to bob",
+      request: askHandOnRequest("ask-1", "bob"),
+      subject: "hand-on:ask-1",
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(
+      <>
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+        <div data-testid="hand-on">
+          <MemoryRouter>
+            <QueryClientProvider client={client}>
+              <AskHandOn ask={issueAsk({ id: "ask-1" })} assignee={null} />
+            </QueryClientProvider>
+          </MemoryRouter>
+        </div>
+      </>
     );
-  } finally {
-    view.unmount();
-    writes.clear();
-    listUsers.mockRestore();
+    try {
+      const place = () => screen.getByTestId("hand-on");
+      await within(place()).findByRole("button", { name: "Retry" });
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
+          place,
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+      listUsers.mockRestore();
+    }
   }
-});
+);

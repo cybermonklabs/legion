@@ -5,11 +5,13 @@ import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import {
   AnswerNotKeptError,
   ApiError,
+  apiErrorMessage,
   busyRetryAfterMs,
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
+  isPreconditionFailed,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -131,18 +133,35 @@ function refusedByItsHandler(ending: Error): ending is ApiError {
   );
 }
 
-const REFUSED_EVERY_TIME: ReadonlyMap<string, number> = new Map([
-  ["ASK_NOT_OPEN", 409],
-  ["ISSUE_CLOSED", 409],
-  ["SNOOZE_INPUT", 400],
+const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
+  "ASK_ANSWER_CHANGED",
+  "ASK_ANSWERED",
+  "ASK_APPROVAL_REVIEW",
+  "ASK_CLOSED",
+  "ASK_EDITED",
+  "ASK_NOT_DECLINABLE",
+  "ASK_NOT_OPEN",
+  "ASK_RESOLVED",
+  "CAP_EXCEEDED",
+  "INVALID_ANSWER",
+  "INVALID_ASK_BLOCK",
+  "INVALID_MARKDOWN",
+  "INVALID_OP",
+  "ISSUE_CLOSED",
+  "NOT_ANSWERER",
+  "SNOOZE_INPUT",
+  "SPEC_FORM",
 ]);
 
-export function refusedForGood(refusal: unknown): refusal is ApiError {
-  if (!(refusal instanceof ApiError)) return false;
-  const { code, status } = refusal;
+function refusedEveryTime(refusal: unknown): refusal is ApiError {
   return (
-    refusedByItsHandler(refusal) || (code !== undefined && REFUSED_EVERY_TIME.get(code) === status)
+    isPreconditionFailed(refusal) ||
+    (refusal instanceof ApiError && REFUSED_EVERY_TIME.has(refusal.code))
   );
+}
+
+export function refusedForGood(refusal: unknown): refusal is ApiError {
+  return refusedEveryTime(refusal) || (refusal instanceof ApiError && refusedByItsHandler(refusal));
 }
 
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
@@ -164,7 +183,11 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
 }
 
 export function retryCanHelp(refusal: unknown): boolean {
-  return !(endedWithoutVerdict(refusal) && refusedForGood(refusal));
+  return !(refusedEveryTime(refusal) || (endedWithoutVerdict(refusal) && refusedForGood(refusal)));
+}
+
+export function failedWords(refusal: unknown, failed: string): string {
+  return retryCanHelp(refusal) ? failed : apiErrorMessage(refusal, failed);
 }
 
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
@@ -269,11 +292,11 @@ export function writeFailure(
   refused: string,
   decided?: string
 ): WriteFailure {
-  if (decided !== undefined) {
-    return { message: decidedNote(write.error, what, made, decided), retryable: false };
-  }
   return {
-    message: stoppedNote(write, what, made) ?? refused,
+    message:
+      decided === undefined
+        ? (stoppedNote(write, what, made) ?? refused)
+        : decidedNote(write.error, what, made, decided),
     retryable: retryCanHelp(write.error),
   };
 }

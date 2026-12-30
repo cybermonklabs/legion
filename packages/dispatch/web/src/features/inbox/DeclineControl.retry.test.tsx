@@ -9,7 +9,7 @@ import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/re
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, declineAskRequest, NetworkError } from "../../api/client";
 import type { Ask, AskRead, InboxRow } from "../../api/types";
 import { declineSubject } from "../ask-body/decline-write";
@@ -226,14 +226,14 @@ test.each(PLACES)(
   }
 );
 
-test.each(PLACES)(
-  "in %s, a decline kept over a reload says that it may have been made, whoever sends it again and however that ends",
-  async (where) => {
+test.each(PLACES.flatMap((where) => KEPT_ORDERS.map((order) => ({ ...order, where }))))(
+  "in $where, a decline kept over a reload says what its row in Pending changes says, sent again by $order",
+  async ({ steps, where }) => {
     const { client, declines } = await keptDecline();
     await onPage(
       where,
       ({ place }) =>
-        walkKeptRefusals({ client, doubt: UNSURE, place, sent: declines, toldAloud: false }),
+        walkKeptRefusals({ client, doubt: UNSURE, place, sent: declines, steps, toldAloud: false }),
       { client, declines }
     );
   }

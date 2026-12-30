@@ -11,7 +11,7 @@ import {
   signedInClient,
 } from "../../__tests__/reloaded-write";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, inboxDismissRequest } from "../../api/client";
 import type { InboxDismissResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -335,27 +335,31 @@ test("Done takes up a reload-kept move back under its stored subject and retries
   }
 });
 
-test("a dismissal kept over a reload says above the list that it may have been made, whoever sends it again and however that ends", async () => {
-  const sent = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
-  const { key, kept } = await keptBeforeReload({
-    label: "Threads dismissed",
-    request: inboxDismissRequest({ threads: ["reply:c1"] }),
-    subject: "dismiss:inbox",
-  });
-  const { client, writes } = reloadWith(key, kept);
-  const view = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
-  try {
-    await keptLine();
-    await onFakeClock(() =>
-      walkKeptRefusals({
-        client,
-        doubt: "Dispatch has not confirmed the dismissal of 1 thread: it may have been made.",
-        place: () => document.querySelector("[data-inbox-dismiss-kept]") as HTMLElement,
-        sent,
-      })
-    );
-  } finally {
-    view.unmount();
-    writes.clear();
+test.each([...KEPT_ORDERS])(
+  "a dismissal kept over a reload says above the list what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Threads dismissed",
+      request: inboxDismissRequest({ threads: ["reply:c1"] }),
+      subject: "dismiss:inbox",
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
+    try {
+      await keptLine();
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed the dismissal of 1 thread: it may have been made.",
+          place: () => document.querySelector<HTMLElement>("[data-inbox-dismiss-kept]"),
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
   }
-});
+);

@@ -49,7 +49,7 @@ import {
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { stoppedNote } from "../writes/keyed-write";
+import { failedWords, retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { askCommentRequest } from "./ask-comment";
@@ -175,7 +175,7 @@ export const REPLY_WORDS = {
   what: "your reply",
 } as const;
 
-function replySubject(askId: string): string {
+export function replySubject(askId: string): string {
   return `reply:${askId}`;
 }
 
@@ -227,7 +227,10 @@ export function replyRefusal(reply: {
   readonly error: unknown;
   readonly method: WriteMethod | undefined;
 }): string {
-  return stoppedNote(reply, REPLY_WORDS.what, REPLY_WORDS.made) ?? REPLY_WORDS.failed;
+  return (
+    stoppedNote(reply, REPLY_WORDS.what, REPLY_WORDS.made) ??
+    failedWords(reply.error, REPLY_WORDS.failed)
+  );
 }
 
 export function AskReplyComposer({
@@ -415,9 +418,13 @@ export function AskReplyComposer({
       ) : (
         <QueryError
           message={replyRefusal(submit)}
-          onRetry={() => {
-            if (!replyHeld()) submit.retry();
-          }}
+          onRetry={
+            retryCanHelp(submit.error)
+              ? () => {
+                  if (!replyHeld()) submit.retry();
+                }
+              : undefined
+          }
           retrying={sending}
         />
       )}

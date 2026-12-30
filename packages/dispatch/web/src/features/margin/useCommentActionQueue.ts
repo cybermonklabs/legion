@@ -1,12 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 
-import {
-  api,
-  apiErrorCodeIn,
-  apiErrorMessage,
-  type WriteBounds,
-  type WriteMethod,
-} from "../../api/client";
+import { api, apiErrorMessage, type WriteBounds, type WriteMethod } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { writeFailure } from "../writes/keyed-write";
@@ -25,20 +19,12 @@ export interface CommentActionFailure {
   retryable: boolean;
 }
 
-const permanentRefusals = new Set([
-  "CAP_EXCEEDED",
-  "INVALID_ASK_BLOCK",
-  "INVALID_MARKDOWN",
-  "INVALID_OP",
-]);
-
 function actionFailure(
   id: string,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
   const reason = apiErrorMessage(action.error, "Could not save this action.");
-  const decided = apiErrorCodeIn(action.error, permanentRefusals) ? reason : undefined;
-  return { id, ...writeFailure(action, "this action", "saved", reason, decided) };
+  return { id, ...writeFailure(action, "this action", "saved", reason) };
 }
 
 interface CommentActionQueueOptions<TContext> {

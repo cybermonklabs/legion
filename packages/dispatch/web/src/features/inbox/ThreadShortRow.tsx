@@ -8,7 +8,7 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { keptNote } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
-import { REPLY_WORDS, replyRefusal } from "./AskThread";
+import { REPLY_WORDS, replyRefusal, replySubject } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
 import { type HeldRefusal, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
@@ -63,10 +63,10 @@ export interface ShortRowProps {
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
  *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
- *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
- *  the Inbox holds with the ask (`held`), in the words of the card's own kept write (`keptNote`),
- *  as the row's one `alert` where the hold announces it there (`HeldRefusal.alert`) and as
- *  plain text otherwise; else that it is out (`out`); else nothing. */
+ *  `alert`; else the ending of a kept write of the row, read from its row in the store (`held`),
+ *  in the words of the card's own kept write (`keptNote`), as the row's one `alert` where the
+ *  Inbox announces a refused Retry there (`HeldRefusal.alert`) and as plain text otherwise; else
+ *  that it is out (`out`); else nothing. */
 export function RowWriteNote({
   held,
   out,
@@ -80,7 +80,7 @@ export function RowWriteNote({
   if (message !== undefined) {
     return (
       <div className="pl-6">
-        <QueryError alert={refusal !== undefined || held?.alert === "row"} message={message} />
+        <QueryError alert={refusal !== undefined || held?.alert === true} message={message} />
       </div>
     );
   }
@@ -137,13 +137,13 @@ export function ThreadShortRow({
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
-  // thread again. It says too Dispatch's refusal of the composer's own Retry of a kept reply,
-  // which the Inbox holds with the ask (`AskRetryRefusals`). The row is the one alert only when
-  // the hold chooses no surface for the subject (`HeldRefusal.alert`).
+  // thread again. It says too how a kept reply ended, read from its row in the store. The row is
+  // the one alert only when a Retry of the composer was refused and no composer is drawn for the
+  // subject (`HeldRefusal.alert`).
   // A remounted composer may announce instead. Later row and composer displays are plain text.
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
-  const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
+  const replyRefused = useHeldRefusalOf(replies, replySubject(thread.thread_id));
   const after = (
     <>
       {selected || thread.kind !== "ask" ? null : (

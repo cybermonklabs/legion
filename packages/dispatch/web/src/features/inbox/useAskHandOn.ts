@@ -40,7 +40,7 @@ export const HAND_ON_STOPPED_WORDS = {
   what: "the hand-on of this question",
 } as const;
 
-function handOnSubject(askId: string): string {
+export function handOnSubject(askId: string): string {
   return `hand-on:${askId}`;
 }
 
@@ -73,6 +73,7 @@ function handOnWrite(
       keys: inboxAsksKeys(queryClient),
     }),
     inline: true,
+    replacesRefused: () => true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {

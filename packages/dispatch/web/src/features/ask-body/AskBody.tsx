@@ -68,6 +68,7 @@ import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
@@ -720,7 +721,11 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast(clarification)}
+          onRetry={
+            retryCanHelp(clarification.error)
+              ? () => submitGuard.retryLast(clarification)
+              : undefined
+          }
           retrying={questionBackOut}
         />
       )}

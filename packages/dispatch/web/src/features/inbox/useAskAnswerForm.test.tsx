@@ -382,8 +382,8 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
       (within(after.view.container).getByLabelText("Your answer") as HTMLTextAreaElement).value
     ).toBe("Keep this draft.");
   } finally {
-    afterWrites.clear();
     after.view.unmount();
+    afterWrites.clear();
     realClock();
   }
 });
@@ -843,12 +843,12 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
       )
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    expect(writes.rows()).toEqual([]);
+    expect(screen.getByTestId("pending-writes").textContent).toContain("ask is already answered");
+    expect(writes.rows()).toHaveLength(1);
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2192,10 +2192,10 @@ test("a kept answer's refused own Retry is the card's one alert, in Dispatch's w
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(card).toContainElement(alert);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(screen.getByTestId("pending-writes").textContent).toContain(words);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2223,8 +2223,8 @@ test("a kept answer's Retry refused because the question changed says so and rea
     await waitFor(() => expect(getAskThread.mock.calls.length).toBeGreaterThan(reads));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2263,8 +2263,8 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
     expect(refusals).toHaveLength(1);
     expect(refusals[0]?.textContent).toContain(specFormRefusalBody.refusal);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2431,7 +2431,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       await act(async () => {
         retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
       });
-      await waitFor(() => expect(writes.rows()).toEqual([]));
+      await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
 
       page.rerender(renderTab(false));
       await waitFor(() =>
@@ -2441,7 +2441,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       );
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
-      expect(writes.rows()).toEqual([]);
+      expect(writes.rows()).toHaveLength(1);
     } finally {
       page.unmount();
       writes.clear();

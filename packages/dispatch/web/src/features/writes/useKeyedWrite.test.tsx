@@ -1133,9 +1133,9 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
           inline: true,
           label: () => "Answer",
           made: "saved",
-          onKeptError: (_error, write) => {
-            keptErrors.push({ drawnFor, subject: write.subject });
-            return false;
+          onKeptRefusal: (_error, id) => {
+            const refused = afterWrites.rows().find((row) => row.id === id);
+            keptErrors.push({ drawnFor, subject: refused?.subject });
           },
           onKeptSuccess: (_data, write) => {
             keptSuccesses.push({ drawnFor, subject: write.subject });
@@ -2128,7 +2128,56 @@ test("a kept stopped write the store holds no request of is no kept write of the
   }
 });
 
-test("a kept write's Retry that Dispatch refuses leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
+test.each([
+  { ends: "goes", replaces: true, statuses: ["sending"], unsure: false },
+  {
+    ends: "stays, since it may have been saved",
+    replaces: true,
+    statuses: ["refused", "sending"],
+    unsure: true,
+  },
+  {
+    ends: "stays where the surface does not replace it",
+    replaces: false,
+    statuses: ["refused", "sending"],
+    unsure: false,
+  },
+])(
+  "a new press beside a kept write that Dispatch refused: the refused one $ends",
+  async ({ replaces, statuses, unsure }) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    try {
+      const { client, writes } = await reloadedAnswers(["ask-1"]);
+      const surface = renderHook(
+        () => useKeyedWrite({ ...ANSWER_OF_ASK_1, replacesRefused: () => replaces }),
+        { wrapper: providerOf(client) }
+      );
+      try {
+        await waitFor(() => expect(surface.result.current.kept).toBeDefined());
+        const refusal = unsure
+          ? refusedBeforeKey()
+          : new ApiError(403, { code: "FORBIDDEN", error: "You may not do this" });
+        answerAsk.mockImplementationOnce(() => Promise.reject(refusal));
+        await act(async () => surface.result.current.kept?.retry?.());
+        await tick(0);
+        expect(surface.result.current.kept?.refusal).toBe(refusal);
+
+        await act(async () => surface.result.current.mutate());
+        await tick(0);
+        expect(writes.rows().map((row) => row.status)).toEqual(statuses as never);
+      } finally {
+        surface.unmount();
+        writes.clear();
+      }
+    } finally {
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
+test("a kept write's Retry that Dispatch refuses stays in the store refused, and is told once to the surface that names `onKeptRefusal`", async () => {
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise
@@ -2141,9 +2190,8 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
       () =>
         useKeyedWrite({
           ...ANSWER_OF_ASK_1,
-          onKeptError: (error) => {
+          onKeptRefusal: (error) => {
             told.push(error);
-            return false;
           },
         }),
       { wrapper: providerOf(client) }
@@ -2171,7 +2219,9 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
       });
       await tick(0);
       expect(told).toEqual([decided]);
-      expect(writes.rows().filter((row) => row.subject === "answer:ask-1")).toEqual([]);
+      saying.rerender();
+      await tick(0);
+      expect(told).toEqual([decided]);
 
       const leavingRefused = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => leavingRefused.promise);
@@ -2181,9 +2231,14 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
         leavingRefused.reject(decided);
       });
       await tick(0);
-      expect(writes.rows()).toMatchObject([
-        { claimed: false, refusal: decided, status: "refused", subject: "answer:ask-3" },
-      ]);
+      expect(writes.rows()).toMatchObject(
+        ["answer:ask-1", "answer:ask-3"].map((subject) => ({
+          claimed: false,
+          refusal: decided,
+          status: "refused",
+          subject,
+        }))
+      );
     } finally {
       saying.unmount();
       leaving.unmount();
