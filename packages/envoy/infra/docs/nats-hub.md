@@ -2156,7 +2156,7 @@ At the containment cut nothing but the tool's login, and the operator while the 
 
 - no create or update of a stream or a consumer in `STORE` crosses.
 
-The first two hold at the first hold too, but a client of `CLIENTS` that may create or update a stream in `JETSTREAM` can still aim the stream's republish at a record's key, and one that may create a consumer there can aim its deliveries.
+The first two hold at the first hold too, but a client of `CLIENTS` that may create or update a stream in `JETSTREAM` can still aim the stream's republish at a record's key, and one that may create a consumer there can aim its deliveries, which start once somebody in that account subscribes to exactly that key.
 With no step every client sits in one account, where the grants alone keep the records, and an aimed answer can land in them.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
