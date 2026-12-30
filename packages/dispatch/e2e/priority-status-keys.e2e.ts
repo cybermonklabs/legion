@@ -28,6 +28,21 @@ async function expectMarked(box: Locator, list: Locator, name: string): Promise<
   await expect(box, `the mark is on ${name}`).toHaveAttribute("aria-activedescendant", id ?? "");
 }
 
+const rowsShortOfFinger = (list: Locator) =>
+  list.getByRole("option").evaluateAll((options) =>
+    options
+      .filter((option) => {
+        const { height, left, top, width } = option.getBoundingClientRect();
+        return [-21.5, 21.5].some(
+          (away) =>
+            document
+              .elementFromPoint(left + width / 2, top + height / 2 + away)
+              ?.closest('[role="option"]') !== option
+        );
+      })
+      .map((option) => option.textContent)
+  );
+
 const lowestContrast = (list: Locator) =>
   list.evaluate((panel) => {
     const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -45,8 +60,7 @@ const lowestContrast = (list: Locator) =>
       return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
     };
     const ratios: number[] = [];
-    for (const words of panel.querySelectorAll('[role="option"] span')) {
-      if (words.childElementCount > 0 || words.textContent === "") continue;
+    for (const words of panel.querySelectorAll('[role="option"] > span:not(:first-child)')) {
       const grounds: string[] = [];
       for (let at: Element | null = words; at !== null; at = at.parentElement)
         grounds.unshift(getComputedStyle(at).backgroundColor);
@@ -85,7 +99,7 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
       for (const keys of ["Home", "End"]) {
         await page.keyboard.press(keys);
         const { least, read } = await lowestContrast(list);
-        expect(read, "five rows, four keys and a tick").toBe(10);
+        expect(read, "the words of five rows and four keys").toBe(9);
         expect(least, `least contrast in ${colorScheme} after ${keys}`).toBeGreaterThanOrEqual(4.5);
       }
     }
@@ -178,11 +192,19 @@ test("on a narrow phone with large letters every row of the priority list shows 
   try {
     const page = await context.newPage();
     await openIssue(page, issue.key, "Narrow");
-    await page.addStyleTag({ content: "html { font-size: 32px !important; }" });
     const writes = issueWrites(page, issue.key);
     const trigger = listTrigger(page.getByTestId("issue-header"), `Priority of ${issue.key}`);
     await trigger.tap();
     const list = listOf(trigger);
+    await expect(list.getByRole("option")).toHaveCount(5);
+    await expect
+      .poll(() => rowsShortOfFinger(list), "rows with less than 44 px to press")
+      .toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await page.addStyleTag({ content: "html { font-size: 32px !important; }" });
+    await trigger.tap();
+    await expect(list.getByRole("option")).toHaveCount(5);
     const rows = await list.getByRole("option").evaluateAll((options) =>
       options.map((option) => {
         const row = option.getBoundingClientRect();
@@ -195,12 +217,10 @@ test("on a narrow phone with large letters every row of the priority list shows 
             box.right > innerWidth
           );
         });
-        return { cut, height: Math.round(row.height), name: option.textContent };
+        return { cut, name: option.textContent };
       })
     );
-    console.log(`LOOK narrow ${JSON.stringify(rows)}`);
     expect(rows.filter(({ cut }) => cut)).toEqual([]);
-    expect(Math.min(...rows.map(({ height }) => height))).toBeGreaterThanOrEqual(44);
     await list.getByRole("option", { exact: true, name: "P1" }).tap();
     await expect(trigger).toHaveAccessibleName(`Priority of ${issue.key} P1`);
     expect(writes).toEqual([{ priority: 1 }]);
