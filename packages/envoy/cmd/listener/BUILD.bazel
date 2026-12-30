@@ -942,6 +942,7 @@ go_test(
         "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
         "first_message_keep_test.go",
+        "first_request_test.go",
         "followed_topic_wake_test.go",
         "followed_undecided_test.go",
         "followed_wake_inventory_test.go",
