@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -197,11 +199,14 @@ func TestAHubThatAnswersEachQuestionOfTheOpeningSlowlyStillGivesAList(t *testing
 
 	relay.PassThenDrop(1, math.MaxInt)
 	const lost = "an opening whose second question gets no answer"
-	reads.begin(t, lost)
+	asked := reads.begin(t, lost)
 	testwait.Until(t, "the hub to be asked the second question of the opening", func() (int, bool) {
 		sent := relay.Sent()
 		return sent, sent > 1
 	})
+	if armed := reads.clock.Armed(); !slices.ContainsFunc(armed, asked.Add(privateProjectsReadLimit).Equal) {
+		t.Fatalf("the second question of the opening, asked at %s, has no limit of its own: the clock's timers end at %v", asked, armed)
+	}
 	reads.clock.Advance(privateProjectsReadLimit)
 	if failing := reads.end(t, lost); !failing {
 		t.Fatalf("an opening with an unanswered question did not fail after %s:\n%s", privateProjectsReadLimit, reads.logs.String())
@@ -498,6 +503,139 @@ func TestTheLastDeliveryOfAMessageReadsAgainAnEntryThatAnotherMessageLeftUnread(
 	}
 	requireWakesOn(t, "at the last delivery of another message", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), vaultedWake)
 	requireUnsentWakes(t, rig.harness, map[string]int64{unsentSessionUnread: 1})
+}
+
+func waitsForAnotherMessagesWake(delivery uint64) (string, bool) {
+	startedBy := fmt.Sprintf(" in goroutine %d\n", delivery)
+	for _, trace := range goroutinetest.Traces() {
+		header, frames, _ := strings.Cut(trace, "\n")
+		blockedIn, _, _ := strings.Cut(frames, "\n")
+		if strings.Contains(header, "[chan receive") && strings.Contains(blockedIn, ".reportFollowedWakes.") && strings.Contains(frames, startedBy) {
+			return trace, true
+		}
+	}
+	return fmt.Sprintf("no wake that goroutine %d started waits in reportFollowedWakes", delivery), false
+}
+
+func TestAWakeThatEndedForOneMessageIsJudgedAgainForTheMessageThatWaitedOnIt(t *testing.T) {
+	t.Parallel()
+	const follower = "ses_inner_agent"
+	inVault := []string{vaultedWake}
+	inPublic := []string{bus.LegionWakeTopic, contracts.LegionWakeSubject(vaultedToken)}
+	for _, row := range []struct {
+		name       string
+		byFrame    func(rig *silentRegisterRig, cfg *listenerDeliveryHandlerConfig)
+		unanswered bool
+		unstored   bool
+		ended      error
+		wakes      []string
+	}{
+		{name: "the first is a private project's that the session is no agent of", ended: &unsentWake{reason: unsentProjectsDiffer}, wakes: inVault},
+		{name: "the first waits for an entry that the last delivery of the second reads", unanswered: true, ended: &unsentWake{reason: unsentSessionUnread}, wakes: inVault},
+		{name: "the first is not stored, at the last delivery of the second", unstored: true, ended: bus.ErrUnacknowledged, wakes: inVault},
+		{name: "the session may not read the first", byFrame: func(rig *silentRegisterRig, cfg *listenerDeliveryHandlerConfig) {
+			cfg.private, cfg.known = rig.list, rig.known
+		}, ended: errFollowerMayNotRead, wakes: inPublic},
+		{name: "the first needs a list that the listener cannot read", byFrame: func(rig *silentRegisterRig, cfg *listenerDeliveryHandlerConfig) {
+			cfg.private, cfg.known = unreadPrivateList(rig.harness), rig.known
+		}, ended: errPrivateProjectsUnknown, wakes: inPublic},
+		{name: "the first needs a record that the listener cannot read", byFrame: func(rig *silentRegisterRig, cfg *listenerDeliveryHandlerConfig) {
+			cfg.private, cfg.known = rig.list, nil
+		}, ended: errSessionUnjudged, wakes: inPublic},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSilentRegisterRig(t, follower, vaultedKey, "PRIV")
+			cfg := rig.cfg()
+			cfg.clock, cfg.now = rig.clock, rig.clock.Now
+			if row.byFrame != nil {
+				cfg.wakeStore.private = nil
+				row.byFrame(rig, &cfg)
+			}
+			var withheld *testnats.Withheld
+			if row.unstored {
+				proxy := testnats.StartProxy(t, rig.url)
+				client, err := bus.Connect([]string{proxy.URL()}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)),
+					bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+				if err != nil {
+					t.Fatalf("connect through the proxy: %v", err)
+				}
+				t.Cleanup(client.Close)
+				cfg.client, withheld = client, proxy.Withhold(vaultedWake, follower)
+			}
+			handler := durableTestHandler(t, cfg)
+			hand := func(what string, seq, delivered uint64) (uint64, <-chan struct{}) {
+				t.Helper()
+				began, ended := make(chan uint64, 1), make(chan struct{}, 1)
+				go func() {
+					defer func() { ended <- struct{}{} }()
+					began <- goroutinetest.ID()
+					handStoredAt(t, rig.harness.client, handler, seq, delivered, rig.start)
+				}()
+				return testwait.Receive(t, what+" to begin", began), ended
+			}
+
+			item, delivered := readdressed(t, "mention, the outbox's copy: PRIV's comment", follower), uint64(1)
+			item.Topic = openEvent
+			if row.unanswered || row.unstored {
+				item, delivered = listenerTestEnvelope(openEvent, "first-event"), consumerMaxDeliver
+			}
+			answer := make(chan struct{})
+			if row.unanswered {
+				rig.relay.Arm(1)
+			} else {
+				rig.relay.HoldNext(answer)
+			}
+			first, second := rig.store(t, item), rig.store(t, listenerTestEnvelope(openEvent, "second-event"))
+
+			_, firstEnded := hand("the first delivery", first, 1)
+			awaitAsked(t, "the follower's entry", rig.relay)
+			pending, begun := cfg.followedWakes.begin(followedInterval(rig.start), followedWakeKey{session: follower, subject: openEvent})
+			if begun {
+				t.Fatal("precondition: the first message holds no pending wake while it reads the follower's entry")
+			}
+			rig.clock.Advance(time.Millisecond)
+			secondAt := rig.clock.Now().UnixMilli()
+			delivery, secondEnded := hand("the second delivery", second, delivered)
+			testwait.UntilBeforeAnswer(t, "the second message to wait for the first one's wake", "the second delivery", secondEnded, func() (string, bool) {
+				return waitsForAnotherMessagesWake(delivery)
+			})
+
+			if row.unanswered {
+				rig.clock.Advance(legionRegistryReadBound())
+			}
+			close(answer)
+			if row.unstored {
+				testwait.Receive(t, "the publish of the first message's wake", withheld.Held())
+				withheld.Drop()
+				rig.clock.Advance(wakeReportAttemptBound())
+			}
+			testwait.Receive(t, "the first delivery to end", firstEnded)
+			testwait.Receive(t, "the second delivery to end", secondEnded)
+			<-pending.done
+			if pending.err == nil || !strings.Contains(pending.err.Error(), row.ended.Error()) {
+				t.Fatalf("precondition: the wake that the second message waited for ended with %v, want %v", pending.err, row.ended)
+			}
+
+			copies := everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower)
+			requireWakesOn(t, "after both messages", copies, row.wakes...)
+			for subject, wakes := range copies {
+				for _, wake := range wakes {
+					if wake.report.At != secondAt {
+						t.Errorf("the wake on %s was raised at %d, want the second message's, at %d", subject, wake.report.At, secondAt)
+					}
+				}
+			}
+			published := strings.Count(rig.harness.logs.Lines("legion wake report published"), "\n")
+			repeated := strings.Count(rig.harness.logs.Lines("legion wake report was already stored"), "\n")
+			if published != 1 || repeated != 0 {
+				t.Errorf("the listener published %d wakes and %d repeats of one, want one wake and no repeat", published, repeated)
+			}
+			if lost := rig.harness.logs.Lines("listener followed-topic wake not stored"); lost != "" {
+				t.Errorf("the listener gave up a wake, though the second message's own try stored it:\n%s", lost)
+			}
+		})
+	}
 }
 
 func TestAnUnreadEntryIsKeptForItsIntervalWhileNoProjectIsPrivate(t *testing.T) {

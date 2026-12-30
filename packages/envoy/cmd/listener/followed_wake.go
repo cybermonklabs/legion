@@ -232,9 +232,9 @@ func followedWakeRefusal(cfg listenerDeliveryHandlerConfig, project wakeProject,
 	return nil
 }
 
-func judgedForOneMessage(err error, canRetry bool) bool {
+func judgedForOneMessage(err error) bool {
 	if unsent := asUnsentWake(err); unsent != nil {
-		return !unsent.waits || !canRetry
+		return !unsent.waits
 	}
 	return errors.Is(err, errFollowerMayNotRead) || errors.Is(err, errPrivateProjectsUnknown) || errors.Is(err, errSessionUnjudged)
 }
@@ -340,7 +340,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				} else {
 					<-pending.done
 				}
-				if publish || !judgedForOneMessage(pending.err, canRetry) {
+				if publish || pending.err == nil || canRetry && !judgedForOneMessage(pending.err) {
 					break
 				}
 			}
