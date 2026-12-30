@@ -1122,6 +1122,32 @@ test("a row says whether the tab stores it, which is whether a reload brings it 
   });
 });
 
+test("an upload whose file is stored after the session ended does not say that the tab stores it, as a new page cannot send it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const writes = new Writes(signedIn(), tab.page(), files);
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      const file = new File(["body"], "late.md");
+      void uploadWrite(writes, file, () => Promise.withResolvers<never>().promise).catch(() => {});
+      await settle();
+      writes.signedIn(undefined);
+      const [key = ""] = files.pending();
+      await files.release(key);
+      await settle();
+      expect(marks()).toEqual([{ label: "Upload of late.md", stored: false }]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 test("a change that a later one replaced no longer says that the tab stores it", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -1137,7 +1163,7 @@ test("a change that a later one replaced no longer says that the tab stores it",
           detail,
           kind: numbered,
           label: `Change ${detail}`,
-          method: "PATCH",
+          request: { ...patch },
           presentation: "indicator",
           write,
         })
