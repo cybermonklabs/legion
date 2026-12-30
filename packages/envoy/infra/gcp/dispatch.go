@@ -278,6 +278,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
 	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
 	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
+	an.Describe(&a.VerdictAppId, "ID of the App that writes legion-verdict. Use with the primary GitHub App or a broker-backed GitHub reader. Give a decimal ID from 1 through 9223372036854775807 with no leading zero.")
 	an.Describe(&a.BrokerServiceAccount,
 		"Google service account already served by the broker as dispatch-writer. "+
 			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
@@ -1881,19 +1882,15 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	if args.VerdictAppId != nil {
-		// The verdict App's id is read by the CI reconcile pass, which needs the GitHub App's key,
-		// and by the merge window's reconcile (startup_github_loops.go, WithVerdictApp), which a
-		// broker-backed reader also runs. Without it the window leaves out the checks only the
-		// verdict App may post (cievents/window.go, verdictRefused). A reader without a window
-		// reads it nowhere, so that stays refused.
-		brokerWindow := githubRead.profile != "" && len(args.MergeWindowRepos) > 0
-		switch {
-		case len(appSet) == 0 && !brokerWindow:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it, and without a broker-backed merge window (githubReadBrokerProfile with mergeWindowRepos), whose reconcile reads it too: set the App or that window, or leave verdictAppId out")
-		case strings.TrimSpace(*args.VerdictAppId) == "":
+		if len(appSet) == 0 && githubRead.profile == "" {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId requires the primary GitHub App or a broker-backed GitHub reader")
+		}
+		id := *args.VerdictAppId
+		if strings.TrimSpace(id) == "" {
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
-		case !contracts.IsGithubAppID(*args.VerdictAppId):
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
+		}
+		if _, err := strconv.ParseInt(id, 10, 64); err != nil || !contracts.IsGithubAppID(id) {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId must be a GitHub App id from 1 through 9223372036854775807 with no leading zero")
 		}
 	}
 	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)

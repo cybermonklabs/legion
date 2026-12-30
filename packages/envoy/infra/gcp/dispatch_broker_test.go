@@ -1,6 +1,8 @@
 package gcp_test
 
 import (
+	"path"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,9 +72,10 @@ func TestDispatchBrokerAccountChangesOnlyTheAppEnvironment(t *testing.T) {
 
 func TestDispatchGitHubReaderUsesTheProjectedAccount(t *testing.T) {
 	t.Parallel()
+	const audience = "example-broker-audience:$(HOME)$$"
 	inputs := dispatchConstructBaseInputs()
 	inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
-	inputs["agentSecretsAudience"] = property.New("example-broker-audience:$(HOME)$$")
+	inputs["agentSecretsAudience"] = property.New(audience)
 	inputs["migrateStep"] = property.New(true)
 	inputs["mergeWindowRepos"] = stringArray("Example/Widgets")
 	inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
@@ -87,84 +90,143 @@ func TestDispatchGitHubReaderUsesTheProjectedAccount(t *testing.T) {
 	inputs["mergeWindowContentsBrokerProfile"] = property.New("EXAMPLE_GITHUB_FETCH")
 	configured, _, err := constructDispatch(t, inputs, false)
 	require.NoError(t, err)
-	env := appEnv(t, configured)
+	template := deploymentPodTemplate(t, configured, "example-dispatch")
+	container := podContainer(t, template, "envoy-dispatch")
+	env := containerEnv(t, container)
 	require.Equal(t, "EXAMPLE_GITHUB_READ", env["DISPATCH_GITHUB_READ_BROKER_PROFILE"])
 	require.Equal(t, "example/widgets", env["DISPATCH_GITHUB_READ_REPOSITORY"])
 	require.Equal(t, "example-dispatch-reader", env["DISPATCH_GITHUB_READ_BROKER_SERVICE"])
 	require.Equal(t, "EXAMPLE_GITHUB_FETCH", env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"])
-	require.Equal(t, "/var/run/secrets/dispatch/agent-secrets-account-token", env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"])
-	// Dispatch reads no audience of its own: the projected token carries it, and
-	// `envoy-dispatch config check` refuses a variable Dispatch does not know.
 	require.NotContains(t, env, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_AUDIENCE")
-	volume := podVolumes(t, deploymentPodTemplate(t, configured, "example-dispatch"))["agent-secrets-account-token"]
-	require.NotNil(t, volume, "the app pod projects the broker token")
-	token := volume.(map[string]any)["projected"].(map[string]any)["sources"].([]any)[0].(map[string]any)["serviceAccountToken"].(map[string]any)
-	require.Equal(t, "example-broker-audience:$(HOME)$$", token["audience"])
+	var tokenFiles []string
+	for name, volume := range podVolumes(t, template) {
+		projected, _ := volume.(map[string]any)["projected"].(map[string]any)
+		sources, _ := projected["sources"].([]any)
+		for _, source := range sources {
+			token, _ := source.(map[string]any)["serviceAccountToken"].(map[string]any)
+			if token["audience"] != audience {
+				continue
+			}
+			mount := containerMountNamed(t, container, name)
+			require.NotNil(t, mount, "envoy-dispatch must mount projected volume %s", name)
+			mountPath, _ := mount["mountPath"].(string)
+			tokenPath, _ := token["path"].(string)
+			require.NotEmpty(t, mountPath)
+			require.NotEmpty(t, tokenPath)
+			tokenFiles = append(tokenFiles, path.Join(mountPath, tokenPath))
+		}
+	}
+	require.Len(t, tokenFiles, 1, "the app pod projects one service account token for the broker audience")
+	require.Equal(t, tokenFiles[0], env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"])
 	require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
 	requireOnlyTheAppEnvDiffers(t, defaults, configured, "DISPATCH_GITHUB_READ_BROKER_PROFILE",
 		"DISPATCH_GITHUB_READ_REPOSITORY", "DISPATCH_GITHUB_READ_BROKER_SERVICE", "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE")
 }
 
-// A broker-backed merge window reconciles with the verdict App (startup_github_loops.go,
-// WithVerdictApp), so it may name that App without the primary GitHub App's key. A reader with no
-// merge window reads the id nowhere, so that stays refused.
+func dispatchGitHubReaderInputs() map[string]property.Value {
+	inputs := dispatchConstructBaseInputs()
+	inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
+	inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+	inputs["githubReadBrokerProfile"] = property.New("EXAMPLE_GITHUB_READ")
+	inputs["githubReadRepository"] = property.New("example/widgets")
+	inputs["githubReadBrokerService"] = property.New("example-dispatch-reader")
+	return inputs
+}
+
+func dispatchGitHubReaderWindowInputs() map[string]property.Value {
+	inputs := dispatchGitHubReaderInputs()
+	inputs["mergeWindowRepos"] = stringArray("example/widgets")
+	inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+	inputs["mergeWindowContentsBrokerProfile"] = property.New("EXAMPLE_GITHUB_FETCH")
+	return inputs
+}
+
 func TestDispatchGitHubReaderTakesTheVerdictAppWithAMergeWindow(t *testing.T) {
 	t.Parallel()
-	reader := func() map[string]property.Value {
-		inputs := dispatchConstructBaseInputs()
-		inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
-		inputs["agentSecretsAudience"] = property.New("example-broker-audience")
-		inputs["githubReadBrokerProfile"] = property.New("EXAMPLE_GITHUB_READ")
-		inputs["githubReadRepository"] = property.New("example/widgets")
-		inputs["githubReadBrokerService"] = property.New("example-dispatch-reader")
-		return inputs
-	}
-	window := func(inputs map[string]property.Value) map[string]property.Value {
-		inputs["mergeWindowRepos"] = stringArray("example/widgets")
-		inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
-		inputs["mergeWindowContentsBrokerProfile"] = property.New("EXAMPLE_GITHUB_FETCH")
-		return inputs
-	}
-
-	withWindow := window(reader())
-	withWindow["verdictAppId"] = property.New("4242")
-	m, _, err := constructDispatch(t, withWindow, false)
-	require.NoError(t, err)
-	env := appEnv(t, m)
-	require.Equal(t, "4242", env["DISPATCH_VERDICT_APP_ID"])
-	require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
-	require.NotContains(t, env, "DISPATCH_APP_CLIENT_ID")
-
-	for _, tc := range []struct {
-		name  string
-		value property.Value
-		want  string
-	}{
-		{"blank", property.New(" "), "verdictAppId is blank"},
-		{"not an id", property.New("07"), "is not a GitHub App id"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			inputs := window(reader())
-			inputs["verdictAppId"] = tc.value
-			m, _, err := constructDispatch(t, inputs, false)
-			require.ErrorContains(t, err, tc.want)
-			require.Empty(t, m.Types())
-		})
-	}
-	t.Run("no merge window", func(t *testing.T) {
-		inputs := reader()
+	t.Run("merge window", func(t *testing.T) {
+		inputs := dispatchGitHubReaderWindowInputs()
 		inputs["verdictAppId"] = property.New("4242")
 		m, _, err := constructDispatch(t, inputs, false)
-		require.ErrorContains(t, err, "without a broker-backed merge window")
-		require.Empty(t, m.Types())
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, "4242", env["DISPATCH_VERDICT_APP_ID"])
+		require.Equal(t, "example/widgets", env["DISPATCH_MERGE_WINDOW_REPOS"])
+		require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
+		require.NotContains(t, env, "DISPATCH_APP_CLIENT_ID")
+		require.NotContains(t, env, "DISPATCH_APP_ID")
+	})
+
+	t.Run("no merge window", func(t *testing.T) {
+		inputs := dispatchGitHubReaderInputs()
+		inputs["verdictAppId"] = property.New("4242")
+		m, _, err := constructDispatch(t, inputs, false)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, "4242", env["DISPATCH_VERDICT_APP_ID"])
+		require.Equal(t, "EXAMPLE_GITHUB_READ", env["DISPATCH_GITHUB_READ_BROKER_PROFILE"])
+		for name := range env {
+			require.False(t, strings.HasPrefix(name, "DISPATCH_APP_"), "unexpected primary GitHub App setting %s", name)
+			require.False(t, strings.HasPrefix(name, "DISPATCH_MERGE_WINDOW_"), "unexpected merge window setting %s", name)
+		}
 	})
 	t.Run("neither the App nor the reader", func(t *testing.T) {
 		inputs := dispatchConstructBaseInputs()
 		inputs["verdictAppId"] = property.New("4242")
 		m, _, err := constructDispatch(t, inputs, false)
-		require.ErrorContains(t, err, "verdictAppId is given without the GitHub App")
+		require.ErrorContains(t, err, "verdictAppId")
+		require.ErrorContains(t, err, "GitHub App")
+		require.ErrorContains(t, err, "broker-backed")
 		require.Empty(t, m.Types())
 	})
+}
+
+func TestDispatchVerdictAppIdBounds(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name   string
+		inputs func() map[string]property.Value
+	}{
+		{"reader", dispatchGitHubReaderInputs},
+		{"reader with merge window", dispatchGitHubReaderWindowInputs},
+		{"primary App", func() map[string]property.Value {
+			inputs := dispatchConstructBaseInputs()
+			setConstructApp(inputs)
+			return inputs
+		}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Run("signed max", func(t *testing.T) {
+				const maxID = "9223372036854775807"
+				inputs := route.inputs()
+				inputs["verdictAppId"] = property.New(maxID)
+				m, _, err := constructDispatch(t, inputs, false)
+				require.NoError(t, err)
+				require.Equal(t, maxID, appEnv(t, m)["DISPATCH_VERDICT_APP_ID"])
+			})
+			for _, tc := range []struct {
+				name, value, diagnostic string
+			}{
+				{"explicit blank", "", "blank"},
+				{"whitespace only", " \t ", "blank"},
+				{"leading zero", "000004242", "GitHub App id"},
+				{"above signed max", "9223372036854775808", "GitHub App id"},
+				{"nonnumeric", "example-sensitive-verdict-app-marker", "GitHub App id"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					inputs := route.inputs()
+					inputs["verdictAppId"] = property.New(tc.value)
+					m, _, err := constructDispatch(t, inputs, false)
+					require.ErrorContains(t, err, "verdictAppId")
+					require.ErrorContains(t, err, tc.diagnostic)
+					require.Empty(t, m.Types())
+					require.NotContains(t, err.Error(), strconv.Quote(tc.value))
+					if tc.value != "" {
+						require.NotContains(t, err.Error(), tc.value)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestDispatchRefusesIncompleteGitHubReaderInputs(t *testing.T) {
