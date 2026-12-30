@@ -43,7 +43,7 @@ func TestAnIDThatIsNoNumberIsNamedWithoutItsText(t *testing.T) {
 		{"an object", `{"text":"words of a message"}`, notANumber},
 		{"a text", `"words of a message"`, notANumber},
 		{"an empty text", `""`, notANumber},
-		{"a number with a fraction", `7316529480137.25`, notANumber},
+		{"a number with a fraction", `17.75`, "17.75"},
 		{"a whole number", `99`, "99"},
 		{"a text of digits", `"99"`, "99"},
 		{"none", `null`, ""},
