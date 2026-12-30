@@ -24,8 +24,6 @@ func (txObserver) see(context.Context, string, []any) {}
 
 func (txObserver) seeBatch(context.Context, *pgx.Batch) {}
 
-func seenBatch(_ context.Context, _ pgx.Tx, batch *pgx.Batch) *pgx.Batch { return batch }
-
 func (requestObservation) observeBatch(context.Context, *viewerSettings, []*pgx.QueuedQuery) {}
 
 // NoteMountedRoute does nothing: only a build with the test hooks has an observer of mounted routes.

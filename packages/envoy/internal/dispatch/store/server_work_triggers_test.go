@@ -16,8 +16,6 @@ var serverWorkTriggerFunctions = []string{
 	"check_states_owe_head()",
 	"check_states_owe_pull_request(text,integer)",
 	"meaning_vectors_embedding_delete_stmt()",
-	"issue_role_holders_revise()",
-	"legion_fence_activation()",
 	"check_states_owe_former_head()",
 	"ci_check_map_heads_owe()",
 }

@@ -214,6 +214,12 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
 		fixture.sources = 1
+	case "definitions_answer_author":
+		agent := `'fill-answers-' || n`
+		fixture.row = map[string]string{"writer": agent, "agent_question": `'What is it?'`, "agent_answer": keyFillWords,
+			"copied_project_keys": `'{SEEDB}'::text[]`}
+		fixture.beside = []keyFillClone{{relation: "agent_sessions", row: map[string]string{"id": agent, "project_key": `'SEEDA'`, "placed_by_broker": `true`}}}
+		fixture.sources = 1
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		const silent = 1000
 		written := errorReceipts[fill.over]

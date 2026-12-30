@@ -23,7 +23,10 @@ const ownerWithTheSearchUpkeep = "the change that closes the tables of the searc
 // callersTriggers holds the reason of each trigger function that touches a table with row security
 // and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
-	"artifact_versions_authors_shape":   "it reads no row: it names artifact_versions in the text of its error alone",
+	"artifact_versions_authors_shape": "it reads no row: it names artifact_versions in the text of its error alone",
+	"issue_role_holders_revise":       "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
+	"legion_fence_activation": "only a server's registration writes server_processes, as the tables' owner. As its owner it could tell " +
+		"a request of a hidden project's fence in the text of its error",
 	"owe_workflow_task_readiness_trunk": ownerWithTheTaskTables,
 	"owe_workflow_task_readiness_write": ownerWithTheTaskTables,
 	"record_launch_team_lifecycle":      ownerWithTheTaskTables,

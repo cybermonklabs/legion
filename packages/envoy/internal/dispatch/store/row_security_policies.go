@@ -35,6 +35,11 @@ const (
 var openRolePolicy = RowSecurityPolicy{Name: "dispatch_open_role", Command: "ALL", Permissive: true,
 	Roles: []string{OpenRole}, Using: "true", WithCheck: "true"}
 
+// closedToRequestsPolicy keeps the rows of a closed table for every other login. Without it row security hides them from a
+// dump too, which then ends without an error and without the rows.
+var closedToRequestsPolicy = RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
+	Roles: []string{"public"}, Using: neitherRequestRole}
+
 // rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns.
 func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPolicy, error) {
 	predicate, err := RowSecurityPredicate(classes, name, "", requestRowViewer)
@@ -43,12 +48,11 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 	}
 	requests := RowSecurityPolicy{Name: RowSecurityPolicyName, Command: "ALL", Permissive: true,
 		Roles: []string{RequestRole}, Using: predicate, WithCheck: predicate}
+	if predicate == "false" {
+		return []RowSecurityPolicy{requests, closedToRequestsPolicy}, nil
+	}
 	others := RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
 		Roles: []string{"public"}, Using: notARequest}
-	if predicate == "false" {
-		others.Using = neitherRequestRole
-		return []RowSecurityPolicy{requests, others}, nil
-	}
 	if complete, limited, evidence := goingEvidenceConditions(name); evidence {
 		requests.Using = "(" + predicate + ") and (" + complete + ")"
 		others.Using, others.WithCheck = notARequest+" and ("+limited+")", notARequest

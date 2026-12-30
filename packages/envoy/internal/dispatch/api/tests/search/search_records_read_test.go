@@ -549,28 +549,23 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	apitest.SeedExec(t, database, "alice, erin, gus and iris, full members",
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'full'), ($3, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`, erin, gus, iris)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	for _, project := range []string{"OPEN2", "SECRET", "VAULT2"} {
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, "alice", by); err != nil {
-			t.Fatalf("give %s to alice: %v", project, err)
+	apitest.AccessWrite(t, database, "make the projects private", func(tx pgx.Tx) error {
+		for _, project := range []string{"OPEN2", "SECRET", "VAULT2"} {
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, "alice", by); err != nil {
+				return fmt.Errorf("give %s to alice: %w", project, err)
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, project, model.ProjectPrivate, by); err != nil {
+				return fmt.Errorf("make %s private: %w", project, err)
+			}
 		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, project, model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make %s private: %v", project, err)
+		for _, person := range []string{gus, iris} {
+			if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SECRET", access.PrincipalPerson, person, by); err != nil {
+				return fmt.Errorf("name %s on SECRET's access list: %w", person, err)
+			}
 		}
-	}
-	for _, person := range []string{gus, iris} {
-		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SECRET", access.PrincipalPerson, person, by); err != nil {
-			t.Fatalf("name %s on SECRET's access list: %v", person, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+		return nil
+	})
 
 	searches := []struct {
 		words, login, project string

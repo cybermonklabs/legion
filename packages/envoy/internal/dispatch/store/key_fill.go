@@ -505,6 +505,7 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		if held[fill.table] {
 			continue
 		}
+		fill.around = s.besideRecordingServers(fill.around)
 		err := s.fillTable(ctx, log, classes, fill)
 		for tries := 1; tries < keyFillFaultTries && fill.faulted(err) != ""; tries++ {
 			if s.clk().Sleep(ctx, keyFillPause) != nil {
@@ -520,7 +521,7 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		}
 		failed = append(failed, fmt.Errorf("fill the keys of %s: %w", fill.table, err))
 		reason := fill.faulted(err)
-		if errors.Is(err, ErrKeyFillStrayed) || errors.Is(err, ErrKeyFillOlderServer) {
+		if stopsKeyFill(err) {
 			reason = err.Error()
 		}
 		if reason != "" {

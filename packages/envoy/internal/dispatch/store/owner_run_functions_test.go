@@ -32,8 +32,6 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
-	"issue_role_holders_revise",
-	"legion_fence_activation",
 	"priority_members_recompute",
 }
 

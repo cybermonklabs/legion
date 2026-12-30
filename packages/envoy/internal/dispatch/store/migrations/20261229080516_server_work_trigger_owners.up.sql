@@ -4,8 +4,10 @@
 -- PostgreSQL checks the right to insert even where an insert finds no row, so every delete of an
 -- embedded row needs the owner's rights in meaning_vectors_embedding_delete_stmt.
 -- check_states_owe_former_head and ci_check_map_heads_owe call check_states_owe_pull_request, which no writer may call.
--- legion_fence_activation looks for the fence of any project, and issue_role_holders_revise keeps the count of an issue's
--- holders for every reader.
+--
+-- 20261229060000_trigger_functions_closed took each trigger function named here from PUBLIC and was committed before this
+-- file runs, so no login has a trigger of its own that this file would give the owner's rights. A function that is still
+-- open to PUBLIC must be closed by a migration of its own first.
 alter function public.record_project_made_private() security definer;
 alter function public.record_project_made_private() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.record_project_made_private() from public;
@@ -21,12 +23,6 @@ revoke all on function public.check_states_owe_pull_request(text, integer) from 
 alter function public.meaning_vectors_embedding_delete_stmt() security definer;
 alter function public.meaning_vectors_embedding_delete_stmt() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.meaning_vectors_embedding_delete_stmt() from public;
-alter function public.issue_role_holders_revise() security definer;
-alter function public.issue_role_holders_revise() set search_path = pg_catalog, public, pg_temp;
-revoke all on function public.issue_role_holders_revise() from public;
-alter function public.legion_fence_activation() security definer;
-alter function public.legion_fence_activation() set search_path = pg_catalog, public, pg_temp;
-revoke all on function public.legion_fence_activation() from public;
 alter function public.check_states_owe_former_head() security definer;
 alter function public.check_states_owe_former_head() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.check_states_owe_former_head() from public;

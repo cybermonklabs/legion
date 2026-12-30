@@ -270,7 +270,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 		if _, err := tx.Exec(ctx, `create table `+part.uncheckedSQL()+` as select ''::text as kind, ''::text as id`); err != nil {
 			return attachMeaningVectors, err
 		}
-		if _, err := tx.Exec(ctx, `alter table `+part.uncheckedSQL()+` enable row level security`); err != nil {
+		if _, err := tx.Exec(ctx, `alter table `+part.uncheckedSQL()+` enable row level security; `+closedToRequestsPolicy.createSQL(part.uncheckedSQL())); err != nil {
 			return attachMeaningVectors, err
 		}
 	}

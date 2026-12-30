@@ -66,7 +66,7 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 	if batch.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return sendUnnamed(ctx, seenBatch(ctx, tx, batch), c.p.batchTracer, tx.Conn())
+	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn())
 }
 
 type preparedResults struct {

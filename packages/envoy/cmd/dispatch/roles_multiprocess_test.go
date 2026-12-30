@@ -1779,8 +1779,12 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
-		`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)`,
+		`with stale as (
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				returning instance
+			)
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,
 		`insert into check_states_owed (issue_key) values ('TAKE-2'), ('TAKE-5')`,
 	} {
 		r.exec(tx, statement)
@@ -2827,6 +2831,8 @@ func (r *workerAloneRig) seedRegistry() {
 			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
 			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
 			returning instance
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
 		)
 		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }

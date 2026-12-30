@@ -184,6 +184,17 @@ func TestAPartitionOnItsWayBackIsClosedToRequests(t *testing.T) {
 			stood = append(stood, standing)
 		}
 		requireUnprotected(t, database, "with "+standing)
+		if strings.HasSuffix(standing, "_unchecked") {
+			for role, want := range map[string]int{RequestRole: 0, OpenRole: 0, "pg_read_all_data": 1} {
+				var rows int
+				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					readerSQL(t, tx, "set local role "+role)
+					return tx.QueryRow(t.Context(), `select count(*) from public.`+p.partition+`_unchecked`).Scan(&rows)
+				}); err != nil || rows != want {
+					t.Errorf("with %s, %s reads %d rows of the comparison's place (%v), want %d", standing, role, rows, err, want)
+				}
+			}
+		}
 		open, err := tablesLeftOpen(RowSecurityClasses)(t.Context(), database.Pool)
 		if err != nil {
 			t.Fatal(err)

@@ -96,13 +96,6 @@ func (o *txObserver) seeBatch(ctx context.Context, batch *pgx.Batch) {
 	}
 }
 
-func seenBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) *pgx.Batch {
-	if request, ok := tx.(*requestTx); ok {
-		request.observer.seeBatch(ctx, batch)
-	}
-	return batch
-}
-
 func (t *observedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	t.observer.see(ctx, sql, args)
 	return t.Tx.Query(ctx, sql, args...)

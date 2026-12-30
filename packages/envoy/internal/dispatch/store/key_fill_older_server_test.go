@@ -8,9 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1)`
@@ -72,6 +75,21 @@ func TestTheKeyFillStopsBesideAServerThatRecordsNoSessionUse(t *testing.T) {
 		t.Errorf("an older server after the fill's end stops it: %v", err)
 	}
 	contentWant(t, database, `select paused::text from key_fill_control`, "false")
+}
+
+// TestAStopOfTheKeyFillSkipsThePauseAfterItsBatch: a server that ends in that pause would lose the reason of the stop.
+func TestAStopOfTheKeyFillSkipsThePauseAfterItsBatch(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `update key_fill_control set paused = false, watched_until = null`)
+	wait := func(float64, int64, time.Duration, int64) time.Duration { return time.Hour }
+	for _, stop := range []error{ErrKeyFillOlderServer, ErrKeyFillStrayed} {
+		ctx, end := context.WithCancel(t.Context())
+		_, err := database.pausedAndPaced(clock.Real(), wait)(ctx, func() (bool, error) { end(); return false, stop })
+		if err != stop {
+			t.Errorf("after a batch that stops the fill, in a server that ends, the fill is told %v, want %v alone", err, stop)
+		}
+	}
 }
 
 func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T) {

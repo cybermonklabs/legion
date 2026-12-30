@@ -86,6 +86,9 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 		}
 		began := c.Now()
 		done, batchErr := batch()
+		if stopsKeyFill(batchErr) {
+			return false, batchErr
+		}
 		elapsed := c.Now().Sub(began)
 		var walBytes int64
 		if err := s.Pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&walBytes); err != nil {
@@ -99,6 +102,24 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 			return false, err
 		}
 		return done, batchErr
+	}
+}
+
+func stopsKeyFill(err error) bool {
+	return errors.Is(err, ErrKeyFillStrayed) || errors.Is(err, ErrKeyFillOlderServer)
+}
+
+func (s *Store) besideRecordingServers(around aroundBatch) aroundBatch {
+	if around == nil {
+		around = func(_ context.Context, batch func() (bool, error)) (bool, error) { return batch() }
+	}
+	return func(ctx context.Context, batch func() (bool, error)) (bool, error) {
+		return around(ctx, func() (bool, error) {
+			if err := s.everyServerRecordsSessions(ctx); err != nil {
+				return false, err
+			}
+			return batch()
+		})
 	}
 }
 
@@ -119,9 +140,6 @@ func (s *Store) everyServerRecordsSessions(ctx context.Context) error {
 
 func (s *Store) walkAttempt(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
 	batch := func() (bool, error) {
-		if err := s.everyServerRecordsSessions(ctx); err != nil {
-			return false, err
-		}
 		if walk.ready != nil {
 			if err := walk.ready(ctx); err != nil {
 				return false, err
