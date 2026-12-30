@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 type roleHolderSessions struct {
@@ -66,7 +67,7 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 	}
 	switch result.State {
 	case roles.Unclaimed:
-		response.Error = fmt.Sprintf("no holder for role %s", role)
+		response.Error = roleholder.UnclaimedText(role)
 	case roles.Lapsed:
 		response.Holder = result.Holder
 		response.HolderEpoch = result.HolderEpoch

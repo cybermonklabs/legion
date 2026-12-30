@@ -213,7 +213,7 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner O
 	var err error
 	if kept := s.CommentLists.get(key); kept != nil && kept.createdAt.Equal(basis.CreatedAt) &&
 		kept.Storage == basis.Storage && kept.Epoch == basis.Epoch {
-		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
+		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees, basis)
 	} else {
 		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
 	}
@@ -238,14 +238,14 @@ func (s *Server) buildCommentList(ctx context.Context, who model.Actor, owner Ow
 	reader := s.ReadDisplayTrees(ctx, trees)
 	reads := texttrees.ShapedComments(comments, reader)
 	reader.Resolve()
-	rows, err := newCommentListRows(comments, reads, scopes, readerCredential(who))
+	rows, err := s.newCommentListRows(comments, reads, scopes, readerCredential(who), basis)
 	if err != nil {
 		return nil, err
 	}
 	return newCommentList(basis.commentListStamp, basis.CreatedAt, rows, nil), nil
 }
 
-func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner Owner, filter string, trees bool) (*commentList, error) {
+func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner Owner, filter string, trees bool, basis CommentListBasis) (*commentList, error) {
 	_, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
@@ -269,7 +269,8 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	markedMarks := marked.marks()
 	if !kept.continuedBy(now, markedMarks) {
 		_ = tx.Rollback(ctx)
-		return s.buildCommentList(ctx, who, owner, filter, trees, CommentListBasis{commentListStamp: now, CreatedAt: kept.createdAt})
+		basis.commentListStamp = now
+		return s.buildCommentList(ctx, who, owner, filter, trees, basis)
 	}
 	credential := readerCredential(who)
 	ids := make([]string, len(markedMarks))
@@ -330,7 +331,7 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		blocks[index] = texttrees.NewReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
 	reader.Resolve()
-	freshRows, err := newCommentListRows(fresh, reads, scopes, credential)
+	freshRows, err := s.newCommentListRows(fresh, reads, scopes, credential, basis)
 	if err != nil {
 		return nil, err
 	}
@@ -411,13 +412,14 @@ var replyBlockMember = []byte(`"reply_block":`)
 
 var questionDocumentMember = []byte(`,"question_document":`)
 
-func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
+func (s *Server) newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedComment, scopes map[string]commentScopes, credential string, basis CommentListBasis) ([]*commentListRow, error) {
 	rows := make([]*commentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])
 		if err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
+		encoded = s.ListAttemptsShown(encoded, basis)
 		read := scopes[comments[index].ID]
 		row := &commentListRow{id: comments[index].ID, createdAt: comments[index].CreatedAt, encoded: encoded, blockScope: read.block}
 		if read.readerBound {

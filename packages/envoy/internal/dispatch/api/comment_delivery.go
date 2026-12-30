@@ -431,8 +431,8 @@ func commentDeliveryReceipt(
 }
 
 const (
-	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
-	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
+	untriedSupersededText      = core.UntriedSupersededText
+	possiblySentSupersededText = core.PossiblySentSupersededText
 )
 
 func mentionSupersededText(untried bool) string {

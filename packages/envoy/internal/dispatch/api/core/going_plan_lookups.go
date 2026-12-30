@@ -178,7 +178,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	judge := Judgement{Holder: issue.Claim}
 	err := ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 	if errors.Is(err, ErrHolderUnjudged) {
-		judge.Live, err = b.server.FetchHolderLiveness(ctx, *issue.Claim)
+		judge.Live, err = b.server.FetchHolderLiveness(ctx, b.Q, b.viewer, *issue.Claim)
 		if err == nil {
 			err = ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 		}

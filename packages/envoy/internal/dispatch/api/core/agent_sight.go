@@ -1,0 +1,129 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+)
+
+// AgentSight is what one caller may be told of the agents that an answer names. Its zero value tells
+// of no agent, and so does it of an agent that it was not asked about.
+type AgentSight struct {
+	everyone bool
+	reads    map[string]bool
+}
+
+// Hides reports whether the caller may not be told of session at all.
+func (sight AgentSight) Hides(session string) bool {
+	_, seen := sight.reads[session]
+	return !sight.everyone && !seen
+}
+
+// HidesTitle reports whether the caller may not be told the title of session, or where it runs.
+func (sight AgentSight) HidesTitle(session string) bool {
+	return !sight.everyone && !sight.reads[session]
+}
+
+func (sight AgentSight) digest() string {
+	hash := sha256.New()
+	for _, session := range slices.Sorted(maps.Keys(sight.reads)) {
+		_, _ = fmt.Fprintf(hash, "%q %t\n", session, sight.reads[session])
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+var agentSightQuery = `select seen.id, coalesce(` + access.SessionContentClause("seen.id", "$2") + `, false)
+	from (` + access.RosterSessionsSQL + `) seen`
+
+// ReadAgentSight reads what viewer may be told of each agent of sessions, with one statement for all
+// of them and with none for a viewer who sees every row.
+func ReadAgentSight(ctx context.Context, q Queryer, viewer model.Viewer, sessions []string) (AgentSight, error) {
+	if access.SeesEveryRow(viewer) {
+		return AgentSight{everyone: true}, nil
+	}
+	if len(sessions) == 0 {
+		return AgentSight{}, nil
+	}
+	rows, err := q.Query(ctx, agentSightQuery, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return AgentSight{}, fmt.Errorf("read what the caller may be told of agents: %w", err)
+	}
+	sight := AgentSight{reads: make(map[string]bool, len(sessions))}
+	var session string
+	var reads bool
+	if _, err := pgx.ForEachRow(rows, []any{&session, &reads}, func() error {
+		sight.reads[session] = reads
+		return nil
+	}); err != nil {
+		return AgentSight{}, fmt.Errorf("read what the caller may be told of agents: %w", err)
+	}
+	return sight, nil
+}
+
+// VisibleSessions reads which of sessions viewer may be told of.
+func VisibleSessions(ctx context.Context, q Queryer, viewer model.Viewer, sessions []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(sessions))
+	if access.SeesEveryRow(viewer) || len(sessions) == 0 {
+		for _, session := range sessions {
+			seen[session] = true
+		}
+		return seen, nil
+	}
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions the caller sees: %w", err)
+	}
+	for _, id := range ids {
+		seen[id] = true
+	}
+	return seen, nil
+}
+
+var hiddenRoleProjectsQuery = `select named.key from unnest($1::text[]) named(key) where not ` +
+	access.RoleProjectClause("named.key", "$2")
+
+// HiddenRoles reads which of roles name a project whose roles viewer may not be told of.
+func HiddenRoles(ctx context.Context, q Queryer, viewer model.Viewer, roles []string) (map[string]bool, error) {
+	if viewer.All || !viewer.AnyPrivate {
+		return nil, nil
+	}
+	var projects []string
+	for _, role := range roles {
+		for _, project := range legionclaim.RoleProjects(role) {
+			if !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+		}
+	}
+	if len(projects) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, hiddenRoleProjectsQuery, projects, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	hiddenRoles := map[string]bool{}
+	for _, role := range roles {
+		if slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return slices.Contains(hidden, project) }) {
+			hiddenRoles[role] = true
+		}
+	}
+	return hiddenRoles, nil
+}

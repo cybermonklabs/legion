@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	intentPastBoundFormat      = "not sent: the relay could not send it within %d hours of its write"
-	intentPastBoundTriedFormat = "delivery may already have been delivered; the relay could not settle it within %d hours of its write"
+	intentPastBoundFormat      = core.IntentPastBoundFormat
+	intentPastBoundTriedFormat = core.IntentPastBoundTriedFormat
 	neverSentWhyFormat         = "it could not be sent within %d hours of its write"
 	neverAnsweredWhyFormat     = "no try was answered within %d hours of its write"
 )

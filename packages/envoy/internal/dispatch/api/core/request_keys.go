@@ -535,29 +535,9 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 		return a.Body.Write(p)
 	}
 	a.Passed = true
-	if a.Recipients != nil {
-		body := append(a.Body.Bytes(), p...)
-		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
-		a.Body = bytes.Buffer{}
-		return len(p), err
-	}
-	a.writeHeader()
-	if _, err := a.W.Write(a.Body.Bytes()); err != nil {
-		return 0, err
-	}
+	body := append(a.Body.Bytes(), p...)
 	a.Body = bytes.Buffer{}
-	return a.W.Write(p)
-}
-
-func (a *KeyedAnswer) writeHeader() {
-	for key, values := range a.header {
-		if strings.EqualFold(key, "Vary") {
-			mergeWriteVary(a.W.Header(), values)
-		} else {
-			a.W.Header()[key] = values
-		}
-	}
-	a.W.WriteHeader(a.FinalStatus())
+	return len(p), deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
 }
 
 func (a *KeyedAnswer) FinalStatus() int {
