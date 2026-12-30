@@ -1863,7 +1863,7 @@ nats-server could reload, rolls them as well. Each pod the roll restarts starts 
 `nats.conf`, by the same depends-on order as the session user's roll: a pod restarted on the old
 file would keep the old limit, and the reload that later lowers it would be refused, with every
 reload after it. A disk growth whose limit follows `diskSizeGb` therefore rolls the pods too,
-unless `maxFileStoreGb` holds the limit the hub runs with (see [Waiting-items store](../../deploy/README.md#waiting-items-store) for the disk-growth order).
+unless `maxFileStoreGb` holds the limit the hub runs with (see [Growing a clustered hub's disks](../../deploy/README.md#growing-a-clustered-hubs-disks)).
 
 The callout is the third exception. nats-server 2.15.4 refuses a whole reload that adds, removes or
 changes `auth_callout`, logging `config reload not supported for AuthCallout` (`server/reload.go:2680-2689`)
@@ -1946,8 +1946,6 @@ The containment cut also puts `envoy_waiting_items` in `STORE`.
 Keep the wildcard: it keeps the server from storing its answer to a host's direct get under a key of the store, and an import of a literal key would let that answer through.
 The stream's info, leader-get and message-delete subjects are same-name service imports from `STORE` into `CLIENTS`.
 Replies to these requests return through their service responses, so the dedicated `_INBOX_envoy._waiting_items.` prefix needs no plain stream export.
-No create or update of the stream crosses, so `envoy-infra topology apply` and `check`, whose user stands in `CLIENTS`, reach the store only before this cut.
-After it, a user in `CLIENTS` reads the store's live configuration with `$JS.API.STREAM.INFO.KV_envoy_waiting_items`: `Measure`, or the cluster listener itself.
 An edge listener hands waiting items to cluster listeners through `CLIENTS`-local core requests on `envoy.waiting.edge.<machine id>.v1` (queue `envoy-waiting-edge`) and replies under `_INBOX_envoy._waiting_edge.<machine id>.>`, with no account import or export and no waiting-store grant on the edge user.
 [Waiting-items store](../../deploy/README.md#waiting-items-store) lists the steps and checks before a listener that uses the store is deployed.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.

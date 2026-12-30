@@ -36,11 +36,7 @@ var (
 
 const renderedFile = "delivery.rules.rendered.yaml"
 
-const (
-	evaluationInterval = 30 * time.Second
-	probeInterval      = 10 * time.Second
-	listenerInterval   = time.Minute
-)
+const evaluationInterval = 30 * time.Second
 
 var targetLabels = []string{"pod", "instance"}
 
@@ -76,12 +72,17 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 
 type servedBy struct {
 	program, file string
+	interval      time.Duration
 }
 
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}, {"waiting-items collector", waitingSeries}} {
+	for _, list := range []servedBy{
+		{"listener", listenerSeries, time.Minute},
+		{"probe", probeSeries, 10 * time.Second},
+		{"waiting-items collector", waitingSeries, 30 * time.Second},
+	} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -514,7 +515,7 @@ type testGroup struct {
 func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string]bool) (testGroup, []string) {
 	group := testGroup{name: g.Name, alerts: map[string]map[time.Duration]bool{}, values: map[string]map[time.Duration][]float64{}}
 	var problems []string
-	programs := map[string]bool{}
+	programs := map[string]servedBy{}
 	for _, s := range g.InputSeries {
 		series, _, err := promql.ParseSeriesDesc(s.Series + " " + s.Values)
 		if err != nil {
@@ -527,7 +528,7 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 			problems = append(problems, fmt.Sprintf("group %q: no served-series list names its input series %s", g.Name, name))
 			continue
 		}
-		programs[by.program] = true
+		programs[by.program] = by
 	}
 	interval, err := duration(g.Interval)
 	switch {
@@ -535,12 +536,12 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		problems = append(problems, fmt.Sprintf("group %q: its interval %q is no duration: %v", g.Name, g.Interval, err))
 	case len(programs) != 1:
 		problems = append(problems, fmt.Sprintf("group %q: its input series are those of %q, and a group gives one program's series, at that program's scrape interval", g.Name, slices.Sorted(maps.Keys(programs))))
-	case programs["probe"] && interval != probeInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
-	case programs["listener"] && interval != listenerInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
-	case programs["waiting-items collector"] && interval != 30*time.Second:
-		problems = append(problems, fmt.Sprintf("group %q: the waiting-items collector is scraped every 30s", g.Name))
+	default:
+		for _, by := range programs {
+			if interval != by.interval {
+				problems = append(problems, fmt.Sprintf("group %q: it gives the %s's series every %s, and the %s is scraped every %s", g.Name, by.program, model.Duration(interval), by.program, model.Duration(by.interval)))
+			}
+		}
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

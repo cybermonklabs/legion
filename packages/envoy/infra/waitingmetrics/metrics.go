@@ -29,13 +29,14 @@ var families = []metrics.GaugeFamily{
 // Only a waiting-items stream in account counts as present, since a listener reaches no copy in
 // another account. A server that does not lead the stream, an empty stream and a failed read have
 // distinct results, and each failed read writes its reason, without the answer's text, as one line
-// to stderr. The client must have a timeout.
-func Handler(monitor, account string, client *http.Client, stderr io.Writer) (http.Handler, error) {
+// to stderr.
+func Handler(monitor, account string, stderr io.Writer) (http.Handler, error) {
 	u, err := url.Parse(monitor)
 	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
 		return nil, errors.New("monitor must be an http or https URL with a host and no path, credential, query or fragment")
 	}
 	u.Path, u.RawQuery = "/jsz", "streams=true&config=true&stream-leader-only=true&limit=-1"
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	registry := metrics.New()
 	registry.NewGaugeGroupFunc(families, func() [][]metrics.GaugeSample {
 		held, err := readStore(client, u.String(), account)
@@ -82,8 +83,8 @@ func readStore(client *http.Client, endpoint, account string) (*store, error) {
 					MaxBytes int64 `json:"max_bytes"`
 				} `json:"config"`
 				State *struct {
-					Messages int64     `json:"messages"`
-					Bytes    int64     `json:"bytes"`
+					Messages *int64    `json:"messages"`
+					Bytes    *int64    `json:"bytes"`
 					First    time.Time `json:"first_ts"`
 				} `json:"state"`
 			} `json:"stream_detail"`
@@ -104,12 +105,13 @@ func readStore(client *http.Client, endpoint, account string) (*store, error) {
 			if stream.Name != "KV_"+topology.WaitingItemsBucket {
 				continue
 			}
-			if found != nil || stream.State == nil || stream.Config == nil || stream.Config.MaxBytes <= 0 || stream.State.Messages > 0 && stream.State.First.IsZero() {
+			config, state := stream.Config, stream.State
+			if found != nil || config == nil || config.MaxBytes <= 0 || state == nil || state.Messages == nil || *state.Messages < 0 || state.Bytes == nil || *state.Bytes < 0 || *state.Messages > 0 && state.First.IsZero() {
 				return nil, errors.New("the waiting-items metadata is incomplete or repeated")
 			}
-			found = &store{messages: stream.State.Messages, bytes: stream.State.Bytes, limit: stream.Config.MaxBytes}
-			if stream.State.Messages > 0 {
-				found.oldestAge = max(0, page.Now.Sub(stream.State.First).Seconds())
+			found = &store{messages: *state.Messages, bytes: *state.Bytes, limit: config.MaxBytes}
+			if found.messages > 0 {
+				found.oldestAge = max(0, page.Now.Sub(state.First).Seconds())
 			}
 		}
 	}

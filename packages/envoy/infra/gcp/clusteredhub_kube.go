@@ -307,27 +307,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	}
 	if s.waitingItemsMetricsImage != "" {
 		podTemplate["patch"] = pulumi.Array{pulumi.Map{
-			"op": pulumi.String("add"), "path": pulumi.String("/spec/containers/-"),
-			"value": pulumi.Map{
-				"name": pulumi.String("waiting-items-metrics"), "image": pulumi.String(s.waitingItemsMetricsImage),
-				"command": pulumi.Array{pulumi.String("/usr/local/bin/envoy-infra")},
-				"args": pulumi.Array{
-					pulumi.String("waiting-items-metrics"), pulumi.String("--monitor"), pulumi.String(fmt.Sprintf("http://127.0.0.1:%d", monitorPort)),
-					pulumi.String("--account"), pulumi.String(s.waitingItemsAccount),
-					pulumi.String("--listen"), pulumi.String(fmt.Sprintf(":%d", clusteredHubWaitingMetricsPort)),
-				},
-				"ports":     pulumi.Array{pulumi.Map{"name": pulumi.String(clusteredHubWaitingMetricsPortName), "containerPort": pulumi.Int(clusteredHubWaitingMetricsPort)}},
-				"resources": chartResources(clusteredHubWaitingMetricsCPU, clusteredHubWaitingMetricsMemory),
-				"securityContext": pulumi.Map{
-					"allowPrivilegeEscalation": pulumi.Bool(false),
-					"readOnlyRootFilesystem":   pulumi.Bool(true),
-					"runAsNonRoot":             pulumi.Bool(true),
-					"runAsUser":                pulumi.Int(65532),
-					"runAsGroup":               pulumi.Int(65532),
-					"capabilities":             pulumi.Map{"drop": pulumi.Array{pulumi.String("ALL")}},
-					"seccompProfile":           pulumi.Map{"type": pulumi.String("RuntimeDefault")},
-				},
-			},
+			"op": pulumi.String("add"), "path": pulumi.String("/spec/containers/-"), "value": clusteredHubWaitingMetricsContainer(s),
 		}}
 	}
 	podMerge, podSpec := pulumi.Map{}, pulumi.Map{}
@@ -400,6 +380,29 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
 			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
 		}}}},
+	}
+}
+
+func clusteredHubWaitingMetricsContainer(s clusteredHubSettings) pulumi.Map {
+	return pulumi.Map{
+		"name": pulumi.String("waiting-items-metrics"), "image": pulumi.String(s.waitingItemsMetricsImage),
+		"command": pulumi.Array{pulumi.String("/usr/local/bin/envoy-infra")},
+		"args": pulumi.Array{
+			pulumi.String("waiting-items-metrics"), pulumi.String("--monitor"), pulumi.String(fmt.Sprintf("http://127.0.0.1:%d", monitorPort)),
+			pulumi.String("--account"), pulumi.String(s.waitingItemsAccount),
+			pulumi.String("--listen"), pulumi.String(fmt.Sprintf(":%d", clusteredHubWaitingMetricsPort)),
+		},
+		"ports":     pulumi.Array{pulumi.Map{"name": pulumi.String(clusteredHubWaitingMetricsPortName), "containerPort": pulumi.Int(clusteredHubWaitingMetricsPort)}},
+		"resources": chartResources(clusteredHubWaitingMetricsCPU, clusteredHubWaitingMetricsMemory),
+		"securityContext": pulumi.Map{
+			"allowPrivilegeEscalation": pulumi.Bool(false),
+			"readOnlyRootFilesystem":   pulumi.Bool(true),
+			"runAsNonRoot":             pulumi.Bool(true),
+			"runAsUser":                pulumi.Int(65532),
+			"runAsGroup":               pulumi.Int(65532),
+			"capabilities":             pulumi.Map{"drop": pulumi.Array{pulumi.String("ALL")}},
+			"seccompProfile":           pulumi.Map{"type": pulumi.String("RuntimeDefault")},
+		},
 	}
 }
 

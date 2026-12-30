@@ -158,10 +158,7 @@ func TestAnotherUserWritesTheSessionUseFloorOnlyWithTheFloorsGrants(t *testing.T
 	grants := map[string]natsgrant.Permissions{}
 	for name, own := range outsiders {
 		grants[name] = own
-		grants[name+" with the floor's grants"] = natsgrant.Permissions{
-			Publish: slices.Concat(own.Publish, []string{floor}), Subscribe: slices.Concat(own.Subscribe, []string{bus.SessionUseFloorReplyPrefix + ">"}),
-			PublishDeny: own.PublishDeny, SubscribeDeny: own.SubscribeDeny,
-		}
+		grants[name+" with the floor's grants"] = withAllows(own, []string{floor}, []string{bus.SessionUseFloorReplyPrefix + ">"})
 	}
 	hub := newWaitingHub(t, grants)
 	_, err = hub.admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: natsgo.MemoryStorage})

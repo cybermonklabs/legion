@@ -184,6 +184,12 @@ func TestEveryListenerInTheClusterStoresReadsListsAndDeletesAWaitingItem(t *test
 	}
 }
 
+func withAllows(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Permissions {
+	grant.Publish = slices.Concat(grant.Publish, publish)
+	grant.Subscribe = slices.Concat(grant.Subscribe, subscribe)
+	return grant
+}
+
 func TestOnlyAUserWithAListenersGrantReadsAWaitingItem(t *testing.T) {
 	t.Parallel()
 	const machine = "waiting-machine"
@@ -194,10 +200,7 @@ func TestOnlyAUserWithAListenersGrantReadsAWaitingItem(t *testing.T) {
 	grants := map[string]natsgrant.Permissions{"listener": listener}
 	for name, own := range outsiders {
 		grants[name] = own
-		grants[name+" with the listener's grant"] = natsgrant.Permissions{
-			Publish: slices.Concat(own.Publish, listener.Publish), Subscribe: slices.Concat(own.Subscribe, listener.Subscribe),
-			PublishDeny: own.PublishDeny, SubscribeDeny: own.SubscribeDeny,
-		}
+		grants[name+" with the listener's grant"] = withAllows(own, listener.Publish, listener.Subscribe)
 	}
 	hub := newWaitingHub(t, grants)
 	request := []byte(`{"last_by_subj":"` + waitingItem + `"}`)

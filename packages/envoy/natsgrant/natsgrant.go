@@ -128,8 +128,9 @@ func ConsumerRepairs() []string {
 // addresses under bus.WaitingItemsReplyPrefix on which the server answers about them. An item can hold text of a project
 // that a host, a session, an edge or another service may not see, and no other grant here names a read of one or an
 // address of those answers. While the hub's clients share one account, or import the whole JetStream API, that does not
-// keep Dispatch's user out: it may update the listener's buckets (KVWrite) and read their messages, so it can add the
-// waiting items to one of them as a source and read each item's text there. JSRead, Measure and Topology list the keys
+// keep two users out. Dispatch's may update the listener's buckets (KVWrite) and read their messages, so it can add the
+// waiting items to one of them as a source and read each item's text there. Topology's may update the waiting items' own
+// stream, so it can have the server send each new item to its own inbox. JSRead, Measure and Topology list the keys
 // through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.

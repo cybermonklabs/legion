@@ -67,14 +67,15 @@ Each alert that fires is listed at the evaluation it fires at, and an empty aler
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
 
-`waiting-items-collector.test.yaml` supplies the waiting-item rule cases from the actual metadata collector's output.
+`waiting-items-collector.test.yaml` holds the rule cases of the waiting items, written by hand like those above.
 It includes an old item, an item exactly at the age threshold, an empty store, bytes past and at the capacity threshold, and failed/readable metadata.
 It also includes a collector whose series end, which only the absent clause of `envoy_waiting_items_unreadable` fires for, and three servers of which one leads the store, which fires nothing.
 The collector's samples arrive every 30 seconds and carry the scrape target labels.
-From `packages/envoy/infra`, regenerate these inputs and their served-series list with:
+Its series are those of the collector's served-series list, and `TestTheCollectorServesEverySeriesOfItsList` holds that list equal to what the collector serves.
+From `packages/envoy/infra`, write the list again with:
 
 ```sh
-go test ./waitingmetrics -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update
+go test ./waitingmetrics -run '^TestTheCollectorServesEverySeriesOfItsList$' -update
 ```
 
 The deployment scopes the rules to one hub, supplies notification destinations and enables them only after the stream and collector exist.
@@ -92,7 +93,7 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe and the waiting-items collector serve, by their paths in the tree: `cmd/listener/testdata/served-series.txt`, `cmd/envoy-probe/testdata/served-series.txt` and `infra/waitingmetrics/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList` and `TestWaitingItemsCollectorAlertInputsAreCurrent` write under `-update`.
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe and the waiting-items collector serve, by their paths in the tree: `cmd/listener/testdata/served-series.txt`, `cmd/envoy-probe/testdata/served-series.txt` and `infra/waitingmetrics/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList` and `TestTheCollectorServesEverySeriesOfItsList` write under `-update`.
 
 - `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener, the probe or the waiting-items collector, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.

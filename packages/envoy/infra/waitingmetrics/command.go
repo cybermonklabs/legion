@@ -30,8 +30,7 @@ func Command(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, usageText)
 		return 2
 	}
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	handler, err := Handler(monitor, account, client, stderr)
+	handler, err := Handler(monitor, account, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "waiting-items-metrics: %v\n", err)
 		return 2

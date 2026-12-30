@@ -292,11 +292,8 @@ func (l Layout) GlobalSourceStores() []string {
 func HolderAt(step Step, stream string) string {
 	table := stores()
 	i := slices.IndexFunc(table, func(st store) bool { return st.stream == stream })
-	switch {
-	case i < 0:
+	if i < 0 {
 		return ""
-	case step == StepNone:
-		return SourceGlobal
 	}
 	return table[i].holderAt(step)
 }

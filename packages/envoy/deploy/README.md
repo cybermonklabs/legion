@@ -515,10 +515,11 @@ Alert too when `envoy_session_access_answers_missing_total` keeps rising with th
 The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) does not use the store, since Dispatch's user has no grant on it, and its gauge stays at 0.
 
 The logins of hosts, sessions and daemons must stand in another account than the store before the first project of the hub turns private.
-In the store's account, a host's or a session's login cannot read, replace or delete an item, but it can have the server store text of its choice under a key that holds no item.
+In the store's account, a host's login cannot read, replace or delete an item, but it can have the server store text of its choice under a key that holds no item.
 The store then refuses the real item as already stored, and a listener that takes this refusal for "stored" acknowledges the item's source and loses the item.
 Such a login can also fill the 4 GiB, and then the store refuses every item.
 So neither a message in the store nor its create header shows that a listener wrote it.
+A session can do this only where it connects as its host's user: with a login of its own it can neither write a bucket nor ask for a direct get.
 
 Before you deploy a listener of this release, take these steps in this order:
 
@@ -534,12 +535,14 @@ Before you deploy a listener of this release, take these steps in this order:
    `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores with a byte limit need on each server.
    This store is 4 GiB of it, plus the tenth that the sum adds for Raft.
    The `maxFileStoreGb` that a clustered hub derives from `streamMaxBytes` covers only the notification stream and 1 GiB of buckets, so set it to hold the declared stores too.
-   A running pod's volume does not follow `diskSizeGb`, and a changed `diskSizeGb` makes Pulumi plan to replace the protected StatefulSet and fail.
-   So to grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last.
-   Then run `envoy-infra topology apply` while the topology user stands in the store's account.
+   Set `diskSizeGb` to the size that the disks have: with `streamMaxBytes` and no `diskSizeGb`, the disk size follows `maxFileStoreGb`, so Pulumi would plan to replace the protected StatefulSet and fail.
+   Where the disks are too small for that limit, [grow them](#growing-a-clustered-hubs-disks) first.
+   Then run `envoy-infra topology apply`.
    It stops at the first stream that the server refuses, and neither makes nor checks the streams after it, so after an error remove the cause and run it again.
    Then run `envoy-infra topology check`, which must report no difference.
-   Once the topology user stands in another account than the store, this check no longer reaches the store: read `$JS.API.STREAM.INFO.KV_envoy_waiting_items` as `Measure` or as the cluster listener.
+   Both commands reach the store while the hub's `accountLayout` is not `containment`, so also at `first-hold`, where the topology user and the store stand in different accounts.
+   At `containment` the topology user can neither create nor update the stream, and both commands stop at the first store that they cannot read, so the store must exist before then.
+   To check its live configuration there, read `$JS.API.STREAM.INFO.KV_envoy_waiting_items` as `Measure` or as the cluster listener.
 
 3. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector.
    Install the near-full, old-item and unreadable-metadata rules of `packages/envoy/alerts/delivery.rules.yaml`.
@@ -554,6 +557,63 @@ Updating such a hub replaces its VM and causes the [documented NATS outage](../i
 A host's user gains nothing.
 A clustered hub reloads the new grants without a server restart.
 Adding or changing the metadata collector, or changing `maxFileStoreGb`, changes the pod template and rolls the pods one at a time.
+
+### Growing a clustered hub's disks
+
+A running pod's volume does not follow `diskSizeGb`, and Kubernetes refuses a change of the volume claim template of a StatefulSet that exists.
+So a changed `diskSizeGb` makes Pulumi plan to replace the StatefulSet, and the update fails, since the component protects it.
+Expand the volume claims first, and then have Pulumi create the StatefulSet again around the running pods.
+In these commands `<n>` is the hub's name.
+A volume claim can grow and can never shrink.
+
+1. Read the storage class of the claims, and check that it can expand a volume: the second command must print `true`.
+
+   ```sh
+   kubectl -n <namespace> get pvc <n>-js-<n>-0 -o jsonpath='{.spec.storageClassName}'
+   kubectl get storageclass <class> -o jsonpath='{.allowVolumeExpansion}'
+   ```
+
+2. Expand the three claims, and wait until each one shows the new capacity.
+
+   ```sh
+   for i in 0 1 2; do
+     kubectl -n <namespace> patch pvc <n>-js-<n>-$i --type merge \
+       -p '{"spec":{"resources":{"requests":{"storage":"<size>Gi"}}}}'
+   done
+   kubectl -n <namespace> get pvc <n>-js-<n>-0 <n>-js-<n>-1 <n>-js-<n>-2
+   ```
+
+3. Delete the StatefulSet alone.
+   `--cascade=orphan` keeps its pods and claims, and without it the three servers stop.
+
+   ```sh
+   kubectl -n <namespace> delete statefulset <n> --cascade=orphan
+   ```
+
+   Until step 5 has created the StatefulSet again, no pod that is lost comes back, so take steps 3 to 5 without a pause.
+
+4. Take the StatefulSet out of the stack's state.
+   Its URN is the one of type `kubernetes:apps/v1:StatefulSet` that ends in `<namespace>/<n>`.
+
+   ```sh
+   pulumi stack --show-urns
+   pulumi state unprotect '<urn>'
+   pulumi state delete '<urn>'
+   ```
+
+5. Set `diskSizeGb` to the new size and `maxFileStoreGb` to the limit that the pods run with, which this command prints.
+   Change nothing else, since another limit changes the pod template and restarts the pods in this step.
+
+   ```sh
+   kubectl -n <namespace> get pod <n>-0 \
+     -o jsonpath='{.metadata.annotations.envoy-infra\.sjawhar\.dev/max-file-store}'
+   ```
+
+   `pulumi preview` must plan to create the StatefulSet `<n>` and to change nothing else.
+   Then run `pulumi up`: the new StatefulSet is protected again, and it takes over the running pods and their claims.
+
+6. In a later update raise `maxFileStoreGb`, which must stay below `diskSizeGb`, and leave `diskSizeGb` set.
+   This update restarts the pods one at a time.
 
 ### Restoring Dispatch's database
 

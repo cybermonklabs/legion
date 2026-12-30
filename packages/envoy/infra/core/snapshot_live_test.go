@@ -182,19 +182,9 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 	ctx := rigContext(t)
 	for _, stream := range slices.Sorted(maps.Keys(keys)) {
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			var kv jetstream.KeyValue
-			var err error
-			if bucket == bus.WaitingItemsBucket {
-				_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{"$KV." + bucket + ".>"}, Storage: jetstream.MemoryStorage, MaxMsgsPerSubject: 1})
-				require.NoError(t, err)
-				kv, err = js.KeyValue(ctx, bucket)
-			} else {
-				kv, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
-			}
-			require.NoError(t, err, "the bucket %s", bucket)
+			createIn(t, conn, stream, "$KV."+bucket+".>")
 			for _, key := range append([]string{"fixture"}, keys[stream]...) {
-				_, err := kv.Put(ctx, key, []byte("value of "+key))
-				require.NoError(t, err, "the key %s of %s", key, bucket)
+				storeOn(t, conn, "$KV."+bucket+"."+key, "value of "+key)
 			}
 			continue
 		}

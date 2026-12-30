@@ -15,11 +15,6 @@ exports_files(
     visibility = ["//packages/envoy/alertrules:__pkg__"],
 )
 
-exports_files(
-    ["waiting-items-collector.test.yaml"],
-    visibility = ["//packages/envoy/infra/waitingmetrics:__pkg__"],
-)
-
 deadline_test(
     name = "test_rules",
     size = "small",

@@ -132,7 +132,10 @@ func intakeStores() (deliveries, bodies string, routes []string) {
 }
 
 func (st store) holderAt(step Step) string {
-	if step == StepFirstHold {
+	switch step {
+	case StepNone:
+		return SourceGlobal
+	case StepFirstHold:
 		return JetStreamAccount
 	}
 	return st.containment

@@ -23,9 +23,7 @@ go_test(
     name = "waitingmetrics_test",
     size = "small",  # keep
     srcs = ["metrics_test.go"],
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/alerts:waiting-items-collector.test.yaml",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deadline = 60,  # keep
     deps = [
         ":waitingmetrics",

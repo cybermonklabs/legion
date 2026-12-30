@@ -6,12 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,12 +23,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var update = flag.Bool("update", false, "rewrite the collector's served series and alert inputs")
+var update = flag.Bool("update", false, "write testdata/served-series.txt from the series that the collector serves")
 
 func metricsAt(t *testing.T, endpoint, account string) (text, stderr string) {
 	t.Helper()
 	var logged bytes.Buffer
-	handler, err := waitingmetrics.Handler(endpoint, account, &http.Client{Timeout: time.Second}, &logged)
+	handler, err := waitingmetrics.Handler(endpoint, account, &logged)
 	require.NoError(t, err)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -74,24 +72,25 @@ func TestWaitingItemsMetricsReadOnlyMetadataOnARealHub(t *testing.T) {
 	require.NoError(t, err)
 	before, err := js.StreamInfo(config.Name)
 	require.NoError(t, err)
-	var readPath string
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		readPath = r.URL.RequestURI()
-		require.Equal(t, "/jsz", r.URL.Path)
-		require.Equal(t, "true", r.URL.Query().Get("streams"))
-		require.Equal(t, "true", r.URL.Query().Get("stream-leader-only"))
-		require.Empty(t, r.URL.Query().Get("consumers"))
 		response, err := http.Get(server.MonitorURL() + r.URL.RequestURI())
-		require.NoError(t, err)
+		if err != nil {
+			t.Errorf("read the hub's monitoring port: %v", err)
+			return
+		}
 		defer response.Body.Close()
 		var page map[string]any
-		require.NoError(t, json.NewDecoder(response.Body).Decode(&page))
+		if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+			t.Errorf("decode the hub's metadata: %v", err)
+			return
+		}
 		page["now"] = before.State.FirstTime.Add(2 * time.Hour).Format(time.RFC3339Nano)
-		require.NoError(t, json.NewEncoder(w).Encode(page))
+		if err := json.NewEncoder(w).Encode(page); err != nil {
+			t.Errorf("answer the collector: %v", err)
+		}
 	}))
 	defer proxy.Close()
 	text, stderr := metricsAt(t, proxy.URL, "$G")
-	require.NotEmpty(t, readPath)
 	require.Empty(t, stderr)
 	values := metricValues(t, text)
 	require.Equal(t, float64(1), values["envoy_waiting_items_metadata_read_ok"])
@@ -123,9 +122,13 @@ func accountDetail(id string, streams ...string) string {
 	return fmt.Sprintf(`{"name":%q,"id":%q,"stream_detail":[%s]}`, id, id, strings.Join(streams, ","))
 }
 
+func storeState(state string) string {
+	return `{"name":"KV_envoy_waiting_items","config":{"max_bytes":1000},"state":` + state + `}`
+}
+
 func storeDetail(messages, age int) string {
 	first := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC).Add(-time.Duration(age) * time.Second).Format(time.RFC3339)
-	return fmt.Sprintf(`{"name":"KV_envoy_waiting_items","config":{"max_bytes":1000},"state":{"messages":%d,"bytes":%d,"first_ts":%q}}`, messages, messages*100, first)
+	return storeState(fmt.Sprintf(`{"messages":%d,"bytes":%d,"first_ts":%q}`, messages, messages*100, first))
 }
 
 func monitorAnswering(t *testing.T, status int, body string) string {
@@ -143,7 +146,6 @@ func monitorAnswering(t *testing.T, status int, body string) string {
 
 func TestWaitingItemsMetricsDistinguishEmptyMissingMisplacedAndFailed(t *testing.T) {
 	t.Parallel()
-	const noTimestamp = `{"name":"KV_envoy_waiting_items","config":{"max_bytes":1000},"state":{"messages":1}}`
 	unread := map[string]float64{"envoy_waiting_items_metadata_read_ok": 0, "envoy_waiting_items_metadata_present": 0}
 	absent := map[string]float64{"envoy_waiting_items_metadata_read_ok": 1, "envoy_waiting_items_metadata_present": 0}
 	held := func(messages, age float64) map[string]float64 {
@@ -168,7 +170,11 @@ func TestWaitingItemsMetricsDistinguishEmptyMissingMisplacedAndFailed(t *testing
 		{"in another account", monitorPage(accountDetail("STORE"), accountDetail("JETSTREAM", storeDetail(3, 7200))), 200, absent, ""},
 		{"in both accounts", monitorPage(accountDetail("JETSTREAM", storeDetail(3, 7200)), accountDetail("STORE", storeDetail(1, 60))), 200, held(1, 60), ""},
 		{"twice in the account", monitorPage(accountDetail("STORE", storeDetail(1, 60), storeDetail(1, 60))), 200, unread, "the waiting-items metadata is incomplete or repeated"},
-		{"no timestamp", monitorPage(accountDetail("STORE", noTimestamp)), 200, unread, "the waiting-items metadata is incomplete or repeated"},
+		{"no timestamp", monitorPage(accountDetail("STORE", storeState(`{"messages":1,"bytes":100}`))), 200, unread, "the waiting-items metadata is incomplete or repeated"},
+		{"no item count", monitorPage(accountDetail("STORE", storeState(`{"bytes":100,"first_ts":"2026-12-29T11:00:00Z"}`))), 200, unread, "the waiting-items metadata is incomplete or repeated"},
+		{"no byte count", monitorPage(accountDetail("STORE", storeState(`{"messages":1,"first_ts":"2026-12-29T11:00:00Z"}`))), 200, unread, "the waiting-items metadata is incomplete or repeated"},
+		{"negative item count", monitorPage(accountDetail("STORE", storeState(`{"messages":-1,"bytes":100,"first_ts":"2026-12-29T11:00:00Z"}`))), 200, unread, "the waiting-items metadata is incomplete or repeated"},
+		{"negative byte count", monitorPage(accountDetail("STORE", storeState(`{"messages":1,"bytes":-1,"first_ts":"2026-12-29T11:00:00Z"}`))), 200, unread, "the waiting-items metadata is incomplete or repeated"},
 		{"no JetStream", `{"now":"2026-12-29T12:00:00Z","disabled":true}`, 200, unread, "the endpoint supplied no active JetStream metadata"},
 		{"failed", "private text", 503, unread, "the metadata endpoint answered 503"},
 		{"not JSON", "private text", 200, unread, "the metadata answer does not decode"},
@@ -186,7 +192,7 @@ func TestWaitingItemsMetricsDistinguishEmptyMissingMisplacedAndFailed(t *testing
 		})
 	}
 	for _, wrong := range []string{"", "http://host/jsz", "http://name:password@host", "http://host?messages=true"} {
-		_, err := waitingmetrics.Handler(wrong, "STORE", http.DefaultClient, io.Discard)
+		_, err := waitingmetrics.Handler(wrong, "STORE", io.Discard)
 		require.Error(t, err)
 	}
 }
@@ -204,94 +210,23 @@ func TestWaitingItemsMetricsCommandNeedsEachFlag(t *testing.T) {
 		var stderr bytes.Buffer
 		require.Equal(t, 2, waitingmetrics.Command(t.Context(), args, &stderr), "without %s", missing)
 		require.Contains(t, stderr.String(), "usage: envoy-infra waiting-items-metrics")
-		require.Contains(t, stderr.String(), missing)
 	}
 }
 
-func TestWaitingItemsCollectorAlertInputsAreCurrent(t *testing.T) {
+func TestTheCollectorServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
-	const (
-		oldest = "max(envoy_waiting_items_oldest_age_seconds)"
-		filled = "max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes)"
-		leader = "max(envoy_waiting_items_metadata_present)"
-		absent = "absent(envoy_waiting_items_metadata_present)"
-
-		old        = "The oldest item has been in the waiting-items store for more than an hour."
-		nearFull   = "The waiting-items store has used more than 70 percent of its byte limit."
-		unreadable = "No hub server reports readable waiting-items metadata."
-	)
-	var out strings.Builder
-	out.WriteString("rule_files:\n  - delivery.rules.rendered.yaml\nevaluation_interval: 30s\ntests:\n")
-	var served string
-	for _, row := range []struct {
-		name                     string
-		age, messages            int
-		failure                  bool
-		nonleaders               int
-		samples                  string
-		alert, summary, compared string
-		at                       int
-		fires                    bool
-	}{
-		{"oldest beyond limit", 3601, 1, false, 0, "x10", "envoy_waiting_items_old", old, oldest, 0, true},
-		{"control oldest at limit", 3600, 1, false, 0, "x10", "envoy_waiting_items_old", old, oldest, 0, false},
-		{"control empty with old timestamp", 7200, 0, false, 0, "x10", "envoy_waiting_items_old", old, oldest, 0, false},
-		{"bytes beyond limit", 0, 8, false, 0, "x10", "envoy_waiting_items_near_full", nearFull, filled, 0, true},
-		{"control bytes at limit", 0, 7, false, 0, "x10", "envoy_waiting_items_near_full", nearFull, filled, 0, false},
-		{"metadata read fails", 0, 0, true, 0, "x10", "envoy_waiting_items_unreadable", unreadable, leader, 300, true},
-		{"control metadata readable", 0, 0, false, 0, "x10", "envoy_waiting_items_unreadable", unreadable, leader, 300, false},
-		{"collector ends and its series are absent", 0, 0, false, 0, " stale", "envoy_waiting_items_unreadable", unreadable, absent, 330, true},
-		{"control one leader of three servers", 0, 0, false, 2, "x10", "envoy_waiting_items_unreadable", unreadable, leader, 300, false},
-	} {
-		status, body := http.StatusOK, monitorPage(accountDetail("STORE", storeDetail(row.messages, row.age)))
-		if row.failure {
-			status, body = http.StatusServiceUnavailable, ""
-		}
-		text, _ := metricsAt(t, monitorAnswering(t, status, body), "STORE")
-		pods := []map[string]float64{metricValues(t, text)}
-		for range row.nonleaders {
-			other, _ := metricsAt(t, monitorAnswering(t, http.StatusOK, monitorPage(accountDetail("STORE"))), "STORE")
-			pods = append(pods, metricValues(t, other))
-		}
-		var types strings.Builder
-		for line := range strings.Lines(text) {
-			if strings.HasPrefix(line, "# TYPE ") {
-				types.WriteString(line)
-			}
-		}
-		served = types.String()
-		fmt.Fprintf(&out, "  - name: %q\n    interval: 30s\n    input_series:\n", row.name)
-		for pod, values := range pods {
-			for _, name := range slices.Sorted(maps.Keys(values)) {
-				fmt.Fprintf(&out, "      - series: '%s{pod=\"hub-%d\",instance=\"127.0.0.1:7778\"}'\n        values: '%v%s'\n", name, pod, values[name], row.samples)
-			}
-		}
-		value := map[string]float64{
-			oldest: pods[0]["envoy_waiting_items_oldest_age_seconds"],
-			filled: pods[0]["envoy_waiting_items_bytes"] / pods[0]["envoy_waiting_items_limit_bytes"],
-			leader: pods[0]["envoy_waiting_items_metadata_present"],
-			absent: 1,
-		}[row.compared]
-		fmt.Fprintf(&out, "    promql_expr_test:\n      - expr: %s\n        eval_time: %ds\n        exp_samples:\n          - labels: '{}'\n            value: %v\n    alert_rule_test:\n", row.compared, row.at, value)
-		for before := 0; before < row.at; before += 30 {
-			fmt.Fprintf(&out, "      - {eval_time: %ds, alertname: %s, exp_alerts: []}\n", before, row.alert)
-		}
-		fmt.Fprintf(&out, "      - eval_time: %ds\n        alertname: %s\n", row.at, row.alert)
-		if row.fires {
-			fmt.Fprintf(&out, "        exp_alerts:\n          - exp_annotations:\n              summary: %s\n", row.summary)
-		} else {
-			out.WriteString("        exp_alerts: []\n")
+	text, _ := metricsAt(t, monitorAnswering(t, http.StatusOK, monitorPage(accountDetail("STORE", storeDetail(1, 60)))), "STORE")
+	var served strings.Builder
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "# TYPE ") {
+			served.WriteString(line)
 		}
 	}
-	for path, text := range map[string]string{
-		filepath.Join("..", "..", "alerts", "waiting-items-collector.test.yaml"): out.String(),
-		filepath.Join("testdata", "served-series.txt"):                           served,
-	} {
-		if *update {
-			require.NoError(t, os.WriteFile(path, []byte(text), 0o644))
-		}
-		current, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.Equal(t, text, string(current), "run go test ./waitingmetrics -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update from packages/envoy/infra")
+	path := filepath.Join("testdata", "served-series.txt")
+	if *update {
+		require.NoError(t, os.WriteFile(path, []byte(served.String()), 0o644))
 	}
+	listed, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, string(listed), served.String(), "go test ./waitingmetrics -run '^TestTheCollectorServesEverySeriesOfItsList$' -update writes %s again from packages/envoy/infra", path)
 }

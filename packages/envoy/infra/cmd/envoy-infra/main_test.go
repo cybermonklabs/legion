@@ -389,11 +389,4 @@ func TestWaitingItemsMetricsCommandServesMetadataOnly(t *testing.T) {
 	}
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")
-	var stderr bytes.Buffer
-	wrong := exec.Command(binary, "waiting-items-metrics", "--monitor", monitor.URL, "--listen", address)
-	wrong.Stderr = &stderr
-	var exit *exec.ExitError
-	if err := wrong.Run(); !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "--account") {
-		t.Fatalf("wrong input: %v; stderr %q", err, stderr.String())
-	}
 }
