@@ -131,7 +131,7 @@ export function RefPartsControl({
       }}
       type="button"
     >
-      <span className="relative flex h-6 min-w-0 flex-wrap overflow-hidden">
+      <span className="flex h-6 min-w-0 flex-wrap overflow-hidden">
         <span
           aria-hidden="true"
           className="flex h-6 w-0 grow items-center justify-center overflow-hidden"
