@@ -110,6 +110,7 @@ go_test(
         "opening_pull_request_test.go",
         "outside_launch_router_test.go",
         "owner_rules_test.go",
+        "owner_turn_agent_marks_test.go",
         "owner_turn_rig_test.go",
         "owner_turn_test.go",
         "policy_hooks_test.go",

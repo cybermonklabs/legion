@@ -90,6 +90,8 @@ const MaintenanceSweepBatchForTest = maintenanceSweepBatch
 
 var MarkPathIDHiddenForTest = markPathIDHidden
 
+var MarkProjectsForTest = markProjects
+
 type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary

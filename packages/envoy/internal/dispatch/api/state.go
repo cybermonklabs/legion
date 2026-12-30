@@ -122,7 +122,7 @@ func (stale *userStateStale) Error() string { return "user state was updated by 
 func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (core.UserIssueState, error) {
 	var value core.UserIssueState
 	var event model.Event
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
 		return err
 	})
@@ -271,14 +271,13 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (core.UserAgentState, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone)
+	})
 	if err != nil {
 		return core.UserAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone); err != nil {
-		return core.UserAgentState{}, err
-	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
 		return core.UserAgentState{}, err

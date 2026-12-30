@@ -6,9 +6,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -226,6 +230,92 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	}
 }
 
+func TestAnAgentThreadThatOneTryLeavesOutStaysInWhatThePressFound(t *testing.T) {
+	t.Parallel()
+	find := func() *api.InboxReadThreadsForTest {
+		replies := []string{"r1", "r2"}
+		return api.NewInboxReadThreadsForTest(api.InboxReadThreadsFieldsForTest{
+			AgentRoots: []string{"replied to", "still"}, Replies: replies, DrawnUnread: replies, Sessions: []string{"s1", "s2"},
+			Roots:        map[string]string{"r1": "replied to", "r2": "still"},
+			RootSessions: map[string]string{"replied to": "s1", "still": "s2"},
+			RootVersions: map[string]string{"replied to": "r1", "still": "r2"},
+		})
+	}
+	found := find()
+	try := api.InboxReadThreadsForOneTryForTest(*found)
+	api.InboxReadThreadsKeepAgentRootsForTest(&try, map[string]struct{}{"still": {}})
+	roots, replies := api.InboxReadThreadsAgentRootsForTest(&try), api.InboxReadThreadsRepliesForTest(&try)
+	if !slices.Equal(roots, []string{"still"}) || !slices.Equal(replies, []string{"r2"}) {
+		t.Errorf("the try keeps the threads %q and the replies %q, want the one that nobody replied to", roots, replies)
+	}
+	if want := find(); !reflect.DeepEqual(found, want) {
+		t.Errorf("after the try the press holds %+v, want what it found: %+v", found, want)
+	}
+}
+
+func TestARestoreThatWaitsBehindAnotherWriteKeepsANewerDismissal(t *testing.T) {
+	t.Parallel()
+	for name, restore := range map[string]struct {
+		method, route string
+		body          func(through time.Time) map[string]any
+		restored      func(*testing.T, *httptest.ResponseRecorder) int
+	}{
+		"up to a time": {
+			method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
+			body: func(through time.Time) map[string]any {
+				return map[string]any{"dismiss_through": through.UTC().Format(time.RFC3339Nano), "restore": true}
+			},
+			restored: apitest.DismissedBy,
+		},
+		"of everything": {
+			method: http.MethodPatch, route: "/api/v2/me/marks",
+			body: func(time.Time) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
+			restored: func(t *testing.T, response *httptest.ResponseRecorder) int {
+				return apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seed := testserver.SeedHeldInboxRead(t)
+			handler, database := seed.Handler, seed.Database
+			if dismissed := testserver.DismissRows(t, handler, database, "alice",
+				api.InboxDismissReplyPrefixForTest+seed.First, api.InboxDismissAgentPrefixForTest+seed.Agent); dismissed != 2 {
+				t.Fatalf("dismissed = %d, want the reply thread and the agent thread", dismissed)
+			}
+			through := testserver.DatabaseNow(t, database.Pool)
+			newer := through.Add(time.Minute)
+			response := pressBehindAnotherWrite(t, seed, func(held pgx.Tx) {
+				for _, dismissal := range []string{
+					`update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
+					`update user_agent_thread_dismissed set dismissed_at = $1 where login = 'alice' and message_id = $2`,
+				} {
+					thread := seed.First
+					if strings.Contains(dismissal, "agent") {
+						thread = seed.Agent
+					}
+					if _, err := held.Exec(context.Background(), dismissal, newer, thread); err != nil {
+						t.Fatalf("dismiss the thread %s again: %v", thread, err)
+					}
+				}
+			}, func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, handler, restore.method, restore.route, restore.body(through), "alice")
+			})
+			if restored := restore.restored(t, response); restored != 0 {
+				t.Errorf("the restore changed %d threads, want none: both were dismissed again after the press", restored)
+			}
+			for what, at := range map[string]*time.Time{
+				"reply": apitest.ThreadDismissal(t, database, "alice", seed.First),
+				"agent": apitest.AgentThreadDismissal(t, database, "alice", seed.Agent),
+			} {
+				if at == nil || !at.Equal(newer) {
+					t.Errorf("the %s thread is dismissed at %v, want the newer dismissal at %s", what, at, newer)
+				}
+			}
+		})
+	}
+}
+
 func holdSessionReply(t *testing.T, database *store.Store, parent string) apitest.GateHold {
 	t.Helper()
 	hold := apitest.BeginGateHold(t, database, "the reply this test holds")
@@ -246,9 +336,9 @@ func TestDismissLeavesAnAgentThreadWhoseReplyCommitsAsItWrites(t *testing.T) {
 	dismissing := storetest.WaitForStatementBehind(t, database, held.Tx, store.OwnersLockShared)
 	replying := holdSessionReply(t, database, seed.AgentReply)
 	held.Release()
-	if answer, early := storetest.WaitForQueuedBehind(t, replying.Tx, dismissing, answered); early {
-		t.Fatalf("the dismiss answered %d %s without ever waiting at the agent thread's root, so its check read a snapshot the reply is not in",
-			answer.Code, answer.Body.String())
+	apitest.AwaitInboxRowAttempt(t, seed.Trace, api.InboxDismissLockAgentRootsForTest)
+	if queued, err := storetest.QueuedBehind(context.Background(), replying.Tx, dismissing); err != nil || queued {
+		t.Fatalf("the dismiss's backend waits for the held root: %t, error: %v; want a nonblocking attempt", queued, err)
 	}
 	replying.Commit(t)
 
@@ -263,10 +353,10 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	body := testserver.DismissBody(t, database, "alice", []string{
 		api.InboxDismissReplyPrefixForTest + seed.Document, api.InboxDismissAgentPrefixForTest + seed.Agent,
 	})
-	held := apitest.HoldGateThread(t, database, seed.Document)
+	held := apitest.HoldGateThread(t, database)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PostInboxDismiss(t, handler, "alice", body) }()
-	storetest.WaitForStatementBehind(t, database, held.Tx, api.InboxReadLockThreadsForTest)
+	storetest.WaitForStatementBehind(t, database, held.Tx, api.InboxReadLockThreadsForTest+" nowait")
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() { replied <- apitest.ReplyTo(t, handler, seed.Agent, "And another thing.") }()
 	apitest.AwaitWaitersBehind(t, held.Tx, 2, "the dismiss and the reply to queue behind the gate row", "the gate row", func() {
@@ -306,10 +396,10 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		body := testserver.DismissBody(t, seed.Database, "alice", []string{
 			api.InboxDismissReplyPrefixForTest + seed.Document, api.InboxDismissAgentPrefixForTest + seed.Agent,
 		})
-		held := apitest.HoldGateThread(t, seed.Database, seed.Document)
+		held := apitest.HoldGateThread(t, seed.Database)
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- apitest.PostInboxDismiss(t, seed.Handler, "alice", body) }()
-		storetest.WaitForStatementBehind(t, seed.Database, held.Tx, api.InboxReadLockThreadsForTest)
+		storetest.WaitForStatementBehind(t, seed.Database, held.Tx, api.InboxReadLockThreadsForTest+" nowait")
 		reply := apitest.StartOwnAgentReply(t, seed.Handler, seed.AgentReply)
 		apitest.AwaitWaitersBehind(t, held.Tx, 2, "Dismiss and the own reply", "the Reply mark", notAnswered(t, dismiss, reply))
 		held.Release()
@@ -335,7 +425,7 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "its parent", notAnswered(t, nil, reply))
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- apitest.PostInboxDismiss(t, seed.Handler, "alice", body) }()
-		apitest.AwaitWaitersBehind(t, held.Tx, 2, "the own reply and Dismiss", "the reply's parent", notAnswered(t, dismiss, reply))
+		apitest.AwaitInboxRowAttempt(t, seed.Trace, api.InboxDismissLockAgentRootsForTest)
 		held.Release()
 
 		response := testwait.Receive(t, "the own reply to answer", reply)
@@ -360,7 +450,7 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot(t *testing.T)
 	replying := holdSessionReply(t, database, seed.AgentReply)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PostInboxDismiss(t, handler, "alice", body) }()
-	storetest.WaitForStatementBehind(t, database, replying.Tx, api.InboxDismissLockAgentRootsForTest)
+	apitest.AwaitInboxRowAttempt(t, seed.Trace, api.InboxDismissLockAgentRootsForTest)
 	replying.Commit(t)
 
 	dismissChangedNothingAndLeftTheThread(t, handler, testwait.Receive(t, "the dismiss to answer", answered), seed.Agent,
@@ -377,10 +467,10 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 	})
 	replying := apitest.BeginGateHold(t, database, "the reply this test holds")
 	stamp := testserver.DatabaseNow(t, replying.Tx)
-	held := apitest.HoldGateThread(t, database, seed.Document)
+	held := apitest.HoldGateThread(t, database)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PostInboxDismiss(t, handler, "alice", body) }()
-	storetest.WaitForStatementBehind(t, database, held.Tx, api.InboxReadLockThreadsForTest)
+	storetest.WaitForStatementBehind(t, database, held.Tx, api.InboxReadLockThreadsForTest+" nowait")
 	written := writeAgentReplyBehind(replying.Tx, seed.AgentReply, "session", "s1", stamp)
 	apitest.AwaitWaitersBehind(t, held.Tx, 2, "the dismiss and the reply to queue behind the gate row", "the gate row", func() {
 		select {
@@ -434,7 +524,7 @@ func TestDismissSkipsAReplyThreadWhoseTriggerHoldsTheRowItWrites(t *testing.T) {
 	writeThreadReply(t, writing.Tx, seed.FirstIssue, seed.First, "session", "s1", testserver.DatabaseNow(t, writing.Tx))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PostInboxDismiss(t, handler, "alice", body) }()
-	storetest.WaitForStatementBehind(t, database, writing.Tx, api.InboxReadLockThreadsForTest)
+	apitest.AwaitInboxRowAttempt(t, seed.Trace, api.InboxReadLockThreadsForTest)
 	writing.Commit(t)
 
 	dismissRanAndLeftTheThread(t, seed, testwait.Receive(t, "the dismiss to answer", answered), 1, seed.First,
@@ -456,7 +546,7 @@ func TestDismissLeavesAnAgentThreadWhoseInterleavedRepliesInvertTheirStamps(t *t
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PostInboxDismiss(t, handler, "alice", body) }()
-	storetest.WaitForStatementBehind(t, database, replying.Tx, api.InboxDismissLockAgentRootsForTest)
+	apitest.AwaitInboxRowAttempt(t, seed.Trace, api.InboxDismissLockAgentRootsForTest)
 	replying.Commit(t)
 
 	dismissChangedNothingAndLeftTheThread(t, handler, testwait.Receive(t, "the dismiss to answer", answered), seed.Agent,
