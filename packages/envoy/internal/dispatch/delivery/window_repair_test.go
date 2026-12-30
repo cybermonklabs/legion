@@ -526,6 +526,72 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 	}
 }
 
+// A push whose body was too large for one message reaches the window as a marker, and the
+// marker's envelope still holds the listener's fields of that push, its force flag among them. The
+// window moves the base by that flag, as it does for a push with its body: an ordinary push keeps
+// every file list of the base, and a force push drops them as a confirmed rewrite. Only a marker
+// whose envelope names no force flag counts as a move the window cannot judge.
+//
+// Fails where the marker's force flag is dropped: an ordinary push drops both lists as an uncertain
+// move, which the catch-up allowance of 360 requests an hour then reads again.
+func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, forced string
+		reads        []int
+		records      int
+		uncertain    bool
+	}{
+		{name: "an ordinary push", forced: "false", reads: []int{1, 1}},
+		{name: "a force push", forced: "true", reads: []int{2, 2}, records: 1},
+		{name: "a marker that names no force flag", reads: []int{2, 2}, records: 1, uncertain: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			g.mu.Lock()
+			g.base = "base-2"
+			g.mu.Unlock()
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			marker := windowTestPushMarker(t, "main", "base", "base-2", row.forced)
+			if _, err := in.route(ctx, nil, &marker); err != nil {
+				t.Fatalf("route the marker: %v", err)
+			}
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+				t.Fatalf("the repair pass after the marker: %v", err)
+			}
+			var base string
+			var records int
+			var uncertain bool
+			if err := r.pool.QueryRow(ctx, `select base_sha,
+					(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets'),
+					(select coalesce(bool_or(uncertain), false) from merge_window_base_force_pushes where repo = 'acme/widgets')
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records, &uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || uncertain != row.uncertain || base != "base-2" {
+				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded (uncertain %t) and the stored base is %q; want %v, %d (uncertain %t) and base-2",
+					got, records, uncertain, base, row.reads, row.records, row.uncertain)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if len(g.comparisons) != 0 {
+				t.Errorf("GitHub was asked to compare %q, want no comparison: the marker moved the stored base", g.comparisons)
+			}
+		})
+	}
+}
+
+func windowTestPushMarker(t *testing.T, branch, before, after, forced string) contracts.Envelope {
+	t.Helper()
+	envelope := windowTestPushEnvelope(t, branch, before, after, forced)
+	envelope.GithubEvent, envelope.GithubBody = "push", ""
+	envelope.GithubBodyOmitted = &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "push",
+		Delivery: envelope.SourceEventID, Repository: "acme/widgets", ObjectName: "refs/heads/" + branch, Before: before, HeadSha: after}
+	return envelope
+}
+
 func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head string) {
 	t.Helper()
 	g.mu.Lock()
