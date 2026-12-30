@@ -32,7 +32,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
-import { otherReadsOf } from "./other-reads";
+import { inboxReadsBeside, isInboxNumber, otherReadsOf } from "./other-reads";
 import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
@@ -368,6 +368,7 @@ export interface FailedRead {
 
 const refusedAttempts = new WeakMap<Query, unknown>();
 const failedReads = new WeakMap<Query, FailedRead>();
+const refusedItself = new WeakSet<Query>();
 
 export function endsRead(event: QueryCacheNotifyEvent): boolean {
   if (event.type !== "updated") return false;
@@ -390,6 +391,13 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
       (query.state.fetchMeta?.fetchMore === undefined || failedReads.get(query)?.nextPage === true)
     ) {
       failedReads.delete(query);
+      refusedItself.delete(query);
+      for (const read of inboxReadsBeside(cache, query)) {
+        if (isInboxNumber(read)) refusedItself.delete(read);
+        if (failedReads.get(read)?.refused === true && !refusedItself.has(read)) {
+          failedReads.delete(read);
+        }
+      }
     }
     return;
   }
@@ -407,6 +415,7 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
     noteFailure(query, { error, nextPage, refused: false });
     return;
   }
+  refusedItself.add(query);
   const failed = { error: refusedAttempts.get(query), nextPage, refused: true };
   for (const read of [query, ...otherReadsOf(cache, query)]) noteFailure(read, failed);
 }

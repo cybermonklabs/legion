@@ -109,33 +109,41 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
   return store;
 }
 
-/** Runs `end`, which ends a press, once `read` has settled and the query of `hash` has an answer. */
+/** Runs `end`, which ends a press, once `read` has settled and each drawn query under `readKey` has
+ *  an answer. */
 export function endAfterRead(
   client: QueryClient,
-  hash: string,
+  readKey: QueryKey,
   read: Promise<unknown>,
   end: () => void
 ): void {
+  const answered = () =>
+    Promise.all(
+      client
+        .getQueryCache()
+        .findAll({ queryKey: readKey, type: "active" })
+        .map(({ queryHash }) => untilAnswered(client, queryHash))
+    );
   void read
     .catch(() => undefined)
-    .then(() => untilAnswered(client, hash))
+    .then(answered)
     .then(end);
 }
 
 async function holdRead(
   client: QueryClient,
   holds: BoundHolds,
-  hash: string,
+  readKey: QueryKey,
   row: string | undefined,
   read: Promise<unknown>,
   press: WritePress
 ): Promise<void> {
   const answered = holdHandOff(press);
   try {
-    await holds.wait(hash, row, read);
+    await holds.wait(hashKey(readKey), row, read);
   } finally {
     const out = pressSaveOut(press);
-    endAfterRead(client, hash, read, () => out(true));
+    endAfterRead(client, readKey, read, () => out(true));
     answered();
   }
 }
@@ -146,7 +154,7 @@ export function holdReadThrough(
   read: Promise<unknown>,
   press: WritePress
 ): Promise<void> {
-  return holdRead(client, boundHoldsOf(client), hashKey(readKey), undefined, read, press);
+  return holdRead(client, boundHoldsOf(client), readKey, undefined, read, press);
 }
 
 function useUnsettledRead(
@@ -168,9 +176,10 @@ function useUnsettledRead(
   );
   const snapshot = () => holds.latest(hash);
   const latest = useSyncExternalStore(subscribe, snapshot, snapshot);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `hash` is `readKey` by value, and a caller may write the key anew at each render
   const holdThrough = useCallback(
     (row: string | undefined, read: Promise<unknown>, press: WritePress) =>
-      holdRead(client, holds, hash, row, read, press),
+      holdRead(client, holds, readKey, row, read, press),
     [client, hash, holds]
   );
   return [latest, holdThrough];

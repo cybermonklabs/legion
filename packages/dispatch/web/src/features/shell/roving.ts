@@ -13,7 +13,7 @@ export function focusIsLoose(place: Element | null): boolean {
 
 let pageReading: { readonly ends: AbortController; readonly main: HTMLElement } | null = null;
 
-function takesFocus(element: Element): boolean {
+export function takesFocus(element: Element): boolean {
   return (
     element.hasAttribute("tabindex") ||
     (element instanceof HTMLElement && (element.tabIndex >= 0 || element.isContentEditable))

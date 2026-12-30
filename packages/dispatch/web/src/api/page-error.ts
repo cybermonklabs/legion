@@ -42,6 +42,11 @@ export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }
 
+export function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
+  return <T>(before: T | undefined): T | undefined =>
+    (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
+}
+
 export function readUnansweredAgain(client: QueryClient): void {
   const unanswered = (query: Query) => {
     if (isGitHubQuery(query) || isLiveQuery(query)) return false;

@@ -1,4 +1,29 @@
-import { hashKey, type Query, type QueryCache, type QueryKey } from "@tanstack/react-query";
+import {
+  hashKey,
+  partialMatchKey,
+  type Query,
+  type QueryCache,
+  type QueryKey,
+} from "@tanstack/react-query";
+
+const INBOX_NUMBER: QueryKey = ["me-inbox"];
+
+const INBOX_READS: readonly QueryKey[] = [
+  ["inbox"],
+  ["me", "replies", "inbox", "inbox"],
+  INBOX_NUMBER,
+];
+
+export function isInboxNumber({ queryKey }: Query): boolean {
+  return partialMatchKey(queryKey, INBOX_NUMBER);
+}
+
+export function inboxReadsBeside(cache: QueryCache, query: Query): readonly Query[] {
+  if (!INBOX_READS.some((read) => partialMatchKey(query.queryKey, read))) return [];
+  return INBOX_READS.flatMap((queryKey) => cache.findAll({ queryKey })).filter(
+    (read) => read !== query
+  );
+}
 
 function idOf(query: Query): unknown {
   const { data } = query.state;
@@ -46,6 +71,8 @@ export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] 
   if (queryKey[0] === "members") {
     return cache.findAll({ predicate: (page) => page !== query, queryKey: ["members"] });
   }
+  const inbox = inboxReadsBeside(cache, query);
+  if (inbox.length > 0) return inbox;
   const key = otherKeyOf(query);
   const other = key === undefined ? undefined : cache.get(hashKey(key));
   return other === undefined ? [] : [other];

@@ -3791,6 +3791,120 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
   }
 });
 
+test("an Assignee pick whose read gets no answer keeps the panel and the threads, and its Retry, held while it reads, draws no row of the last choice", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine, bobs] = rows;
+  if (mine === undefined || bobs === undefined) throw new Error("filterRows lost its first rows");
+  const later = Promise.withResolvers<InboxRow[]>();
+  const down = new ApiError(503, { code: "TEST_DOWN", error: "down" });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValueOnce([mine]);
+  const getAsk = mockAskReads(rows);
+  const getComment = mockCommentThreadReads([]);
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
+    threadsAnswer([replyRow("c1")])
+  );
+  const listUsers = mockPeople();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = renderInbox("/", { client });
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(2));
+    const [thread] = rowIds().filter((id) => id !== mine.id);
+    if (thread === undefined) throw new Error("the list drew no thread");
+    getInbox.mockRejectedValueOnce(down);
+    await openAssignee(user);
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, "bob{Enter}");
+    const failure = await screen.findByText("Could not load the questions.");
+    const alert = failure.closest<HTMLElement>('[role="alert"]');
+    if (alert === null) throw new Error("the questions' error is no alert");
+    expect(rowIds()).toEqual([thread]);
+    expect(search).toHaveFocus();
+
+    getInbox.mockReturnValueOnce(later.promise);
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    await user.click(retry);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(rowIds()).toEqual([thread]);
+    await act(async () => later.resolve([mine, bobs]));
+    await waitFor(() => expect(rowIds()).toHaveLength(3));
+    expect(screen.queryByText("Could not load the questions.")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    listMyReplies.mockRestore();
+    getComment.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each([
+  {
+    how: "by a click",
+    pick: async (user: UserEvent) => {
+      const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+      await user.click(within(listbox).getByRole("option", { name: /bob/ }));
+    },
+  },
+  {
+    how: "by a typed name and Enter",
+    pick: (user: UserEvent) =>
+      user.type(screen.getByRole("combobox", { name: "Search people" }), "bob{Enter}"),
+  },
+  {
+    how: "by a click, with the panel closed before the answer",
+    pick: async (user: UserEvent) => {
+      const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+      await user.click(within(listbox).getByRole("option", { name: /bob/ }));
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("button", { name: "Filter by assignee" })).toHaveFocus();
+    },
+  },
+])(
+  "a refused Assignee pick $how takes every row and the panel away, and the error's Retry gets the focus",
+  async ({ pick }) => {
+    const user = userEvent.setup();
+    const rows = filterRows();
+    const [mine] = rows;
+    if (mine === undefined) throw new Error("filterRows lost its first row");
+    const getInbox = spyOn(api, "getInbox").mockResolvedValueOnce([mine]);
+    const getAsk = mockAskReads(rows);
+    const getComment = mockCommentThreadReads([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
+      threadsAnswer([replyRow("c1")])
+    );
+    const listUsers = mockPeople();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = renderInbox("/", { client });
+    try {
+      await waitFor(() => expect(rowIds()).toHaveLength(2));
+      const refused = Promise.withResolvers<InboxRow[]>();
+      getInbox.mockReturnValue(refused.promise);
+      await openAssignee(user);
+      await pick(user);
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      await act(async () =>
+        refused.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Not yours" }))
+      );
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not load your inbox.");
+      expect(rowIds()).toEqual([]);
+      expect(screen.queryByRole("listbox", { name: "Assignee options" })).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(within(alert).getByRole("button", { name: "Retry" })).toHaveFocus()
+      );
+    } finally {
+      unmount();
+      listUsers.mockRestore();
+      listMyReplies.mockRestore();
+      getComment.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test("the Assignee panel counts a person only where the list's read holds their asks: the reader on their own list, every person under Everyone", async () => {
   const user = userEvent.setup();
   const rows = filterRows();

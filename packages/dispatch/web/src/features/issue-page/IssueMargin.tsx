@@ -1,8 +1,9 @@
-import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
+import { keptUntilFailed } from "../../api/page-error";
 import { issueQuery, type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
@@ -106,11 +107,6 @@ export const TITLES_READ_FAILED = "Could not read the titles of these issues.";
 function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): string | undefined {
   const reference = buildDispatchReference({ key, kind: "issue" });
   return read?.targets?.find((target) => target.ref === reference)?.name;
-}
-
-function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
-  return <T,>(before: T | undefined): T | undefined =>
-    (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
 }
 
 export function IssueMarginCards({

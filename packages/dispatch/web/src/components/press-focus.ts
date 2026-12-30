@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { type Location, useLocation } from "react-router-dom";
 
-import { focusPageMain, readPageFrom } from "../features/shell/roving";
+import { focusPageMain, readPageFrom, takesFocus } from "../features/shell/roving";
 import { afterComponents } from "./after-components";
 import {
   actsAtOnce,
@@ -43,13 +43,15 @@ function landingsNamedAt(control: Element): readonly NamedLanding[] {
   return landings;
 }
 
-function focusNamed({ byPointer, landings }: ReaderPress): boolean {
+function focusNamed({ byPointer, dialogs, landings }: ReaderPress): boolean {
+  const page = dialogs.find(present) ?? document;
   for (const { part, selector } of landings) {
     if (present(part) && part.getAttribute(FOCUS_GOES_TO) === selector) continue;
-    const named = document.querySelector<HTMLElement>(selector);
+    const named = page.querySelector<HTMLElement>(selector);
     if (named === null || !present(named)) continue;
-    const own = named.hasAttribute("tabindex") || named.tabIndex >= 0;
-    const landing = own ? named : (firstFocusableIn(named, present) ?? ownStopOf(named));
+    const landing = takesFocus(named)
+      ? named
+      : (firstFocusableIn(named, present) ?? ownStopOf(named));
     if (byPointer && actsAtOnce(landing)) continue;
     if (landWhole(landing)) return true;
   }
@@ -58,7 +60,7 @@ function focusNamed({ byPointer, landings }: ReaderPress): boolean {
 
 const MODAL = '[aria-modal="true"]';
 
-function modalOverPageOf(control: Element): () => boolean {
+function dialogsAround(control: Element): readonly Element[] {
   const dialogs: Element[] = [];
   for (
     let dialog = control.closest(DIALOG);
@@ -67,8 +69,11 @@ function modalOverPageOf(control: Element): () => boolean {
   ) {
     dialogs.push(dialog);
   }
-  const modal = dialogs.some((dialog) => dialog.matches(MODAL));
-  return () => modal && !dialogs.some(present);
+  return dialogs;
+}
+
+function modalLeft({ dialogs, modal }: ReaderPress): boolean {
+  return modal && !dialogs.some(present);
 }
 
 const pageMovesAhead = new Set<object>();
@@ -82,26 +87,29 @@ interface ReaderPress {
   readonly back: ReturnType<typeof returnFromPlaceOf>;
   readonly byPointer: boolean;
   readonly control: HTMLElement;
+  readonly dialogs: readonly Element[];
   readonly followsLink: boolean;
   readonly from: Location;
   readonly handledByPart: () => boolean;
   readonly landings: readonly NamedLanding[];
-  readonly modalWent: () => boolean;
+  readonly modal: boolean;
 }
 
 function readerPressOf(event: Event, from: Location): ReaderPress | null {
   const control = controlOfPress(event);
   if (control === null) return null;
   const owner = focusLossOwnerOf(control);
+  const dialogs = dialogsAround(control);
   return {
     back: returnFromPlaceOf(control),
     byPointer: event instanceof MouseEvent && event.detail > 0,
     control,
+    dialogs,
     followsLink: control.matches("a[href]"),
     from,
     handledByPart: () => owner?.() === true,
     landings: landingsNamedAt(control),
-    modalWent: modalOverPageOf(control),
+    modal: dialogs.some((dialog) => dialog.matches(MODAL)),
   };
 }
 
@@ -114,7 +122,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     let forget = () => {};
     const handOn = (press: ReaderPress, again: boolean) => {
       forget = afterComponents(() => {
-        const { back, byPointer, followsLink, from, handledByPart, modalWent } = press;
+        const { back, byPointer, followsLink, from, handledByPart, landings } = press;
         if (!focusWentWith() || pageMovesAhead.size > 0) return;
         if (pressArmed()) {
           if (again) handOn(press, false);
@@ -124,8 +132,10 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
         if (followsLink && here.current.key !== from.key) return;
         if (handledByPart()) return;
         if (!focusNamed(press)) {
-          if (focusEndsWithPress()) return;
-          if (!modalWent()) back(byPointer ? isIdle : undefined);
+          if (!modalLeft(press)) {
+            if (landings.length === 0 && focusEndsWithPress()) return;
+            back(byPointer ? isIdle : undefined);
+          }
           if (focusLost()) focusPageMain(main.current, { preventScroll: true });
         }
         readPageFrom(main.current);
@@ -161,7 +171,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
       if (!pressedWent && !focusWentWith(moved ? undefined : press?.control)) return;
       if (press?.handledByPart()) return;
       if (press === null || !focusNamed(press)) {
-        if (focusEndsWithPress()) return;
+        if (!press?.landings.length && focusEndsWithPress()) return;
         focusPageMain(main.current, { preventScroll: true });
       }
       readPageFrom(main.current);

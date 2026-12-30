@@ -84,7 +84,6 @@ Each concern goes through one module (paths under `web/src/`):
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; once the line goes because its reads have answered, the parts whose reads had no answer either are read again too (`readUnansweredAgain`), since nothing else would ask them before the next event or the reader's return to the window; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
-  The Inbox applies that rule to replies, answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
   The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
@@ -97,6 +96,13 @@ Each concern goes through one module (paths under `web/src/`):
   Outside the rule are the places that give way to their error at any failed read:
   the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
+
+- In the Inbox's Done, a refusal takes away answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
+  Elsewhere its questions, its threads and its number are one read of the server's (`features/inbox/one-read.ts`), so a refusal of any of them takes all three away.
+  Where the reads of a new Assignee choice get no answer, the page keeps its filter and its threads, and the error stands in the place of the questions: the last choice's rows do not come back, also while Retry reads.
+  While that read is out, the loaded rows that the new choice holds too stand, and no count does.
+  A pick stays the reader's press until its read ends (`usePressOfRead` in `components/read-button.ts`), so after a refusal the error's Retry gets the focus that the picker had.
+  A refusal passed on between the Inbox's reads ends with the answer of any of them, and one of the number's own with a list's answer, which carries the number.
 
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
   An answer that holds no text, such as a proxy's page, JSON that is no version or a stored file, is a failed read and holds Approve: Dispatch lets a reader approve documents alone, so no request waits on a file.
@@ -191,9 +197,10 @@ Each concern goes through one module (paths under `web/src/`):
 - A press or a key that takes its own control off the page and writes nothing hands the focus on too, through `useFocusAfterPress` (`components/press-focus.ts`), which the shell installs once; the sign-in page has no shell, and its kept changes hand the focus on themselves (`features/writes/KeptWrites.tsx`).
   It acts only where the focus is lost, no press is armed any more and no owner of the place takes the loss: the element that the part which left had named (`focusGoesTo`) gets the focus, else the nearest control of the region, else the page's main part.
   When a modal dialog left with the press and no dialog around it stays, no control is near it, wherever it stood in the markup, and the main part gets the focus.
+  While a dialog around the control stays, such as the Inbox drawer, the focus stays in it: a named element is looked for only there, since the page behind the drawer can hold one of the same name.
   The names are read at the press, since React can keep the part and only hide it or give it another name, and a control that has left it leads to no part any more.
   A page that draws its next view before it moves the address, as the issue page's stage does, holds the hand-on until that move (`pageMoveAhead`), since the view takes the focus itself.
-  In the Inbox only a control that names its landing hands the focus on, since its panes place the focus of every other press themselves, some once a read has answered; a control there that no pane answers for has to name one.
+  In the Inbox only a control that names its landing and a modal dialog that closed hand the focus on, since its panes place the focus of every other press themselves, some once a read has answered; a control there that no pane answers for has to name one.
   After a press with the pointer it passes over a control at which the reader's next key would act at once, such as another Discard, and after a move inside one page it gives the main part the focus instead of a control near the link.
   The keys of the page act from the main part as from the page body once this hand-on has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`features/shell/roving.ts`), and one on whether the focus was lost asks `focusOnDocument`.
   The skip link, a move to another page and a click beside the controls of the main part end that, since the next Tab then goes into the main part.

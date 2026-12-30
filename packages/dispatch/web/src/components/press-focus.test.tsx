@@ -156,6 +156,17 @@ test("a click passes over the named control where the reader's next key would ac
   expect(button("Before")).toHaveFocus();
 });
 
+function LeavingDialog(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <div aria-modal="true" role="dialog">
+      <button onClick={() => setOpen(false)} type="button">
+        Cancel
+      </button>
+    </div>
+  ) : null;
+}
+
 for (const named of [true, false]) {
   test(`a press that closes a modal dialog drawn after the page's controls gives the focus to ${named ? "the control it named" : "the main part"}`, async () => {
     function Asked(): ReactNode {
@@ -183,6 +194,28 @@ for (const named of [true, false]) {
     expect(named ? button("Next row") : screen.getByRole("main")).toHaveFocus();
   });
 
+  test(`a press that takes its button away in a dialog that stays gives the focus to ${named ? "the control it named inside it" : "the nearest control inside it, where the one it named stands behind it"}`, async () => {
+    shell(
+      <>
+        <button data-row="next" type="button">
+          Behind the dialog
+        </button>
+        <div {...FOCUS_ENDS_WITH_PRESS} aria-modal="true" role="dialog">
+          <button type="button">Before</button>
+          <button type="button" {...(named ? { "data-row": "next" } : {})}>
+            Next row
+          </button>
+          <button type="button">Between</button>
+          <Leaving {...focusGoesTo('[data-row="next"]')} />
+        </div>
+      </>
+    );
+    button("Leave").focus();
+    await userEvent.keyboard("{Enter}");
+    await settled();
+    expect(button(named ? "Next row" : "Between")).toHaveFocus();
+  });
+
   test(`a press in a part whose focus ends with the press gives the focus to ${named ? "the control it named" : "nothing, since the part places it later"}`, async () => {
     shell(
       <div {...FOCUS_ENDS_WITH_PRESS}>
@@ -199,6 +232,19 @@ for (const named of [true, false]) {
     expect(named ? button("Next row") : document.body).toHaveFocus();
   });
 }
+
+test("a press that closes a modal dialog drawn in a part whose focus ends with the press gives the focus to the main part", async () => {
+  shell(
+    <div {...FOCUS_ENDS_WITH_PRESS}>
+      <button type="button">Before</button>
+      <LeavingDialog />
+    </div>
+  );
+  button("Cancel").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(screen.getByRole("main")).toHaveFocus();
+});
 
 test("a press whose page moves only after it drew the next view hands the focus on at the move", async () => {
   let move = () => {};

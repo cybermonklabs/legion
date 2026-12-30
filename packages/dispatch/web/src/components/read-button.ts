@@ -103,21 +103,13 @@ export function errorOf(reads: readonly ButtonRead[]): unknown {
   return (reads.find(unanswered) ?? reads.find(({ error }) => error != null))?.error;
 }
 
-export function useReadButton({
-  held = false,
-  landing,
-  reads,
-  ref: outer,
-  start,
-  words,
-}: {
-  readonly held?: boolean;
-  readonly landing?: () => HTMLElement | null | undefined;
-  readonly reads: readonly ButtonRead[];
-  readonly ref?: Ref<HTMLButtonElement> | undefined;
-  readonly start: () => void;
-  readonly words: { readonly busy: string; readonly idle: string };
-}): ReadButton {
+interface PressOfRead {
+  readonly begin: (of: WritePress, end: () => void) => void;
+  readonly end: () => void;
+  readonly pressed: () => WritePress | undefined;
+}
+
+export function usePressOfRead(reads: readonly ButtonRead[]): PressOfRead {
   const out = reads.some(readOut);
   const waits = reads.some(unanswered);
   const [presses, setPresses] = useState(0);
@@ -148,6 +140,35 @@ export function useReadButton({
     else if (own.limit === undefined) end();
   }, [end, out, presses, waits]);
   useEffect(() => end, [end]);
+  const begin = useCallback(
+    (of: WritePress, ends: () => void) => {
+      end();
+      press.current = { begun: false, end: ends, of };
+      setPresses((count) => count + 1);
+    },
+    [end]
+  );
+  const pressed = useCallback(() => press.current?.of, []);
+  return { begin, end, pressed };
+}
+
+export function useReadButton({
+  held = false,
+  landing,
+  reads,
+  ref: outer,
+  start,
+  words,
+}: {
+  readonly held?: boolean;
+  readonly landing?: () => HTMLElement | null | undefined;
+  readonly reads: readonly ButtonRead[];
+  readonly ref?: Ref<HTMLButtonElement> | undefined;
+  readonly start: () => void;
+  readonly words: { readonly busy: string; readonly idle: string };
+}): ReadButton {
+  const out = reads.some(readOut);
+  const { begin, end, pressed } = usePressOfRead(reads);
   const latest = useRef(landing);
   latest.current = landing;
   const latestReads = useRef(reads);
@@ -163,7 +184,8 @@ export function useReadButton({
       return () => {
         detach();
         const to = latest.current;
-        if (to !== undefined && press.current !== null) handFocusOn(control, press.current.of, to);
+        const of = pressed();
+        if (to !== undefined && of !== undefined) handFocusOn(control, of, to);
         giveFocusBack(
           control,
           () => latestReads.current.length > 0 && latestReads.current.every(answered)
@@ -171,7 +193,7 @@ export function useReadButton({
         end();
       };
     },
-    [end]
+    [end, pressed]
   );
   return {
     label: out ? words.busy : words.idle,
@@ -180,8 +202,7 @@ export function useReadButton({
       ...heldPress(out || held, () => {
         end();
         const of = pressOfWrite();
-        press.current = { begun: false, end: pressWriteOut(of), of };
-        setPresses((count) => count + 1);
+        begin(of, pressWriteOut(of));
         start();
       }),
       "data-acts-at-once": undefined,

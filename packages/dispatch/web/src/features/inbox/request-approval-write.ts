@@ -1,7 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { readState } from "../../api/page-error";
-import { inboxQuery } from "../../api/queries";
+import { inboxKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { approvalDocuments } from "../doc/form-refusals";
 import {
@@ -55,8 +55,14 @@ export function approvalSubject(askId: string): string {
 
 function asRequestedNow(client: QueryClient, subject: string, kept: ReviewScope): ReviewScope {
   const askId = subject.slice(APPROVAL_SUBJECT.length);
-  const rows = client.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-  const documents = approvalDocuments(rows?.find(({ id }) => id === askId)?.approval);
+  const newestFirst = client
+    .getQueryCache()
+    .findAll({ queryKey: inboxKey })
+    .sort((left, right) => right.state.dataUpdatedAt - left.state.dataUpdatedAt);
+  const rows = newestFirst.flatMap(
+    ({ queryKey }) => client.getQueryData<InboxRow[]>(queryKey) ?? []
+  );
+  const documents = approvalDocuments(rows.find(({ id }) => id === askId)?.approval);
   const lead = documents.find(({ artifact_id }) => artifact_id === kept.requested?.artifactId);
   if (lead === undefined) return kept;
   return {

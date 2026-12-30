@@ -46,6 +46,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { tabTo } from "./focus";
 import { refuseChanges, updateBanner } from "./foot-floats";
 import { holdRequests } from "./held-press";
+import { drawer } from "./inbox-drawer";
 import {
   headControls,
   inboxList,
@@ -73,6 +74,7 @@ import { withIssuePage } from "./issue-page-option";
 import { seedTimedPlan } from "./issue-page-plan-chart";
 import { backToList, loadThreads, openRow, recordEntry, threadRow } from "./issue-page-threads";
 import { pendingWrites } from "./keyed-writes";
+import { openInboxDrawer } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -551,6 +553,22 @@ interface TakenAway {
 
 const focusedIn = (scope: Locator) => scope.locator(":focus");
 
+const drawerRow = (page: Page, id: string) => drawer(page).locator(`[data-inbox-row="${id}"]`);
+
+async function draftInTheDrawer(page: Page, open: () => Promise<void>): Promise<TakenAway> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const root = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  await open();
+  await openInboxDrawer(page);
+  const row = drawerRow(page, replyRowId(root));
+  await row.getByRole("textbox", { name: "Reply" }).fill("Call it umber.");
+  await deleteComment(root);
+  const control = drawer(page).getByRole("button", { exact: true, name: "Discard my draft" });
+  return { act: () => control.press("Enter"), control, target: focusedIn(drawer(page)) };
+}
+
 async function quoteCard(page: Page, spec = "The quick brown fox") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec, title: "Words of a card" });
@@ -664,6 +682,24 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     await expect(rows).toHaveCount(50);
     const control = inboxList(page).locator("[data-inbox-show-more]");
     return { act: () => control.press("Enter"), control, target: rows.nth(50) };
+  },
+  "Show more of an Inbox group, in the drawer over the threads of the old issue page": async (
+    page
+  ) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const many = await createIssue({ project: "CORE", title: "Many threads" });
+    await seedBulkReplyThreads({ count: 50, issueKey: many.key, prefix: "Bulk" });
+    const last = await createIssue({ project: "CORE", title: "The oldest thread" });
+    await seedBulkReplyThreads({ count: 1, issueKey: last.key, olderThan: 500, prefix: "Last" });
+    await page.goto(`/issues/${last.key}/threads?threads=1`);
+    const behind = page.getByRole("main").locator("[data-inbox-row]");
+    await expect(behind).toHaveCount(1);
+    const id = (await behind.getAttribute("data-inbox-row")) ?? "";
+    await openInboxDrawer(page);
+    const control = drawer(page).locator("[data-inbox-show-more]");
+    await expect(drawerRow(page, id)).toHaveCount(0);
+    return { act: () => control.press("Enter"), control, target: drawerRow(page, id) };
   },
   "Enter on a thread's row below 1024 px": async (page) => {
     const { id } = await narrowThreads(page, 1000);
@@ -779,6 +815,31 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     await deleteComment(root);
     const control = inboxPane(page).getByRole("button", { exact: true, name: "Discard my draft" });
     return { act: () => control.press("Enter"), control, target: paneScroller(page) };
+  },
+  "Discard my draft of a reply to a deleted comment, in the Inbox drawer": (page) =>
+    draftInTheDrawer(page, async () => {
+      await page.goto("/settings");
+    }),
+  "Discard my draft of a reply to a deleted comment, in the drawer over an open thread of the old issue page":
+    (page) =>
+      draftInTheDrawer(page, async () => {
+        const issue = await createIssue({ project: "CORE", title: "Another thread" });
+        const root = await seedCommentThread(issue.key, "Which mirror?", "The first mirror.");
+        await page.goto(`/issues/${issue.key}/threads?threads=1`);
+        const behind = page.getByRole("main");
+        await behind.locator(`[data-inbox-row="${replyRowId(root)}"]`).click();
+        await expect(
+          behind.getByTestId("inbox-pane-scroller"),
+          "the page draws a scroller of the same name"
+        ).toBeVisible();
+      }),
+  "Escape in Decline to answer, opened by its key in the Inbox": async (page) => {
+    await openInboxAsk(page, "plainAskId");
+    await page.keyboard.press("n");
+    const control = page
+      .getByRole("dialog", { name: "Decline to answer" })
+      .getByRole("button", { exact: true, name: "Cancel" });
+    return { act: () => control.press("Escape"), control, target: page.getByRole("main") };
   },
   "Discard my edit of a deleted comment": async (page) => {
     const { card, root } = await quoteCard(page);
@@ -1178,9 +1239,31 @@ async function drawPanesLate(page: Page): Promise<void> {
   }, 1500);
 }
 
+async function openTwoAsks(page: Page): Promise<Locator> {
+  await drawPanesLate(page);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Two questions" });
+  for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
+    await createAsk(issue.key, { question, urgency: "med" });
+  await page.goto(INBOX);
+  const rows = inboxList(page).locator("[data-inbox-row]");
+  await expect(rows).toHaveCount(2);
+  const [first = "", next = ""] = await rows.evaluateAll((all) =>
+    all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+  );
+  await page.goto(inboxAt(first));
+  const cardOf = (ask: string) => inboxPane(page).getByTestId(`ask-${ask}`);
+  await expect(cardOf(first).locator("[data-ask-answer]")).toBeVisible();
+  await leaveTheFocusOnTheBody(page);
+  return cardOf(next);
+}
+
 const PAGE_KEYS: Record<
   string,
-  { readonly keys: readonly string[]; readonly open: (page: Page) => Promise<() => Promise<void>> }
+  {
+    readonly keys: readonly (string | ((page: Page) => Promise<void>))[];
+    readonly open: (page: Page) => Promise<() => Promise<void>>;
+  }
 > = {
   "Enter in the Inbox": {
     keys: ["Enter"],
@@ -1194,23 +1277,19 @@ const PAGE_KEYS: Record<
   "j and at once Enter in the Inbox": {
     keys: ["j", "Enter"],
     open: async (page) => {
-      await drawPanesLate(page);
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "Two questions" });
-      for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
-        await createAsk(issue.key, { question, urgency: "med" });
-      await page.goto(INBOX);
-      const rows = inboxList(page).locator("[data-inbox-row]");
-      await expect(rows).toHaveCount(2);
-      const [first = "", next = ""] = await rows.evaluateAll((all) =>
-        all.map((row) => row.getAttribute("data-inbox-row") ?? "")
-      );
-      await page.goto(inboxAt(first));
-      const answerOf = (ask: string) =>
-        inboxPane(page).getByTestId(`ask-${ask}`).locator("[data-ask-answer]");
-      await expect(answerOf(first)).toBeVisible();
-      await leaveTheFocusOnTheBody(page);
-      return () => expect(answerOf(next)).toBeFocused();
+      const next = await openTwoAsks(page);
+      return () => expect(next.locator("[data-ask-answer]")).toBeFocused();
+    },
+  },
+  "j and at once a in the Inbox": {
+    keys: ["j", "a"],
+    open: async (page) => {
+      const next = await openTwoAsks(page);
+      const people = page.getByRole("dialog", { name: "Hand this question to" });
+      return async () => {
+        await expect(people).toBeVisible();
+        await expect(next).toBeVisible();
+      };
     },
   },
   "Space in the Inbox": {
@@ -1241,7 +1320,7 @@ const PAGE_KEYS: Record<
     },
   },
   "j in an issue's decisions, once Details has closed too,": {
-    keys: ["Shift+M", "Escape", "j"],
+    keys: ["Shift+M", (page) => expect(marginShell(page)).toBeVisible(), "Escape", "j"],
     open: async (page) => {
       const first = await openDecisions(page);
       return async () => {
@@ -1268,7 +1347,10 @@ for (const [label, { keys, open }] of Object.entries(PAGE_KEYS)) {
   test(`${label} acts after the shortcuts close as it does before they open`, async ({ page }) => {
     const acted = await open(page);
     await closeTheShortcuts(page);
-    for (const key of keys) await page.keyboard.press(key);
+    for (const key of keys) {
+      if (typeof key === "string") await page.keyboard.press(key);
+      else await key(page);
+    }
     await acted();
   });
 }

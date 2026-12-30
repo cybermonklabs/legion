@@ -4223,6 +4223,18 @@ test.each([
     stays: [(client: QueryClient) => drawRequestAtFive(client, 4), listVersionFive],
     why: "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version.",
   },
+  {
+    breaks: async (client: QueryClient) => {
+      await act(async () => {
+        client.setQueryData(inboxQuery("anyone").queryKey, [twoDocumentApproval(undefined, 5)], {
+          updatedAt: Date.now() + 1,
+        });
+      });
+    },
+    heals: (client: QueryClient) => drawRequestAtFive(client, 5),
+    name: "its request, read last under Assignee everyone, names a newer version than the pane showed",
+    why: "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version.",
+  },
 ])(
   "Pending changes holds an Inbox Approve kept through a reload while $name, then sends it under the same key",
   async ({ breaks, heals, stays = [], why }) => {

@@ -8,10 +8,13 @@ import { ApiError } from "./client";
 import { readState } from "./page-error";
 import {
   askThreadQuery,
+  inboxQuery,
+  inboxThreadsQuery,
   issueListingQuery,
   issueQuery,
   listingFirstPageQuery,
   membersQuery,
+  myInboxCountQuery,
   prioritiesQuery,
   prioritySummaryQuery,
 } from "./queries";
@@ -111,3 +114,46 @@ test.each(
     expect(stands()).toEqual(["old", "current"]);
   }
 );
+
+test("a refusal of one read of the Inbox stands for all of them: it stays on that read until its own answer, and any other answer lifts the rest and the number", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const asks = inboxQuery().queryKey;
+  const everyone = inboxQuery("anyone").queryKey;
+  const threads = inboxThreadsQuery().queryKey;
+  const number = myInboxCountQuery().queryKey;
+  const kinds = () =>
+    [asks, everyone, threads, number].map((queryKey) => readState(client, queryKey).kind);
+  const succeed = (queryKey: readonly unknown[]) =>
+    client.fetchQuery({ queryFn: async () => [], queryKey });
+  const fail = (queryKey: readonly unknown[], status: number) =>
+    client
+      .fetchQuery({
+        queryFn: () => Promise.reject(new ApiError(status, { error: "no" })),
+        queryKey,
+      })
+      .catch(() => undefined);
+  const all = (kind: ReturnType<typeof kinds>[number]) => [kind, kind, kind, kind];
+  for (const queryKey of [asks, everyone, threads, number]) await succeed(queryKey);
+  expect(kinds()).toEqual(all("current"));
+
+  await fail(threads, 403);
+  expect(kinds()).toEqual(all("refused"));
+  await succeed(asks);
+  expect(kinds()).toEqual(["current", "current", "refused", "current"]);
+  await succeed(threads);
+  expect(kinds()).toEqual(all("current"));
+
+  await fail(number, 403);
+  expect(kinds()).toEqual(all("refused"));
+  client.setQueryData(
+    number,
+    { asks_waiting: 0, by_type: null, needs_you: 0, threads_unread: 0 },
+    { updatedAt: Date.now() + 1 }
+  );
+  expect(kinds()).toEqual(all("refused"));
+  await succeed(everyone);
+  expect(kinds()).toEqual(all("current"));
+
+  await fail(threads, 503);
+  expect(kinds()).toEqual(["current", "current", "old", "current"]);
+});

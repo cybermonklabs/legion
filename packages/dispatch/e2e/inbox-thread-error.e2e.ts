@@ -3,6 +3,7 @@
  *  the page read the reader's threads again */
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
+import { nextFrames } from "./frames";
 import { assigneeOptions, openAssigneeFilter } from "./inbox-filter";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
 import { emptyState } from "./inbox-search";
@@ -20,7 +21,7 @@ import { drawnIds } from "./inbox-view";
 import { inboxRead } from "./pick-writes";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const REFUSED_TEXT = "Could not load your replies.";
 const ASKS_FAILED_TEXT = "Could not load the questions.";
@@ -311,34 +312,82 @@ test("inbox access: a refused read of the Inbox takes every row and the number a
   }
 });
 
-// SLOW(>=2s): seeds asks and threads, then waits out the retries of the new choice's read.
-test("a pick in Assignee whose read gets no answer keeps the filter, the focus in it and the threads, and taking the pick back shows the rows again", async ({
-  page,
-}) => {
+interface Pick {
+  readonly seeded: Seeded;
+  readonly search: Locator;
+}
+
+async function readyToPickBob(page: Page): Promise<Pick> {
   const seeded = await seed();
   await createIssue({ project: "CORE", title: "Another person's issue" }, { login: "bob" });
-  const threads = [...seeded.replies, ...seeded.agents].sort();
   await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
-  await page.route(
-    (url) => inboxRead(url) && url.searchParams.has("waiting_on"),
-    (route) => route.fulfill(REFUSAL)
-  );
   await page.goto("/");
   await expect
     .poll(() => listState(page, ASKS_FAILED_TEXT))
     .toEqual({ empty: [], refused: false, rows: listedRows("/", seeded) });
   await openAssigneeFilter(page);
-  const search = page.getByRole("combobox", { name: "Search people" });
+  return { search: page.getByRole("combobox", { name: "Search people" }), seeded };
+}
+
+async function pickTypedBob(page: Page, search: Locator): Promise<void> {
   await search.fill("bob");
   await expect(assigneeOptions(page).getByRole("option")).toHaveText(/bob/);
   await search.press("Enter");
-  await expect
-    .poll(() => listState(page, ASKS_FAILED_TEXT))
-    .toEqual({ empty: [], refused: true, rows: threads });
-  await expect(search).toBeFocused();
-  await search.press("Enter");
-  await expect
-    .poll(() => listState(page, ASKS_FAILED_TEXT))
-    .toEqual({ empty: [], refused: false, rows: listedRows("/", seeded) });
-  await expect(search).toBeFocused();
+}
+
+const ofChoice = (url: URL): boolean => inboxRead(url) && url.searchParams.has("waiting_on");
+
+for (const [which, reads] of [
+  ["neither its own read nor the reader's gets an answer", inboxRead],
+  ["its own read alone gets no answer", ofChoice],
+] as const) {
+  // SLOW(>=2s): seeds asks and threads, then waits out the retries of the new choice's read.
+  test(`a pick in Assignee, where ${which}, keeps the filter, the focus in it and the threads, and taking the pick back shows the rows again`, async ({
+    page,
+  }) => {
+    const { search, seeded } = await readyToPickBob(page);
+    const threads = [...seeded.replies, ...seeded.agents].sort();
+    await page.route(reads, (route) => route.fulfill(REFUSAL));
+    await pickTypedBob(page, search);
+    await expect
+      .poll(() => listState(page, ASKS_FAILED_TEXT))
+      .toEqual({ empty: [], refused: true, rows: threads });
+    await expect(search).toBeFocused();
+    await search.press("Enter");
+    await expect
+      .poll(() => listState(page, ASKS_FAILED_TEXT))
+      .toEqual({ empty: [], refused: false, rows: listedRows("/", seeded) });
+    await expect(search).toBeFocused();
+  });
+}
+
+// SLOW(>=2s): seeds asks and threads, then holds, refuses and lets through the new choice's read.
+test("a pick in Assignee whose read is refused gives the focus of the filter to the error's Retry, and its press brings the rows of the choice", async ({
+  page,
+}) => {
+  const { search, seeded } = await readyToPickBob(page);
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  let refuses = true;
+  await page.route(ofChoice, async (route) => {
+    if (!refuses) return route.fallback();
+    await held;
+    await route.fulfill({ ...REFUSAL, status: 403 });
+  });
+  try {
+    await pickTypedBob(page, search);
+    await nextFrames(page);
+    await expect(search).toBeFocused();
+    release();
+    const failure = page.getByRole("alert").filter({ hasText: INBOX_REFUSED_TEXT });
+    const retry = failure.getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry).toBeFocused();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
+    refuses = false;
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => listState(page, INBOX_REFUSED_TEXT))
+      .toEqual({ empty: [], refused: false, rows: listedRows("/", seeded) });
+  } finally {
+    release();
+  }
 });

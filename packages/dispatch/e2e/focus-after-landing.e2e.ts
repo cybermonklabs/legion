@@ -61,10 +61,10 @@ import { expect, type Locator, type Page, type Request, type Route, test } from 
 
 test.use({ viewport: { height: 900, width: 1280 } });
 
+const INBOX_READ = /\/api\/v2\/me\/inbox(?:\?(?!.*shape=counts)|$)/;
+
 const holdInboxRead = (page: Page) =>
-  holdRequests(page, "GET", /\/api\/v2\/me\/inbox(?:\?|$)/, (request) =>
-    inboxRead(new URL(request.url()))
-  );
+  holdRequests(page, "GET", INBOX_READ, (request) => inboxRead(new URL(request.url())));
 
 async function seedProject() {
   await setLiveSessions([THREAD_SESSION]);
@@ -545,7 +545,7 @@ test(`Decline to answer at ${PHONE_LAYOUT_WIDTH} px as the last item hands the f
       return events;
     });
     const followed = readsAfterAnswer(page, path, [
-      /\/api\/v1\/inbox(?:\?|$)/,
+      INBOX_READ,
       new RegExp(`/api/v1/asks/${ask.id}(?:\\?|$)`),
     ]);
     answer.resolve();
@@ -651,6 +651,43 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       }
     });
   }
+}
+
+for (const another of [true, false]) {
+  const items = another ? "with another ask left" : "as the last item";
+  test(`Request changes with Assignee on everyone ${items} hands the focus on once the read takes the request away`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+    await seedProject();
+    const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const artifact = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
+    await page.goto("/?assignee=everyone");
+    const head = await askControls(page, ask.id);
+    await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await dialog.getByRole("textbox").fill("Name the rollback step.");
+    const read = await holdInboxRead(page);
+    try {
+      await pressAndRelease(
+        dialog.getByRole("button", { exact: true, name: "Request changes" }),
+        "POST",
+        new RegExp(`/api/v1/artifacts/${artifact}/reviews$`)
+      );
+      await expect.poll(read.count).toBeGreaterThan(0);
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        inboxRow(page, ask.id),
+        "the held read still lists the reviewed ask"
+      ).toHaveCount(1);
+      await afterPress(page);
+    } finally {
+      await read.release();
+    }
+    await expectInboxLanding(page, ask.id, next?.ask.id, SPLIT_WIDTH, dialog);
+  });
 }
 
 async function expectInboxLanding(
