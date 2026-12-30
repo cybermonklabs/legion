@@ -1,10 +1,11 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
@@ -12,9 +13,10 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
-  inboxQuery,
+  inboxKey,
   inboxThreadsKey,
   myAsksKey,
+  myInboxKey,
   myRepliesKey,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
@@ -50,7 +52,6 @@ import type {
 } from "./types";
 import { isViewer } from "./write-events";
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
@@ -438,6 +439,19 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
       targets.push(itemBlockReads("comment", id));
     }
   }
+  const found =
+    event.type === "comment.delivery"
+      ? event.payload.session_id
+      : event.type === "comment.answered" && event.actor.kind === "session"
+        ? event.actor.id
+        : null;
+  if (found !== null) {
+    targets.push({
+      exact: true,
+      queryKey: knownSessionQuery(found).queryKey,
+      when: (data) => field(data, "known") !== true,
+    });
+  }
   const root = payloadString(event, "reply_to");
   if (root !== undefined) {
     targets.push({ queryKey: ["comment", root] });
@@ -813,7 +827,7 @@ function issueWriteTargets(
   }
 
   if (!created) {
-    if (moved("closed_at") && !closed) {
+    if ((moved("closed_at") && !closed) || (moved("assignee") && namesViewer(event, viewer))) {
       targets.push({ queryKey: inboxKey });
     } else if (
       closed ||
@@ -1896,5 +1910,12 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
+  const movesCounts = targets.some(
+    ({ exact, queryKey, when }) =>
+      when === undefined &&
+      exact !== true &&
+      (partialMatchKey(myAsksKey, queryKey) || partialMatchKey(myRepliesKey, queryKey))
+  );
+  if (movesCounts) targets.push({ queryKey: myInboxKey });
   return targets;
 }

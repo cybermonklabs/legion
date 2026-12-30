@@ -226,7 +226,7 @@ func (w *world) owesEnd() []debt {
 }
 
 func (h *hostRecord) savedGapOf(mailbox string, seq uint64) bool {
-	return slices.ContainsFunc(h.gaps, func(g native.SessionMailGap) bool { return g.MailboxID == mailbox && g.LastLost >= seq })
+	return slices.ContainsFunc(h.gaps, func(g native.SessionMailPageGap) bool { return g.MailboxID == mailbox && g.LastLost >= seq })
 }
 
 func (w *world) judgeOtherReceipt() {
@@ -254,7 +254,7 @@ func (w *world) judgeQuiet() {
 		}
 	}
 	if p := w.paceOf(native.SessionCallVerbReceipt); len(s.record.gaps) > 0 && !p.named && !time.Now().Before(p.until) {
-		w.failOnce("gap", "the service still has a gap that nobody confirmed: "+gapName(s.record.gaps[0].SessionMailGap))
+		w.failOnce("gap", "the service still has a gap that nobody confirmed: "+gapName(s.record.gaps[0].GapID))
 	}
 	if place := s.record.place.Seq; max(place, w.confirmed) < s.box.last && !w.paceOf(native.SessionCallVerbReceipt).repairs && s.list != nil && s.list.rights == w.rights {
 		w.failOnce("place", "the place is "+native.FormatSequence(place)+" in the end, and the last copy is "+native.FormatSequence(s.box.last))

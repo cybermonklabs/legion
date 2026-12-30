@@ -36,7 +36,7 @@ func (s *stores) heartbeat() *native.HeartbeatMail {
 	}
 	if s.list != nil {
 		seq := s.list.ListSeq
-		a.ListSeq, a.ListRead = &seq, s.fanOutList == seq
+		a.ListSeq, a.ListWrite, a.ListRead = &seq, s.list.Write, s.fanOutList == seq
 		a.TakenOff = byReason(s.list.takenOff)
 	}
 	return a
@@ -293,7 +293,9 @@ func (s *stores) receipt(rights string, r native.SessionReceiptRequest) (*native
 		at := *h
 		s.record.handled = &at
 	}
-	s.record.gaps = slices.DeleteFunc(slices.Clone(s.record.gaps), func(g native.SessionMailPageGap) bool { return slices.Contains(r.Gaps, g.SessionMailGap) })
+	s.record.gaps = slices.DeleteFunc(slices.Clone(s.record.gaps), func(g native.SessionMailPageGap) bool {
+		return slices.Contains(r.Gaps, native.SessionGapID{Session: g.Session, GapID: g.GapID})
+	})
 	return &native.SessionPlaces{MailboxID: s.box.id, LogID: s.log.id, Places: map[string]native.SessionPlace{s.session: s.record.place}}, nil
 }
 

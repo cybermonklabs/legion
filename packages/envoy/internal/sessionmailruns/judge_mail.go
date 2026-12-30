@@ -249,7 +249,7 @@ type seen struct {
 type held struct {
 	name      string
 	message   *message
-	gap       *native.SessionMailGap
+	gap       *native.SessionMailPageGap
 	seq       uint64
 	conn      int
 	open      bool
@@ -481,7 +481,7 @@ func (w *world) dropsPage(c call, p *native.SessionMailPage) {
 	}
 	w.saysNumbers(p)
 	for _, g := range p.Gaps {
-		w.namesAgain(c, gapName(g.SessionMailGap))
+		w.namesAgain(c, gapName(g.GapID))
 	}
 	if p.RetryAfterMs > 0 {
 		wait := min(max(time.Duration(p.RetryAfterMs)*time.Millisecond, time.Second), longestWait)
@@ -722,12 +722,12 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	}
 	for _, g := range p.Gaps {
 		w.lostUpTo[g.MailboxID] = max(w.lostUpTo[g.MailboxID], g.LastLost)
-		name := gapName(g.SessionMailGap)
+		name := gapName(g.GapID)
 		if w.namesAgain(c, name) {
 			continue
 		}
 		w.gaps[name] = gapHeld
-		gap := g.SessionMailGap
+		gap := g
 		w.items = slices.Insert(w.items, behind, &held{name: name, gap: &gap, conn: w.conn, sleeps: w.mark || w.noList, openStart: g.OpenStart})
 		behind++
 	}
@@ -1152,8 +1152,8 @@ func (w *world) wasShownAndFinished(seq uint64) bool {
 
 func (w *world) judgeReceipt(c call) {
 	for _, g := range c.receipt.Gaps {
-		w.confirms[gapName(g)] = true
-		delete(w.namedAgain, gapName(g))
+		w.confirms[gapName(g.GapID)] = true
+		delete(w.namedAgain, gapName(g.GapID))
 	}
 	w.backsAt[c.requestID], w.movesAt[c.requestID] = len(w.backsTo), w.moves
 	r := c.receipt
@@ -1161,8 +1161,8 @@ func (w *world) judgeReceipt(c call) {
 		w.fail("first page", "%s goes out before the first page of the connection", c)
 	}
 	for _, g := range r.Gaps {
-		if w.gaps[gapName(g)] != gapSaved {
-			w.fail("gap", "%s confirms %s, which the host has not saved", c, gapName(g))
+		if w.gaps[gapName(g.GapID)] != gapSaved {
+			w.fail("gap", "%s confirms %s, which the host has not saved", c, gapName(g.GapID))
 		}
 	}
 	if place, ok := r.Places[sessionID]; ok {
@@ -1257,7 +1257,7 @@ func (w *world) judgeReceiptArrives(c call) {
 func (w *world) hearsPlace(c call, p *native.SessionPlaces) bool {
 	w.receiptAt = time.Now()
 	for _, g := range c.receipt.Gaps {
-		name := gapName(g)
+		name := gapName(g.GapID)
 		delete(w.confirms, name)
 		w.overAt[name], w.keptUntil[name] = time.Now(), w.readsGone
 		if mail := w.paceOf(native.SessionCallVerbMail); (mail.open == nil && mail.tries == 0 && !mail.named || w.reset && !w.fromStart) && (w.reset || w.more || w.afterRecovery || w.gapsAsked || w.owesAnother || w.mayRead || w.heard > w.number || w.owesAWord() != nil) {
@@ -1408,7 +1408,7 @@ func (w *world) judgeGiven(c *hostCall, item Item) {
 	delete(w.mayTake, c.name)
 	if i < 0 && item.Gap != nil && w.mayTell[c.name] && w.gaps[c.name] == gapSaved {
 		w.gaps[c.name] = gapHeld
-		w.items = slices.Insert(w.items, 0, &held{name: c.name, gap: &item.Gap.SessionMailGap, conn: w.conn, sleeps: w.mark || w.noList, openStart: item.Gap.OpenStart})
+		w.items = slices.Insert(w.items, 0, &held{name: c.name, gap: &item.Gap.SessionMailPageGap, conn: w.conn, sleeps: w.mark || w.noList, openStart: item.Gap.OpenStart})
 		i = 0
 	}
 	delete(w.mayTell, c.name)

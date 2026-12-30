@@ -916,7 +916,7 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 	wantsNames()
 	if !other && w.base != nil && w.base.LogID == m.LogID {
 		switch {
-		case m.ListSeq == nil || *m.ListSeq != w.base.ListSeq:
+		case m.ListSeq == nil || *m.ListSeq != w.base.ListSeq || m.ListWrite != w.base.Write:
 			w.reconciles = w.reconciles || w.context == w.rights
 			if m.ListSeq == nil {
 				w.restateFrom, w.restateBy = time.Time{}, time.Now()

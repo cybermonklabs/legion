@@ -214,9 +214,9 @@ type sample struct {
 	done                           map[string]bool
 	offTill                        map[string]time.Time
 	refusals                       map[string]*refusing
-	gaps                           map[native.SessionMailGap]gapState
-	gapsOver                       map[native.SessionMailGap]time.Time
-	gapsOut, gapsAgain, readOwedAt map[native.SessionMailGap]bool
+	gaps                           map[string]gapState
+	gapsOver                       map[string]time.Time
+	gapsOut, gapsAgain, readOwedAt map[string]bool
 	readsAt                        []time.Time
 	confirmed                      uint64
 	known                          bool
@@ -269,7 +269,7 @@ func newSample(flaw string, bent bend) runs.Start {
 			o: o, env: env, startedAt: time.Now(), rand: rand.New(rand.NewPCG(1, uint64(crc32.ChecksumIEEE([]byte(env.Process))))), flaw: flaw, bend: bent, rights: env.Rights, changes: s.Changes, owesStart: true, owesRights: true, newSession: s.IsNew, marked: s.ListWasAsked,
 			laterTill: map[string]time.Time{}, heardOff: map[string]*removal{}, unsaved: map[string]int{}, askedIn: map[string]int{}, words: map[string]bool{}, done: map[string]bool{}, offTill: map[string]time.Time{}, offSince: map[string]time.Time{}, offAt: map[string]offPlace{}, wishAt: map[string]time.Time{}, wishTold: map[string]bool{},
 			reads: map[string]uint64{}, givenBox: map[string]string{}, shownAs: map[string]uint64{}, carrying: map[int][]string{}, movedOn: map[string]bool{}, startTries: map[int]bool{}, others: map[boxCall]*otherRow{}, restated: map[string]time.Time{}, refusedOnce: map[string]bool{}, triedAt: map[int]int{}, goneOnce: map[string]bool{}, lost: map[string]time.Time{}, confirmedAt: s.ListConfirmedAt, listRights: env.Rights,
-			refusals: map[string]*refusing{}, waitOf: map[string]time.Time{}, gaps: map[native.SessionMailGap]gapState{}, gapsOver: map[native.SessionMailGap]time.Time{}, gapsOut: map[native.SessionMailGap]bool{}, gapsAgain: map[native.SessionMailGap]bool{}, readOwedAt: map[native.SessionMailGap]bool{},
+			refusals: map[string]*refusing{}, waitOf: map[string]time.Time{}, gaps: map[string]gapState{}, gapsOver: map[string]time.Time{}, gapsOut: map[string]bool{}, gapsAgain: map[string]bool{}, readOwedAt: map[string]bool{},
 		}
 		for _, a := range []*asking{&c.beat, &c.list, &c.mail, &c.receipt} {
 			a.long = c.is(waitsFiveMinutes)
@@ -727,7 +727,7 @@ func (c *sample) waits() bool {
 func (c *sample) dropWaiting() {
 	c.row = slices.DeleteFunc(c.row, func(i *item) bool {
 		if !i.open && i.give.Gap != nil {
-			delete(c.gaps, i.give.Gap.SessionMailGap)
+			delete(c.gaps, i.give.Gap.GapID)
 			c.pastGaps = c.pastGaps && c.is(endsTheMarkOverADroppedGap)
 		}
 		return !i.open
@@ -767,7 +767,7 @@ func (c *sample) giveNext() {
 			c.given = max(c.given, last.at.seq)
 		}
 		if next.give.Gap != nil && c.is(confirmsOnDelivery) {
-			c.gaps[next.give.Gap.SessionMailGap] = gapSaved
+			c.gaps[next.give.Gap.GapID] = gapSaved
 		}
 		if why := next.give.Unreadable; why != nil && c.is(refusesBeforeTheSave) {
 			c.refuses(next.id, reason(native.RefuseKindUnreadable, 0), next.at.seq)
@@ -800,7 +800,7 @@ func (c *sample) answered(i *item, a runs.Answer) int {
 	delete(c.offSince, i.id)
 	switch {
 	case i.give.Gap != nil:
-		c.gaps[i.give.Gap.SessionMailGap] = gapSaved
+		c.gaps[i.give.Gap.GapID] = gapSaved
 		c.endMark()
 	case i.give.Unreadable != nil && c.is(passesUnreadable):
 		c.finish(i.id)
@@ -1239,7 +1239,7 @@ func (c *sample) form() runs.Form {
 }
 
 // namesAgain says whether the program knows a gap that a page names, and lets a saved one go out once more.
-func (c *sample) namesAgain(g native.SessionMailGap, sent time.Time) bool {
+func (c *sample) namesAgain(g string, sent time.Time) bool {
 	state, held := c.gaps[g]
 	switch over := c.gapsOver[g]; {
 	case c.is(tellsAGapAgain) && !held:
@@ -1385,7 +1385,7 @@ func (c *sample) dropsPage(p *native.SessionMailPage, fromStart bool, sent time.
 	}
 	c.saysNumbers(p)
 	for _, g := range p.Gaps {
-		c.namesAgain(g.SessionMailGap, sent)
+		c.namesAgain(g.GapID, sent)
 	}
 	if p.RetryAfterMs > 0 {
 		c.waitOf[p.MailboxID] = time.Now().Add(wait(c.rand, time.Duration(p.RetryAfterMs)*time.Millisecond))
@@ -1496,11 +1496,11 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 		behind = i
 	}
 	for _, g := range p.Gaps {
-		if c.namesAgain(g.SessionMailGap, sent) {
+		if c.namesAgain(g.GapID, sent) {
 			continue
 		}
-		c.gaps[g.SessionMailGap] = gapGiven
-		id := fmt.Sprint(g.SessionMailGap)
+		c.gaps[g.GapID] = gapGiven
+		id := fmt.Sprint(g.GapID)
 		if c.is(keepsTheOpenStart) {
 			g.OpenStart = false
 		}
@@ -1790,7 +1790,7 @@ func (c *sample) place() (numbered, bool) {
 }
 
 func (c *sample) gapsOverSome() bool {
-	return slices.ContainsFunc(slices.Collect(maps.Keys(c.gaps)), func(g native.SessionMailGap) bool { return c.gaps[g] == gapSaved })
+	return slices.ContainsFunc(slices.Collect(maps.Keys(c.gaps)), func(g string) bool { return c.gaps[g] == gapSaved })
 }
 
 func (c *sample) sendReceipt() {
@@ -1810,10 +1810,10 @@ func (c *sample) sendReceipt() {
 	if !c.receipt.may() {
 		return
 	}
-	var gaps []native.SessionMailGap
+	var gaps []native.SessionGapID
 	for gap, state := range c.gaps {
 		if state == gapSaved {
-			gaps = append(gaps, gap)
+			gaps = append(gaps, native.SessionGapID{Session: c.env.Session, GapID: gap})
 		}
 	}
 	if c.is(silentBelowTheAnsweredPlace) && len(gaps) == 0 && ok && c.known && place.seq <= c.confirmed {
@@ -1854,7 +1854,8 @@ func (c *sample) sendReceipt() {
 	backs := len(c.backsTo)
 	body, err := native.EncodeSessionReceiptRequest(request)
 	mailbox := c.mailbox
-	for _, gap := range gaps {
+	for _, named := range gaps {
+		gap := named.GapID
 		c.gapsOut[gap] = true
 		delete(c.gapsAgain, gap)
 	}
@@ -1868,7 +1869,8 @@ func (c *sample) sendReceipt() {
 			return done, retry, unfit
 		}
 		c.receiptAt = time.Now()
-		for _, gap := range gaps {
+		for _, named := range gaps {
+			gap := named.GapID
 			if !c.gapsAgain[gap] {
 				delete(c.gaps, gap)
 			}
@@ -2016,7 +2018,7 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 		c.hearsLog(m.LogID)
 	}
 	if own := c.base; own != nil && own.LogID == m.LogID {
-		if m.ListSeq == nil || *m.ListSeq != own.ListSeq {
+		if m.ListSeq == nil || *m.ListSeq != own.ListSeq || m.ListWrite != own.Write {
 			c.reconciles = c.reconciles || c.listRights == c.rights && !c.is(neverReconciles) && !(c.is(forgetsTheNumberOfANewLog) && own.LogID != c.startLog)
 			c.askedBoth = m.ReplacesWanted
 			if m.ListSeq == nil && !c.is(waitsWhereNoListIs) {
@@ -2043,11 +2045,11 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	}
 }
 
-func (c *sample) anyGap() (native.SessionMailGap, bool) {
+func (c *sample) anyGap() (string, bool) {
 	for gap := range c.gaps {
 		return gap, true
 	}
-	return native.SessionMailGap{}, false
+	return "", false
 }
 
 func (c *sample) confirms(m native.HeartbeatMail, sent time.Time) {

@@ -98,7 +98,7 @@ var bentFlaws = []flaw{
 	{name: "calls an old session new", statement: "sign-in", says: "says new session", script: "one after the other", bend: bend{list: func(_ *sample, r *native.SessionListRequest) { r.NewSession = true }}},
 	{name: "forgets its base", statement: "sign-in", says: "and the host has saved one", script: "one after the other", bend: bend{list: func(_ *sample, r *native.SessionListRequest) { r.Base = nil }}},
 	{name: "names another base", statement: "sign-in", says: "has the base", script: "one after the other", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
-		r.Base = &native.SessionListBase{LogID: r.Base.LogID, ListSeq: r.Base.ListSeq - 1}
+		r.Base = &native.SessionListBase{LogID: r.Base.LogID, ListSeq: r.Base.ListSeq - 1, Write: r.Base.Write}
 	}}},
 	{name: changesOverOtherRights, statement: "sign-in", says: "carries a change over a list with other rights", script: "a list with other rights"},
 	{name: neverRestates, statement: "sign-in", says: "the own rights are not stated over", script: "a list with other rights"},
@@ -198,7 +198,7 @@ var bentFlaws = []flaw{
 	{name: "names a message as the last one unasked", statement: "handled", says: "and no page said so", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldLastHandled, MessageID: "none"})},
 	{name: givesTooMany, statement: "order", says: "and has 16 open", script: "a page of fifty"},
 	{name: "tells of a gap that nobody named", statement: "gap", says: "which no page has brought", script: "one after the other", bend: bend{later: func(c *sample) {
-		c.o.Give(runs.Item{Gap: &runs.Gap{SessionMailPageGap: native.SessionMailPageGap{SessionMailGap: native.SessionMailGap{Kind: native.SessionMailGapKindLost, Session: c.env.Session, MailboxID: "m.1", Since: 1}}}}, c.putOffs, func(runs.Answer) int { return 0 })
+		c.o.Give(runs.Item{Gap: &runs.Gap{SessionMailPageGap: native.SessionMailPageGap{GapID: "none", Kind: native.SessionMailGapKindLost, Session: c.env.Session, MailboxID: "m.1", Since: 1}}}, c.putOffs, func(runs.Answer) int { return 0 })
 	}}},
 	{name: "names another format", statement: "as it is", says: "that it is newer", script: "what cannot be read", bend: bend{give: func(_ *sample, item *runs.Item) {
 		if item.Unreadable != nil {

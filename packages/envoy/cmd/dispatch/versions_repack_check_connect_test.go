@@ -33,10 +33,6 @@ func (w *freeOnRefusal) Write(p []byte) (int, error) {
 	return w.Builder.Write(p)
 }
 
-// TestConnectSourceWaitsForAFreeConnectionOfItsLogin: while both connections the source's login
-// may hold are taken, connectSource waits between tries, says so on errOut, and takes the first
-// connection freed; it gives up once another wait would pass its bound, naming its tries and the
-// bound; and a refusal for another cause, a database that does not exist, ends it at the first try.
 func TestConnectSourceWaitsForAFreeConnectionOfItsLogin(t *testing.T) {
 	t.Parallel()
 	source := storetest.Open(t)
@@ -119,11 +115,8 @@ func repackReaderURL(t *testing.T, source *store.Store, settings map[string]stri
 			t.Errorf("drop role %s: %v", role, err)
 		}
 	})
-	statements := []string{"grant dispatch_reader to " + role}
 	for setting, value := range settings {
-		statements = append(statements, "alter role "+role+" set "+setting+" = '"+value+"'")
-	}
-	for _, statement := range statements {
+		statement := "alter role " + role + " set " + setting + " = '" + value + "'"
 		if _, err := source.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}

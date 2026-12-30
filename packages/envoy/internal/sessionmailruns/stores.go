@@ -123,6 +123,12 @@ func (s *stores) newID(kind string) string {
 	return fmt.Sprintf("%s.%d", kind, s.ids[kind])
 }
 
+// newHexID names a gap or a write as the service does, in 32 hexadecimal digits.
+func (s *stores) newHexID(kind string) string {
+	s.ids[kind]++
+	return fmt.Sprintf("%032x", s.ids[kind])
+}
+
 func (s *stores) next() uint64 {
 	s.log.last++
 	return s.log.last
@@ -193,8 +199,7 @@ func (s *stores) noteGap(since time.Time, lastLost uint64, open bool) {
 
 func (s *stores) addGap(kind string, ms, lastLost uint64, open bool) {
 	s.record.gaps = append(s.record.gaps, native.SessionMailPageGap{
-		SessionMailGap: native.SessionMailGap{Kind: kind, Session: s.session, MailboxID: s.box.id, LastLost: lastLost, Since: ms},
-		OpenStart:      open,
+		GapID: s.newHexID("gap"), Kind: kind, Session: s.session, MailboxID: s.box.id, LastLost: lastLost, Since: ms, OpenStart: open,
 	})
 }
 
@@ -225,7 +230,7 @@ func (s *stores) noteLosses() {
 }
 
 func (s *stores) take(rights string, topics []string, start bool) {
-	l := &list{SessionListBase: native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}, topics: topics, rights: rights, takenOff: map[string]string{}, leavesOut: map[string][]string{}}
+	l := &list{SessionListBase: native.SessionListBase{LogID: s.log.id, ListSeq: s.next(), Write: s.newHexID("write")}, topics: topics, rights: rights, takenOff: map[string]string{}, leavesOut: map[string][]string{}}
 	if s.list != nil {
 		l.id, l.takenOff = s.list.id, maps.Clone(s.list.takenOff)
 	}
@@ -280,7 +285,7 @@ func (s *stores) restore(store, moment string, fresh, unnoticed bool) {
 		s.log = then.log
 		if s.list != nil && fresh {
 			l := *s.list
-			l.SessionListBase = native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}
+			l.LogID, l.ListSeq = s.log.id, s.next()
 			s.list = &l
 			s.highestList, s.fanOutList = l.ListSeq, l.ListSeq
 		}
@@ -294,7 +299,7 @@ func (s *stores) restore(store, moment string, fresh, unnoticed bool) {
 		maps.Copy(s.lacked, then.lacked)
 		if s.list != nil && s.list.LogID != s.log.id {
 			l := *s.list
-			l.SessionListBase = native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}
+			l.LogID, l.ListSeq = s.log.id, s.next()
 			s.list, s.highestList = &l, l.ListSeq
 		}
 		if s.list != nil {
