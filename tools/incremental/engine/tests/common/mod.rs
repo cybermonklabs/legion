@@ -5,19 +5,39 @@ use incremental::Result;
 use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
+use incremental::foreseen::Entry;
 use incremental::message::{
-    Answer, Asked, Asker, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Why,
+    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
+    Unit, Use, Why,
 };
-use incremental::plugin::{Event, Plugin};
+use incremental::plugin::{Event, Plugin, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+
+/// A program that a test starts. It gets the few variables that any program needs, as the test has them, and the test names
+/// each other one itself. So it does the same in every session, and nothing of a session gets into a store: a session can
+/// have a password among its variables.
+pub fn program(path: impl AsRef<OsStr>) -> Command {
+    let mut program = Command::new(path);
+    program.env_clear();
+    program
+        .envs(["PATH", "HOME", "LANG", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
+    program
+}
+
+/// The program of the engine, as [`program`] starts it.
+pub fn engine_program() -> Command {
+    program(env!("CARGO_BIN_EXE_incremental-engine"))
+}
 
 pub struct Scratch(PathBuf);
 
@@ -76,6 +96,12 @@ impl Drop for Scratch {
 
 type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
+type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
+type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
+
+/// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
+/// came before.
+pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -83,6 +109,10 @@ pub struct Closures<'a> {
     pub units: Vec<Unit>,
     pub answer: AnswerWith<'a>,
     pub run: RunWith<'a>,
+    /// Where two answers differ. It does not know, where no test says it.
+    pub differs: DiffersWith<'a>,
+    /// All two answers that it was asked about.
+    pub compared: RefCell<Vec<Two>>,
     /// What each process shares. A question alone gets the answer that it has when the process starts, where `root` is known.
     pub shared: Vec<Asked>,
     /// The root of the project, which [`Scratch::engine`] sets.
@@ -99,13 +129,34 @@ pub struct Closures<'a> {
     pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
+    /// What [`Plugin::look`] said, each time that it was not what it said before.
+    pub looks: Vec<(Option<u64>, Option<Vec<PathBuf>>)>,
     /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
     pub begin: Option<Box<dyn FnMut() + 'a>>,
+    /// Why no later run may use what ended, if there is a reason ([`Plugin::vouch`]).
+    pub refuses: Option<&'static str>,
+    /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
+    pub replaces_unread: bool,
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
+    /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
+    pub claim: Option<ClaimWith<'a>>,
+    /// Each unit that the engine claimed or let go, in turn.
+    pub claims: RefCell<Vec<String>>,
+    /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
+    pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
+    /// What [`Plugin::foresees`] said, in turn.
+    pub foreseen: Vec<PutBack>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
+    /// How many requests it takes at a time.
+    pub takes: usize,
+    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
+    pub slowest: Option<String>,
+    /// How many questions were asked when the first end of that unit came.
+    pub asked_by_slowest: Option<usize>,
     events: VecDeque<Event>,
+    last: VecDeque<Event>,
 }
 
 impl<'a> Closures<'a> {
@@ -119,6 +170,8 @@ impl<'a> Closures<'a> {
             units,
             answer: Box::new(answer),
             run: Box::new(run),
+            differs: Box::new(|_| None),
+            compared: RefCell::default(),
             shared: Vec::new(),
             root: None,
             asked: RefCell::default(),
@@ -127,10 +180,29 @@ impl<'a> Closures<'a> {
             started: RefCell::default(),
             ended: Cell::new(0),
             places: BTreeMap::new(),
+            looks: Vec::new(),
             begin: None,
+            refuses: None,
+            replaces_unread: false,
             loaded: None,
+            claim: None,
+            claims: RefCell::default(),
+            without_run: RefCell::default(),
+            foreseen: Vec::new(),
             clock: None,
+            takes: 1,
+            slowest: None,
+            asked_by_slowest: None,
             events: VecDeque::new(),
+            last: VecDeque::new(),
+        }
+    }
+
+    /// As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
+    fn ends(&self, ran: &mut Ran) {
+        if let Some(clock) = &self.clock {
+            settle(&clock.paths(&ran.wrote()));
+            ran.said_at = Some(clock.take(&ran.wrote()));
         }
     }
 
@@ -163,7 +235,7 @@ impl Plugin for Closures<'_> {
     }
 
     fn takes(&self) -> usize {
-        1
+        self.takes
     }
 
     fn ended(&self) -> u64 {
@@ -174,8 +246,18 @@ impl Plugin for Closures<'_> {
         self.places.clone()
     }
 
+    fn replaces_unread(&self) -> bool {
+        self.replaces_unread
+    }
+
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         self.loaded.clone()
+    }
+
+    fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
+        if self.looks.last().is_none_or(|(before, _)| *before != number) {
+            self.looks.push((number, put));
+        }
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
@@ -194,6 +276,15 @@ impl Plugin for Closures<'_> {
         Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
     }
 
+    fn vouch(&mut self, _: &[&str]) -> Option<String> {
+        self.refuses.map(str::to_owned)
+    }
+
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        self.compared.borrow_mut().extend(two.iter().cloned());
+        Ok(two.iter().map(|two| (self.differs)(two)).collect())
+    }
+
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
         let shared = format!("process {}", self.started.borrow().len());
@@ -205,35 +296,80 @@ impl Plugin for Closures<'_> {
             _ => one.clone(),
         };
         let shares: Vec<Asked> = self.shared.iter().map(got).collect();
+        let is_slow = units.iter().any(|one| self.slowest.as_ref() == Some(&one.unit));
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
-            // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
-            if let Some(clock) = &self.clock {
-                settle(&clock.paths(ran.outputs.values()));
-                ran.said_at = Some(clock.take(ran.outputs.values()));
-            }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
-            self.events.push_back(Event::Ran(ran));
+            if self.slowest.as_ref() == Some(&unit.unit) {
+                self.last.push_back(Event::Ran(ran));
+            } else {
+                self.ends(&mut ran);
+                self.events.push_back(Event::Ran(ran));
+            }
         }
+        let events = if is_slow { &mut self.last } else { &mut self.events };
         if !self.shared.is_empty() {
-            self.events.push_back(Event::Shared(shared, shares));
+            events.push_back(Event::Shared(shared, shares));
         }
-        self.events.push_back(Event::Done(id));
+        events.push_back(Event::Done(id));
         Ok(())
     }
 
-    fn event(&mut self, _: Option<Instant>) -> Result<Option<Event>> {
-        Ok(self.events.pop_front())
+    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        let event = self.events.pop_front();
+        if event.is_some() || until.is_some() {
+            return Ok(event);
+        }
+        let mut event = self.last.pop_front();
+        if event.is_some() {
+            self.asked_by_slowest.get_or_insert(self.asked.borrow().len());
+        }
+        // It ends now, and could write until now.
+        if let Some(Event::Ran(ran)) = &mut event {
+            self.ends(ran);
+        }
+        Ok(event)
     }
 
     fn clock(&mut self, clock: &Clock) {
         self.clock = Some(clock.clone());
     }
 
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        let Some(claim) = &mut self.claim else { return Ok(vec![Claim::Mine; units.len()]) };
+        let mut said = Vec::new();
+        for unit in units {
+            said.push(claim(unit, what));
+            self.claims.borrow_mut().push(format!("{unit} {what:?} {:?}", said[said.len() - 1]));
+        }
+        Ok(said)
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        if self.claim.is_some() {
+            self.claims.borrow_mut().extend(units.iter().map(|unit| format!("{unit} let go")));
+        }
+        Ok(())
+    }
+
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        let started = self.started.borrow().len();
+        self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
+        Ok(())
+    }
+
+    fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
+        let before = self.asked.borrow().len();
+        let text = file.map(|file| fs::read_to_string(file).unwrap());
+        self.foreseen.push((unit.to_owned(), output.to_owned(), entries.to_vec(), text, before));
+        Ok(())
+    }
+
     fn restart(&mut self) -> Result<()> {
         self.events.clear();
+        self.last.clear();
         Ok(())
     }
 }
@@ -250,9 +386,30 @@ pub fn unit(name: &str) -> Unit {
     needs(name, &[])
 }
 
+/// Waits until what was written up to now counts as written before a load that begins next. To the engine a load begins
+/// 50 ms before the time that it works out for it, and that time is too early by as long as this thread stood still between
+/// two looks at a clock: 12 ms were seen on a busy machine. After a shorter wait a run can end as one that read too early. That
+/// is right, costs one more run, and is not what these tests ask.
+pub fn before_a_load() {
+    std::thread::sleep(Duration::from_millis(500));
+}
+
 pub fn needs(name: &str, needs: &[&str]) -> Unit {
     let needs = needs.iter().map(|need| (*need).to_owned()).collect();
-    Unit { unit: name.to_owned(), asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None }
+    Unit {
+        unit: name.to_owned(),
+        asker: None,
+        standpoint: None,
+        needs,
+        makes: false,
+        needed_alone: false,
+        beside: None,
+        time_ms: None,
+        carry_runs: 0,
+        writes: Vec::new(),
+        sees: None,
+        views: BTreeMap::new(),
+    }
 }
 
 pub fn asker(name: &str, asker: &str) -> Unit {
@@ -310,6 +467,8 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         outputs: BTreeMap::new(),
         asked,
         parts: Vec::new(),
+        used: None,
+        touched: Vec::new(),
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,

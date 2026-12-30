@@ -7,6 +7,7 @@ get a function of ours before their own, and `os.scandir` gives entries of ours.
 
 from __future__ import annotations
 
+import collections
 import _collections_abc
 import builtins
 import functools
@@ -99,6 +100,9 @@ class Listener(Protocol):
         """`like` is a regular expression, where only the names that it matches are taken."""
 
     def ask(self, path: str) -> None: ...
+    def looks_in(self, folder: str) -> bool:
+        """Whether a look for a module in this directory can count."""
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
 
@@ -145,6 +149,8 @@ _passed: dict[int, str | bytes] = {}
 _is_installed = False
 _here = _Here()
 _looks: dict[str, Callable[..., Any]] = {}
+_earlier_looks = collections.defaultdict[str, list[Callable[..., Any]]](list)
+_LOOKS = ("stat", "lstat", "access", "readlink", "statvfs", "pathconf")
 _kind_of_environment = type(os.environ)
 _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
@@ -165,7 +171,7 @@ def install(host: tuple[str, ...]) -> None:
         return
     _is_installed = True
     sys.addaudithook(_hear)
-    for name in ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"):
+    for name in _LOOKS:
         _put_before(name)
     _put_before_open()
     _put_before_starts()
@@ -173,6 +179,19 @@ def install(host: tuple[str, ...]) -> None:
     _put_before_modules()
     _put_before_ends_of_imports()
     _put_before_variables()
+
+
+def put_back() -> None:
+    """A program can put a function of its own in place of one of these, or take one away that was
+    there first, between two loads. What stands there now stays, and is heard from now on."""
+    for name in _LOOKS:
+        if (there_now := getattr(os, name)) is _looks[name]:
+            continue
+        # One of an earlier time is heard as it is. Else each load would put one more around it.
+        if any(one is there_now for one in _earlier_looks[name]):
+            _looks[name] = there_now
+        else:
+            _put_before(name)
 
 
 def listening() -> Listener | None:
@@ -859,11 +878,17 @@ def _stand_in(name: str, real: Callable[..., Any], look: Callable[..., Any]) -> 
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
     _looks[name] = look
-    for group in ("supports_dir_fd", "supports_fd", "supports_follow_symlinks"):
-        if real in getattr(os, group):
+    _earlier_looks[name].append(look)
+    groups = (
+        "supports_dir_fd",
+        "supports_fd",
+        "supports_follow_symlinks",
+        "supports_effective_ids",
+    )
+    for group in groups:
+        # By what it is: a program can have put an object there that has no hash
+        if any(one is real for one in getattr(os, group)):
             getattr(os, group).add(look)
-    if real in os.supports_effective_ids:
-        os.supports_effective_ids.add(look)
     for kind in _TOOK:
         if getattr(vars(kind).get(name), "__func__", None) is real:
             setattr(kind, name, staticmethod(look))
@@ -888,7 +913,7 @@ def _put_before_modules() -> None:
     @functools.wraps(real)
     def _path_stat(path: str) -> os.stat_result:
         told = listening()
-        if told is None:
+        if told is None or not _can_count(told, path):
             return real(path)
         module, finder, time = None, None, -1.0  # as the finder has it where nothing is there
         try:
@@ -929,6 +954,16 @@ def _put_before_ends_of_imports() -> None:
         say(message, *args, **named)
 
     bootstrap._verbose_message = _verbose_message
+
+
+def _can_count(told: Listener, folder: str) -> bool:
+    """Asked before it is found out who looks, which takes longer than the look itself: the import
+    of one large library looks in installed places some hundred times."""
+    try:
+        return told.looks_in(whole(folder))
+    except Exception as error:
+        told.failed(error)
+        return True
 
 
 def _names_for(finder: Any, time: float) -> Collection[str] | None:

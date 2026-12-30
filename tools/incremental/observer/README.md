@@ -1,7 +1,7 @@
 # The general recorder
 
 `incremental-observer` starts a process, watches every system call that can bring something in, and says what that process
-and its children used, as questions that the engine answers itself: `file`, `link`, `dir`, `variable`, `host`.
+and its children used, as questions that the engine answers itself: `file`, `link`, `dir`, `may`, `variable`, `host`.
 
 It knows no language. A new language gets reuse of whole processes with no code of its own, because the recorder sees what
 a process used, and `observed_by: engine` is then set by the engine and never by a plug-in.
@@ -16,6 +16,11 @@ A process that does one unit at a time says so by looking at a path that the eng
 is ever there, and the look is the message:
 
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
+- `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
+  start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
+  family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
+  files only some programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path,
+  whoever did it (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -30,10 +35,14 @@ is guessed: it is shared for both.
 
 If the client accepts `plug-in`, what is shared counts only for the units of its own family: a program that was started, with
 the processes that it forked and all that these started. They share its memory or read from it. What one family hands to
-another as an argument, a variable or over a pipe is then the client's to answer for.
+another as an argument, a variable or over a pipe is then the client's to answer for. What was used while several units were
+open together then counts for these, and for no other. A process that outlives its maker, as a daemon does, stays of its
+family: where the stack of a program begins says of which program a process is, since the kernel picks that place anew for each
+program and a fork keeps it. Where the kernel picks no places (`setarch -R`), what such a process does counts for all.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
-unit. So all that the first unit used counts for the later ones as well.
+unit. So all that the first unit used counts for the later ones as well. The same goes for a unit whose process ended without
+the end mark and left another one running.
 
 These make a record that is never used:
 
@@ -60,16 +69,44 @@ None of it is about a language (`Settings`):
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
   incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
+  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
   `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
   is written as in the record.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
 
+A file in which the kernel tells how the machine is at this moment has other numbers at each read, so it is no question.
+Where it also tells what the machine is, that is asked in its place: `/proc/meminfo` is `{"host":"memory"}`, how much the
+work is given and not how much is free, and `/proc/cpuinfo` and `/proc/stat` are `{"host":"processors"}`. Nothing is asked for
+`/proc/uptime`, `loadavg`, `vmstat`, `diskstats`, `interrupts` and their like, or for what a group uses now (`memory.current`,
+`cpu.stat`, `*.pressure`). They are as the time of day: work that rests on them can give another result each time.
+
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
 one read it.
+
+What the work may do with a path is a question of its own where the work rested on it, since the content of a file is the same
+without the right to write there: `{"may":["data.txt","write"]}`.
+
+- `write`: a file that was opened to write in any way, cut, or given an attribute, and a directory in which a name was made,
+  taken away or moved.
+- `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
+- `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
+- `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given.
+
+The kernel says it for this user (`faccessat2`), so a list of rights, a disk that nobody may write to and the capabilities of
+root all count, and the mode bits alone never do. Three things are no question. The right to write to a unit's own result:
+whoever runs the unit makes room for it, and can lock it afterwards. A right that the unit gave itself with `chmod` before it
+used it. And the right to change what belongs to another user's file, as its mode, its times or a name in a directory such as
+`/tmp`: that rests on who owns it, and no record holds that.
+
+The recorder looks at each path from a process of its own. `/proc/self`, `/dev/fd` and `/dev/stdin` mean the work's process, so
+it reads there where the path leads for the work, and asks about that. A link of somebody's own that leads into `/proc`, such
+as one to `/proc/self/fd`, is the gap `process`, for each unit that uses it: also where nothing is there for the recorder.
+
+Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
+namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
 
 A process starts with the client's identity, limits and priority. The identity and the limits are in every record. The
 priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
@@ -82,8 +119,12 @@ process, also of one of the work's, and of a group of processes is a gap: somebo
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
-| `ptrace` with the same filter | also gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
+| seccomp user notification | Linux 5.19 and later: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
+
+Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
+(`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
+notification. Where the work itself traces the thread, that is a named gap.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
@@ -93,9 +134,38 @@ Three things are different for the work when it is watched:
 - `io_uring` seems not to be there (`ENOSYS`), since files that are opened through a ring make no call that stops. Node and
   others do without then, as they do in most containers.
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
-- A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
-  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag.
+- A signal can come before the recorder has taken a call. The kernel then ends the call and does nothing of what was asked. A
+  look at a path would then say `EINTR`, which it never does when nobody watches, and programs take it for an answer: `[ -e
+  FILE ]` in `dash` said so of 109 in 12,000 looks that a file is not there which was. So no program gets to see that.
+
+Where the recorder traces the whole work, one thread serves all in rounds: every thread that has stopped, and only then any of
+them again. The kernel names the newest thread first, so 64 threads that ask all the time left the first one no turn for 8 to more
+than 20 seconds before that, and 0.5 seconds now.
+
+How a signal ends no such call (`src/guard.rs`):
+
+- After a handler with `SA_RESTART`, and where there is no handler, the kernel makes the call again by itself.
+- A process that sets another handler is traced (`ptrace`) from before the handler is there, with all that it forks, until it
+  starts another program. It stops where a signal is about to come. If that ended a call before the recorder took it, the
+  recorder changes what the kernel noted of the call, so that the kernel makes it again after the handler. For the program the
+  signal then came just before the call. A call that waits for something itself, such as for a lock, still ends by a signal.
+- The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
+  `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
+- Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
+  Python and Node do.
+- A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
+  (`signal`), as it is where the kernel does not let the recorder trace.
+- A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
+  fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
+- Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
+  6.18, which was tried, a call that can wait first gets something to do there, after which only a fatal signal ends its wait.
+
+What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
+recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
+
+A program that uses the recorder may start others beside the work, and hears itself how they ended. The recorder knows an orphan of
+the work by its filter, which such a child has not. A child that sets up a seccomp filter of its own looks like an orphan: do not
+start one while work is watched.
 
 ## Try it
 
@@ -109,7 +179,10 @@ machine lets a recorder do.
 
 ## How it is tested
 
-`tests/cases.rs`, with `tests/small` and `tests/outside`, runs small programs that each use one input in one way, changes the
+`tests/forms` lists forms in which a program can rest on something, with what must follow once that is another. The engine's
+`tests/forms.rs` runs the same list through a whole engine, and a recorder that takes this one's place has to pass both.
+
+`tests/cases.rs`, with `tests/forms`, `tests/small` and `tests/outside`, runs small programs that each use one input in one way, changes the
 input, and asks the record. Its control takes every call that `src/world.rs` reads, from its text, and hides one at a time
 from the recorder (`--blind`). For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy
 worker.

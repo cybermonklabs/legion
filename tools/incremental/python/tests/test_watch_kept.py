@@ -968,12 +968,14 @@ def in_a_fork() -> object:
 
 
 NOTICES = {
-    "the end of a file": (at_the_end, _hooks.AT_ITS_END.format("own.txt")),
+    "the end of a file": ("missed", at_the_end, _hooks.AT_ITS_END.format("own.txt")),
     "a fork": (
+        "unheard",
         in_a_fork,
         _library.UNWATCHED.format("a process that it forked", _library.NO_LIBRARY),
     ),
     "the network": (
+        "missed",
         lambda: socket.socket().connect_ex(("127.0.0.1", 1)),
         "it used the network; what came back is not compared",
     ),
@@ -984,13 +986,14 @@ NOTICES = {
 def test_what_nobody_could_hear_is_said_later_if_a_module_has_it(
     used: str, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
-    work, said = NOTICES[used]
+    kind, work, said = NOTICES[used]
     settings = load("answers = []", "settings")
-    assert stage(work)["missed"] == [said]
-    assert stage(lambda: None)["missed"] == []
+    assert stage(work)[kind] == [said]
+    assert stage(lambda: None)[kind] == []
     stage(lambda: settings.answers.append(work()))
     after = stage(lambda: None)
-    assert after["missed"] == after["earlier_missed"] == [said]
+    assert after[kind] == [said]
+    assert after["earlier_missed"] == after["missed"]
 
 
 def test_what_nobody_could_hear_between_two_stages_is_said_later(
@@ -1096,5 +1099,5 @@ def test_c_code_is_said_once_when_a_later_stage_loaded_more(
         keeps.texts.append(open("table.txt").read())
 
     stage(lambda: work("one"))
-    (said,) = stage(lambda: work("two"))["missed"]
+    (said,) = stage(lambda: work("two"))["unheard"]
     assert said.endswith(": one, two")

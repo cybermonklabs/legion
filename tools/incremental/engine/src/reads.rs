@@ -4,10 +4,11 @@
 //! question whose output it falls on. An output at another path that comes later is compared with the questions alone.
 
 use crate::facts::{Map, Numbers, QuestionNo, Set};
+use crate::makers::parent;
 use crate::message::{Ended, Kept, Question, Unit};
 use crate::store::{Record, Store};
-use crate::world::World;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::world::{At, Ways, World};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,35 +19,29 @@ type MakerNo = u32;
 /// The makers of a directory and of those above it. `None` where there is none, as for most.
 type Above = Option<Rc<[MakerNo]>>;
 
+/// A unit, and those from which it reads.
+pub type ReadsFrom = (String, BTreeSet<String>);
+
 /// What was worked out of a question.
 #[derive(Default)]
 struct Compared {
-    /// Its path, and whether it asks about what is below that too. `None` where it asks about no path.
-    at: Option<(PathBuf, bool)>,
+    /// Where it asks. `None` where it asks about no path.
+    at: Option<At>,
     /// The makers on whose outputs it falls, each once.
     falls: Vec<MakerNo>,
+    /// The looks by which it asks there ([`Reads::turn`]).
+    turn: u64,
 }
 
 impl Compared {
     /// Notes that there is an output of this maker at this path.
     fn add(&mut self, maker: MakerNo, made: &Path) {
-        if let Some((at, has_below)) = &self.at
+        if let Some(at) = &self.at
             && !self.falls.contains(&maker)
-            && (is_in(at, made) || *has_below && is_in(made, at))
+            && at.places().any(|(at, has_below)| is_in(at, made) || has_below && is_in(made, at))
         {
             self.falls.push(maker);
         }
-    }
-}
-
-/// The path that a question asks about, where it does, and whether it asks about what is below that too.
-fn asks_at(question: &Question) -> Option<(&str, bool)> {
-    match question {
-        Question::File(path) | Question::Link(path) => Some((path, false)),
-        Question::Dir(path) | Question::DirWithout(path, _) | Question::OthersIn(path, _) | Question::Tree(path) => {
-            Some((path, true))
-        }
-        _ => None,
     }
 }
 
@@ -56,17 +51,17 @@ fn is_in(one: &Path, other: &Path) -> bool {
     one.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || other.ends_with(b"/"))
 }
 
-/// The paths that some questions ask about, each with the places of its questions in their list.
+/// The paths at which a write changes the answers of some questions, each with the places of its questions in their list.
 #[derive(Default)]
 pub struct Places(BTreeMap<PathBuf, Vec<usize>>);
 
 impl Places {
-    /// Those of these questions.
-    pub fn of<'q>(world: &World, questions: impl Iterator<Item = &'q Question>) -> Self {
+    /// Those of the questions that ask there, or about no path.
+    pub fn of<'q>(questions: impl Iterator<Item = Option<&'q At>>) -> Self {
         let mut places: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
-        for (place, question) in questions.enumerate() {
-            if let Some((path, _)) = asks_at(question) {
-                places.entry(world.place(path).components().collect()).or_default().push(place);
+        for (place, at) in questions.enumerate() {
+            for (path, _) in at.into_iter().flat_map(At::places) {
+                places.entry(path.to_owned()).or_default().push(place);
             }
         }
         Self(places)
@@ -87,11 +82,17 @@ pub struct Reads {
     makers: Numbers<String>,
     /// How many records of each maker are in `made`. A store only gets more of them while it is open.
     taken: Map<MakerNo, usize>,
-    /// The makers of each path of an output.
-    made: BTreeMap<PathBuf, BTreeSet<MakerNo>>,
+    /// The makers of each path of an output, each once. The bytes are those of the path as [`Path::components`] gives it, so
+    /// what is below it begins with them and a slash. There are many paths, and most begin alike: to compare them part by part
+    /// takes most of the time of a run in which nothing changed.
+    made: BTreeMap<Vec<u8>, Vec<MakerNo>>,
     of: Map<QuestionNo, Compared>,
+    /// Counts the looks that were used. A link can lead elsewhere with the next ones.
+    turn: u64,
+    /// The number of the looks of this turn, where they are kept.
+    looks: Option<u64>,
     /// For each directory, who makes it or a directory above it.
-    above: HashMap<PathBuf, Above>,
+    above: Map<Vec<u8>, Above>,
     /// How many questions were compared with the outputs.
     compared: usize,
 }
@@ -100,6 +101,9 @@ impl Reads {
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
     /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
     ///
+    /// `rests_on` gives, for a question that falls on no path of its own, the questions on which its answer rests
+    /// ([`Engine::reads`](crate::engine::Engine::reads)).
+    ///
     /// A maker that was named in an earlier call still counts. Whoever orders the units leaves out one that is no more.
     pub fn of<'u>(
         &mut self,
@@ -107,12 +111,20 @@ impl Reads {
         world: &World,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
+        touched: &BTreeMap<String, Vec<PathBuf>>,
+        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         makers.for_each(|maker| self.take(store, world, maker));
+        touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
         let mut reads = BTreeMap::new();
         if self.made.is_empty() {
             return reads;
         }
+        let looks = world.looks_number();
+        if looks.is_none() || looks != self.looks {
+            (self.turn, self.looks) = (self.turn + 1, looks);
+        }
+        let mut ways = Ways::new(world);
         for unit in units {
             let (mut lists, mut found) = (Set::default(), BTreeSet::new());
             for list in records(store, &unit.unit).flat_map(|record| &record.notes) {
@@ -122,14 +134,21 @@ impl Reads {
                 }
                 for note in list.iter() {
                     let question = store.facts.notes.get(*note).question;
-                    let compared = match self.of.get(&question) {
-                        Some(compared) => compared,
-                        None => {
-                            let compared = self.compare(world, store.facts.questions.get(question));
-                            self.of.entry(question).or_insert(compared)
+                    if self.of.get(&question).is_none_or(|one| one.turn != self.turn) {
+                        self.compare(&mut ways, question, store.facts.questions.get(question));
+                    }
+                    found.extend(&self.of[&question].falls);
+                    // An answer that a plug-in gives falls on no path of its own, and what it rests on can be an output
+                    // of another unit. Then this unit reads from that one, and the run has to order them.
+                    if self.of[&question].at.is_some() {
+                        continue;
+                    }
+                    for rest in rests_on(&unit.unit, question) {
+                        if self.of.get(&rest).is_none_or(|one| one.turn != self.turn) {
+                            self.compare(&mut ways, rest, store.facts.questions.get(rest));
                         }
-                    };
-                    found.extend(&compared.falls);
+                        found.extend(&self.of[&rest].falls);
+                    }
                 }
             }
             let found = found.into_iter().map(|maker| self.makers.get(maker)).filter(|maker| **maker != unit.unit);
@@ -141,18 +160,66 @@ impl Reads {
         reads
     }
 
-    /// Which of these makers make what this question asks about, something above it, or something in it: a directory is there
-    /// once something is in it.
+    /// The same for the answers of the plug-in alone: the makers of what these rest on. A path that was followed before is not
+    /// followed again.
+    pub fn of_answers(
+        &mut self,
+        store: &Store,
+        world: &World,
+        units: &[Unit],
+        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut reads = BTreeMap::new();
+        let mut ways = Ways::new(world);
+        for unit in units {
+            let mut found = BTreeSet::new();
+            let notes = records(store, &unit.unit).flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let asked: Set<QuestionNo> = notes.map(|note| store.facts.notes.get(*note).question).collect();
+            for question in asked {
+                if self.of.get(&question).is_some_and(|one| one.at.is_some()) {
+                    continue;
+                }
+                for rest in rests_on(&unit.unit, question) {
+                    if !self.of.contains_key(&rest) {
+                        self.compare(&mut ways, rest, store.facts.questions.get(rest));
+                    }
+                    found.extend(&self.of[&rest].falls);
+                }
+            }
+            let found = found.into_iter().map(|maker| self.makers.get(maker)).filter(|maker| **maker != unit.unit);
+            let found: BTreeSet<String> = found.cloned().collect();
+            if !found.is_empty() {
+                reads.insert(unit.unit.clone(), found);
+            }
+        }
+        reads
+    }
+
+    /// How many paths of outputs it knows, each once for each maker.
+    pub fn paths(&self) -> usize {
+        self.made.values().map(Vec::len).sum()
+    }
+
+    /// Whether each path that falls on an output of these makers still leads where it did when it was last followed. An output
+    /// can be a link, or have one in it.
+    pub fn lead_as_before<'u>(&self, store: &Store, world: &World, makers: impl Iterator<Item = &'u str>) -> bool {
+        let makers: BTreeSet<&str> = makers.collect();
+        let falls = |one: &Compared| one.falls.iter().any(|maker| makers.contains(self.makers.get(*maker).as_str()));
+        let mut ways = Ways::new(world);
+        let mut on_them = self.of.iter().filter(|(_, one)| falls(one));
+        on_them.all(|(question, one)| ways.of(store.facts.questions.get(*question)) == one.at)
+    }
+
+    /// Which of these makers make what is there, something above it, or something in it.
     pub fn makers_of<'u>(
         &mut self,
         store: &Store,
         world: &World,
-        question: &Question,
+        at: &At,
         makers: impl Iterator<Item = &'u str>,
     ) -> Vec<String> {
         makers.for_each(|maker| self.take(store, world, maker));
-        let Some((path, _)) = asks_at(question) else { return Vec::new() };
-        self.falls(world, path, true).1.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+        self.falls(at).into_iter().map(|maker| self.makers.get(maker).clone()).collect()
     }
 
     /// How many questions were compared with the outputs of the project, each time that it was done.
@@ -168,50 +235,78 @@ impl Reads {
             return;
         }
         let done = records(store, unit).filter(|record| record.ended == Ended::Done);
+        let mut ways = Ways::new(world);
         for kept in done.flat_map(|record| record.outputs.values()) {
-            if let Kept::Path(path, _) = kept
-                && let Some(at) = world.places().at(path)
-            {
-                let at: PathBuf = at.components().collect();
-                if self.made.entry(at.clone()).or_default().insert(maker) {
-                    self.of.values_mut().for_each(|one| one.add(maker, &at));
-                    self.above.clear();
-                }
+            let Kept::Path(path, _) = kept else { continue };
+            let Some(at) = world.places().at(path) else { continue };
+            for at in ways.of_output(at).as_output() {
+                self.add(maker, at);
             }
         }
     }
 
-    /// On whose outputs this question falls: what is at its path is one, is in one, or has one in it.
-    fn compare(&mut self, world: &World, question: &Question) -> Compared {
-        let Some((path, has_below)) = asks_at(question) else { return Compared::default() };
-        self.compared += 1;
-        let (path, falls) = self.falls(world, path, has_below);
-        Compared { at: Some((path, has_below)), falls: falls.into_iter().collect() }
+    /// Takes the paths that a run of this unit wrote and that no output stands for ([`Ran::touched`](crate::message::Ran)).
+    /// They are already as [`Ways::of_output`] gives them.
+    fn take_touched(&mut self, unit: &str, paths: &[PathBuf]) {
+        let maker = self.makers.number(unit.to_owned());
+        for path in paths {
+            self.add(maker, path);
+        }
     }
 
-    /// Who makes what is at this path or above it, or, where `has_below` says so, below it; with the path from the root.
-    fn falls(&mut self, world: &World, path: &str, has_below: bool) -> (PathBuf, BTreeSet<MakerNo>) {
-        let path: PathBuf = world.place(path).components().collect();
-        let mut falls: BTreeSet<MakerNo> = self.made.get(&path).into_iter().flatten().copied().collect();
-        falls.extend(path.parent().and_then(|parent| self.above(parent)).iter().flat_map(|above| above.iter()));
-        if has_below {
-            let below = self.made.range(path.clone()..).take_while(|(one, _)| one.starts_with(&path));
-            falls.extend(below.flat_map(|(_, makers)| makers));
+    /// Notes that this maker makes what is at this path.
+    fn add(&mut self, maker: MakerNo, made: &Path) {
+        let makers = self.made.entry(made.as_os_str().as_bytes().to_vec()).or_default();
+        if !makers.contains(&maker) {
+            makers.push(maker);
+            self.of.values_mut().for_each(|one| one.add(maker, made));
+            self.above.clear();
         }
-        (path, falls)
+    }
+
+    /// Works out on whose outputs this question falls by the looks of now: what is at its path is one, is in one, or has one
+    /// in it.
+    fn compare(&mut self, ways: &mut Ways, no: QuestionNo, question: &Question) {
+        let at = ways.of(question);
+        if let Some(known) = self.of.get_mut(&no).filter(|known| known.at == at) {
+            known.turn = self.turn;
+            return;
+        }
+        let falls = at.as_ref().map(|at| self.falls(at).into_iter().collect()).unwrap_or_default();
+        self.compared += usize::from(at.is_some());
+        self.of.insert(no, Compared { at, falls, turn: self.turn });
+    }
+
+    /// Who makes what is there or above it, or, where it asks about that, below it.
+    fn falls(&mut self, at: &At) -> BTreeSet<MakerNo> {
+        let mut falls = BTreeSet::new();
+        for (path, has_below) in at.places() {
+            let path = path.as_os_str().as_bytes();
+            falls.extend(self.made.get(path).into_iter().flatten());
+            falls.extend(parent(path).and_then(|parent| self.above(parent)).iter().flat_map(|above| above.iter()));
+            if has_below {
+                let mut begin = path.to_vec();
+                if !path.is_empty() && !path.ends_with(b"/") {
+                    begin.push(b'/');
+                }
+                let below = self.made.range(begin.clone()..).take_while(|(one, _)| one.starts_with(&begin));
+                falls.extend(below.flat_map(|(_, makers)| makers));
+            }
+        }
+        falls
     }
 
     /// Who makes this directory or one above it.
-    fn above(&mut self, dir: &Path) -> Above {
+    fn above(&mut self, dir: &[u8]) -> Above {
         if let Some(above) = self.above.get(dir) {
             return above.clone();
         }
-        let mut makers = dir.parent().and_then(|parent| self.above(parent));
+        let mut makers = parent(dir).and_then(|parent| self.above(parent));
         if let Some(own) = self.made.get(dir) {
             let all: BTreeSet<MakerNo> = makers.iter().flat_map(|above| above.iter()).chain(own).copied().collect();
             makers = Some(all.into_iter().collect());
         }
-        self.above.insert(dir.to_owned(), makers.clone());
+        self.above.insert(dir.to_vec(), makers.clone());
         makers
     }
 }
@@ -219,4 +314,47 @@ impl Reads {
 /// Every record of a unit that a decision can use.
 fn records<'s>(store: &'s Store, unit: &str) -> impl Iterator<Item = &'s Rc<Record>> {
     store.records(unit).iter().chain(store.older(unit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATHS: [&str; 7] = ["a", "a/b", "a/b/c", "a-b", "a-b/c", "ab", "d/e"];
+
+    /// Three outputs at each of these paths in each order, of two makers. All is asked after each of them, so that what was
+    /// remembered before the next one came is asked too.
+    #[test]
+    fn it_finds_who_makes_something_there_as_a_look_at_each_path_does() {
+        let root = std::env::temp_dir().join(format!("incremental-reads-{}", std::process::id()));
+        let world = World::new(&root);
+        let mut ways = Ways::new(&world);
+        let questions = PATHS.iter().flat_map(|path| [Question::File, Question::Tree].map(|of| of((*path).to_owned())));
+        let asked: Vec<At> = questions.map(|question| ways.of(&question).unwrap()).collect();
+        let (places, count) = (PATHS.map(|path| root.join(path)), PATHS.len());
+        let (mut found, mut free) = (0, 0);
+        for number in 0..count.pow(3) * 8 {
+            let (paths, makers) = (number % count.pow(3), number / count.pow(3));
+            let mut reads = Reads::default();
+            let mut all: Vec<(MakerNo, &Path)> = Vec::new();
+            for turn in 0..3 {
+                let made = &places[paths / count.pow(turn) % count];
+                let maker = MakerNo::from(makers >> turn & 1 == 1);
+                reads.add(maker, made);
+                all.push((maker, made));
+                for at in &asked {
+                    let falls = |made: &Path| {
+                        at.places().any(|(at, has_below)| at.starts_with(made) || has_below && made.starts_with(at))
+                    };
+                    let slow: BTreeSet<MakerNo> =
+                        all.iter().filter(|(_, made)| falls(made)).map(|(maker, _)| *maker).collect();
+                    let place = at.places().next();
+                    assert_eq!(reads.falls(at), slow, "{place:?} among {all:?}");
+                    found += usize::from(!slow.is_empty());
+                    free += usize::from(slow.is_empty());
+                }
+            }
+        }
+        assert!(found > 10_000 && free > 10_000, "{found} {free}");
+    }
 }

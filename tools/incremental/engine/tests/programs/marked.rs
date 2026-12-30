@@ -8,6 +8,16 @@
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
 //! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
 //! written, as every plug-in has to.
+//!
+//! A unit `start:` runs `prog`, a copy of this program in the project, and names that file in a part of the start. `prog` looks
+//! at `$INCREMENTAL_MARK/ready/<unit>` and then does what follows: `nothing`, `read:<path>`, `child` (it starts itself again,
+//! and the child marks nothing) or `again` (it becomes itself again in the same process). With `never` it does not look, and with
+//! `late` it reads its file before the look and again after it. With `looks` it asks before the look where its file is, and with
+//! `looks-late` it asks after it too what lies there. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
+//!
+//! A unit `by:<program>,<program>:<line>` gives the line to a shell, and says that `store` is the memory of these programs. If one
+//! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
+//! names these programs too. `me` is this one. A unit `unless:` is as `by:`, and its part has no file where it looked at `store/last`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -26,10 +36,21 @@ fn names(dir: &str) -> std::io::Result<String> {
     Ok(names.join(" "))
 }
 
-fn work(how: &str, what: &str) -> Value {
+fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
     let found = match how {
         "read" => text(std::fs::read_to_string(what)),
+        // Reads the whole path that stands in the file `what`, as work that knows where the project is.
+        "follow" => {
+            let at = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(at.trim()))
+        }
+        // The same with a whole path that it puts together: the file holds the root without its first slash, so no file
+        // holds the path that the call gets, and none holds the root as it stands.
+        "pieces" => {
+            let part = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
+        }
         "list" => text(names(what)),
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
@@ -41,8 +62,9 @@ fn work(how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" => {
-            let out = std::process::Command::new("/bin/sh").args(["-c", what]).output();
+        "shell" | "by" | "unless" => {
+            let line = if how != "shell" { what.split_once(':').expect("programs and a line").1 } else { what };
+            let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
         // Reads a file and writes it in capitals beside it.
@@ -64,6 +86,17 @@ fn work(how: &str, what: &str) -> Value {
                 std::fs::write(what, "cache").expect("its cache");
             }
             "cached".to_owned()
+        }
+        // The unit's own program, which does the rest.
+        "start" | "startby" => {
+            let what = if how == "start" { what } else { what.split_once(':').expect("programs and what it does").1 };
+            let out = std::process::Command::new("./prog").args(["started", name, what]).output();
+            text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
+        }
+        "warm" => {
+            drop(std::fs::read("prog"));
+            mark("ready", name);
+            "warm".to_owned()
         }
         // Looks there as "cache" does, and writes nothing.
         "peek" => if std::fs::symlink_metadata(what).is_ok() { "found" } else { "absent" }.to_owned(),
@@ -108,8 +141,53 @@ fn first_line() -> String {
     plan.lines().next().unwrap_or_default().to_owned()
 }
 
+/// The program of a unit `start:`.
+fn started(unit: &str, what: &str) {
+    let itself = std::env::args().next().expect("its own name");
+    if what == "late" {
+        drop(std::fs::read(&itself));
+    }
+    // As some runtimes do before the program's own code, to know its name.
+    if ["looks", "looks-late"].contains(&what) {
+        drop(std::fs::read_link("/proc/self/exe").expect("its own path"));
+    }
+    if what != "never" {
+        mark("ready", unit);
+    }
+    match what.split_once(':') {
+        Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
+        // As `follow` of a unit, but in the program that the unit started: the whole path stands in the file `path`.
+        Some(("follow", path)) => {
+            let at = std::fs::read_to_string(path).expect("the file");
+            drop(std::fs::read(at.trim()).expect("the file that it names"));
+        }
+        _ if what == "late" => drop(std::fs::read(&itself)),
+        _ if what == "looks-late" => drop(std::fs::symlink_metadata(&itself).expect("its own file")),
+        _ if what == "child" => {
+            let child = std::process::Command::new(&itself).arg("quiet").status().expect("a child");
+            assert!(child.success());
+        }
+        Some(("cat", path)) => {
+            let cat = std::process::Command::new("/bin/cat").arg(path).output().expect("a program");
+            assert!(cat.status.success());
+        }
+        _ if what == "again" => {
+            let error = std::os::unix::process::CommandExt::exec(std::process::Command::new(&itself).arg("quiet"));
+            panic!("it did not start again: {error}");
+        }
+        _ => assert!(["nothing", "never", "looks"].contains(&what), "no program of a unit works like {what}"),
+    }
+    print!("{what}");
+}
+
 fn main() {
     let mut units: Vec<String> = std::env::args().skip(1).collect();
+    match units.first().map(String::as_str) {
+        Some("started") => return started(&units[1], &units[2]),
+        // The child of a unit's program.
+        Some("quiet") => return,
+        _ => {}
+    }
     let hands_out = std::env::var_os("HAND_OUT").is_some();
     let mut plan = String::new();
     if units.first().is_some_and(|word| word == "work") {
@@ -117,7 +195,7 @@ fn main() {
         let (how, what) = work_of.split_once(':').expect("how and what");
         mark("begin", name);
         remember(name);
-        let outputs = work(how, what);
+        let outputs = work(name, how, what);
         mark("end", name);
         return say(&outputs);
     }
@@ -188,12 +266,36 @@ fn main() {
                 continue;
             }
             mark("begin", name);
-            let outputs = work(how, what);
+            let outputs = work(name, how, what);
             // One that forgets to say where it ends.
             if name != "open" {
                 mark("end", name);
             }
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
+            // What stands for the content of that file does not change here.
+            if ["start", "warm"].contains(&how) {
+                let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
+                ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+            }
+            if ["by", "unless", "startby"].contains(&how) {
+                let me = std::env::current_exe().expect("this").display().to_string();
+                let named = what.split(':').next().expect("the programs").split(',');
+                let programs: Vec<&str> = named.map(|one| if one == "me" { &me } else { one }).collect();
+                ran["parts"] = match how {
+                    "startby" => json!([{"files": ["prog"], "asked": [], "start": true, "by": programs}]),
+                    "unless" => {
+                        json!([{"files": ["store"], "asked": [], "by": programs, "unless": ["store/last"]}])
+                    }
+                    _ if what.starts_with("tools/") => {
+                        json!([{"files": ["store"], "asked": [], "by": programs}, {"files": ["tools"], "asked": []}])
+                    }
+                    _ => json!([{"files": ["store"], "asked": [], "by": programs}]),
+                };
+            }
+            // One that found nothing to do.
+            if name == "skips" {
+                ran["outputs"] = json!({"word": {"text": "skip"}});
+            }
             // One that knows of something that nobody can see.
             if name == "claims" {
                 (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));

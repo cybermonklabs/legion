@@ -4,13 +4,15 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program, program};
+use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
-use incremental::world::World;
+use incremental::world::{World, digest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -38,18 +40,17 @@ impl Project {
     }
 
     fn engine(&self, command: &str) -> Command {
-        let engine = env!("CARGO_BIN_EXE_incremental-engine");
         let mut engine = match self.starter.split_first() {
             Some((starter, words)) => {
-                let mut starter = Command::new(starter);
-                starter.args(words).arg(engine);
+                let mut starter = program(starter);
+                starter.args(words).arg(env!("CARGO_BIN_EXE_incremental-engine"));
                 starter
             }
-            None => Command::new(engine),
+            None => engine_program(),
         };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
-        engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
-        engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
+        engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
         engine
     }
 
@@ -134,7 +135,7 @@ fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
     let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
     let run = |checkout: &str, options: &[&str]| {
         let root = scratch.path(checkout);
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .arg("run")
             .args(options)
             .arg("--store")
@@ -206,12 +207,15 @@ fn a_variable_that_nobody_gave_when_the_record_was_made() {
 fn a_variable_is_answered_as_the_plug_in_has_it() {
     let world = |given: Option<&[&str]>| {
         let given = given.map(|given| given.iter().map(|name| (*name).to_owned()).collect());
-        World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()])
+        let world = World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()]);
+        world.hiding(Key::new(&[1; 32]), Vec::new())
     };
     let ask = |given: Option<&[&str]>, question: Question| world(given).answer(&question).unwrap();
     let variable = |name: &str| Question::Variable(name.to_owned());
     // Cargo sets this for each test.
-    let (name, value) = ("CARGO_MANIFEST_DIR", Answer::Found(env!("CARGO_MANIFEST_DIR").to_owned()));
+    let name = "CARGO_MANIFEST_DIR";
+    let hidden = Hidden::new(Key::new(&[1; 32]).unwrap(), Vec::new());
+    let value = Answer::Found(hidden.value(name, env!("CARGO_MANIFEST_DIR")));
     assert_eq!(ask(None, variable(name)), value);
     assert_eq!(ask(Some(&[name]), variable(name)), value);
     assert_eq!(ask(Some(&[]), variable(name)), Answer::Absent);
@@ -222,7 +226,9 @@ fn a_variable_is_answered_as_the_plug_in_has_it() {
         list(r#"["CARGO_MANIFEST_DIR", "PATH"]"#)
     );
     assert_eq!(ask(Some(&[]), Question::Variables(())), list(r#"["PATH"]"#));
-    assert_eq!(ask(None, Question::Arguments(())), list(r#"["an argument"]"#));
+    let arguments = hidden.value("=arguments", &digest(br#"["an argument"]"#));
+    assert!(arguments.starts_with("hmac:"), "one can be a password");
+    assert_eq!(ask(None, Question::Arguments(())), Answer::Found(arguments));
 }
 
 #[test]
@@ -250,7 +256,7 @@ fn each_record_says_what_is_never_compared() {
     project.run();
     for unit in ["one", "runs_nothing"] {
         let never = project.records(unit)[0]["never_compared"].to_string();
-        assert!(never.contains("permission bits other than execute"), "{unit}: {never}");
+        assert!(never.contains("permission bits"), "{unit}: {never}");
         assert!(never.contains("an edit of an output while its own unit runs"), "{unit}: {never}");
         assert_eq!(never.contains("random numbers"), unit == "one", "only the recorder speaks of those: {never}");
     }
@@ -279,6 +285,8 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     symlink("a", project.scratch.path("dir/link")).unwrap();
     fs::set_permissions(project.scratch.path("tool"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(project.scratch.path("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    // Who runs as root is refused nothing, and then the change below changes nothing for `refused`.
+    let is_refused = fs::read(project.scratch.path("secret.txt")).is_err();
     assert_eq!(project.ran().len(), units.len());
     // The listing of the root has what `copy` made after it, or what the engine made when it kept that.
     let again = project.run();
@@ -308,12 +316,75 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     for (unit, change) in changes {
         change(&project);
         let ran = project.ran();
-        // Whoever runs as the owner of everything is refused nothing.
-        let is_refused = unit != "refused" || project.records("refused")[0]["outputs"]["found"]["text"] == "s";
-        assert!(ran.contains(&unit.to_owned()) || !is_refused, "{unit}: {ran:?}");
+        assert_eq!(ran.contains(&unit.to_owned()), unit != "refused" || is_refused, "{unit}: {ran:?}");
         assert!(ran.iter().all(|one| one == unit || one == "root"), "{unit}: {ran:?}");
         project.run();
     }
+}
+
+fn set_mode(project: &Project, path: &str, mode: u32) {
+    fs::set_permissions(project.scratch.path(path), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The content of a file and the names in a directory are the same without the right to write there, so a unit that used the
+/// right is asked for it.
+#[test]
+fn a_right_that_a_unit_used_and_that_is_gone_or_given_runs_that_unit() {
+    assert!(unsafe { libc::geteuid() } != 0, "UNKNOWN: root may do all of this whatever the mode is");
+    let units = [
+        "writes=shell:true >> data.txt && echo may",
+        "refused=shell:true >> locked.txt || echo may not",
+        "makes=shell:mkdir dir/new && rmdir dir/new && echo may",
+        "asks=shell:test -w asked.txt && echo may",
+        "runs=shell:./tool",
+        "reads=read:data.txt",
+        "lists=list:dir",
+    ];
+    let project = Project::new(&units, &["--watch"]);
+    for name in ["data.txt", "locked.txt", "asked.txt", "dir/a"] {
+        project.scratch.write(name, "one");
+    }
+    project.scratch.write("tool", "#!/bin/sh\necho x\n");
+    set_mode(&project, "tool", 0o755);
+    set_mode(&project, "locked.txt", 0o444);
+    assert_eq!(project.ran().len(), units.len());
+    assert_eq!(project.ran(), NONE);
+    for (unit, path, mode, back) in [
+        ("writes", "data.txt", 0o444, 0o644),
+        ("refused", "locked.txt", 0o644, 0o444),
+        ("makes", "dir", 0o555, 0o755),
+        ("asks", "asked.txt", 0o444, 0o644),
+        ("runs", "tool", 0o655, 0o755),
+    ] {
+        set_mode(&project, path, mode);
+        let run = project.run();
+        let ran: Vec<&String> = run.iter().filter(|(_, how)| how.starts_with("ran")).map(|(unit, _)| unit).collect();
+        assert_eq!(ran, [unit], "{path} has the mode {mode:o}: {run:?}");
+        let why = format!(r#"ran: {{"may":["{path}","{}"]}} was "#, if unit == "runs" { "run" } else { "write" });
+        assert!(run[unit].starts_with(&why) || unit == "runs", "{run:?}");
+        set_mode(&project, path, back);
+        assert_eq!(project.ran(), NONE, "{path} is as it was, and the record of that time holds");
+    }
+}
+
+/// A host can lock an output once it is made, and a cache can put it back so. The unit made it, and does not run for that.
+#[test]
+fn an_output_that_may_no_longer_be_written_is_no_reason_to_make_it_again() {
+    let units = ["copy=copy:a.txt", "deep=copy:out/b.txt", "reads=read:a.txt.made"];
+    let project = Project::new(&units, &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("out/b.txt", "one");
+    // What a run leaves is no reason for the next one, also where the outputs were there before it.
+    project.run();
+    project.run();
+    project.scratch.write("a.txt", "two");
+    project.scratch.write("out/b.txt", "two");
+    assert_eq!(project.ran(), ["copy", "deep", "reads"]);
+    assert_eq!(project.ran(), NONE);
+    for name in ["a.txt.made", "out/b.txt.made"] {
+        set_mode(&project, name, 0o444);
+    }
+    assert_eq!(project.ran(), NONE);
 }
 
 #[test]
@@ -453,6 +524,197 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     let record = project.records("forgets")[0].to_string();
     assert!(!project.scratch.path("gone").exists());
     assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
+}
+
+/// A reader has to see of a kept unit that it did nothing the last time either.
+#[test]
+fn a_unit_that_skipped_itself_is_kept_and_the_report_says_that_it_did() {
+    let project = Project::new(&["skips=read:a.txt", "one=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["one"].starts_with("kept") && again["skips (skip)"].starts_with("kept"), "{again:?}");
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["one", "skips"]);
+}
+
+/// The memory of some programs is no input where only they used it, and each other use of it counts.
+#[test]
+fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() {
+    let units = [
+        "reads=by:/bin/cat:cat store/x",
+        "writes=by:/bin/cp:cp a.txt store/w",
+        "other=by:/bin/cat:head -n 1 store/x",
+        "both=by:/bin/cat:cat store/x; head -n 1 store/x",
+        "script=by:/usr/bin/env:env ./script",
+        "handed=by:/bin/cp:cp a.txt store/h; cat store/h",
+        "own=by:kit/cat:kit/cat store/x",
+        "without=by:tools/cat:tools/cat store/x",
+    ];
+    let mut project = Project::new(&units, &["--watch"]);
+    project.scratch.write("a.txt", "one\n");
+    project.scratch.write("store/x", "one\n");
+    project.scratch.write("script", "#!/bin/sh\nread x < store/x; echo $x\n");
+    set_mode(&project, "script", 0o755);
+    for dir in ["kit", "tools"] {
+        fs::create_dir(project.scratch.path(dir)).unwrap();
+        fs::copy("/bin/cat", project.scratch.path(&format!("{dir}/cat"))).unwrap();
+    }
+    project.run();
+    project.run();
+    assert_eq!(project.ran(), ["without"], "it answers for a directory, and that has to be accepted");
+    project.scratch.write("store/x", "none\n");
+    let all = ["both", "other", "own", "reads", "script", "without"];
+    assert_eq!(project.ran(), all, "the client did not accept the word of the plug-in");
+
+    project.options.extend(["--accept", "plug-in"]);
+    // No older record may hold, since those were made without the word.
+    project.scratch.write("store/x", "new\n");
+    project.scratch.write("a.txt", "new\n");
+    // The first time each file is new that a unit writes, and `handed` finds its own the second time.
+    (0..3).for_each(|_| drop(project.run()));
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("reads")[0].to_string();
+    assert!(!record.contains(r#""store/x""#), "{record}");
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for what /bin/cat used of store"}"#), "{record}");
+    let record = project.records("other")[0].to_string();
+    assert!(record.contains(r#""store/x""#) && !record.contains("it answers for what"), "{record}");
+    project.scratch.write("store/x", "two\n");
+    assert_eq!(project.ran(), ["both", "other", "script", "without"], "`without` has no bytes of its program");
+    project.scratch.write("store/w", "two\n");
+    assert_eq!(project.ran(), NONE);
+    project.scratch.write("store/h", "two\n");
+    assert_eq!(project.ran(), ["handed"]);
+}
+
+/// The memory of a program can also give the result of work that nobody sees then. The plug-in names the file at which the program
+/// looks where that can be, and all of the memory counts for a unit that looked there.
+#[test]
+fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
+    let units = [
+        "plain=unless:/bin/cat:cat store/x",
+        "looks=unless:/bin/cat:cat store/x store/last",
+        "below=unless:/bin/cat,/bin/sh:sh -c 'cat store/x; test -e store/last'",
+        "other=unless:/bin/cat:cat store/x; head -n 1 store/last",
+        "doubts=by:/bin/cat:cat store/x",
+    ];
+    let project = Project::new(&units, &["--watch", "--accept", "plug-in"]);
+    project.scratch.write("store/x", "one\n");
+    project.run();
+    let looked = ["below", "looks", "other"];
+    assert_eq!(project.ran(), ["doubts"], "it is never kept");
+    let says = |unit: &str| {
+        let record = project.records(unit)[0].to_string();
+        (record.contains(r#""store/x""#), record.contains("it answers for what"))
+    };
+    assert_eq!(says("plain"), (false, true));
+    looked.iter().for_each(|unit| assert_eq!(says(unit), (true, false), "{unit}"));
+    assert_eq!(says("doubts"), (true, false), "something is missing in its record, and that can be who used what");
+    project.scratch.write("store/x", "two\n");
+    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    // Nothing was there until now.
+    project.scratch.write("store/last", "1\n");
+    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    assert_eq!(project.ran(), ["doubts"]);
+}
+
+/// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and
+/// `other` is the same file.
+fn with_program(units: &[&'static str]) -> Project {
+    let project = Project::new(units, &["--watch"]);
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    symlink("prog", project.scratch.path("alias")).unwrap();
+    fs::hard_link(project.scratch.path("prog"), project.scratch.path("other")).unwrap();
+    project
+}
+
+/// Gives `prog` one more byte at its end, with which it still runs.
+fn edit_program(project: &Project) {
+    let mut prog = fs::OpenOptions::new().append(true).open(project.scratch.path("prog")).unwrap();
+    std::io::Write::write_all(&mut prog, b"\n").unwrap();
+}
+
+/// Tests 12 and 14 of the contract: a part of the start names the program's own file. Where the program used that file only to
+/// start, an edit of it runs nothing. Where it used the file again after its own code began, it runs: by its name, by another
+/// path to it, or by starting itself again, as a child that marks nothing or in the same process.
+#[test]
+fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_and_no_other() {
+    let units = [
+        "early=start:nothing",
+        "reads=start:read:prog",
+        "late=start:late",
+        "exe=start:read:/proc/self/exe",
+        "link=start:read:alias",
+        "named=start:read:other",
+        "child=start:child",
+        "again=start:again",
+    ];
+    let project = with_program(&units);
+    assert_eq!(project.ran().len(), units.len());
+    let again = project.run();
+    assert!(again.values().all(|how| how.starts_with("kept")), "{again:?}");
+    let record = project.records("early")[0].to_string();
+    assert!(!record.contains(r#"{"file":"prog"}"#) && record.contains(r#"{"own":["start","prog"]}"#), "{record}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["again", "child", "exe", "late", "link", "named", "reads"]);
+}
+
+/// A part with both words hides a file only where both hold.
+#[test]
+fn a_part_of_the_start_and_of_programs_hides_only_what_these_programs_used_to_start() {
+    let units = [
+        "early=startby:me:nothing",
+        "late=startby:me,/bin/cat:cat:prog",
+        "other=startby:/bin/cat:nothing",
+        "start=start:nothing",
+    ];
+    let mut project = with_program(&units);
+    project.options.extend(["--accept", "plug-in"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    edit_program(&project);
+    assert_eq!(project.ran(), ["late", "other"]);
+}
+
+/// Test 13 of the contract: the same part, and the program never looks at its `ready` mark. Then the part hides nothing.
+#[test]
+fn a_part_of_the_start_hides_nothing_where_the_program_never_looks() {
+    let project = with_program(&["never=start:never"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("never")[0].to_string();
+    assert!(record.contains(r#"{"file":"prog"}"#), "{record}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["never"]);
+}
+
+/// Some runtimes ask where their program is before its own code begins. What lies there is of the start then, as the file is: it
+/// can be a link the next time.
+#[test]
+fn what_lies_at_a_file_of_the_start_counts_only_where_the_program_looked_after_its_code_began() {
+    let project = with_program(&["early=start:looks", "late=start:looks-late"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let names_it = |unit| project.records(unit)[0].to_string().contains(r#"{"link":"prog"}"#);
+    assert_eq!([names_it("early"), names_it("late")], [false, true]);
+    fs::rename(project.scratch.path("prog"), project.scratch.path("far")).unwrap();
+    symlink("far", project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["late"]);
+    // Now a look at the path says nothing of the file.
+    fs::hard_link(project.scratch.path("far"), project.scratch.path("further")).unwrap();
+    fs::remove_file(project.scratch.path("prog")).unwrap();
+    symlink("further", project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["late"]);
+}
+
+/// Where one process does several units, the code of the first has run before the second one's look.
+#[test]
+fn a_part_of_the_start_hides_its_file_only_for_the_first_unit_of_a_process() {
+    let project = with_program(&["first=warm:", "second=warm:", "third=read:prog"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    edit_program(&project);
+    assert_eq!(project.ran(), ["second", "third"]);
 }
 
 /// Checks what only the plug-in read. Gives whether all was well, and the lines that it printed.
@@ -701,4 +963,112 @@ fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
     assert!(scratch.store().put_back(&root).unwrap().is_empty());
     assert_eq!(scratch.read("run.sh"), "was");
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o751);
+}
+
+/// Runs the engine under the recorder in `root`, with this store, for these units of the marked plug-in. Gives for each
+/// unit the word that the engine said of it: `kept`, `restored` or `ran`.
+fn in_checkout(store: &Path, root: &Path, units: &[&str], given: &[(&str, String)]) -> BTreeMap<String, String> {
+    let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    engine.arg("run").arg("--store").arg(store).arg("--root").arg(root).arg("--watch");
+    // A unit that starts a program names it in a part of its own, for which the plug-in answers.
+    if units.iter().any(|unit| unit.contains("=startby:")) {
+        engine.args(["--accept", "plug-in"]);
+    }
+    for (name, value) in given {
+        engine.args(["--give", name]).env(name, value);
+    }
+    engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(units);
+    let ran = engine.output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let said = String::from_utf8(ran.stdout).unwrap();
+    let line = |one: &str| {
+        let (word, rest) = one.split_once(' ')?;
+        Some((rest.trim_start().split_once(": ")?.0.to_owned(), word.to_owned()))
+    };
+    said.lines().map(|one| line(one).unwrap_or_else(|| panic!("no line of a unit: {one:?}"))).collect()
+}
+
+/// Two checkouts `a` and `b` of one project with the same bytes, which share a store. Every unit runs in the first. Then
+/// `data/target.txt` of the FIRST changes, so that a unit which reads it by its whole path would give another answer in
+/// the second than its record says. Gives what the engine said of each unit in the second checkout.
+fn in_another_checkout(units: &[&str], given: &dyn Fn(&Path) -> Vec<(&str, String)>) -> BTreeMap<String, String> {
+    let scratch = Scratch::new();
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/data/target.txt"), "A\n");
+        scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
+    }
+    let first = scratch.path("a").canonicalize().unwrap();
+    let whole = first.display().to_string();
+    for checkout in ["a", "b"] {
+        // Both checkouts hold the same bytes: the path of the first, whole, and in a piece without its first slash.
+        scratch.write(&format!("{checkout}/data/where.txt"), &format!("{whole}/data/target.txt\n"));
+        scratch.write(&format!("{checkout}/data/part.txt"), &format!("{}\n", whole.trim_start_matches('/')));
+        // The program that a unit `startby:` starts. The same bytes in both checkouts.
+        if units.iter().any(|unit| unit.contains("=startby:")) {
+            let prog = scratch.path(&format!("{checkout}/prog"));
+            fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), &prog).unwrap();
+        }
+    }
+    let store = scratch.store_dir();
+    let said = in_checkout(&store, &first, units, &given(&first));
+    assert!(said.values().all(|word| word == "ran"), "all of them run in the first checkout: {said:?}");
+    scratch.write("a/data/target.txt", "B\n");
+    let second = scratch.path("b").canonicalize().unwrap();
+    in_checkout(&store, &second, units, &given(&first))
+}
+
+#[test]
+fn a_unit_that_named_a_file_of_the_project_by_its_whole_path_runs_in_another_checkout() {
+    let said = in_another_checkout(&["whole=follow:data/where.txt", "plain=read:data/plain.txt"], &|_| Vec::new());
+    assert_eq!(said.get("whole").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
+}
+
+#[test]
+fn a_whole_path_that_a_unit_put_together_out_of_pieces_counts_too() {
+    let said = in_another_checkout(&["built=pieces:data/part.txt", "plain=read:data/plain.txt"], &|_| Vec::new());
+    assert_eq!(said.get("built").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: {said:?}");
+}
+
+#[test]
+fn a_variable_whose_value_is_the_root_tells_each_unit_where_it_is() {
+    let units = ["plain=read:data/plain.txt"];
+    let said = in_another_checkout(&units, &|root| vec![("WHERE", root.display().to_string())]);
+    assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
+    let other = in_another_checkout(&units, &|_| vec![("WHERE", "nowhere".to_owned())]);
+    assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: it names no root: {other:?}");
+}
+
+#[test]
+fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
+    let names_the_root = |says_where: bool| {
+        let scratch = Scratch::new();
+        for checkout in ["a", "b"] {
+            scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
+        }
+        let (first, second) = (scratch.path("a").canonicalize().unwrap(), scratch.path("b").canonicalize().unwrap());
+        let told =
+            format!("other=told:{}", if says_where { first.display().to_string() } else { "nowhere".to_owned() });
+        let units = ["plain=read:data/plain.txt", &told];
+        let store = scratch.store_dir();
+        let said = in_checkout(&store, &first, &units, &[]);
+        assert!(said.values().all(|word| word == "ran"), "{said:?}");
+        in_checkout(&store, &second, &units, &[])
+    };
+    let said = names_the_root(true);
+    assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
+    let other = names_the_root(false);
+    assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: {other:?}");
+}
+
+/// A plug-in can say that only these programs used something, and what they used alone stays out of the record. The place
+/// is no such use: a whole path says where the work is, whichever program named it. Here the program that the plug-in
+/// answers for is the only one that names it, and the unit still holds in its checkout alone.
+#[test]
+fn a_whole_path_of_a_program_that_the_plug_in_answers_for_holds_the_unit_in_its_checkout() {
+    let units = ["started=startby:prog:follow:data/where.txt", "plain=read:data/plain.txt"];
+    let said = in_another_checkout(&units, &|_| Vec::new());
+    assert_eq!(said.get("started").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
 }

@@ -191,6 +191,7 @@ fn check(file: &str) -> Result<i32, String> {
             Ask::Link(path) => answer::now(&Ask::Link(at(path).display().to_string())),
             Ask::Dir(path, without) => answer::now(&Ask::Dir(at(path).display().to_string(), without.clone())),
             Ask::Others(path, own) => answer::now(&Ask::Others(at(path).display().to_string(), own.clone())),
+            Ask::May(path, what) => answer::now(&Ask::May(at(path).display().to_string(), what.clone())),
             other => answer::now(other),
         };
         if now != *got {
@@ -219,8 +220,11 @@ fn short_ask(ask: &Ask) -> String {
         Ask::Link(path) => format!("link {path}"),
         Ask::Dir(path, _) => format!("the names in {path}"),
         Ask::Others(path, _) => format!("what others have in {path}"),
+        Ask::May(path, what) => format!("whether it may {what} {path}"),
         Ask::Variable(name) => format!("variable {name}"),
         Ask::Host(what) => format!("the machine's {what}"),
+        Ask::Place(name) if name.is_empty() => "where the root is: a call named a path below it whole".to_owned(),
+        Ask::Place(name) => format!("where the place {name} is: a call named a path below it whole"),
     }
 }
 

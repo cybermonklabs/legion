@@ -16,7 +16,7 @@ import cloudpickle
 import pytest
 
 import set_values
-from set_values import Color, Pairs, Point
+from set_values import Color, Knot, Pairs, Point
 
 HERE = pathlib.Path(__file__).resolve().parent
 SEEDS = ["0", "1", "2", "3", "42", "1234"]
@@ -67,6 +67,25 @@ def _in_two_orders(firsts: list[Any], seconds: list[Any]) -> tuple[Any, Any]:
     raise AssertionError("no two values that a set holds in either order")
 
 
+def _holding_each_other(kind: type, count: int) -> dict[str, tuple[Any, Any]]:
+    """`count` sets of two members of `kind` that hold each other, each beside an equal one that came in the other
+    order. The pickle writes the member that comes first whole, with the other inside it, and the other as a
+    reference: which one holds the other is the order of the set."""
+    sets = {}
+    for number in range(count):
+        first, second = _in_two_orders(
+            [kind(f"k{number}a{one}") for one in range(60)],
+            [kind(f"k{number}b{one}") for one in range(60)],
+        )
+        object.__setattr__(first, "other", second)
+        object.__setattr__(second, "other", first)
+        sets[f"{kind.__name__}s that hold each other, {number}"] = (
+            set([first, second]),
+            set([second, first]),
+        )
+    return sets
+
+
 def test_equal_sets_built_in_other_orders(module: Any) -> None:
     shared = tuple(["s", 1])
     numbers = range(60)
@@ -83,7 +102,9 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
     g, h = _in_two_orders(
         [(shared, f"w{number}") for number in numbers], [(shared, number) for number in numbers]
     )
-    _, holder = _in_two_orders([shared], [(shared, number) for number in numbers])
+    # One first value and 60 second ones leave about one hash seed in 60 with no pair, and the
+    # test then ended before its first assertion (PYTHONHASHSEED=92 at 79069b2b865).
+    _, holder = _in_two_orders([shared], [(shared, number) for number in range(400)])
     pairs = {
         "numbers": (set([1, 9]), set([9, 1])),
         "texts": (set([a, b]), set([b, a])),
@@ -95,6 +116,10 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
         ),
         "a member seen before": ([shared, set([g, h])], [shared, set([h, g])]),
         "a member that holds another": (set([shared, holder]), set([holder, shared])),
+        # Each set's digest stood on which of the two came first, and so one of each two sets had another one. Those of a
+        # class sent with its value are in `set_values.values()`: a pickle here would leave the class with cloudpickle for
+        # the tests after these.
+        **_holding_each_other(Knot, 8),
     }
     for name, (one, other) in pairs.items():
         assert one == other, name
@@ -107,6 +132,19 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
         if set_values.both(module, one) != set_values.both(module, other)
     ]
     assert not differ, f"equal sets that came in another order have other digests: {differ}"
+
+
+def _ring(order: str) -> set[Knot]:
+    """A member for each letter of `order`, which holds the member of the next letter."""
+    made = {tag: Knot(tag) for tag in sorted(order)}
+    for one, other in zip(order, order[1:] + order[0], strict=True):
+        object.__setattr__(made[one], "other", made[other])
+    return set(made.values())
+
+
+def _paired(*pairs: str) -> set[Knot]:
+    """A member for each letter, and the two of each pair hold each other."""
+    return set().union(*(_ring(pair) for pair in pairs))
 
 
 def test_values_that_differ_have_other_digests(module: Any) -> None:
@@ -153,6 +191,12 @@ def test_values_that_differ_have_other_digests(module: Any) -> None:
             {frozenset({"a"}): 1, frozenset({"b"}): 2},
             {frozenset({"b"}): 2, frozenset({"a"}): 1},
         ),
+        # Equal sets whose members hold each other in other ways
+        "three in a ring, one way and the other": (_ring("xyz"), _ring("xzy")),
+        "two pairs that hold each other, paired another way": (
+            _paired("ab", "cd"),
+            _paired("ac", "bd"),
+        ),
     }
     same = [
         name
@@ -165,3 +209,40 @@ def test_values_that_differ_have_other_digests(module: Any) -> None:
         )
     ]
     assert not same, f"values that differ have the same digest: {same}"
+
+
+# A pickle, a second one of an equal value, and the digest of both.
+HELD = {
+    "a text that comes again": (
+        b"\x80\x05]\x94(\x8c\x06shared\x94\x8c\x03own\x94h\x01(h\x01K\x01G@\x04\x00\x00\x00\x00\x00\x00N\x88t\x94e.",
+        b"\x80\x05]\x94(\x8c\x06shared\x94\x8c\x03own\x94\x8c\x06shared\x94(h\x03K\x01G@\x04\x00\x00\x00\x00\x00\x00N\x88t\x94e.",
+        "60d068a7e9f4788de581a01fee89c0ff4e621f636508882649c336aca0b1e13f",
+    ),
+    "a set in another order": (
+        b"\x80\x05}\x94(\x8c\x04tags\x94\x8f\x94(\x8c\x01y\x94\x8c\x01z\x94\x8c\x01x\x94\x90\x8c\x03one\x94\x8f\x94(\x8c\x04only\x94\x90u.",
+        b"\x80\x05}\x94(\x8c\x04tags\x94\x8f\x94(\x8c\x01x\x94\x8c\x01y\x94\x8c\x01z\x94\x90\x8c\x03one\x94\x8f\x94(\x8c\x04only\x94\x90u.",
+        "9f71fe747cf26eba1655bd09ca16fde876cd9c173766352efd90712ae83d98f1",
+    ),
+    "sets in a set": (
+        b"\x80\x05\x8f\x94((\x8c\x01p\x94\x8c\x01q\x94\x91\x94(\x8c\x01r\x94\x91\x94\x90.",
+        b"\x80\x05\x8f\x94((\x8c\x01r\x94\x91\x94(\x8c\x01q\x94\x8c\x01p\x94\x91\x94\x90.",
+        "3700e8db71ba4785babb5a4d521b8aa27361489651bc96c22e638e6ea79b1f00",
+    ),
+    "paths of the project": (
+        b"\x80\x05]\x94(\x8c\x18/work/project/data/a.txt\x94\x8c\x14/work/projects/b.txt\x94e.",
+        b"\x80\x05]\x94(\x8c\x18/temp/project/data/a.txt\x94\x8c\x14/work/projects/b.txt\x94e.",
+        "2baccbeb0d07addddc17ac911e78c78515e5a9d860278f21325e88d703c2d79c",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_a_digest_is_the_one_that_results_were_kept_under(module: Any, name: str) -> None:
+    """Another digest for the same pickle lets each unit of each project run once more."""
+    *pickles, digest = HELD[name]
+    places = [b"/work/project", b"/temp/project"]
+    found = [
+        module.pickle_digests(pickle, random=set(), is_named=lambda *_: False, places=[place])[0]
+        for pickle, place in zip(pickles, places, strict=True)
+    ]
+    assert found == [digest, digest]

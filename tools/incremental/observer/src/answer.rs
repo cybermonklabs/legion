@@ -5,12 +5,14 @@
 //! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
 //! path that cannot be read is `not readable`.
 
+use crate::own::split;
 use crate::{Ask, Got};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
+use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -18,10 +20,18 @@ use std::path::Path;
 /// read for any other reason is [`Got::Unknown`], which never equals anything.
 pub const REFUSED: &str = "not readable";
 
+/// What a path comes to that leads through something that is no directory, and a directory where something else is. A program
+/// gets another error there than for what is missing.
+pub const NO_DIRECTORY: &str = "no directory";
+
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
 pub const HOST: &[&str] =
-    &["uname", "hostname", "cpus", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+    &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+
+/// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
+/// in a directory, and to run a file or to go through a directory.
+pub const RIGHTS: [(&str, c_int); 3] = [("read", R_OK), ("write", W_OK), ("run", X_OK)];
 
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,18 +105,66 @@ pub fn kind(mode: u32) -> &'static str {
     }
 }
 
-/// Whether a file may be run.
+/// Whether a file is a program: the execute bit of its owner, as the engine and git count it. What this user may run is
+/// what [`may`] says.
 pub fn runs(mode: u32) -> bool {
-    mode & 0o111 != 0
+    mode & 0o100 != 0
 }
 
 /// What an error at a look or a read comes to.
 pub fn from(error: i32) -> Got {
     match error {
-        ENOENT | ENOTDIR => Got::Absent,
+        ENOENT => Got::Absent,
+        ENOTDIR => Got::Found(NO_DIRECTORY.to_owned()),
         EACCES | EPERM => Got::Found(REFUSED.to_owned()),
         _ => Got::Unknown,
     }
+}
+
+/// Whether this process may do this with what is at a path: the answer to [`Ask::May`].
+///
+/// The kernel says it and not the mode, which tells nothing of what root may, of a list of rights beside it (ACL), or of a
+/// file system that nobody can write to. It says it in words where a program would get another error each. `open` goes by
+/// the effective user with its capabilities, and `access` by the real one, so the answer has both where they can differ.
+pub fn may(path: &[u8], what: &str) -> Got {
+    let Some(((_, right), path)) = RIGHTS.iter().find(|(name, _)| *name == what).zip(cstr(path)) else {
+        return Got::Unknown;
+    };
+    let ask = |flags: c_int| {
+        let mut done = unsafe { syscall(SYS_faccessat2, AT_FDCWD, path.as_ptr(), *right, flags) };
+        // Before Linux 5.8 only the real user can be asked for.
+        if done != 0 && errno() == ENOSYS {
+            done = unsafe { syscall(SYS_faccessat, AT_FDCWD, path.as_ptr(), *right) };
+        }
+        match if done == 0 { 0 } else { errno() } {
+            0 => Got::Found("yes".to_owned()),
+            EACCES => Got::Found("no".to_owned()),
+            EPERM => Got::Found("nobody may".to_owned()),
+            EROFS => Got::Found("nobody may there".to_owned()),
+            error => from(error),
+        }
+    };
+    if is_one_user() {
+        return ask(AT_EACCESS);
+    }
+    match (ask(AT_EACCESS), ask(0)) {
+        (one, other) if one == other => one,
+        (Got::Found(one), Got::Found(other)) => Got::Found(format!("{one}, and for the real user {other}")),
+        _ => Got::Unknown,
+    }
+}
+
+/// Whether the kernel gives the real user of this process what it gives the effective one: they are the same, and it has no
+/// capability that `access` leaves out. It leaves out those of each user but root.
+fn is_one_user() -> bool {
+    static IS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let (user, group) = unsafe { (getuid(), getgid()) };
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let may = status.lines().find_map(|line| line.strip_prefix("CapEff:"));
+        let has_none = may.is_some_and(|may| may.trim().bytes().all(|digit| digit == b'0'));
+        (user, group) == unsafe { (geteuid(), getegid()) } && (user == 0 || has_none)
+    });
+    *IS_ONE
 }
 
 /// Whether a file has any extended attribute that this process may know of.
@@ -118,6 +176,44 @@ pub fn has_attributes(path: &[u8]) -> bool {
 pub fn has_capabilities(path: &[u8]) -> bool {
     let name = c"security.capability";
     cstr(path).is_some_and(|path| unsafe { getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) } > 0)
+}
+
+/// What the kernel makes up of the machine as it is at this moment, with the fact ([`host`]) that such a file has beside it.
+/// Its numbers are others at each read, so no answer about it could ever hold. They are as the time of day: work that rests
+/// on them can give another result each time, and nothing says so.
+pub fn of_the_moment(path: &[u8]) -> Option<Option<&'static str>> {
+    const FILES: [(&[u8], Option<&str>); 13] = [
+        (b"meminfo", Some("memory")),
+        (b"cpuinfo", Some("processors")),
+        (b"stat", Some("processors")),
+        (b"uptime", None),
+        (b"loadavg", None),
+        (b"vmstat", None),
+        (b"zoneinfo", None),
+        (b"buddyinfo", None),
+        (b"diskstats", None),
+        (b"interrupts", None),
+        (b"softirqs", None),
+        (b"schedstat", None),
+        (b"pressure", None),
+    ];
+    // Of a group of processes: what it uses now, beside the limits that it has.
+    const OF_A_GROUP: [&[u8]; 8] = [
+        b"memory.current",
+        b"memory.peak",
+        b"memory.stat",
+        b"memory.swap.current",
+        b"cpu.stat",
+        b"io.stat",
+        b"pids.current",
+        b"cgroup.stat",
+    ];
+    if let Some(name) = path.strip_prefix(b"/proc/") {
+        let name = name.split(|byte| *byte == b'/').next()?;
+        return FILES.iter().find(|(one, _)| *one == name).map(|(_, fact)| *fact);
+    }
+    let name = path.strip_prefix(b"/sys/fs/cgroup/")?.rsplit(|byte| *byte == b'/').next()?;
+    (OF_A_GROUP.contains(&name) || name.ends_with(b".pressure")).then_some(None)
 }
 
 /// A file whose content the kernel makes at each read, so that its stamp says nothing about it.
@@ -141,17 +237,92 @@ pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
     })
 }
 
-/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere.
-pub fn is_through_proc(path: &[u8]) -> bool {
+/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere. A link at
+/// its end counts where `follows` says so.
+///
+/// The kernel says of a path that it opens whether there was one. Of any other it can not say it: what a number of the work
+/// leads to is not there for the recorder. Then the recorder goes the way itself.
+pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
+    let said = open_plainly(path, if follows { 0 } else { O_NOFOLLOW }).map(drop);
+    leads_through_proc(path, follows, said)
+}
+
+/// Opens what a path leads to, without a look into it. It fails with `ELOOP` where a link of `/proc` to what a process has is
+/// on the way.
+fn open_plainly(path: &[u8], flags: c_int) -> Result<File, i32> {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
-    let Some(path) = cstr(path) else { return false };
-    let how = [(O_PATH | O_CLOEXEC) as u64, 0, RESOLVE_NO_MAGICLINKS];
-    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, path.as_ptr(), how.as_ptr(), size_of_val(&how)) };
-    if fd >= 0 {
-        unsafe { close(fd as c_int) };
-        return false;
+    let name = cstr(path).ok_or(ENOENT)?;
+    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
+    if fd < 0 { Err(errno()) } else { Ok(unsafe { File::from_raw_fd(fd as c_int) }) }
+}
+
+/// [`is_through_proc`], where the kernel said this of the whole path.
+///
+/// Another thread of this program can open a file since then, and the file gets the number in the path. So of the directory
+/// too the kernel says in one step whether it is there and no such link leads to it: a second look by itself would find it
+/// there, and miss the link.
+fn leads_through_proc(path: &[u8], follows: bool, said: Result<(), i32>) -> bool {
+    let is_plain = |dir: File| {
+        let mut there: stat64 = unsafe { std::mem::zeroed() };
+        unsafe { fstat64(dir.as_raw_fd(), &raw mut there) == 0 && !is_in_proc(&there) }
+    };
+    match said {
+        Ok(()) => false,
+        // Most looks that fail do so in a directory that is there. No link leads on from there.
+        Err(ENOENT) if stat(path, false).is_err() && open_plainly(split(path).0, O_DIRECTORY).is_ok_and(is_plain) => {
+            false
+        }
+        Err(_) => enters_proc(path, follows),
     }
-    errno() == ELOOP
+}
+
+fn is_in_proc(there: &stat64) -> bool {
+    static PROC: std::sync::LazyLock<Option<u64>> =
+        std::sync::LazyLock::new(|| stat(b"/proc", true).ok().map(|there| there.st_dev));
+    *PROC == Some(there.st_dev)
+}
+
+/// Whether a path comes to `/proc`, by its names and by the links on its way.
+fn enters_proc(path: &[u8], follows: bool) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let names = |path: &[u8]| -> Vec<Vec<u8>> {
+        path.split(|byte| *byte == b'/').rev().filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
+    };
+    let (mut at, mut rest, mut links) = (Vec::new(), names(path), 0);
+    while let Some(name) = rest.pop() {
+        match &name[..] {
+            b"." => continue,
+            b".." => {
+                at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
+                continue;
+            }
+            _ => {}
+        }
+        let dir = at.len();
+        at.push(b'/');
+        at.extend_from_slice(&name);
+        if at == b"/proc" {
+            return true;
+        }
+        if rest.is_empty() && !follows {
+            return false;
+        }
+        match std::fs::read_link(std::ffi::OsStr::from_bytes(&at)).map_err(|error| error.raw_os_error()) {
+            Ok(to) => {
+                let to = to.as_os_str().as_bytes();
+                at.truncate(if to.starts_with(b"/") { 0 } else { dir });
+                rest.extend(names(to));
+                links += 1;
+                if links > 40 {
+                    return false; // the kernel follows no more either
+                }
+            }
+            Err(Some(EINVAL)) => {} // no link
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// The digest of these bytes, as the engine writes it.
@@ -193,7 +364,7 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
 
 /// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
 pub fn hash(path: &[u8]) -> Result<String, i32> {
-    let file = std::fs::File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
     if is_open_for_writing(&file) == Ok(true) {
         return Err(EBUSY);
     }
@@ -382,6 +553,12 @@ pub fn host(what: &str) -> Got {
                 }
                 CPU_COUNT(&may).to_string()
             }
+            // Which processors the machine has and what they are, without the speed of each at this moment.
+            "processors" => {
+                let Ok(all) = std::fs::read_to_string("/proc/cpuinfo") else { return Got::Unknown };
+                let steady: Vec<&str> = all.lines().filter(|line| !line.starts_with("cpu MHz")).collect();
+                digest(steady.join("\n").as_bytes())
+            }
             // What the work is given, which in a container is the smaller of the machine's and the group's limit.
             "memory" => {
                 let mut all: sysinfo = std::mem::zeroed();
@@ -449,16 +626,52 @@ pub fn now(ask: &Ask) -> Got {
             match stat(path.as_bytes(), true) {
                 Err(ENOENT) => Got::Found(list(&[])),
                 Err(error) => from(error),
-                Ok(there) if there.st_mode & S_IFMT != S_IFDIR => Got::Absent,
+                Ok(there) if there.st_mode & S_IFMT != S_IFDIR => from(ENOTDIR),
                 Ok(_) => dir(path.as_bytes(), &own),
             }
         }
+        Ask::May(path, what) => may(path.as_bytes(), what),
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
+        // Only the client knows where a place is.
+        Ask::Place(_) => Got::Unknown,
     }
 }
 
 /// The path of a C string.
 pub fn bytes(path: &CStr) -> &[u8] {
     path.to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_that_a_file_gets_between_two_looks_is_a_link_of_proc_all_the_same() {
+        // The kernel gives out the lowest number that is free, so no other test gets this one.
+        const NUMBER: c_int = 900;
+        let at = std::env::temp_dir().join(format!("observer-number-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        std::os::unix::fs::symlink("/proc/self/fd", at.join("fd")).unwrap();
+        let path = |name: &str| at.join(name).into_os_string().into_encoded_bytes();
+        let (below, plain) = (path(&format!("fd/{NUMBER}/none")), path("none"));
+        let look = |path: &[u8]| open_plainly(path, 0).map(drop);
+
+        let before = look(&below);
+        assert_eq!(before, Err(ENOENT), "no file has the number");
+        assert!(leads_through_proc(&below, true, before));
+        let dir = File::open(&at).unwrap();
+        assert_eq!(unsafe { dup3(dir.as_raw_fd(), NUMBER, O_CLOEXEC) }, NUMBER);
+        assert!(leads_through_proc(&below, true, before), "a directory got it after the first look");
+        let while_open = look(&below);
+        assert_eq!(while_open, Err(ELOOP));
+        unsafe { close(NUMBER) };
+        assert!(leads_through_proc(&below, true, while_open), "it went after the first look");
+
+        assert_eq!(look(&plain), Err(ENOENT));
+        assert!(!is_through_proc(&plain, true), "nothing on this way leads to /proc");
+        std::fs::remove_dir_all(&at).unwrap();
+    }
 }

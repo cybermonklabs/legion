@@ -49,7 +49,10 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
         }
         Host::Give { units } => {
             // A host has no word for a unit that can not be given out: it runs it, and says why.
-            let given = |unit: &String| Ok(engine.give(unit)?.unwrap_or_else(|why| Verdict::Run(Why::Excluded(why))));
+            let given = |unit: &String| {
+                let given = engine.give(unit)?;
+                Ok(given.unwrap_or_else(|unplaced| Verdict::Run(Why::Excluded(unplaced.to_string()))))
+            };
             let verdicts = units.iter().map(given).collect::<Result<Vec<_>>>()?;
             return verdicts_of(units.into_iter().zip(verdicts), running, to);
         }
@@ -61,10 +64,10 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
         Host::Facts(facts) => Event::Facts(names.asked(facts)?),
         Host::Shared { name, asked } => Event::Shared(name, names.asked(asked)?),
         Host::Ran(ran) => {
-            if ran.ended != Ended::NotRun {
+            if !matches!(ran.ended, Ended::NotRun | Ended::Again) {
                 running.remove(&ran.unit);
             }
-            Event::Ran(names.ran(ran)?)
+            Event::Ran(names.ran(*ran)?)
         }
     };
     engine.hear(event).map(drop)

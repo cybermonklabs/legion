@@ -135,6 +135,9 @@ class _Load:
     def ask(self, path: str) -> None:
         self.note("link", path)
 
+    def looks_in(self, folder: str) -> bool:
+        return True
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """A new file in the directory is another answer only where it is one of the module."""
         if module == PACKAGES or (below := self._from_root(folder)) is None:
@@ -206,6 +209,7 @@ def load_begins(
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)
+    _hooks.put_back()
     load_is_over()
     _load = load = _Load(root, until, own)
     _missed.clear()
@@ -278,7 +282,7 @@ def _end_notes(load: _Load) -> None:
             _missed[_library.MODULES.format(text)] = None
         if kind == "a":
             _missed[_hooks.AT_ITS_END.format(load._places.short(normal(text)))] = None
-        if kind == "i":
+        if kind in {"i", "j"}:
             folder, _, module = normal(text).rpartition("/")
             load.modules.setdefault((folder, module), {})
         if kind in _KINDS:

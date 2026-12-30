@@ -867,7 +867,8 @@ FOUND = {
     "os.path.exists('words.txt')": {"words.txt": "file"},
     "os.path.exists('led')": {},
     "os.path.exists('led to nothing')": {"led to nothing": "nowhere"},
-    "open('led to nothing')": {},
+    "open('led to nothing')": {"led to nothing": "nowhere"},
+    "os.symlink('nowhere', 'new'); open('new')": {},
     "os.lstat('led to nothing')": {},
     "os.path.exists('led to nothing'); another('nowhere')": {},
     "os.symlink('nowhere', 'new'); os.path.exists('new')": {},
@@ -1224,6 +1225,90 @@ def test_where_the_watch_fails_the_stage_goes_on(
     missed = stage(lambda: found.append(asks()))["missed"]
     assert found == [right]
     assert ["a fault of the watch" in said for said in missed] == [True]
+
+
+def test_a_look_for_a_module_in_an_installed_place_does_not_ask_who_looks(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To import one large library takes hundreds of such looks, and none is in a record."""
+    real, asked = _hooks._is_import_of_host, list[int]()
+
+    def ask(depth: int) -> bool:
+        asked.append(depth)
+        return real(depth + 1)
+
+    monkeypatch.setattr(_hooks, "_is_import_of_host", ask)
+    monkeypatch.setattr(sys, "path", [path for path in sys.path if path])
+    assert used(stage(lambda: importlib.util.find_spec("no_such_module"))) == {}
+    assert asked == []
+    monkeypatch.syspath_prepend(root)
+    assert used(stage(lambda: importlib.util.find_spec("no_such_module")))
+    assert asked
+
+
+def _in_the_project(root: pathlib.Path) -> list[str]:
+    return [str(root)]
+
+
+def _through_an_installed_place(root: pathlib.Path) -> list[str]:
+    (root.parent / "installed").mkdir()
+    return [f"{root.parent}/installed/../{root.name}", f"{root.parent}/installed"]
+
+
+def _by_a_link_in_an_installed_place(root: pathlib.Path) -> list[str]:
+    (root.parent / "installed").mkdir()
+    (root.parent / "installed/linked").symlink_to(root)
+    return [f"{root.parent}/installed/linked", f"{root.parent}/installed"]
+
+
+def _by_an_editable_install(root: pathlib.Path) -> list[str]:
+    """As `site` reads it: a file in the installed place names a directory of the project."""
+    installed = root.parent / "installed"
+    installed.mkdir()
+    (root / "src").mkdir()
+    (installed / "editable.pth").write_text(f"{root}/src\n")
+    return [str(installed), (installed / "editable.pth").read_text().strip()]
+
+
+def _in_an_environment_of_the_project(root: pathlib.Path) -> list[str]:
+    (root / ".venv/lib").mkdir(parents=True)
+    return [f"{root}/.venv/lib", str(root)]
+
+
+@pytest.mark.parametrize(
+    ("place", "is_below", "counts"),
+    [
+        (_in_the_project, False, True),
+        (_in_the_project, True, True),  # as `/usr/src/app` lies below `/usr`
+        (_through_an_installed_place, False, True),
+        (_by_a_link_in_an_installed_place, False, False),
+        (_by_an_editable_install, False, True),
+        (_by_an_editable_install, True, True),
+        (_in_an_environment_of_the_project, False, True),
+    ],
+)
+def test_the_question_for_the_place_comes_first_and_changes_no_record(
+    place: Callable[[pathlib.Path], list[str]],
+    is_below: bool,
+    counts: bool,
+    root: pathlib.Path,
+    stage: Finish,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Against a listener that lets each look through and judges it at the end."""
+    if is_below:
+        monkeypatch.setattr(_places, "_SYSTEM", (*_places._SYSTEM, str(root.parent)))
+    monkeypatch.setattr(sys, "path", [*place(root), *filter(None, sys.path)])
+
+    def look() -> None:
+        for name in ("no_such_module", "json", "pytest"):
+            importlib.util.find_spec(name)
+
+    first = used(stage(look))
+    monkeypatch.setattr(_stage.Seen, "looks_in", lambda self, folder: True)
+    sys.path_importer_cache.clear()
+    assert first == used(stage(look))
+    assert bool(first) is counts
 
 
 def test_what_stood_for_a_look_before_is_still_asked(root: pathlib.Path) -> None:
@@ -2381,11 +2466,11 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
 
     name = "a process that it forked" if way == "fork" else sys.executable
     said = _library.UNWATCHED.format(name, _library.NO_LIBRARY)
-    assert said in stage(work)["missed"]
+    assert said in stage(work)["unheard"]
     # The server goes on, and the module that started it holds it.
     after = [_stage._GOES_ON.format(sys.executable), said] if way == "forkserver" else []
     try:
-        assert stage(lambda: None)["missed"] == after
+        assert stage(lambda: None)["unheard"] == after
     finally:
         if way == "forkserver":
             multiprocessing.forkserver._forkserver._stop()
@@ -2399,9 +2484,9 @@ def test_a_program_that_goes_on_after_its_stage_is_said_for_the_next(stage: Fini
 
     stage(starts)
     said = _stage._GOES_ON.format("cat")
-    assert said in stage(lambda: None)["missed"]
+    assert said in stage(lambda: None)["unheard"]
     started[0].communicate()
-    assert said not in stage(lambda: None)["missed"]
+    assert said not in stage(lambda: None)["unheard"]
 
 
 def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage: Finish) -> None:
@@ -2412,7 +2497,7 @@ def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage
         os.waitid(os.P_PID, started[0].pid, os.WEXITED | os.WNOWAIT)
 
     stage(starts)
-    assert not any("still runs" in said for said in stage(lambda: None)["missed"])
+    assert not any("still runs" in said for said in stage(lambda: None)["unheard"])
     started.append(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
     try:
         assert _stage._has_children()
@@ -2572,13 +2657,10 @@ def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
 
 
 def test_without_the_library_a_program_is_said(stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
     record = stage(lambda: subprocess.run(["/bin/true"], check=True))
-    (said,) = [one for one in record["missed"] if "/bin/true" in one]
-    assert said == (
+    assert record["unheard"] == [
         "nobody watched what /bin/true used: there is no library here that could hear it"
-    )
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2610,11 +2692,9 @@ def test_a_database_counts_for_what_is_in_it(
 
 
 @pytest.mark.parametrize("opens", ["ctypes.CDLL(None)", "ctypes.CDLL('libm.so.6')"])
-def test_without_the_library_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
-    assert stage(lambda: None)["missed"] == []
-    assert any("C code" in one for one in stage(lambda: eval(opens))["missed"])
+def test_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
+    assert stage(lambda: None)["unheard"] == []
+    assert any("C code" in one for one in stage(lambda: eval(opens))["unheard"])
 
 
 class _SaysItIsAModule:
@@ -2640,14 +2720,12 @@ def test_what_only_says_that_it_is_a_module_is_none(
     assert record["files"] == ["words.txt"]
 
 
-def test_without_the_library_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
+def test_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
     part = types.ModuleType("part")
     part.__file__ = "/lib/site-packages/tables/part.so"
     monkeypatch.setitem(sys.modules, "tables.part", part)
-    (said,) = stage(lambda: None)["missed"]
-    assert said.endswith(watch.NO_LIBRARY + ": tables")
+    (said,) = stage(lambda: None)["unheard"]
+    assert said.endswith("nobody hears it: tables")
 
 
 def test_a_project_in_a_directory_of_the_system() -> None:
@@ -2706,7 +2784,8 @@ def test_the_words_of_a_record() -> None:
         "left": ["held.txt"],
         "searched": ["git"],
         "programs": ["/usr/bin/git"],
-        "missed": ["started docker with image X; nobody watched what the container read"],
+        "missed": ["it took all variables at once; which of them it used is not compared"],
+        "unheard": ["started docker with image X; nobody watched what the container read"],
         "earlier": ["kept.txt"],
         "earlier_variables": [],
         "earlier_searched": [],
@@ -2729,6 +2808,7 @@ def test_the_words_of_a_record() -> None:
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
         "the variables MODE: a command or script that ran names them",
+        "it took all variables at once; which of them it used is not compared",
         "started docker with image X; nobody watched what the container read",
         _explain.OF_PROGRAMS.format("git"),
     ]
@@ -2942,7 +3022,7 @@ def test_the_c_code_beside_pythons_own_library_is_named_by_its_package(
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules} - {name})
     monkeypatch.setattr(_c_code, "COMPILED", (".so",))
     monkeypatch.setitem(sys.modules, name, module)
-    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["missed"]]
+    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["unheard"]]
     assert names == ([] if said is None else [said])
 
 

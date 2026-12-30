@@ -4,7 +4,7 @@
 //! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
 
 use crate::message::{Answer, Observer, Question};
-use crate::world::Stamps;
+use crate::world::{Stamps, digest};
 use crate::{Error, On, Result};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -69,9 +69,10 @@ pub fn variables(environment: &[(OsString, OsString)]) -> Answer {
     Answer::Found(format!("{names:?}"))
 }
 
-/// The answer to [`Question::Arguments`] for what stands behind the program in its command.
+/// The answer to [`Question::Arguments`] for what stands behind the program in its command, before it is hidden
+/// ([`World::hide`](crate::world::World::hide)), since one can be a password.
 pub fn arguments(command: &[OsString]) -> Answer {
-    Answer::Found(format!("{:?}", command.get(1..).unwrap_or_default()))
+    Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }
 
 /// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
@@ -118,6 +119,21 @@ pub trait Started {
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
     /// the paths in `parts` and for all below them, so nothing about them is missing.
     fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
+    /// Which of these files, with all below them, the program of a unit used only to start, before its look at
+    /// `$INCREMENTAL_MARK/ready/<unit>`. Each is named as in the questions. There are none where nobody watched.
+    fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
+    /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
+    /// has to be asked before [`Started::seen`]. There is nothing where nobody watched.
+    fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether anything of a unit looked at one of these paths, in whatever way, or nobody can tell. It has to be asked before
+    /// [`Started::seen`].
+    fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
+        true
+    }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
@@ -247,6 +263,10 @@ mod watched {
         Err(Error::new("a run can only be watched on Linux with an x86-64 processor"))
     }
 
+    pub fn may(_: &std::path::Path, _: &str) -> Answer {
+        Answer::Unknown
+    }
+
     pub fn host(_: &str) -> Answer {
         Answer::Unknown
     }
@@ -261,7 +281,7 @@ mod watched {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
-    use crate::world::Stamp;
+    use crate::world::{Known, Stamp};
     use observer::{Ask, Got, Settings};
     use std::sync::Arc;
 
@@ -286,6 +306,10 @@ mod watched {
             environment.push((observer::MARK.to_owned(), mark.clone()));
         }
         Ok(Handover { command: command.to_vec(), root, environment, variables, accepted: accepted.clone(), mark })
+    }
+
+    pub fn may(path: &Path, what: &str) -> Answer {
+        answer(observer::answer::may(path.as_os_str().as_encoded_bytes(), what))
     }
 
     pub fn host(name: &str) -> Answer {
@@ -313,7 +337,7 @@ mod watched {
                 variables: handed.variables.clone(),
                 accepted: handed.accepted.clone(),
                 mark: handed.mark.clone().map(PathBuf::from),
-                known: Arc::new(stamps.values().map(known).collect()),
+                known: Arc::new(stamps.files.values().filter_map(known).collect()),
                 ..Settings::default()
             };
             let process =
@@ -322,11 +346,12 @@ mod watched {
         }
     }
 
-    /// A digest as the recorder keeps it.
-    fn known((stamp, content): &(Stamp, String)) -> (observer::answer::Stamp, String) {
-        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = *stamp;
+    /// A digest as the recorder keeps it, where the content is known.
+    fn known(known: &Known) -> Option<(observer::answer::Stamp, String)> {
+        let content = known.content.as_ref()?;
+        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = known.stamp;
         let sum = content.strip_suffix(" x").unwrap_or(content).to_owned();
-        (observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum)
+        Some((observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum))
     }
 
     struct Watched {
@@ -345,6 +370,18 @@ mod watched {
             self.process.is_marked(unit)
         }
 
+        fn at_start(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.at_start(unit, files)
+        }
+
+        fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
+            self.process.used_by(unit, files, programs)
+        }
+
+        fn looked_at(&mut self, unit: &str, files: &[PathBuf]) -> bool {
+            self.process.looked_at(unit, files)
+        }
+
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
             let missing = seen.missing();
@@ -358,9 +395,11 @@ mod watched {
             let stamps = self.process.read_now().into_iter().map(|one| {
                 let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
                 let (file, size) = ((dev, ino), size.unsigned_abs());
-                (one.path, (Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime }, one.content))
+                let stamp = Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime };
+                (one.path, Known::content(stamp, one.content))
             });
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: stamps.collect() })
+            let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
@@ -402,7 +441,9 @@ mod watched {
             Ask::Dir(path, without) => Question::DirWithout(path, without),
             Ask::Variable(name) => Question::Variable(name),
             Ask::Others(path, own) => Question::OthersIn(path, own),
+            Ask::May(path, what) => Question::May(path, what),
             Ask::Host(name) => Question::Host(name),
+            Ask::Place(name) => Question::Place(name),
         }
     }
 
@@ -426,6 +467,11 @@ pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
     watched::recorder(watch)
 }
 
+/// Today's answer to [`Question::May`].
+pub fn may(path: &Path, what: &str) -> Answer {
+    watched::may(path, what)
+}
+
 /// Today's answer to [`Question::Host`].
 pub fn host(name: &str) -> Answer {
     watched::host(name)
@@ -437,6 +483,7 @@ pub fn host(name: &str) -> Answer {
 pub fn never_compared(observed_by: Option<Observer>) -> Vec<&'static str> {
     let seen: &[&str] = match observed_by {
         Some(Observer::Engine) => watched::NEVER_SEEN,
+        Some(Observer::User) => &["what a run would use beside what the unit names, since nobody ran it"],
         _ => &[
             "permission bits other than execute, and the owner, of a path",
             "the time of a file whose content is the same, and the time of a directory",

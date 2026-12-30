@@ -6,9 +6,15 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Part, Question, Unit, Verdict, Why};
-use incremental::store::Withdrawal;
+use incremental::store::{Store, Withdrawal};
+use incremental::world::digest;
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
 #[test]
 fn a_new_empty_item_in_a_list_that_a_layer_covers() {
@@ -133,6 +139,88 @@ fn an_output_that_was_restored_before_its_record_was_withdrawn() {
     assert!(ran_without(&ends["early"], "a doubt"), "{ends:?}");
 }
 
+/// Each of the two results is good alone, and none says that the other makes something there too.
+#[test]
+fn two_results_of_which_one_has_its_output_where_the_other_has_one() {
+    for (first, second) in [("out", "out"), ("out", "out/b"), ("out/b", "out"), ("out/b", "out/b")] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out/b", "text");
+            with_path(done(name, Vec::new()), "text", if name == "a" { first } else { second })
+        };
+        let of =
+            |names: &[&str]| Closures::new(names.iter().map(|name| unit(name)).collect(), |_, asked| yes(asked), run);
+        for name in ["a", "b"] {
+            assert!(scratch.drive(&mut of(&[name]))[name].is_good());
+            assert_eq!(scratch.drive(&mut of(&[name]))[name], KEPT);
+        }
+        let ends = scratch.drive(&mut of(&["a", "b"]));
+        let (kept, others): (Vec<_>, Vec<_>) = ends.iter().partition(|(_, end)| **end == KEPT);
+        assert_eq!(kept.len(), 1, "{ends:?}");
+        let too = |end: &End| matches!(end, End::Failed(Why::Excluded(why), _) if why.ends_with("too"));
+        assert!(others.iter().all(|(_, end)| too(end)), "{ends:?}");
+    }
+}
+
+/// Another program withdraws the one result after it was given out and before its last neighbour was. A restore reads the
+/// object from a pipe here, so that this comes at the same place each time.
+#[test]
+fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
+    for withdraws in [false, true] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write(name, &format!("text of {name}"));
+            with_path(done(name, Vec::new()), "text", name)
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        fs::remove_file(scratch.path("b")).unwrap();
+        let store = scratch.store();
+        let object = scratch.store_dir().join("objects").join(digest(b"text of b"));
+        fs::remove_file(&object).unwrap();
+        assert!(Command::new("mkfifo").arg(&object).status().unwrap().success());
+        let id = store.records("a")[0].id.clone();
+        let withdraw = Withdrawal::Record { id, why: "a doubt".to_owned() };
+        let store_dir = scratch.store_dir();
+        let other = std::thread::spawn(move || {
+            // It opens when the engine opens the other end.
+            let mut object = File::options().write(true).open(object).unwrap();
+            if withdraws {
+                Store::open(&store_dir).unwrap().withdraw(&withdraw).unwrap();
+            }
+            object.write_all(b"text of b").unwrap();
+        });
+        let mut engine = scratch.engine(&mut plugin);
+        engine.hold(&[unit("a"), unit("b")]).unwrap();
+        let given = engine.give_all(&["a", "b"]).unwrap();
+        other.join().unwrap();
+        for (name, (given, _)) in ["a", "b"].iter().zip(given) {
+            let is_given = matches!(given, Ok(None));
+            assert_eq!(is_given, !withdraws, "{name}: {given:?}");
+            assert_eq!(engine.outputs(name).is_some(), is_given, "{name}");
+        }
+        assert_eq!(engine.made().count(), if withdraws { 0 } else { 2 });
+    }
+}
+
+/// Its stamp changed, whatever its time says, so nobody may answer from the stamp alone.
+#[test]
+fn an_output_that_got_other_bytes_and_its_old_time_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(name, "text");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let at = scratch.path("u");
+    let time = fs::metadata(&at).unwrap().modified().unwrap();
+    scratch.write("u", "else");
+    File::options().write(true).open(&at).unwrap().set_modified(time).unwrap();
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Restored(_)));
+    assert_eq!(scratch.read("u"), "text");
+}
+
 #[test]
 fn an_answer_for_one_asker_that_another_asks() {
     let scratch = Scratch::new();
@@ -251,8 +339,14 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     let run = |name: &str| {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
-            ran.parts =
-                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), &part(name))] }];
+            let asked = vec![got(own("part", name), &part(name))];
+            ran.parts = vec![Part {
+                files: vec!["module".to_owned()],
+                asked,
+                start: false,
+                by: Vec::new(),
+                unless: Vec::new(),
+            }];
         }
         ran
     };
@@ -265,6 +359,36 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     assert_eq!(ends["a"], KEPT);
     assert!(ran_for(&ends["b"], &own("part", "b")), "{ends:?}");
     assert!(ran_for(&ends["whole"], &file("module")), "{ends:?}");
+}
+
+/// Test 13 of the contract where nobody watched: a part of the start hides nothing, and neither does one with programs. The
+/// same part without these words hides the file.
+#[test]
+fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
+    let cases = [(false, None, None), (true, None, None), (false, Some("/bin/cat"), None), (false, None, Some("last"))];
+    for (start, by, unless) in cases {
+        let [by, unless] = [by, unless].map(|one| one.map(str::to_owned).into_iter().collect::<Vec<String>>());
+        let counts = start || !by.is_empty() || !unless.is_empty();
+        let scratch = Scratch::new();
+        scratch.write("module", "a=1\n");
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => found("1"),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let mut ran = done(name, Vec::new());
+            let (files, asked) = (vec!["module".to_owned()], vec![got(own("part", name), "1")]);
+            ran.parts = vec![Part { files, asked, start, by: by.clone(), unless: unless.clone() }];
+            ran
+        };
+        let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);
+        plugin.shared = vec![Asked::Alone(file("module"))];
+        runs_then_keeps(&scratch, &mut plugin);
+        scratch.write("module", "a=2\n");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ran_for(&ends["a"], &file("module")), counts, "{ends:?}");
+        assert_eq!(ends["a"] == KEPT, !counts, "{ends:?}");
+    }
 }
 
 #[test]
@@ -320,7 +444,7 @@ fn a_unit_that_failed_and_for_which_nothing_changed() {
     let mut plugin = Closures::new(vec![unit("u"), needs("v", &["u"])], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    let why = Why::Excluded("it failed: skipped".to_owned());
+    let why = Why::Excluded("it failed".to_owned());
     assert_eq!(ends["u"], End::Failed(why, "skipped".to_owned()));
     assert!(matches!(ends["v"], End::CannotRun(_)));
 }
@@ -353,6 +477,9 @@ fn an_output_that_was_edited_by_hand() {
     }
 }
 
+/// `d` needs nothing of `c`, and nothing waits for it, so the order can decide it before `c` runs or while it runs. Either
+/// way it ends as a unit that ran: its answer rests on what `c` makes, and a unit that was kept on the old one is decided
+/// again at `c`'s end. The result is the one of the moment at which the unit was decided, and its record says which.
 #[test]
 fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     let scratch = Scratch::new();
@@ -377,8 +504,13 @@ fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["c"], &file("in")));
-    assert_eq!(ends["d"], KEPT, "d does not need c, so it is decided before c runs");
+    // `d` needs `c` for nothing. Whether it is decided before `c` ran or while it runs, it runs in this run: its own
+    // answer rests on what `c` makes (`Reads::of`), so a keep on the old answer is decided again at `c`'s end.
+    assert!(ran_for(&ends["d"], &question), "{ends:?}");
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
+    // What ran once with the new answer is kept in the next pass, whatever the order was.
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["b"], &ends["c"], &ends["d"]), (&KEPT, &KEPT, &KEPT), "{ends:?}");
 }
 
 #[test]
@@ -401,6 +533,73 @@ fn a_file_that_changed_while_the_unit_ran() {
         scratch.drive(&mut plugin);
         let ends = scratch.drive(&mut plugin);
         assert!(ran_without(&ends["u"], "changed while it ran"), "{ends:?}");
+    }
+}
+
+/// A cache that links one object into several places: the unit hands its input on, so its old output is another name of the
+/// file that it reads, and the run removes that name. This moves the time of a change of the input, which is no change of
+/// it. A file that somebody may write, or that has a new write time, or that is another one, has changed: its content can
+/// have been another one while the unit ran.
+#[test]
+fn a_file_that_lost_a_link_while_the_unit_ran() {
+    let later = || std::thread::sleep(Duration::from_millis(60));
+    for question in [file("dir/in"), Question::Tree("dir".to_owned())] {
+        for (what, mode, is_kept) in [
+            ("one link less", 0o444, true),
+            ("one link less and one more", 0o444, true),
+            ("one link less, and somebody may write it", 0o644, false),
+            ("another write time", 0o444, false),
+            ("another file", 0o444, false),
+            ("one link alone", 0o444, false),
+        ] {
+            let scratch = Scratch::new();
+            let (at, old) = (scratch.path("dir/in"), scratch.path("old"));
+            let set = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            scratch.write("dir/in", "1");
+            set(&at);
+            if what != "one link alone" {
+                fs::hard_link(&at, &old).unwrap();
+            }
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Asks(_) => value(serde_json::json!({"asks": [question.clone()], "complete": true})),
+                _ => yes(asked),
+            };
+            let run = |name: &str| {
+                later();
+                match what {
+                    // The mode once more: the time of a change moves, and the file keeps its one link.
+                    "one link alone" => set(&at),
+                    "another write time" => {
+                        fs::remove_file(&old).unwrap();
+                        fs::set_permissions(&at, fs::Permissions::from_mode(0o644)).unwrap();
+                        scratch.write("dir/in", "1");
+                        set(&at);
+                    }
+                    "another file" => {
+                        fs::remove_file(&at).unwrap();
+                        scratch.write("dir/in", "1");
+                        set(&at);
+                        fs::hard_link(&at, scratch.path("new")).unwrap();
+                    }
+                    _ => fs::remove_file(&old).unwrap(),
+                }
+                if what == "one link less and one more" {
+                    fs::hard_link(&at, scratch.path("new")).unwrap();
+                }
+                later();
+                done(name, Vec::new())
+            };
+            later();
+            let mut plugin = Closures::new(vec![unit("u")], answer, run);
+            scratch.drive(&mut plugin);
+            let complete = scratch.store().records("u")[0].complete.clone();
+            let has_changed = matches!(&complete, Complete::No(why) if why.contains("changed while it ran"));
+            assert_eq!(
+                (complete == Complete::Yes, has_changed),
+                (is_kept, !is_kept),
+                "{question:?} {what}: {complete:?}"
+            );
+        }
     }
 }
 
@@ -688,4 +887,70 @@ fn a_unit_whose_older_record_reads_what_another_one_brings_back() {
         let ends = scratch.drive(&mut plugin);
         assert_eq!(scratch.read("seen"), scratch.read(&reads), "{mode} {reads}: {ends:?}");
     }
+}
+
+/// A plug-in that watches nothing asks after its run whether the unit may use a path, or it is known before. What is so then
+/// is not what the unit got, where the right was gone or given meanwhile. A name that comes to a directory is no such change,
+/// but only who knew the answer before the run can tell.
+#[test]
+fn a_right_that_changed_while_the_unit_ran() {
+    if unsafe { libc::geteuid() } == 0 {
+        println!("not tried: root may use what nobody may");
+        return;
+    }
+    let mode = |at: &Path, bits: u32| fs::set_permissions(at, fs::Permissions::from_mode(bits)).unwrap();
+    let later = || std::thread::sleep(Duration::from_millis(60));
+    // What happens meanwhile, whether the record may be used where the answer was known before, and where it was not, each
+    // for a file and for a directory.
+    let table = [
+        ("nothing", [true, true], [true, true]),
+        ("another name", [true, true], [true, false]),
+        ("gone", [false, false], [false, false]),
+        ("gone, and another name", [false, false], [false, false]),
+        ("gone and back", [false, false], [false, false]),
+        // Named limit: the name hides that the right was gone.
+        ("gone and back, and another name", [false, true], [false, false]),
+    ];
+    let mut wrong = Vec::new();
+    for (what, known, unknown) in table {
+        for (is_known, holds) in [(true, known), (false, unknown)] {
+            for (path, holds) in ["dir/in", "dir"].into_iter().zip(holds) {
+                let scratch = Scratch::new();
+                scratch.write("dir/in", "1");
+                let at = scratch.path(path);
+                let question = Question::May(path.to_owned(), "read".to_owned());
+                let answer = |_: Option<&str>, asked: &Question| match asked {
+                    Question::Asks(_) if is_known => {
+                        value(serde_json::json!({"asks": [question.clone()], "complete": true}))
+                    }
+                    _ => yes(asked),
+                };
+                let run = |name: &str| {
+                    later();
+                    if what.starts_with("gone") {
+                        mode(&at, 0o300);
+                    }
+                    if what.contains("back") {
+                        later();
+                        mode(&at, 0o700);
+                    }
+                    if what.contains("name") {
+                        later();
+                        scratch.write("dir/new", "");
+                    }
+                    later();
+                    done(name, if is_known { Vec::new() } else { vec![Asked::Alone(question.clone())] })
+                };
+                later();
+                let mut plugin = Closures::new(vec![unit("u")], answer, run);
+                scratch.drive(&mut plugin);
+                let complete = scratch.store().records("u")[0].complete.clone();
+                mode(&at, 0o700);
+                if (complete == Complete::Yes) != holds {
+                    wrong.push(format!("{path}, {what}, known before: {is_known}: {complete:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

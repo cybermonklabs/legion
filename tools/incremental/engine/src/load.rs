@@ -13,7 +13,7 @@
 use crate::message::{Answer, Complete, Given, Load, Question};
 use crate::plugin::Program;
 use crate::start::Seen;
-use crate::world::{Moment, Stamps, digest};
+use crate::world::{Moment, Stamps, digest, path_of};
 use std::path::Path;
 
 /// Starts the load program, with the digests that the engine knows.
@@ -65,24 +65,17 @@ pub fn read(seen: Seen, root: &Path, leaves_out: &[String]) -> Vec<(Question, An
         })
     };
     let all = seen.lists.into_iter().flat_map(|(_, used)| used).chain(seen.own);
+    // The recorder says that the load named a file of the root by its whole path, and the engine says where the root is:
+    // the load of another checkout then reads other files, and no answer that rests on it holds there.
+    let said = |(question, answer): (Question, Answer)| match question {
+        Question::Place(_) => (question, Answer::Found(root.to_string())),
+        _ => (question, answer),
+    };
     let mut read: Vec<(Question, Answer)> =
-        all.filter(|(question, _)| path_of(question).is_none_or(|path| !is_out(path))).collect();
+        all.map(said).filter(|(question, _)| path_of(question).is_none_or(|path| !is_out(path))).collect();
     read.sort();
     read.dedup();
     read
-}
-
-/// The path that a question names, where it names one.
-fn path_of(question: &Question) -> Option<&str> {
-    match question {
-        Question::File(path)
-        | Question::Link(path)
-        | Question::Dir(path)
-        | Question::DirWithout(path, _)
-        | Question::OthersIn(path, _)
-        | Question::Tree(path) => Some(path),
-        _ => None,
-    }
 }
 
 /// The answer of the load program, as the engine keeps an answer of the plug-in, or why it is none that can be compared.
