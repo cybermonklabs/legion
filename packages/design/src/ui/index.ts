@@ -112,7 +112,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
-export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
+export { innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,
@@ -125,6 +125,7 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export { holdPageModal } from "./page-modal";
 export {
   scrollPanelToShow,
   scrollToShow,
