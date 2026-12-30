@@ -1084,6 +1084,7 @@ var RowSecurityClasses = RowSecurityList{
 	"github_pending_links":                     {Class: RowSecurityNone},
 	"github_rate_limits":                       {Class: RowSecurityNone},
 	"graph_backfill_horizon":                   {Class: RowSecurityNone},
+	"index_build_declarations":                 {Class: RowSecurityNone},
 	"issue_facts_cursor":                       {Class: RowSecurityNone},
 	"machine_login_revocations":                {Class: RowSecurityNone},
 	"merge_bot_runner_event_failures":          {Class: RowSecurityNone},

@@ -32,7 +32,7 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 func openStageTransaction(t *testing.T, settle *settlement, parent context.Context) context.Context {
 	t.Helper()
 	service, artifactID := settle.service, settle.room
-	ledger := &Ledger{service: service, ownTx: true}
+	ledger := &Ledger{service: service, ownTx: true, schema: pmdoc.ServedSchema(), pinned: true}
 	settle.cursor = service.cursorOf(settle.doc)
 	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := service.store.Pool.Begin(ctx)
@@ -200,12 +200,8 @@ func commitTheStampAlone(t *testing.T, service *Service, artifactID string, move
 		moved()
 	}
 	step, outcome = settle.applyStamp(ctx)
-	if step != settleWithoutRepairs || outcome != (settleOutcome{}) {
-		t.Fatalf("applyStamp ended at step %d with outcome %+v, want the stamp alone left to commit", step, outcome)
-	}
-	step, outcome = settle.commitWithoutRepairs(ctx)
 	if step != settleDone || outcome != (settleOutcome{}) {
-		t.Fatalf("commitWithoutRepairs ended at step %d with outcome %+v, want the settlement ended", step, outcome)
+		t.Fatalf("applyStamp ended at step %d with outcome %+v, want the settlement ended with the stamp alone", step, outcome)
 	}
 	requireNoSuppressedSlots(t, service, artifactID, "after the stamp committed alone")
 }

@@ -77,6 +77,25 @@ func StartUnreadableKeys(t testing.TB, target, bucket string) *UnreadableReads {
 	return startUnreadable(t, target, "KV_"+bucket, testnats.KVSubject(bucket, neverHeldKey))
 }
 
+// StartUnreadableCopies is StartUnreadableKeys where no other copy of the bucket's stream helps a reader:
+// each watch of the bucket delivers nothing.
+func StartUnreadableCopies(t testing.TB, target, bucket string) *UnreadableReads {
+	t.Helper()
+	empty := testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.CONSUMER.CREATE.KV_"+bucket+".>", func(data []byte) ([]byte, error) {
+		var create struct {
+			Stream string         `json:"stream_name"`
+			Config map[string]any `json:"config"`
+			Action string         `json:"action,omitempty"`
+		}
+		if err := json.Unmarshal(data, &create); err != nil {
+			return nil, err
+		}
+		create.Config["deliver_policy"], create.Config["opt_start_seq"] = "by_start_sequence", pastEverySequence
+		return json.Marshal(create)
+	})
+	return StartUnreadableKeys(t, empty.URL(), bucket)
+}
+
 func startUnreadable(t testing.TB, target, stream, neverHeld string) *UnreadableReads {
 	t.Helper()
 	u := &UnreadableReads{neverHeld: neverHeld, faults: map[unreadableRead]int{}}
