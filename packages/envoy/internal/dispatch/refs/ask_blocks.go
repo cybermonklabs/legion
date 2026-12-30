@@ -191,7 +191,7 @@ func AskBlockHeldSQL(alias string) string {
 	return alias + `.block_id is not null and exists (
 		select 1 from document_blocks held
 		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
-		  and held.type = any ('{` + strings.Join(pmdoc.WaitingTypes(), ",") + `}'::text[]))`
+		  and held.type = any (string_to_array('` + strings.Join(pmdoc.WaitingTypes(), ",") + `', ',')))`
 }
 
 // PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the

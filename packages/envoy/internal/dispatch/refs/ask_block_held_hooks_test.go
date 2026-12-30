@@ -24,38 +24,42 @@ func TestABlockOfEachTypeThatWaitsOnAPersonHoldsItsAsk(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
+		create temporary table added on commit drop as
+		select name, place from unnest(array['inquiry', 'null']) with ordinality as named (name, place);
+
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select kind, 'inquiry', supertag, visibility, state,
-		       attributes || jsonb_build_object('position', (
-		           select max((attributes->>'position')::integer) + 1
+		select kind, added.name, supertag, visibility, state,
+		       attributes || jsonb_build_object('position', added.place + (
+		           select max((attributes->>'position')::integer)
 		           from graph_nodes where kind = 'supertag' and attributes->>'block_type' = 'true'
 		       )), made_at, made_by, source_event
-		from graph_nodes where kind = 'supertag' and id = 'ask';
+		from graph_nodes, added where kind = 'supertag' and id = 'ask';
 
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select kind, 'inquiry/' || split_part(id, '/', 2), supertag, visibility, state,
+		select kind, added.name || '/' || split_part(id, '/', 2), supertag, visibility, state,
 		       attributes, made_at, made_by, source_event
-		from graph_nodes where kind = 'attribute' and id like 'ask/%';
+		from graph_nodes, added where kind = 'attribute' and id like 'ask/%';
 
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-		select from_kind, 'inquiry/' || split_part(from_id, '/', 2), kind, to_kind, 'inquiry', at, who,
+		select from_kind, added.name || '/' || split_part(from_id, '/', 2), kind, to_kind, added.name, at, who,
 		       source_event, legacy_source_seq, asserted
-		from graph_tuples
+		from graph_tuples, added
 		where kind = 'attribute_of' and from_kind = 'attribute' and to_kind = 'supertag' and to_id = 'ask';
 
-		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', attributes->'parents' || '["inquiry"]'::jsonb)
+		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', attributes->'parents' || '["inquiry", "null"]'::jsonb)
 		where kind = 'supertag' and id = 'reading';
 	`); err != nil {
-		t.Fatalf("add inquiry, a second type that waits on a person, to the store's block schema: %v", err)
+		t.Fatalf("add inquiry and null, two more types that wait on a person, to the store's block schema: %v", err)
 	}
 	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
 		t.Fatalf("install the store's block schema: %v", err)
 	}
-	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "inquiry"}) {
-		t.Fatalf("the types %q wait on a person, want ask and inquiry", types)
+	waiting := []string{"ask", "inquiry", "null"}
+	if types := pmdoc.WaitingTypes(); !slices.Equal(types, waiting) {
+		t.Fatalf("the types %q wait on a person, want %q", types, waiting)
 	}
 
-	for _, blockType := range []string{"ask", "inquiry"} {
+	for _, blockType := range waiting {
 		t.Run(blockType, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -110,6 +114,9 @@ func TestABlockOfEachTypeThatWaitsOnAPersonHoldsItsAsk(t *testing.T) {
 			indexOwedAsk(t, tx, ask)
 			if edges := edgesFrom(t, tx, "ask", ask); len(edges) != 0 {
 				t.Errorf("the ask whose block its document holds writes the edges %v, want none", edges)
+			}
+			if targets := askPartTargets(t, tx, ask); len(targets) != 0 {
+				t.Errorf("the parts of the ask whose block its document holds link to %v, want nothing", targets)
 			}
 			resetOneSourceSeed(t, tx)
 			seedInBatches(t, tx, 10, clock.Real())
