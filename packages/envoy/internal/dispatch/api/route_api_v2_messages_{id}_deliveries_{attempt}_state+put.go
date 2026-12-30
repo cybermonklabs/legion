@@ -41,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeSessionForAPI,
 		IDs:   v2MessageIDs(), AuthorizeStoredSuccess: (&server{Server: s}).admitsStoredTake,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, deliveryMissingRefusal, core.EnvoyUnreachableRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, deliveryMissingRefusal, core.EnvoyUnreachableRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},
