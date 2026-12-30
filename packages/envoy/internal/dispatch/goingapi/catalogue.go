@@ -72,7 +72,9 @@ type Parameter struct {
 // Operation is one thing the command bar may do: a whole route, or one arm of a route whose body
 // member picks what it does. Picks are the body members the arm fixes, which the person never
 // chooses. Body is the JSON Schema of the request body, which may name a definition of the
-// catalogue.
+// catalogue. Keyed says the route keeps its answer under an Idempotency-Key, so a request repeated
+// under the key it was first sent with replays that answer rather than writing again; a route
+// that chooses per request whether it keys counts as unkeyed.
 type Operation struct {
 	Name          string
 	Method        string
@@ -83,6 +85,7 @@ type Operation struct {
 	QueryDefaults map[string]string
 	Body          json.RawMessage
 	BodyRequired  bool
+	Keyed         bool
 	Picks         map[string]any
 	Needs         []string
 	Auto          bool

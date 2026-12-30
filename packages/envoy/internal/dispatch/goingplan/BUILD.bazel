@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "goingplan",
     srcs = [
+        "calls.go",
         "execution_store.go",
         "observe.go",
         "plan.go",
@@ -17,6 +18,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/toolspec",
@@ -27,6 +29,7 @@ go_library(
 go_test(
     name = "goingplan_test",
     srcs = [
+        "calls_test.go",
         "observe_test.go",
         "plan_test.go",
         "review_test.go",
@@ -35,6 +38,7 @@ go_test(
     embed = [":goingplan"],
     deps = [
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",

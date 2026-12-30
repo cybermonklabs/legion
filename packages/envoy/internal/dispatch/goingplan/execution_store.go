@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -48,6 +49,7 @@ type Effect struct {
 	Sequence int                        `json:"sequence"`
 	Artifact string                     `json:"artifact,omitempty"`
 	Comment  string                     `json:"comment,omitempty"`
+	Undo     *goingapi.Call             `json:"undo,omitempty"`
 }
 
 type Landing struct {

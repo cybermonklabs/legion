@@ -66,6 +66,12 @@ type askFollower struct {
 // nil. Otherwise it takes the actual after value from the write's response and
 // retains the preflight observation; it never reads another writer's later state.
 func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (Observation, error) {
+	if IsCall(row.Tool) {
+		if answer != nil {
+			return row.Observation, nil
+		}
+		return observeCall(ctx, lookups, row)
+	}
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return Observation{}, err
@@ -77,7 +83,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	if err != nil {
 		return Observation{}, err
 	}
-	shown := Observation{Fields: observedFields(row.Tool, tool.Class, args)}
+	shown := Observation{Fields: observedFields(row.Tool, tool.Class, args), Undoable: tool.Undo != goingtools.NotUndone}
 	var before, after any
 	switch tool.Class {
 	case goingtools.CreatePlain:

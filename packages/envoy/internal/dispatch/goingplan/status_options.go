@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 )
@@ -65,7 +66,11 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 				return nil, changeError(index, input.tool, err)
 			}
 		} else {
-			renumberRefs(input, spans)
+			if IsCall(input.tool) {
+				renumberCallRefs(input.args, spans)
+			} else {
+				renumberRefs(input, spans)
+			}
 			arguments, err := json.Marshal(input.args)
 			if err != nil {
 				return nil, changeError(index, input.tool, err)
@@ -96,6 +101,35 @@ func renumberRefs(input proposalInput, spans []rowSpan) {
 		} else {
 			input.args[name] = move(value)
 		}
+	}
+}
+
+func renumberCallRefs(args map[string]any, spans []rowSpan) {
+	move := func(value any) any {
+		if index, ref := issueRef(value); ref && index < len(spans) {
+			return "$" + strconv.Itoa(spans[index].first)
+		}
+		return value
+	}
+	if path, held := args["path"].(string); held {
+		segments := strings.Split(path, "/")
+		for at, segment := range segments {
+			segments[at] = move(segment).(string)
+		}
+		args["path"] = strings.Join(segments, "/")
+	}
+	body, held := args["body"].(map[string]any)
+	if !held {
+		return
+	}
+	for name, value := range body {
+		if items, list := value.([]any); list {
+			for at, item := range items {
+				items[at] = move(item)
+			}
+			continue
+		}
+		body[name] = move(value)
 	}
 }
 

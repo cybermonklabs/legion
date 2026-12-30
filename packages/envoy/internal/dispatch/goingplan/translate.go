@@ -8,18 +8,23 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 // Lookups is a read-only view bound to the authenticated person by the caller.
 // Read resolves references with that person's visibility and returns the canonical
 // issue, project or ask record, or the ask_followers list keyed by canonical ask ID.
-// SessionID is bound by the caller, never taken from the plan's arguments.
+// SessionID is bound by the caller, never taken from the plan's arguments. Catalogue is the
+// server's catalogue of the operations a dispatch call may name, and Get reads one path of it as
+// the person, through the server's own router.
 type Lookups struct {
 	Person    Holder
 	SessionID string
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
+	Catalogue *goingapi.Catalogue
+	Get       func(ctx context.Context, target string) (int, json.RawMessage, error)
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body.
@@ -33,6 +38,13 @@ type Call struct {
 // successfully created, approved dependencies before calling Translate; a raw
 // symbolic reference can be shown in a plan but cannot be sent to a route.
 func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
+	if IsCall(row.Tool) {
+		call, err := translateCall(lookups, row)
+		if err != nil {
+			return nil, err
+		}
+		return []Call{call}, nil
+	}
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return nil, err
@@ -80,6 +92,9 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 // CheckVisibility confirms that a saved row still names visible records. It
 // neither rebuilds the observation nor rechecks whether the change could run.
 func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
+	if IsCall(row.Tool) {
+		return checkCallVisibility(ctx, lookups, row)
+	}
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return err

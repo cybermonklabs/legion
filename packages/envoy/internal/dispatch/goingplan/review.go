@@ -38,6 +38,9 @@ func SameBefore(a, b Observation) bool {
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it.
 func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+	if IsCall(row.Tool) {
+		return sameCallSinceShown(row, now, plan, landings)
+	}
 	shown := row.Observation
 	if SameBefore(shown, now) {
 		return true
@@ -167,6 +170,9 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if len(values) == 0 {
 		return row, nil
 	}
+	if IsCall(row.Tool) {
+		return editCall(row, values)
+	}
 	if row.Class == goingtools.DocumentEdit {
 		return Row{}, refusal("a changed document operation needs a new proposal and review")
 	}
@@ -223,6 +229,9 @@ func hasSymbolicIssue(value any) bool {
 
 // ResolveCreates uses only keys attached to committed creates of this plan.
 func ResolveCreates(row Row, created map[int]string) (Row, error) {
+	if IsCall(row.Tool) {
+		return resolveCallCreates(row, created)
+	}
 	_, args, err := fieldArguments(row)
 	if err != nil {
 		return Row{}, err

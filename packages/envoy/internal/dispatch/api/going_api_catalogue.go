@@ -129,10 +129,11 @@ func goingAPIOperations(
 		Group:         goingAPIGroup(route.Pattern),
 		Query:         query,
 		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
+		Keyed:         keyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
 		QueryDefaults: route.Going.QueryDefaults,
 		Auto:          route.Going.Auto,
-		Undo:          route.Going.Undo,
-		Since:         route.Going.Since,
+		Undo:          goingAPIUndo(route.Going.Undo),
+		Since:         goingAPISince(route.Going.Since),
 		Edit:          route.Going.Edit,
 	}
 	if len(route.Body.Arms) == 0 {
@@ -185,10 +186,10 @@ func goingAPIArms(
 		operation.Picks = map[string]any{member: value}
 		operation.Needs = arm.Needs
 		operation.Auto = arm.Auto
-		operation.Undo = arm.Undo
+		operation.Undo = goingAPIUndo(arm.Undo)
 		operation.Edit = arm.Edit
 		if arm.Since.Kept() {
-			operation.Since = arm.Since
+			operation.Since = goingAPISince(arm.Since)
 		}
 		operations = append(operations, operation)
 	}
@@ -200,6 +201,26 @@ func goingAPIArmMember(route apiRoute) string {
 		return "kind"
 	}
 	return "state"
+}
+
+func goingAPIServed(pattern string) string {
+	if pattern == "" || strings.HasPrefix(pattern, "/api/") {
+		return pattern
+	}
+	return strings.TrimSuffix(goingAPIVersionPrefix, "/") + pattern
+}
+
+func goingAPIUndo(undo goingapi.Undo) goingapi.Undo {
+	undo.Pattern = goingAPIServed(undo.Pattern)
+	return undo
+}
+
+func goingAPISince(since goingapi.Since) goingapi.Since {
+	method, pattern, cut := strings.Cut(since.Read, " ")
+	if cut {
+		since.Read = method + " " + goingAPIServed(pattern)
+	}
+	return since
 }
 
 func goingAPIBody(emitted *openapi31.Operation) (json.RawMessage, error) {

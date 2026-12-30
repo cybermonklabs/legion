@@ -141,3 +141,34 @@ func TestTheGoingCatalogueLeavesOutWhatAPersonsSignInCannotCall(t *testing.T) {
 		t.Fatalf("the control opened %s to a person and the catalogue still leaves it out, so the caller rule is not what it reads", name)
 	}
 }
+
+func TestTheGoingCatalogueSaysWhichOperationsReplayUnderAKey(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := buildGoingAPI(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	answered, held := catalogue.Named(goingAskState + " state=answered")
+	if !held || !answered.Keyed {
+		t.Errorf("the answer of an ask is offered %t and keyed %t, want a keyed operation", held, answered.Keyed)
+	}
+	patch, held := catalogue.Named(goingIssuePatch)
+	if !held || patch.Keyed {
+		t.Errorf("%s, whose keying is chosen per request, is offered %t and keyed %t, want an unkeyed operation", goingIssuePatch, held, patch.Keyed)
+	}
+	checked := 0
+	for _, route := range served {
+		operation, offered := catalogue.Named(route.Method + " " + route.Pattern)
+		if !offered || route.Method == http.MethodGet || !route.NoRequestKey {
+			continue
+		}
+		checked++
+		if operation.Keyed {
+			t.Errorf("%s keeps no request key and is offered as keyed", operation.Name)
+		}
+	}
+	if checked == 0 {
+		t.Log("UNKNOWN: the served table offers no write that keeps no request key, so that case was not read")
+	}
+}

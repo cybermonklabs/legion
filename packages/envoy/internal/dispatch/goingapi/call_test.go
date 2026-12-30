@@ -22,11 +22,16 @@ func testCatalogue(t *testing.T) Catalogue {
 		Body: json.RawMessage(`{"type":"object","required":["state"],"properties":{"state":{"type":"string"},` +
 			`"expected_edited_at":{"type":["string","null"]}}}`),
 	}
+	resolve := Operation{
+		Name: "PUT /api/v2/comments/{id}/state state=resolved", Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state",
+		Group: "comments", Picks: map[string]any{"state": "resolved"},
+		Body: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"note":{"type":"string"}}}`),
+	}
 	read := Operation{
 		Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}", Group: "artifacts",
 		Query: []Parameter{{Name: "include"}}, QueryDefaults: map[string]string{"include": "text"},
 	}
-	catalogue, err := New([]Operation{patch, state, read}, nil, map[string]json.RawMessage{
+	catalogue, err := New([]Operation{patch, state, resolve, read}, nil, map[string]json.RawMessage{
 		"Label": json.RawMessage(`{"type":"string","minLength":1}`),
 	})
 	if err != nil {
@@ -62,6 +67,8 @@ func TestACallIsCheckedAgainstTheSchemaItsRouteDeclares(t *testing.T) {
 		{"an arm the body does not pick", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"declined"}}`, "is no operation of this Dispatch"},
 		{"an arm without the member it needs", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"answered"}}`, "body.expected_edited_at is required"},
 		{"an arm with its null", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"answered","expected_edited_at":null}}`, ""},
+		{"an arm whose schema leaves out the member it picks", `{"method":"PUT","path":"/api/v2/comments/C1/state","body":{"state":"resolved","note":"done"}}`, ""},
+		{"an arm with a member its schema refuses", `{"method":"PUT","path":"/api/v2/comments/C1/state","body":{"state":"resolved","owner":"x"}}`, "body.owner is no member this route takes"},
 		{"a read with a body", `{"method":"GET","path":"/api/v2/artifacts/X","body":{"a":1}}`, "is a read and takes no body"},
 		{"a query key the route does not declare", `{"method":"GET","path":"/api/v2/artifacts/X","query":{"limit":"3"}}`, "takes no query key"},
 	} {

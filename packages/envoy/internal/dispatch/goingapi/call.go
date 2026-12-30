@@ -97,10 +97,17 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 	if err := json.Unmarshal(operation.Body, &schema); err != nil {
 		return Operation{}, nil, fmt.Errorf("the body schema of %s does not read", operation.Name)
 	}
-	var body any = map[string]any{}
-	if call.Body != nil {
-		body = call.Body
+	checked := make(map[string]any, len(call.Body))
+	for member, value := range call.Body {
+		checked[member] = value
 	}
+	declared, _ := c.Schema(schema)["properties"].(map[string]any)
+	for member := range operation.Picks {
+		if _, own := declared[member]; !own {
+			delete(checked, member)
+		}
+	}
+	var body any = checked
 	if why := c.check(schema, body, "body", 0); why != "" {
 		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
 	}

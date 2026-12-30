@@ -27,13 +27,16 @@ type Holder struct {
 // Observation is the person-visible result of inspecting a proposed change.
 // Before may include inherited priority for display; it is not a value to write back.
 type Observation struct {
-	Item    string          `json:"item"`
-	Issue   string          `json:"issue,omitempty"`
-	Fields  []string        `json:"fields,omitempty"`
-	Before  json.RawMessage `json:"before"`
-	After   json.RawMessage `json:"after"`
-	Claim   *Holder         `json:"claim,omitempty"`
-	Deleted bool            `json:"-"`
+	Item     string          `json:"item"`
+	Issue    string          `json:"issue,omitempty"`
+	Fields   []string        `json:"fields,omitempty"`
+	Before   json.RawMessage `json:"before"`
+	After    json.RawMessage `json:"after"`
+	Claim    *Holder         `json:"claim,omitempty"`
+	Undoable bool            `json:"undoable"`
+	Editable []string        `json:"editable,omitempty"`
+	Source   *Source         `json:"source,omitempty"`
+	Deleted  bool            `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
@@ -42,7 +45,7 @@ type Observation struct {
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
 	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
@@ -149,8 +152,12 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		if shown.Item == "" {
 			return Plan{}, changeError(index, change.Tool, errors.New("backend did not identify the item"))
 		}
+		class := registeredWrites[change.Tool].Class
+		if IsCall(change.Tool) {
+			class = goingtools.Call
+		}
 		plan.Rows = append(plan.Rows, Row{
-			Number: index, Tool: change.Tool, Class: registeredWrites[change.Tool].Class, State: agentwire.StateWaiting,
+			Number: index, Tool: change.Tool, Class: class, State: agentwire.StateWaiting,
 			Arguments: change.Arguments, Needs: change.Needs, Observation: shown,
 		})
 	}
@@ -194,7 +201,7 @@ func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 	inputs := make([]proposalInput, len(changes))
 	for index, change := range changes {
 		tool, ok := registeredWrites[change.Tool]
-		if !ok {
+		if !ok && !IsCall(change.Tool) {
 			return nil, changeError(index, change.Tool, refusal("not a registered write"))
 		}
 		needs := slices.Clone(change.Needs)
@@ -206,11 +213,15 @@ func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 			}
 		}
 		arguments, err := decodeArguments(change.Arguments)
-		if err == nil {
+		switch {
+		case err != nil:
+		case IsCall(change.Tool):
+			_, err = checkCallInput(change.Arguments, needs, changes[:index])
+		default:
 			err = checkArguments(tool, arguments)
-		}
-		if err == nil {
-			err = checkIssueRefs(tool, arguments, needs, changes[:index])
+			if err == nil {
+				err = checkIssueRefs(tool, arguments, needs, changes[:index])
+			}
 		}
 		if err != nil {
 			return nil, changeError(index, change.Tool, err)
