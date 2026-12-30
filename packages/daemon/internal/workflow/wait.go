@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -164,7 +165,8 @@ func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		return err
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: run.Wait.ID}
+		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: run.Wait.ID,
+		WakeKind: pods.WakeWaitTime, WakeDetail: run.Wait.WaitingOn}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
