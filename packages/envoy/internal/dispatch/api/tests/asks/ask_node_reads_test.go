@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
@@ -29,6 +30,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	change := asks.Recorded(asks.StateAnswered, &answer, nil)
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
 	apitest.SettleAskAsTheCatchUp(t, database, askID, change)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}
@@ -215,6 +217,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, requested).Ask.ID
+	facts.LetRowsDiffer(t, database.Pool)
 	for _, answer := range []struct {
 		id, by string
 		body   map[string]any
@@ -334,6 +337,7 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	offered := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
 	apitest.ProcessAllPending(t, database, embedder)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)
 	}

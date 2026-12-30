@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -567,6 +568,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 		answer *string
 	}
 	rows := map[string]stood{}
+	facts.LetRowsDiffer(t, database)
 	for _, askID := range []string{c.own, documentAsk} {
 		var row stood
 		if err := database.QueryRow(ctx, `select state, answer::text from asks where id = $1::uuid`, askID).Scan(&row.state, &row.answer); err != nil {
