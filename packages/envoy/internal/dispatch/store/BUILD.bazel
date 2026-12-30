@@ -36,6 +36,9 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
 
+# keep
+_AUTOVACUUM = ["TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -80,7 +83,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + _READS_REST_ON + _TABLE_CLASSES + _AUTOVACUUM + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -213,6 +216,22 @@ go_test_part(
     ],
     deadline = 60,
     services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_autovacuum_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_AUTOVACUUM),
+    ],
+    deadline = 60,
+    services = ["postgres_autovacuum"],
     shared = True,
     tags = ["cpu:3"],
 )

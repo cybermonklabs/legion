@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -417,7 +418,7 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.Background()) }()
-	if _, err := writer.Exec(ctx, "set local lock_timeout = '2s'"); err != nil {
+	if _, err := writer.Exec(ctx, "set local lock_timeout = '4s'"); err != nil {
 		t.Fatal(err)
 	}
 	_, writeErr := writer.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -426,7 +427,68 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 		t.Fatalf("switch answered %v, want lock timeout", err)
 	}
 	if writeErr != nil {
-		t.Fatalf("the switch exhausted another version writer's two-second lock budget: %v", writeErr)
+		t.Fatalf("the switch exhausted another version writer's four-second lock budget: %v", writeErr)
+	}
+}
+
+func TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	conn := connectForTest(t, ctx, store)
+	var naptime string
+	if err := conn.QueryRow(ctx, "show autovacuum_naptime").Scan(&naptime); err != nil {
+		t.Fatal(err)
+	}
+	if naptime != "1s" {
+		testdb.SkipOutsideCI(t, "autovacuum_naptime is %s: run this on a server that starts it with 1s, as store_autovacuum_test does", naptime)
+	}
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	// One row to a page and a pause at each page keep the autovacuum at work past both runs below.
+	// Its settings come after the rows, so that it does not start on a table of one row.
+	for _, statement := range []string{
+		"alter table artifact_versions set (fillfactor = 10)",
+		`insert into artifact_versions (artifact_id, number, markdown, authors)
+			select id, n, repeat('Soundings. ', 80) || 'The Dalmatian coast.', '[]'
+			from artifacts, generate_series(2, 400) n where is_primary`,
+		`alter table artifact_versions set (autovacuum_vacuum_insert_threshold = 0, autovacuum_vacuum_insert_scale_factor = 0,
+			autovacuum_vacuum_cost_delay = 20, autovacuum_vacuum_cost_limit = 1)`,
+		"select pg_stat_force_next_flush()",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	autovacuum := func() (pid int) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select coalesce(max(v.pid), 0)
+			from pg_stat_progress_vacuum v join pg_stat_activity a using (pid)
+			where v.datname = current_database() and v.relid = 'artifact_versions'::regclass and a.backend_type = 'autovacuum worker'`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	worker := testwait.Until(t, "an autovacuum of artifact_versions", func() (int, bool) {
+		pid := autovacuum()
+		return pid, pid != 0
+	})
+	text := readMigrationText(t, downCommitsInItsDo)
+	impatient := strings.Replace(text, "'2s';\n  lock table", "'500ms';\n  lock table", 1)
+	if impatient == text {
+		t.Fatal("the switch does not set its lock_timeout where this test shortens it")
+	}
+	if err := runStatements(ctx, conn, impatient, psqlStops); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("beside an autovacuum, a switch that waits 500 ms answered %v, want lock timeout", err)
+	}
+	if now := autovacuum(); now != worker {
+		t.Fatalf("autovacuum worker %d ended before the down file ran beside it; worker %d is there now", worker, now)
+	}
+	if err := runStatements(ctx, conn, text, psqlStops); err != nil {
+		t.Fatalf("the down file did not get past an autovacuum: %v", err)
+	}
+	if !matchesIssue(t, ctx, store, key, "Dalmatian") || slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Error("the down file succeeded and left the issue out of date or the migration recorded")
 	}
 }
 

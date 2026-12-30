@@ -10,9 +10,18 @@
 -- To stay on the newer release after a run that stopped, finish this file, then run that release's
 -- migrations, which turn the function off again.
 --
--- The switch, and each write of an issue's words, waits at most 500 ms for a lock. The commit of an
--- issue's words has no such limit: it notifies, so it waits for the notifying commits ahead of it, and
--- a timeout there would end the run. This file sets no limit for its reads or its last delete either.
+-- The switch waits at most 2 s for its lock on artifact_versions, and new versions queue behind that
+-- wait. The limit must exceed deadlock_timeout, 1 s by default: only then does PostgreSQL cancel a
+-- routine autovacuum of the table for the waiting lock. It never cancels an autovacuum that prevents
+-- transaction ID wraparound this way, so beside one the file ends on the lock timeout and has changed
+-- nothing. Run it again once that autovacuum has ended, or end its process first, as a superuser or a
+-- member of pg_signal_autovacuum_worker, and run the file at once, before PostgreSQL starts another:
+--   select pg_terminate_backend(pid) from pg_stat_progress_vacuum
+--   where datname = current_database() and relid = 'artifact_versions'::regclass;
+--
+-- Each write of an issue's words waits at most 500 ms for a lock. Its commit has no such limit: it
+-- notifies, so it waits for the notifying commits ahead of it, and a timeout there would end the run.
+-- This file sets no limit for its reads or its last delete either.
 --
 -- A release that carries this migration applies it again when it next runs its migrations: by its
 -- migrate command, by a maintenance command that migrates first, and at a start unless
@@ -33,7 +42,7 @@ begin
     raise exception 'run this file at READ COMMITTED, on one session';
   end if;
 
-  set local lock_timeout = '500ms';
+  set local lock_timeout = '2s';
   lock table artifact_versions in share row exclusive mode;
 
   create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $function$
