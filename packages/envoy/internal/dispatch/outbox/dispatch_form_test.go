@@ -126,6 +126,42 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 	}
 }
 
+// A session's copy is one copy under either of its two subjects: an event that reached the session
+// on one of them plans it no send on the other.
+func TestAnEventPlansNoSecondSendToASessionItReachedUnderEitherSubject(t *testing.T) {
+	t.Parallel()
+	topic := "notifications.dispatch.issue.T-1.message.created"
+	legacy, form := contracts.LegacyAgentSubject("s1"), dispatchForm(t, "TT", "s1")
+	for _, row := range []struct {
+		name     string
+		recorded []string
+		listed   string
+		want     []string
+	}{
+		{name: "reached on the form, listed on it", recorded: []string{form}, listed: form, want: []string{topic}},
+		{name: "reached on the agent subject, listed on the form", recorded: []string{legacy}, listed: form, want: []string{topic}},
+		{name: "reached on the form, listed on the agent subject", recorded: []string{form}, listed: legacy, want: []string{topic}},
+		{name: "control: not reached", listed: form, want: []string{topic, form}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			event := &batchEvent{
+				pendingEvent:   pendingEvent{event: model.Event{ID: 1}, owner: "issue:T-1", due: true},
+				delivered:      recordedSetOf(row.recorded),
+				destinationsOf: []destination{{subject: topic}, {subject: row.listed}},
+			}
+			planChains([]*batchEvent{event})
+			var planned []string
+			for _, send := range event.sends {
+				planned = append(planned, send.dest.subject)
+			}
+			if !slices.Equal(planned, row.want) {
+				t.Fatalf("planned sends to %v, want %v", planned, row.want)
+			}
+		})
+	}
+}
+
 func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")

@@ -7,6 +7,7 @@ depends_on:
   dispatch-delivery: build
   dispatch-legion: build
   dispatch-lib: build
+  dispatch-telemetry: build
   envoy: build
   envoy-ci-evidence: runtime
   envoy-listener: build

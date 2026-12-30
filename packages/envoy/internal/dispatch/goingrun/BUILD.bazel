@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "goingrun",
     srcs = [
+        "conversations.go",
         "frames.go",
         "interaction.go",
         "lease.go",
@@ -26,6 +27,7 @@ go_test(
     name = "goingrun_test",
     srcs = [
         "claim_steps_test.go",
+        "conversations_test.go",
         "goingrun_test.go",
         "lock_waits_test.go",
     ],

@@ -124,9 +124,16 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 		}
 		said = append(said, plan.Rows[i].Reason)
 	}
-	hides, err := b.namesHidden(ctx, "", said)
+	written, err := goingRowWords(plan.Rows)
 	if err != nil {
 		return err
+	}
+	hides, err := b.namesHidden(ctx, "", append(slices.Clone(said), written...))
+	if err != nil {
+		return err
+	}
+	if slices.Contains(hides[len(said):], true) {
+		return planTargetRefusal()
 	}
 	if hides[0] {
 		plan.Summary = goingPlanSummaryWords
@@ -168,6 +175,23 @@ func (b *planBackend) readableUndo(ctx context.Context, lines []goingplan.UndoLi
 		}
 	}
 	return readable, nil
+}
+
+func goingRowWords(rows []goingplan.Row) ([]string, error) {
+	words := make([]string, 0, 3*len(rows))
+	for _, row := range rows {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+			if len(written) == 0 {
+				continue
+			}
+			said, err := goingFrameWords(written)
+			if err != nil {
+				return nil, err
+			}
+			words = append(words, said)
+		}
+	}
+	return words, nil
 }
 
 func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[string]string, error) {

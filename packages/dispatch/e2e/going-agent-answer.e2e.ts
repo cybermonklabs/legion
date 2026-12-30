@@ -1,5 +1,4 @@
 /** @stack real The bar searches a real Dispatch; these rows supply fixed answer frames at the HTTP boundary. */
-import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
@@ -16,7 +15,6 @@ for (const [name, text] of [
     const issue = await createIssue({ project: "CORE", title: "Quasar log" });
     await searchable("quasar", "issue", issue.key);
     const context = await asUser(browser, "alice");
-    await withAnswerCard(context, "alice");
     try {
       const page = await context.newPage();
       const writes: string[] = [];
@@ -82,7 +80,8 @@ for (const [name, text] of [
       if (cardBox === null || hitBox === null) throw new Error("the card or the hit drew no box");
       expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(hitBox.y);
       await expect(bar.locator("#search-option-line")).toHaveCount(0);
-      await expect(card.getByRole("button", { name: "Open in panel" })).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Open in panel" })).toBeVisible();
+      await expect(page.getByTestId("going-side-panel")).toHaveCount(0);
       expect(writes).toEqual([]);
       await box.press("Enter");
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}$`));

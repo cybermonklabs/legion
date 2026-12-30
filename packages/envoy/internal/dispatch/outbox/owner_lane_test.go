@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -196,6 +197,65 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	}
 }
 
+// replacedConnection leaves each send without an answer until its connection is replaced, which
+// closes replaced and fails the send.
+type replacedConnection struct {
+	publishOnly
+	sending, replaced chan struct{}
+}
+
+func (p *replacedConnection) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+func (p *replacedConnection) ConnectionChanged() <-chan struct{} { return p.replaced }
+
+func (p *replacedConnection) PublishAsync(contracts.Envelope) <-chan error {
+	answer := make(chan error, 1)
+	go func() {
+		<-p.replaced
+		answer <- fmt.Errorf("bus: %w: the connection was replaced", envoybustest.ErrUnavailable)
+	}()
+	select {
+	case p.sending <- struct{}{}:
+	default:
+	}
+	return answer
+}
+
+// TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner spends a wake on a second batch
+// while the first waits for its send. The connection is then replaced, so the first batch releases
+// its event and stops the scan. No later wake is due for that event: the scan must give back the one
+// it spent, or the event waits for an unrelated commit.
+func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T) {
+	t.Parallel()
+	publisher := &replacedConnection{sending: make(chan struct{}, 1), replaced: make(chan struct{})}
+	replace := sync.OnceFunc(func() { close(publisher.replaced) })
+	defer replace()
+	tracer := &statementTracer{}
+	outbox := holding(t, Deps{Store: tracedStore(t, messageToSend(t), tracer), Publisher: publisher})
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	ended := make(chan scanEnd, 1)
+	go func() { ended <- outbox.scan(ctx, unfenced{}) }()
+	testwait.Receive(t, "the first batch to send", publisher.sending)
+
+	outbox.wake <- struct{}{}
+	testwait.Until(t, "the second batch to read beside the first", func() (int, bool) {
+		reads := len(tracer.matching(readBatchSQL))
+		return reads, reads == 2
+	})
+	replace()
+
+	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{}) {
+		t.Fatalf("the scan ended %+v, want nothing lost or failed", end)
+	}
+	select {
+	case <-outbox.wake:
+	default:
+		t.Fatal("the scan kept the wake that its second batch spent, so nothing reads the event its first batch released")
+	}
+}
+
 type answeringTopics struct {
 	publishOnly
 	answers map[string]error
@@ -265,10 +325,11 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	if row := readEventRow(t, database, denied.ID); row.publishedAt != nil || row.nextAttempt == nil {
 		t.Fatalf("event %d has published_at %v and next_attempt_at %v, want it backed off", denied.ID, row.publishedAt, row.nextAttempt)
 	}
-	attempts, failure, _ = eventState(t, database, unreachable.ID)
-	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || row.publishedAt != nil || row.nextAttempt != nil {
-		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_at %v and next_attempt_at %v, want it released with no attempt counted: 0, none, none and none",
-			unreachable.ID, attempts, publishFailure(failure), row.publishedAt, row.nextAttempt)
+	reached = []string{contracts.LegacyDispatchIssueSubject("T-1", unreachable.Type)}
+	attempts, failure, destinations = eventState(t, database, unreachable.ID)
+	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || !slices.Equal(destinations, reached) || row.publishedAt != nil || row.nextAttempt != nil {
+		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v, published_at %v and next_attempt_at %v, want it released with no attempt counted and %v reached",
+			unreachable.ID, attempts, publishFailure(failure), destinations, row.publishedAt, row.nextAttempt, reached)
 	}
 	attempts, failure, destinations = eventState(t, database, next.ID)
 	if row := readEventRow(t, database, next.ID); attempts != 0 || failure != nil || len(destinations) != 0 || row.publishedAt != nil || row.nextAttempt != nil {
@@ -416,7 +477,7 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	holder := holding(t, deps).instance
 	stage := func() []pendingEvent {
 		t.Helper()
-		pending, stopped, _, err := readBatch(ctx, deps)
+		pending, stopped, _, err := readBatch(ctx, deps, holder)
 		if err != nil {
 			t.Fatalf("read the batch: %v", err)
 		}

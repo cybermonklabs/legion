@@ -18,13 +18,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,7 +52,28 @@ type recipientFixture struct {
 	unanswered                                                        bool
 	rolesUnavailable                                                  bool
 	beforeResolve                                                     func()
-	relay                                                             model.RelayFunc
+	observeResolve                                                    func(context.Context, func() context.Context)
+	observeInterests                                                  func(context.Context)
+	holdInterests                                                     func(*http.Request)
+	recipientRoles
+	relay model.RelayFunc
+}
+
+type recipientTransport struct {
+	http.RoundTripper
+	fixture *recipientFixture
+}
+
+func (transport recipientTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/v1/interests/" {
+		transport.fixture.mu.Lock()
+		observe := transport.fixture.observeInterests
+		transport.fixture.mu.Unlock()
+		if observe != nil {
+			observe(r.Context())
+		}
+	}
+	return transport.RoundTripper.RoundTrip(r)
 }
 
 func newRecipientFixture(t *testing.T) *recipientFixture {
@@ -61,6 +83,12 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/v1/interests/":
+			f.mu.Lock()
+			hold := f.holdInterests
+			f.mu.Unlock()
+			if hold != nil {
+				hold(r)
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if f.unanswered {
@@ -124,20 +152,27 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
-		ResolveWriteDestinations: func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		ResolveWriteDestinations: func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 			f.mu.Lock()
 			before := f.beforeResolve
 			f.beforeResolve = nil
+			observe := f.observeResolve
+			deps := outbox.Deps{Store: f.db, RoleClaims: f.claims, Sessions: f.sessions}
 			f.mu.Unlock()
 			if before != nil {
 				before()
 			}
-			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: f.db}, ids)
+			if observe != nil {
+				observe(ctx, envoy)
+			}
+			return outbox.SelectWriteDestinations(ctx, envoy, deps, ids)
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	deps.Envoy = envoy.New(listener.URL, envoy.WithAccountTokenFile(listenerToken),
+		envoy.WithHTTPClient(&http.Client{Transport: recipientTransport{RoundTripper: listener.Client().Transport, fixture: f}}))
 	mux := http.NewServeMux()
 	background := api.Register(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
@@ -470,16 +505,17 @@ func recipientEdit(*recipientFixture) any {
 }
 
 type recipientPublisher struct {
+	envoybustest.NoBatches
 	mu       sync.Mutex
 	subjects map[string][]string
 	actors   map[string]string
 	changed  chan struct{}
 }
 
-func (p *recipientPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-func (p *recipientPublisher) Connected() bool                         { return true }
-func (p *recipientPublisher) ConnectionChanged() <-chan struct{}      { return p.changed }
-func (p *recipientPublisher) Probe(time.Duration) error               { return nil }
+func (p *recipientPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
+func (p *recipientPublisher) Connected() bool                                  { return true }
+func (p *recipientPublisher) ConnectionChanged() <-chan struct{}               { return p.changed }
+func (p *recipientPublisher) Probe(time.Duration) error                        { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	p.subjects[item.SourceEventID] = append(p.subjects[item.SourceEventID], subject)
@@ -495,7 +531,7 @@ func (p *recipientPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
 	return p.record(subject, item)
 }
-func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.record(subject, item)
 }
 
@@ -988,6 +1024,25 @@ func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
 	}, false, uuid.NewString(), false))
 	if answer.Known {
 		t.Fatalf("unresolved mention established a known audience: %#v", answer)
+	}
+
+	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'role:reviewer' where key = $1`, f.issue); err != nil {
+		t.Fatal(err)
+	}
+	failed := silentRoles{wait: func(ctx context.Context) {
+		if err := ctx.Err(); err != nil {
+			t.Errorf("the role read started with an ended context: %v", err)
+		}
+	}}
+	f.mu.Lock()
+	f.rolesUnavailable = false
+	f.claims, f.sessions = failed, failed
+	f.interests = map[string][]string{"subscriber": {"notifications.dispatch.issue." + f.issue + ".>"}}
+	f.mu.Unlock()
+	answer = f.commentWhile(t, "Sent while the role read fails immediately.")
+	want := []string{"person:alice inbox", "role:reviewer unknown", "session:subscriber subscribed"}
+	if got := recipientStates(answer); answer.Known || !slices.Equal(got, want) {
+		t.Errorf("the recipients are %q, known %t, want %q, not known", got, answer.Known, want)
 	}
 }
 

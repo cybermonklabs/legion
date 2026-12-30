@@ -11,6 +11,7 @@ import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { PlanDrawingPage, PlannedDocument } from "../going/page/Planned";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
@@ -147,36 +148,39 @@ export function DocumentPage(): ReactNode {
   };
 
   return (
-    <section className="space-y-6">
-      <ArtifactHeader
-        artifact={artifact.data}
-        highlight={false}
-        isClosed={false}
-        onShowDiffChange={setShowDiff}
-        showDiff={showDiff}
-        showVersionPicker
-        toolbar={artifact.data.kind === "doc" ? toolbar : undefined}
-        version={version}
-      >
-        <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
-        {artifact.data.kind === "doc" ? (
-          <ArtifactDocument
-            artifact={artifact.data}
-            askId={item?.kind === "ask" ? item.id : undefined}
-            commentId={item?.kind === "comment" ? item.id : undefined}
-            highlightTerm={highlightTerm}
-            isClosed={false}
-            onToolbarChange={handleToolbarChange}
-            onVersionChange={selectVersion}
-            owner={owner}
-            showDiff={showDiff}
-            version={version}
-          />
-        ) : (
-          <ArtifactBlobView artifact={artifact.data} version={version} />
-        )}
-      </ArtifactHeader>
-      <ReferencedBy reference={buildDispatchReference(documentReferenceRoute(artifact.data))} />
-    </section>
+    <PlanDrawingPage>
+      <section className="space-y-6">
+        <PlannedDocument artifact={artifact.data.id} />
+        <ArtifactHeader
+          artifact={artifact.data}
+          highlight={false}
+          isClosed={false}
+          onShowDiffChange={setShowDiff}
+          showDiff={showDiff}
+          showVersionPicker
+          toolbar={artifact.data.kind === "doc" ? toolbar : undefined}
+          version={version}
+        >
+          <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+          {artifact.data.kind === "doc" ? (
+            <ArtifactDocument
+              artifact={artifact.data}
+              askId={item?.kind === "ask" ? item.id : undefined}
+              commentId={item?.kind === "comment" ? item.id : undefined}
+              highlightTerm={highlightTerm}
+              isClosed={false}
+              onToolbarChange={handleToolbarChange}
+              onVersionChange={selectVersion}
+              owner={owner}
+              showDiff={showDiff}
+              version={version}
+            />
+          ) : (
+            <ArtifactBlobView artifact={artifact.data} version={version} />
+          )}
+        </ArtifactHeader>
+        <ReferencedBy reference={buildDispatchReference(documentReferenceRoute(artifact.data))} />
+      </section>
+    </PlanDrawingPage>
   );
 }
