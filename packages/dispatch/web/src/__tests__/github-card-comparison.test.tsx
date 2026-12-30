@@ -1171,6 +1171,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(afterGap.find((hit) => hit.path === workflow)?.proxy).not.toBe('stored');
       const starts = afterGap.filter((hit) => hit.path === workflow && hit.upstream !== undefined).map((hit) => hit.at);
       expect(starts.filter((at) => at < (starts[0] ?? 0) + 30_000)).toHaveLength(1);
+      expect(intermediate?.checks).toBe('pending');
       expect(end.checks).toBe('failure');
     }
     if (!baseline && name === 'workflow-prefix-invalidation') {
