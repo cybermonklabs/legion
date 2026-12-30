@@ -66,6 +66,12 @@ func clusteredHubSelector(release string) map[string]string {
 
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
+// StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
+// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
+// and makes none, and beside AuthCallout it narrows the static users
+// (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
+// AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
+//
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
 // that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
@@ -96,6 +102,7 @@ type ClusteredNatsHubArgs struct {
 	ExporterImage             string                              `pulumi:"exporterImage"`
 	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
 	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
 	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
 	DiskSizeGb                *int                                `pulumi:"diskSizeGb,optional"`
@@ -438,6 +445,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}

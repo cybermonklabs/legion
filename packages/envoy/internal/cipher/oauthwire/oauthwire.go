@@ -355,7 +355,11 @@ func JoinProjects(projects []string) string { return strings.Join(projects, " ")
 
 const NotHeldUntilPassed int64 = 1
 
-const MaxValidFor = 8 * time.Second
+// MaxValidFor bounds producer emission and reader reuse from the request's send.
+const MaxValidFor = 6 * time.Second
+
+// MaxAcceptedValidFor preserves the historical wire range across rollout and rollback.
+const MaxAcceptedValidFor = 8 * time.Second
 
 // ValidForSkew is how long before a token's expiry the broker stops counting an introspection
 // answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
@@ -523,8 +527,9 @@ type Introspection struct {
 	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
 	// count it from their own send of the introspection on their monotonic clocks, admit nobody
 	// once it has passed, and admit nobody on an active answer that names none or names a count
-	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached. A reader
-	// built before it reads exp and not_held_until as it always has.
+	// outside 0 to MaxAcceptedValidFor, which each answers as a broker that could not be reached.
+	// Readers clamp historical answers to MaxValidFor. A reader built before this member reads exp
+	// and not_held_until as it always has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
