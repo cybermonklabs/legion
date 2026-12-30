@@ -684,8 +684,25 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's architect start")
-		launch, launched := read.launch()
 		stopController()
+		diagArchitect := mustClaimToken(t, child.Key, claim.RoleArchitect)
+		diag := func(when string) {
+			c, found, err := rig.st.ReadClaim(rig.ctx, diagArchitect)
+			t.Logf("DIAG %s: sandbox tree label %q mode %q; architect found=%t err=%v state=%s tree=%s locator=%+v lastStartFailure=%q",
+				when, rig.api.label(child.sandbox, "legion.dev/tree"), rig.api.mode(child.sandbox), found, err, c.State, c.Tree, c.Locator, c.LastStartFailure)
+		}
+		diag("before the planner's task launch")
+		t.Cleanup(func() {
+			diag("at the end")
+			for _, line := range strings.Split(rig.logs.String(), "\n") {
+				if strings.Contains(line, "relabel") || strings.Contains(line, "new tree") || strings.Contains(line, "does not fit") || strings.Contains(line, "planner") {
+					t.Log("DIAG log: " + line)
+				}
+			}
+		})
+		stopReconcile := rig.api.loop(t, rig.api.reconcile)
+		launch, launched := read.launch()
+		stopReconcile()
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
 		}
@@ -829,6 +846,16 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 	run("the rows of the member's admission")
+	{
+		facts, ferr := w.readLocalTaskIssueFacts(ctx, member.Key)
+		allowed, aerr := w.taskLaunchAllowed(ctx, member.Key)
+		var rootSlots, memberSlots int
+		_ = pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, root.Key).Scan(&rootSlots)
+		_ = pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, member.Key).Scan(&memberSlots)
+		m := readIssue(t, pool, member.Key)
+		t.Logf("DIAG after the tick: member facts %+v %v; launch allowed %t %v; slots root %d member %d; member %s %q stopped by %q at generation %d",
+			facts, ferr, allowed, aerr, rootSlots, memberSlots, m.Phase, m.Status, m.StoppedBy, m.Generation)
+	}
 	launch, launched := takeFromTheTaskRead(t, ctx, w, board, *readIssue(t, pool, member.Key), implement).launch()
 	if !launched || launch.Claim != worker {
 		t.Fatalf("the read of the member's tasks launched %+v (found %t), want its attempt launched on the implementer %s", launch, launched, worker)
