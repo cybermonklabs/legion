@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 
-import type { PresetSignalLine } from "../features/issue-page/PresetSignalText";
+import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: PresetSignalLine;
+  readonly detail?: CountSignalLine;
   readonly label: string;
   readonly value: string;
 }

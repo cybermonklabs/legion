@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
 import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -14,7 +15,6 @@ import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { PageButton } from "./PageButton";
-import { type PresetSignalLine, PresetSignalText } from "./PresetSignalText";
 import { pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -52,12 +52,12 @@ export function IssuePresets({
   const nameId = (preset: Preset) => `${ids}-name-${preset}`;
   const signalId = (preset: Preset) => `${ids}-signal-${preset}`;
   const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
-  const drawnSignal = (preset: Preset): PresetSignalLine | undefined => {
+  const drawnSignal = (preset: Preset): CountSignalLine | undefined => {
     if (isFilter(preset)) {
-      return { preset, room: SIGNAL_ROOM[preset], signal: signalWords(signals?.[preset]) };
+      return { name: preset, room: SIGNAL_ROOM[preset], signal: signalWords(signals?.[preset]) };
     }
     return preset === "threads" && threads !== undefined
-      ? { preset, room: "", signal: signalWords(threads) }
+      ? { name: preset, room: "", signal: signalWords(threads) }
       : undefined;
   };
   const activeSignal = drawnSignal(active);
@@ -142,7 +142,7 @@ export function IssuePresets({
               <span data-preset-name="" {...pageChrome}>
                 {PRESET_NAMES[active]}
               </span>
-              {activeSignal === undefined ? null : <PresetSignalText {...activeSignal} />}
+              {activeSignal === undefined ? null : <CountSignal {...activeSignal} />}
             </span>
             <MenuMark />
           </DisplayMenu>
@@ -212,7 +212,7 @@ export function IssuePresets({
                 }}
                 onMouseDown={(event) => event.preventDefault()}
               >
-                {drawn === undefined ? null : <PresetSignalText {...drawn} id={signalId(preset)} />}
+                {drawn === undefined ? null : <CountSignal {...drawn} id={signalId(preset)} />}
               </label>
             </span>
           );
@@ -247,12 +247,16 @@ function step(key: string, at: number, count: number): number | undefined {
   return undefined;
 }
 
-function signalWords(signal: PresetSignal | undefined): PresetSignalLine["signal"] {
+function signalWords(signal: PresetSignal | undefined): CountSignalLine["signal"] {
   if (signal === undefined) return undefined;
   const { count, flag, unit } = signal;
   return {
     count,
-    flag: flag && { ...flag, words: FILTER_SIGNAL_WORDS[flag.word] },
+    flag: flag && {
+      ...flag,
+      tone: flag.word === "failing" ? "failed" : "decision",
+      words: FILTER_SIGNAL_WORDS[flag.word],
+    },
     unit: unit && FILTER_SIGNAL_WORDS[unit],
   };
 }

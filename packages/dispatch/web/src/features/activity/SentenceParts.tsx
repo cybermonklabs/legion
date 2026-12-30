@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
-import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
+import { AgentName, type AgentPart, askResolutionParts } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -107,11 +107,14 @@ export function SentenceParts({
         </Fragment>
       );
     }
-    const words = (
-      <AgentParts parts={[part]}>
-        {text === undefined ? undefined : (written) => text(written, index)}
-      </AgentParts>
-    );
+    const words =
+      typeof part !== "string" ? (
+        <AgentName {...part} inline />
+      ) : text === undefined ? (
+        part
+      ) : (
+        text(part, index)
+      );
     return (
       // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
       <Fragment key={index}>

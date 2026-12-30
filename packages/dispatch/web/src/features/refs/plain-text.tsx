@@ -5,6 +5,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useSt
 import type { DisplayTree } from "../../api/types";
 import {
   citedReferences,
+  type MarkdownHeadline,
   type ReferenceName,
   type ReferenceNameLookup,
   type ReferenceNaming,
@@ -206,7 +207,15 @@ function useOwnNameReads(
   );
 }
 
-export function useReferenceNames(addresses: readonly string[], issue: string | undefined) {
+interface OwnNameReads {
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
+  readonly reads: ReactNode;
+}
+
+export function useReferenceNames(
+  addresses: readonly string[],
+  issue: string | undefined
+): OwnNameReads & { readonly names: ReferenceNameLookup } {
   const lookup = useNameLookup();
   const reads = useOwnNameReads(addresses, issue, lookup);
   return { names: lookup.names, reads };
@@ -233,7 +242,7 @@ export function usePlainHeadline(
     source,
     taskComments,
   }: PlainHeadlineOptions
-) {
+): OwnNameReads & { readonly text: MarkdownHeadline | undefined } {
   const lookup = useNameLookup(seed);
   const [asksQuestions, setAsksQuestions] = useState(false);
   const questionMap = useQuestionMap(source, asksQuestions).answer;

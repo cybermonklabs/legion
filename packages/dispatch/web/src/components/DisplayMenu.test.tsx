@@ -348,9 +348,12 @@ test("a choice's detail is drawn after its words, and its radio is named by both
           options: [
             {
               detail: {
-                preset: "verification",
+                name: "verification",
                 room: "min-w-20",
-                signal: { count: 3, flag: { count: 1, word: "failing", words: "failing" } },
+                signal: {
+                  count: 3,
+                  flag: { count: 1, tone: "failed", word: "failing", words: "failing" },
+                },
               },
               label: "Verification",
               value: "verification",

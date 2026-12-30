@@ -12,10 +12,9 @@ const VARIANT: Readonly<Record<TextButtonTone, TextVariant>> = {
 
 export type TextButtonProps = Omit<PressProps, "type"> & {
   readonly tone?: TextButtonTone;
-  readonly corner?: TextCorner;
 } & (
-    | { readonly children: string; readonly wrap?: false }
-    | { readonly children: ReactNode; readonly wrap: true }
+    | { readonly children: string; readonly wrap?: false; readonly corner?: never }
+    | { readonly children: ReactNode; readonly wrap: true; readonly corner?: TextCorner }
   );
 
 export function TextButton({
