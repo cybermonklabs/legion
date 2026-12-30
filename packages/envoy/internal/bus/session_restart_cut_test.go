@@ -551,21 +551,28 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 	t.Parallel()
 	const newStream = "the-stream-made-again"
 	unwritten := errors.New("the resume record was not written")
+	bystander := func(t *testing.T, owner *Client, _ string) {
+		publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "the new stream grows to the old start")
+	}
+	another := func(t *testing.T, owner *Client, session string) {
+		record, err := json.Marshal(SessionResumeRecord{StreamID: newStream})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishStored(t, owner, SessionResumeSubject(session), string(record))
+	}
+	nothing := func(*testing.T, *Client, string) {}
 	for i, row := range []struct {
 		name  string
+		grown bool
 		fails error
-		grows func(t *testing.T, owner *Client, session string)
+		write func(t *testing.T, owner *Client, session string)
 	}{
-		{"its record cannot be written", unwritten, func(t *testing.T, owner *Client, _ string) {
-			publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "the new stream grows to the old start")
-		}},
-		{"another writer's record comes first", nil, func(t *testing.T, owner *Client, session string) {
-			record, err := json.Marshal(SessionResumeRecord{StreamID: newStream})
-			if err != nil {
-				t.Fatal(err)
-			}
-			publishStored(t, owner, SessionResumeSubject(session), string(record))
-		}},
+		{"its record cannot be written", false, unwritten, bystander},
+		{"another writer's record comes first", false, nil, another},
+		{"the new stream has grown and its record cannot be written", true, unwritten, nothing},
+		{"the new stream has grown and another writer's record comes first", true, nil, another},
+		{"the new stream has grown and its record is written", true, nil, nothing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -601,9 +608,12 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 					return err
 				}
 				unseen = publishStored(t, owner, filters[0], "unseen")
+				if row.grown {
+					bystander(t, owner, session)
+				}
 				return nil
 			})
-			setRecordFault(consumers, func(string) error { row.grows(t, owner, session); return row.fails })
+			setRecordFault(consumers, func(string) error { row.write(t, owner, session); return row.fails })
 			start, err := consumers.RestartAtFloor(ctx, session, filters)
 			if !errors.Is(err, row.fails) || unseen == 0 {
 				t.Fatalf("UNKNOWN: RestartAtFloor whose stream was made again, with a message at %d = %+v, %v; want %v", unseen, start, err, row.fails)

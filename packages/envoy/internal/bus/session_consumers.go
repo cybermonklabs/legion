@@ -603,10 +603,14 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		redeliver = info.NumAckPending > 0
 		prior = info
 		dropped := s.droppedFilterSubjects(info.Config, filters)
+		var startOf string
 		if cause == recreateConsumerGone {
 			s.setPendingStart(name, startSeq)
+			if read, err := stream.wait(ctx); err == nil {
+				startOf = read.id
+			}
 		}
-		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd); err != nil {
+		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd, startOf); err != nil {
 			if cause == recreateConsumerGone && pastEnd {
 				s.setPendingPastEnd(name)
 			}
