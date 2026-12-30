@@ -197,6 +197,21 @@ check "a finding that names Bazel is the same finding in both trees" "$(is "$sta
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
+echo "case: the candidate has a pointer and the graph checkout can expand it"
+printf 'bazel/query-input.py filter=lfs\n' > "$root/.git/info/attributes"
+git -C "$root" config filter.lfs.smudge 'if test "${GIT_LFS_SKIP_SMUDGE:-}" = 1; then cat; else sed s/candidate/materialized/; fi'
+git -C "$root" config filter.lfs.clean 'sed s/materialized/candidate/'
+git -C "$root" diff --quiet HEAD --
+: > "$RULE_LOG"
+status=0
+output=$(env -u GIT_LFS_SKIP_SMUDGE -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the graph checkout keeps the candidate pointer" "$(is "$(grep -c 'head-tree.*//a:candidate_test' "$RULE_LOG")" 1)"
+check "a filtered candidate uses a fresh graph" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the filtered candidate still passes inventory" "$(is "$status" 0)"
+rm "$root/.git/info/attributes"
+git -C "$root" config --remove-section filter.lfs
+
 echo "case: Bazel ignores directories, not files with the same names"
 mkdir -p "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
 touch "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
