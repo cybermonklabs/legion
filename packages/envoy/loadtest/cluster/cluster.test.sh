@@ -239,6 +239,15 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+diag_trace=$(dirname -- "$tmp")/diag-trace.$$
+cat >"$diag_trace.env" <<'EOF'
+PS4='@${EPOCHREALTIME} ${BASHPID} ${BASH_SOURCE-none}:${LINENO} '
+set -x
+EOF
+exec 19>>"$diag_trace"
+export BASH_XTRACEFD=19 BASH_ENV=$diag_trace.env
+diag_started=$EPOCHREALTIME
+source "$diag_trace.env"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -13597,3 +13606,19 @@ fi
 
 "part_${cluster_test_part//-/_}"
 check_part_end "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"
+
+{ set +x; } 2>/dev/null
+unset BASH_ENV
+printf 'DIAG started %s ended %s times:\n' "$diag_started" "$EPOCHREALTIME"
+times
+awk -v main="$$" '
+  !/^@+[0-9]+[.][0-9]+ [0-9]+ / { next }
+  { sub(/^@+/, ""); lines++; ts = $1; pid = $2; n = split($3, path, "/"); at = path[n]
+    if (!(pid in last)) { pids++; last[pid] = ts; }
+    else { d = ts - last[pid]; self[where[pid]] += d; hits[where[pid]]++
+      if (pid == main && d > 0.05) printf "DIAGMAIN %.2f %.2f %s\n", last[pid], d, substr(what[pid], 1, 150) }
+    last[pid] = ts; where[pid] = at; $1 = $2 = $3 = ""; what[pid] = at " " $0; words[$4]++ }
+  END { print "DIAGSUM lines " lines " traced processes " pids
+    for (w in self) if (self[w] > 0.15) printf "DIAGSELF %.2f %d %s\n", self[w], hits[w], w
+    for (w in words) if (words[w] > 60) printf "DIAGWORD %d %s\n", words[w], w }' "$diag_trace"
+exit 1
