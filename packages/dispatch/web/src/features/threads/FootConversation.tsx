@@ -109,7 +109,6 @@ function useFootOpen(
       return {
         cap: openRepliesCap(pane),
         open:
-          choices.get(threadId) ??
           conversationOpens({
             foot: foot.offsetHeight - (area.current?.offsetHeight ?? 0),
             item: drawn.offsetHeight + padding,
