@@ -1,0 +1,16 @@
+# nats-native-admitted-once-the-sessions-changed: a session on native gets in at a server with the step once the setting names the sessions alone, while its listeners and Dispatch still stand in $G.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver/only_the_sessions
+# must fail: TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver/all_but_Dispatch
+# must fail: TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver/all_but_a_listener
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -67,7 +67,7 @@
+ 		return today, nil
+ 	case deps.NativeGrant == nil:
+ 		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
+-	case account != "" && !deps.Changed.NativeReady():
++	case account != "" && !deps.Changed.Has(natslayout.KindSession):
+ 		return unknown(fmt.Errorf("natscallout: %s does not name the sessions, every kind of listener and Dispatch, so a session on the path native would reach nobody from %s", natslayout.KindsVariable, account))
+ 	}
+ 	grant, err := deps.NativeGrant(session)

@@ -1,0 +1,30 @@
+# nats-verify-closed-list-unchecked: the declaration is not held to the closed list, neither for a crossing from CLIENTS that the list does not hold nor for a listed family that nothing carries.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/clients-imports-envoy-root
+# must fail: TestTheVerifierRefuses/jetstream-imports-unlisted-family
+# must fail: TestTheVerifierRefuses/kept-root-crossed
+# must fail: TestTheVerifierRefuses/legion-lane-dropped
+# must fail: TestTheVerifierRefuses/closed-list-family-added
+# must fail: TestTheVerifierRefuses/closed-list-family-under-another-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -210,6 +210,9 @@
+ }
+ 
+ func closedCrossing(j *judge) {
++	if j.l.Step == natslayout.StepSession {
++		return
++	}
+ 	notifications := j.holder(bus.Stream)
+ 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
+ 	for _, x := range j.arrivals {
+@@ -1114,6 +1117,9 @@
+ }
+ 
+ func closedListCrossed(j *judge) {
++	if j.l.Step == natslayout.StepSession {
++		return
++	}
+ 	notifications := j.holder(bus.Stream)
+ 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
+ 		if !slices.ContainsFunc(j.arrivals, func(x arrival) bool {

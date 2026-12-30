@@ -3,7 +3,7 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/control-direct-get
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/control-stream-level-direct-get
 # package: ./infra/core/
-# must fail: TestEachRenderRefusalNamesItsInput/declaration/containment
+# must fail: TestEachRenderRefusalNamesItsInput/declaration/session
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
 @@ -119,9 +119,6 @@
