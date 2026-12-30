@@ -13,7 +13,7 @@ The separate `/api/v1/search/results` path makes a build older than that route r
 
 The broadened read has all of the time that the first read left.
 Where it runs out of time, or an administrator cancels it, the search times out, because the first, empty answer would hide items that the search may hold.
-A keywords-only search then ends in a 503; a full search runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
+A search that runs on keywords alone then ends in a 503; one whose meaning half ran too runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
 A search by an author runs its capped count before each read, in the same time, and times out in the same way where a count runs out.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
