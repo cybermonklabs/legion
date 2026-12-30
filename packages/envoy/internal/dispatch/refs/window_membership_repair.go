@@ -37,7 +37,7 @@ func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier
 		writers_drained_at is not null from embedding_window_membership_repair where id for update`).Scan(&active, &drained); err != nil {
 		return false, err
 	}
-	if !active || drained {
+	if active = true; drained {
 		return active, tx.Commit(ctx)
 	}
 	if !barrier.captured {

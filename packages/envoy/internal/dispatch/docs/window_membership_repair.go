@@ -179,9 +179,6 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	}
 	current := indexed != nil && *indexed == source.number
 	refuse := func(reason lastingRefusal) (bool, error) {
-		if settling && source.readable && !source.owner.Retired {
-			return false, nil
-		}
 		return false, reason
 	}
 	if !source.owner.Retired && !current {
@@ -224,10 +221,8 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		case indexHolds(rows, markdown, blocks, otherRendering):
 		case stranded:
 			return refuse(refusedLiveText)
-		case !current:
-			return refuse(refusedRetiredIndex)
 		default:
-			return refuse(refusedIndex)
+			return false, errors.New("window membership could not be reconstructed")
 		}
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {

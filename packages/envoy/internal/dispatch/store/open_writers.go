@@ -14,7 +14,7 @@ func OpenWriters(ctx context.Context, q Queryer, activity string) ([]string, err
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
 		from pg_catalog.pg_locks l left join `+cmp.Or(activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where l.pid <> pg_backend_pid()
-		and (a.pid is null or (a.datname = current_database() and `+ClientBackend+`))
+		and a.datname = current_database() and `+ClientBackend+`
 		and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'`).Scan(&writers); err != nil {
 		return nil, fmt.Errorf("read the open transactions: %w", err)
 	}

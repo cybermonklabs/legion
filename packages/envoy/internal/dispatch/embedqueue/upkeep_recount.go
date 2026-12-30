@@ -211,7 +211,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	if err := repairWindows(queued, commitChunkRows, settleQueuedWindows); err != nil {
 		return active, err
 	}
-	if err := repairWindows(aged, coverageStatementRows, refreshWindowAges); err != nil {
+	if err := repairWindows(aged, coverageStatementRows, settleQueuedWindows); err != nil {
 		return active, err
 	}
 	d.log().Info("dispatch embedqueue: upkeep recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
@@ -346,12 +346,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 }
 
 func refreshWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
-	kinds, ids, err := lockRecountedWindows(ctx, tx, keys, at)
-	if err != nil || len(ids) == 0 {
-		return err
-	}
-	_, err = tx.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids)
-	return err
+	return settleQueuedWindows(ctx, tx, keys, at)
 }
 
 func settleQueuedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {

@@ -267,12 +267,6 @@ var laterObjects = []struct {
 		held: `select to_regclass('public.document_block_text_store') is not null`,
 		drop: `drop view public.document_block_text_store`,
 	},
-	{
-		name: "the functions of an owner's queued windows", migration: 20261230112300,
-		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
-		drop: `drop function public.embedding_queue_drop_windows(text, text, text[]);
-			drop function public.embedding_queue_windows(text, text)`,
-	},
 }
 
 // withLaterObjects runs fill on a database that holds what the block index and the writer of windows
