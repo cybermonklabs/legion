@@ -70,7 +70,7 @@ func (v podVerifier) Verify(ctx context.Context, raw string) (identity.PodClaims
 	if claims.PodUID == "" {
 		return identity.PodClaims{}, fmt.Errorf("projected token is not bound to a pod")
 	}
-	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer}, nil
+	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer, Expiry: claims.Expiry}, nil
 }
 
 // callerVerifier is the pod verifier as an API or NATS caller's: the account is the token's

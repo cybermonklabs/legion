@@ -213,7 +213,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The call carried to the service runs on the call's own context, and its watch reads under a
 	// bound of its own from the context of its grant's entry (readCarried).
 	r.Header.Del(requests.AirlockPodTokenHeader)
-	r = r.WithContext(requests.WithAirlockPodToken(podperson.WithEstablishedConnection(r.Context()), info.podToken))
+	r = r.WithContext(requests.WithAirlockPodToken(podperson.WithProvedPod(r.Context(), info.pod), info.podToken))
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	connection, removed, err := s.readConnection(reads, info.password)
@@ -1337,7 +1337,8 @@ func noSlotValue(chosen pair) string {
 // carryRead is what one read of readCarried's, made on ctx, answers for the calls that depend on
 // the grant: a refusal of this grant ends them, in the status, code and words every other call of
 // that grant is refused with, and anything else is a read that did not happen, which grantRefusal
-// has logged and which ends nothing.
+// has logged and which ends nothing until the Pod token the connection's CONNECT verified has
+// expired (podperson.ProvedPod), and ends them 403 MANAGED_POD_UNVERIFIED from then on.
 //
 // What tells the two apart is grantRefusal's own answer and not the error, because the two do
 // not always agree: a mint whose upstream could not be asked reaches here as an ErrMintFailed,
@@ -1348,6 +1349,10 @@ func noSlotValue(chosen pair) string {
 func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall {
 	status, code, why := s.grantRefusal(ctx, read, err)
 	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden {
+		return &cutCall{status, code, why}
+	}
+	if proved, established := podperson.ProvedPodOf(ctx); established && proved.ExpiredAt(s.clock.Now()) {
+		status, code, why = s.grantRefusal(ctx, read, podperson.ErrManagedPodUnverified)
 		return &cutCall{status, code, why}
 	}
 	return nil

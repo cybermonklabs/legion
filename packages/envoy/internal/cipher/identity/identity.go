@@ -125,6 +125,7 @@ type AccountClaims struct {
 
 type PodClaims struct {
 	Subject, PodUID, Issuer string
+	Expiry                  time.Time
 }
 
 type PodVerifier interface {

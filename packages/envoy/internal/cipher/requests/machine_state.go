@@ -3757,27 +3757,32 @@ type rosterReading struct {
 }
 
 func (m *Machine) verifyReleaseRecipient(ctx context.Context, e enrollmentRow, token string) (bool, time.Time, error) {
+	managed, until, _, err := m.verifyRecipientPod(ctx, e, token)
+	return managed, until, err
+}
+
+func (m *Machine) verifyRecipientPod(ctx context.Context, e enrollmentRow, token string) (bool, time.Time, podperson.ProvedPod, error) {
 	if !e.managedRecipient {
 		if e.Kind != "pod" || m.Persons == nil {
-			return false, time.Time{}, nil
+			return false, time.Time{}, podperson.ProvedPod{}, nil
 		}
 		until, err := m.Persons.LegacyEnrollmentDeadline(ctx, e.ID, token, e.Issuer, e.Service, e.Subject)
 		if errors.Is(err, enroll.ErrNotLive) {
 			err = ErrGrantNotLive
 		}
-		return false, until, err
+		return false, until, podperson.ProvedPod{}, err
 	}
 	if m.Persons == nil || m.Persons.Store == nil {
-		return true, time.Time{}, podperson.ErrManagedPodUnverified
+		return true, time.Time{}, podperson.ProvedPod{}, podperson.ErrManagedPodUnverified
 	}
-	managed, err := m.Persons.VerifyRecipient(ctx, e.ID, token)
+	proved, managed, err := m.Persons.VerifyRecipientPod(ctx, e.ID, token)
 	if errors.Is(err, enroll.ErrNotLive) {
-		return true, time.Time{}, ErrGrantNotLive
+		return true, time.Time{}, podperson.ProvedPod{}, ErrGrantNotLive
 	}
 	if err == nil && !managed {
 		err = podperson.ErrManagedPodUnverified
 	}
-	return true, time.Time{}, err
+	return true, time.Time{}, proved, err
 }
 
 func (m *Machine) legacyOwnerEnded(until time.Time) bool {

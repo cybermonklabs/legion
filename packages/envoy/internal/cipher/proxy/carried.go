@@ -204,7 +204,11 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podTo
 	}
 	g, ok := w.watches[key]
 	if !ok {
-		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(podperson.WithEstablishedConnection(context.Background()), podToken))
+		watch := context.Background()
+		if podToken != "" {
+			watch = podperson.WithProvedPod(watch, call.info.pod)
+		}
+		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(watch, podToken))
 		g = &grantWatch{
 			key:         key,
 			placeholder: placeholder,
@@ -303,13 +307,13 @@ func (s *Server) beginCarriedRead(g *grantWatch) (uint64, bool, bool) {
 // exactly when a policy change could have ended it - a retag, a raised tier, a narrowed
 // requesters list - which the connection read never sees.
 //
-// Any error of either read that is no refusal of the grant decides no end of a call, with the
-// error logged where grantRefusal logs one, once for the read and not once for each call: a read
-// that failed says nothing about the grant, and a database failover must cut no WebSocket and no
-// stream the airlock carries. Nor is such a read any answer for a request: each request reads its
-// grant for itself. A grant the connection read finds ended leaves this pod's value cache at once
-// (endedRead), as it does at a request's read, by the generation the cache had made as this read
-// began.
+// Any error of either read that is no refusal of the grant decides no end of a call before the Pod
+// token its connection's CONNECT verified has expired (carryRead), with the error logged where
+// grantRefusal logs one, once for the read and not once for each call: a read that failed says
+// nothing about the grant, and a database failover must cut no WebSocket and no stream the airlock
+// carries. Nor is such a read any answer for a request: each request reads its grant for itself. A
+// grant the connection read finds ended leaves this pod's value cache at once (endedRead), as it
+// does at a request's read, by the generation the cache had made as this read began.
 //
 // The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
 // the person ends the calls, a held answer the broker could not keep among them (hold.HeldUnkept),

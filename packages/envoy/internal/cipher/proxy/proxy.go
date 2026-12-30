@@ -384,6 +384,7 @@ type connInfo struct {
 	// (watchCarried).
 	password string
 	podToken string
+	pod      podperson.ProvedPod
 	// caller is the caller the CONNECT's proxy credential named (proxyCredential), which every
 	// call on the connection logs. It decides nothing.
 	caller proxyCaller
