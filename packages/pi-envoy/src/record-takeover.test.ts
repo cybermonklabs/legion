@@ -2,8 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   ConfirmedJournal,
@@ -16,8 +17,8 @@ import {
   untoldOutage,
 } from "../test/confirmed-host";
 import { shownByEarlierBuild } from "../test/recorded-rows";
-import { REPLAY_STATE_ENTRY } from "./missed-messages";
-import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
+import { CONSUMER_STATE_ENTRY, REPLAY_STATE_ENTRY } from "./missed-messages";
+import { createEntryRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
@@ -41,7 +42,7 @@ function runtimeOver(journal: ConfirmedJournal): RecordRuntime {
     getLeafId: () => journal.rows.at(-1)?.id ?? null,
     getSessionId: () => journal.sessionId,
   } as unknown as SessionContext["sessionManager"];
-  const runtime = createRecordRuntime({
+  const runtime = createEntryRuntime({
     host: {
       appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
     },
@@ -324,7 +325,7 @@ test("a start keeps the follows that changed since the upgrade, and takes those 
   expect(await topicsOf(forkAfterRollback)).toEqual(["notifications.team.gamma"]);
 });
 
-test("a fork of a conversation begun on this build inherits only its latest follows", async () => {
+test("a fork of a conversation begun on this build inherits its latest follows and shown cards, and no other record", async () => {
   const journal = new ConfirmedJournal();
   const first = await upgraded(journal);
   await first.saveFollows({ topics: ["notifications.team.alpha"] });
@@ -379,6 +380,21 @@ test("a fork of a conversation begun on this build inherits only its latest foll
   expect(shown).toEqual([]);
 });
 
+test("a topic that was ended stays ended in a fork, where the record of its follow stands twice", async () => {
+  const journal = new ConfirmedJournal();
+  const first = await upgraded(journal);
+  await first.saveFollows({ topics: ["notifications.team.alpha"] });
+  const follow = journal.rows.find(({ customType }) => customType === HOST_RECORD_ENTRY);
+  await first.saveFollows({ topics: [], unfollowed: ["notifications.team.alpha"] });
+  journal.append("custom", { customType: HOST_RECORD_ENTRY, data: follow?.data });
+
+  const fork = await upgraded(new ConfirmedJournal(journal.reopened("all").rows, "ses_fork"));
+  expect(savedFollows(await fork.view()).state).toEqual({
+    topics: [],
+    unfollowed: ["notifications.team.alpha"],
+  });
+});
+
 test("a fork imports a legacy take and line that name that fork", async () => {
   const parent = new ConfirmedJournal();
   const original = await upgraded(parent);
@@ -402,6 +418,29 @@ test("a fork imports a legacy take and line that name that fork", async () => {
   };
   expect(await decision(current, own)).toBe("handled");
   expect((await current.view()).completions.length).toBeGreaterThan(0);
+});
+
+test("a fork of a conversation that only an older plugin wrote takes over its own attempt and none of its parent", async () => {
+  const own = "55555555-5555-4555-8555-555555555555";
+  const parent = new ConfirmedJournal([
+    acceptedByAnOlderPlugin(Date.now() - HOUR),
+    earlierRow("message", { message: typedWords }),
+    earlierRow("custom", {
+      customType: CONSUMER_STATE_ENTRY,
+      data: { session_id: RECORDED_SESSION },
+    }),
+  ]);
+  expect(await decision(await upgraded(parent.reopened("all")), post(1))).toBe("handled");
+
+  const fork = new ConfirmedJournal(parent.reopened("all").rows, "ses_fork");
+  fork.append("custom", {
+    customType: HANDLED_ATTEMPT_ENTRY,
+    data: { message_id: own, attempt: 1 },
+  });
+  fork.append("message", { message: { ...typedWords, tag: own } });
+  const view = await (await upgraded(fork)).view();
+  const handled = [...view.completions, ...[...view.attempts.values()].map((row) => row.payload)];
+  expect(new Set(handled.map(({ identity }) => identity.person?.id))).toEqual(new Set([own]));
 });
 
 test.each(["github", "slack"])(
