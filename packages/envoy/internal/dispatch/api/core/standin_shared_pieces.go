@@ -10,26 +10,27 @@ import (
 )
 
 const (
-	projectControllerChanged = "project.controller_changed"
-	roleHoldersChangedEvent  = "issue.role_holders_changed"
+	ProjectControllerChangedEvent = "project.controller_changed"
+	RoleHoldersChangedEvent       = "issue.role_holders_changed"
+	AgentMarkEvent                = "user_agent_state.updated"
 )
 
 var unreadPriorities = map[string]string{"advances": `[]`, "advances_revision": `0`}
 
-type issueRoleHolderRecord struct {
+type IssueRoleHolderRecord struct {
 	Role       string    `json:"role"`
 	Session    string    `json:"session"`
 	RecordedAt time.Time `json:"recorded_at"`
 }
 
-func seenRoleHolders(holders []issueRoleHolderRecord, sees func(session string) bool) []issueRoleHolderRecord {
-	if !slices.ContainsFunc(holders, func(holder issueRoleHolderRecord) bool { return !sees(holder.Session) }) {
+func SeenRoleHolders(holders []IssueRoleHolderRecord, sees func(session string) bool) []IssueRoleHolderRecord {
+	if !slices.ContainsFunc(holders, func(holder IssueRoleHolderRecord) bool { return !sees(holder.Session) }) {
 		return holders
 	}
-	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool { return !sees(holder.Session) })
+	return slices.DeleteFunc(slices.Clone(holders), func(holder IssueRoleHolderRecord) bool { return !sees(holder.Session) })
 }
 
-func seesEveryWriter(ctx context.Context, q store.Queryer) (bool, error) {
+func SeesEveryWriter(ctx context.Context, q store.Queryer) (bool, error) {
 	if ViewerHidesRows(ctx) && !ViewerFrom(ctx).Open {
 		return false, nil
 	}
@@ -37,6 +38,6 @@ func seesEveryWriter(ctx context.Context, q store.Queryer) (bool, error) {
 	return err == nil && !misses, err
 }
 
-func agentsOwn(writer model.Actor, agent string) bool {
+func AgentsOwn(writer model.Actor, agent string) bool {
 	return writer.Kind == "session" && writer.ID == agent
 }

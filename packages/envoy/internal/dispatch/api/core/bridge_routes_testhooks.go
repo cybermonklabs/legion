@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
@@ -329,3 +330,16 @@ type WriteEventCaptureForTest = writeEventCapture
 func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
+
+const EventColumnsForTest = eventColumns
+
+func EventSightSeesUnknownReplySourceForTest(sight EventSight, sees func() bool) EventSight {
+	sight.seesUnknownReplySource = sees
+	return sight
+}
+
+const ReadableItemsStatementForTest = readableItemsStatement
+
+func ServerStoreViewerForTest(s *Server) func(context.Context) (*store.PreparedViewer, error) {
+	return s.storeViewer
+}
