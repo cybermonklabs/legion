@@ -3,6 +3,8 @@ import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { agentTimestampDisplay } from "./agent-timestamps";
+import { registerBodyReferences } from "./copy-references";
 import {
   citedReferences,
   type MarkdownHeadline,
@@ -26,7 +28,7 @@ import {
 import { RecordIssue } from "./role-holders";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 
 const NO_NAMES: ReadonlyMap<string, ReferenceName> = new Map();
 
@@ -217,9 +219,9 @@ export function useReferenceNames(
 }
 
 export interface PlainHeadlineOptions {
+  readonly agentTimestampSource?: TextSource | undefined;
   readonly firstLine?: boolean;
   readonly issue?: string | undefined;
-  readonly localizeAgentTimestamps?: boolean;
   readonly max?: number;
   readonly names?: SeededNames;
   readonly source?: TextSource;
@@ -231,9 +233,9 @@ export function usePlainHeadline(
   tree: DisplayTree | undefined,
   markdown: string | undefined,
   {
+    agentTimestampSource,
     firstLine = false,
     issue,
-    localizeAgentTimestamps,
     max = Number.POSITIVE_INFINITY,
     names: seed,
     source,
@@ -264,7 +266,7 @@ export function usePlainHeadline(
     markdown,
     naming,
     firstLine,
-    localizeAgentTimestamps
+    isSessionMessage(agentTimestampSource)
   );
   const holdsQuestions = text?.questions === true;
   useLayoutEffect(() => {
@@ -272,6 +274,40 @@ export function usePlainHeadline(
   }, [holdsQuestions]);
   const reads = useOwnNameReads(text?.addresses ?? NO_ADDRESSES, source?.issue ?? issue, lookup);
   return { reads, text };
+}
+
+function registerHeadlineCopy(root: HTMLSpanElement | null): (() => void) | undefined {
+  return root === null ? undefined : registerBodyReferences(root, [], true);
+}
+
+export function renderPlainHeadline(
+  line: string | undefined,
+  headline: MarkdownHeadline | undefined
+): ReactNode {
+  const timestamps = headline?.timestamps;
+  if (line === undefined || timestamps === undefined) return line;
+  const parts: ReactNode[] = [];
+  let previous = 0;
+  for (const timestamp of timestamps) {
+    const { start, end, literal } = timestamp;
+    if (line.slice(start, end) !== literal) break;
+    const { attributes, text } = agentTimestampDisplay(timestamp);
+    parts.push(
+      line.slice(previous, start),
+      <time key={start} {...attributes}>
+        {text}
+      </time>
+    );
+    previous = end;
+  }
+  return previous === 0 ? (
+    line
+  ) : (
+    <span ref={registerHeadlineCopy}>
+      {parts}
+      {line.slice(previous)}
+    </span>
+  );
 }
 
 export function PlainText({

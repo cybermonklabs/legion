@@ -26,7 +26,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { DeletedLine, lineOrKindWord, NodeLineWords, useNodeLine } from "./node-line";
+import { DeletedLine, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -226,7 +226,7 @@ function PinLine({
   kind: ConversationPinKind;
   record: PinnedRecord;
 }): ReactNode {
-  const { line, reads, timestamps } = useNodeLine(
+  const { line, reads, rendered } = useNodeLine(
     {
       id,
       source: textSourceOf(
@@ -246,7 +246,7 @@ function PinLine({
     <>
       {reads}
       <span {...(line === "" ? pageChrome : authorText)}>
-        <NodeLineWords line={lineOrKindWord(line, kind)} timestamps={timestamps} />
+        {line === "" ? NODE_TYPE_NAMES[kind] : rendered}
       </span>
     </>
   );

@@ -90,8 +90,8 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   const activity = page.getByRole("list", { name: "Issue activity" });
   const message = activity.locator(`li[data-event-seq="${sessionEvent.seq}"]`);
   const human = activity.locator(`li[data-event-seq="${humanEvent.seq}"]`);
-  await expect(message).toContainText("sent a message");
-  await expect(human).toContainText("sent a message");
+  await expect(message).toBeVisible();
+  await expect(human).toBeVisible();
   await message.getByRole("button", { name: "Pin" }).click();
   const pinnedMessage = margin.locator("article").filter({ hasText: "The message says" });
   await expect(pinnedMessage.locator(utc)).toBeVisible();

@@ -42,14 +42,23 @@ export function* readAgentTimestamps(value: string): Iterable<AgentTimestampMatc
   }
 }
 
+export function agentTimestampDisplay({ datetime, literal }: AgentTimestampMatch) {
+  return {
+    attributes: { dateTime: datetime, [AGENT_TIMESTAMP_ATTRIBUTE]: literal },
+    text: timeTitle(new Date(datetime)),
+  };
+}
+
 function localizedText(value: string): DocumentFragment | undefined {
   let fragment: DocumentFragment | undefined;
   let previous = 0;
-  for (const { start, end, literal, datetime } of readAgentTimestamps(value)) {
+  for (const match of readAgentTimestamps(value)) {
+    const { start, end } = match;
+    const { attributes, text } = agentTimestampDisplay(match);
     const time = document.createElement("time");
-    time.dateTime = datetime;
-    time.setAttribute(AGENT_TIMESTAMP_ATTRIBUTE, literal);
-    time.textContent = timeTitle(new Date(datetime));
+    time.dateTime = attributes.dateTime;
+    time.setAttribute(AGENT_TIMESTAMP_ATTRIBUTE, attributes[AGENT_TIMESTAMP_ATTRIBUTE]);
+    time.textContent = text;
     fragment ??= document.createDocumentFragment();
     fragment.append(value.slice(previous, start), time);
     previous = end;
