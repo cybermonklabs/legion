@@ -755,7 +755,9 @@ test.describe("the middle-width Inbox", () => {
       const compose = head.getByRole("button", { exact: true, name: "New message" });
       const more = head.getByRole("button", { exact: true, name: "More" });
       const steps = page.getByRole("button", { name: /^(Previous|Next) item$/ });
-      const headSteps = inboxPane(page).locator("[data-pane-head-line]").first()
+      const headSteps = inboxPane(page)
+        .locator("[data-pane-head-line]")
+        .first()
         .getByRole("button", { name: /^(Previous|Next) item$/ });
 
       const taps = await page.evaluateHandle(() => {
@@ -780,7 +782,10 @@ test.describe("the middle-width Inbox", () => {
           await touchDrag(page, start, { x: start.x - drawn + list, y: start.y }, 0);
           await expect(divider).toHaveAttribute("aria-valuenow", String(list));
         }
-        await expect(headSteps, `${named} list: the head's Previous item and Next item`).toHaveCount(2);
+        await expect(
+          headSteps,
+          `${named} list: the head's Previous item and Next item`
+        ).toHaveCount(2);
         await expect(steps, `${named} list: no second pair`).toHaveCount(2);
         await expect(search).toBeVisible();
         const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {

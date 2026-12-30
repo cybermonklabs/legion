@@ -1927,9 +1927,7 @@ function InboxBody({
         : "reading";
   const phoneReading = mode === "reading";
   const paneAlone = () =>
-    mode === "columns" &&
-    listHidden &&
-    (paneRef.current !== null || presented.current.length > 0);
+    mode === "columns" && listHidden && (paneRef.current !== null || presented.current.length > 0);
   const hideList = (hidden: boolean) =>
     keepThePlaceAcross(paneScroller(), () => flushSync(() => setListHidden(hidden)));
   const showHiddenList = () => {
@@ -2953,7 +2951,8 @@ function InboxBody({
       keys: ["ArrowLeft", "ArrowRight"],
       label: "Previous / next item",
       palette: false,
-      run: (event) => move(event.key === "ArrowRight" ? 1 : -1, event, undefined, mode === "columns" && !done),
+      run: (event) =>
+        move(event.key === "ArrowRight" ? 1 : -1, event, undefined, mode === "columns" && !done),
       when: () =>
         (mode === "columns" || mode === "reading") &&
         paneSelection.paneId !== undefined &&
@@ -4621,7 +4620,15 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: listGone ? "0px 0px minmax(0, 1fr)" : columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? {
+                        gridTemplateColumns: listGone
+                          ? "0px 0px minmax(0, 1fr)"
+                          : columnTemplate(listWidth, subject !== undefined),
+                      }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
@@ -4644,12 +4651,16 @@ function InboxBody({
                 </div>
                 {mode === "columns" ? (
                   <>
-                    <div className={`col-start-1 row-start-3 min-h-0 min-w-0 flex-col ${listGone ? "hidden" : "flex"}`}>
+                    <div
+                      className={`col-start-1 row-start-3 min-h-0 min-w-0 flex-col ${listGone ? "hidden" : "flex"}`}
+                    >
                       {listColumn}
                     </div>
                     {subject === undefined ? null : (
                       <>
-                        {listGone ? null : <PaneDivider onWidthChange={setListWidth} width={listWidth} />}
+                        {listGone ? null : (
+                          <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                        )}
                         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
                         <div
                           className={`col-start-3 flex min-h-0 min-w-0 flex-col pb-[max(0px,calc(var(--inbox-selection-bar-top,0px)-1rem))] ${
