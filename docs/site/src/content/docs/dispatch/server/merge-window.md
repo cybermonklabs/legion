@@ -125,10 +125,11 @@ An invalidated pull gets the full readiness query so a change in eligibility can
 It reads that pull request again five minutes after the event if the earlier read started before that deadline.
 The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 A pull request eligible for a full readiness read gets one retry 15 seconds after its first pending mergeability answer at a given head and base, then retries at five-minute intervals while both stay the same and mergeability remains pending.
-When a push-triggered census first sees pending mergeability for a pull outside a staging run, the retry is due after five minutes.
+When a census covers a recorded push and first sees pending mergeability for a pull outside a staging run, the retry is due after five minutes.
 An owed census can cover that retry. If a census request fails, the repair can read the pull by number while the census backs off.
 A pull request ineligible for a full read gets at most one five-minute retry while its head and base stay the same.
 A base move makes a pull in a passed or landing staging run due immediately, even when an earlier head read failed for another base.
+A landing pull targeting the default branch remains due while mergeability is unknown, subject to the repair worker's minimum interval and any retry delay for the same base.
 When a repository spends the repair pass's budget, other eligible repositories get a turn before its next retry.
 The exhausted repository can retry as soon as those repositories have no more work in that pass, or after five minutes.
 If a by-number answer disagrees with the stored open state, head, or target branch, Dispatch confirms it through the normal pull request head read.
@@ -141,7 +142,8 @@ The first recorded move of the default branch or the target of an open pull requ
 Later pushes keep that deadline, and a push during a census can schedule the next one.
 When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.
 A census that still reports the old default-branch tip leaves the newer tip owed for another census after five minutes.
-A census also retries when a pull targeting another branch still reports its previous base after Dispatch has recorded a newer tip for that branch.
+For another target branch, Dispatch keeps a known tip from a push for two five-minute retry windows while GitHub reports a different tip.
+A census that finds that disagreement leaves the branch owed for another census after five minutes.
 If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
 The census worker checks deadlines in PostgreSQL at least every five minutes.

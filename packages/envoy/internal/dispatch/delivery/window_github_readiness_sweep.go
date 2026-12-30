@@ -20,8 +20,6 @@ import (
 
 var errReadinessIncomplete = errors.New("readiness sweep incomplete")
 
-const windowReadinessPushReason = "base branch moved"
-
 const windowReadinessLastAttempt = `greatest(w.github_readiness_complete_at, w.github_readiness_empty_at)`
 
 const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_readiness_census_push_at,
@@ -85,6 +83,7 @@ type windowReadinessScope struct {
 	pushSeconds   *float64
 	retryDelay    time.Duration
 	failures      int
+	pushClaimed   bool
 }
 
 func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Time, error) {
@@ -129,7 +128,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		case scope.gap != nil:
 			reason = "recorded event gap"
 		case scope.pushSeconds != nil && scope.hourlySeconds != nil && *scope.pushSeconds < *scope.hourlySeconds:
-			reason = windowReadinessPushReason
+			reason = "base branch moved"
 			due = now.Add(time.Duration(*scope.pushSeconds * float64(time.Second)))
 		case scope.hourlySeconds != nil:
 			reason = "hourly recovery"
@@ -143,10 +142,12 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 			retryAt(due)
 			continue
 		}
-		if _, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories
-			set github_readiness_census_push_at = least(github_readiness_census_push_at, github_readiness_push_at),
-				github_readiness_push_at = null
-			where repo = $1`, scope.repo); err != nil {
+		if err := duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `update merge_window_repositories w
+				set github_readiness_census_push_at = `+windowReadinessFirstPush+`,
+					github_readiness_push_at = null
+				where repo = $1 returning github_readiness_census_push_at is not null`, scope.repo).Scan(&scope.pushClaimed)
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("%s: reserve readiness listing: %w", scope.repo, err))
 			retryAt(start.Add(windowReadinessRetry))
 			continue
@@ -204,7 +205,7 @@ func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope wi
 	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, repo.full), windowReadinessSweepTimeout)
 	defer cancel()
-	complete, err := r.sweepGitHubReadinessRepository(readCtx, repo, reason == windowReadinessPushReason, &cost)
+	complete, err := r.sweepGitHubReadinessRepository(readCtx, repo, scope.pushClaimed, &cost)
 	outcome := "complete"
 	switch {
 	case err != nil:
@@ -246,6 +247,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		return false, err
 	}
 	staleBase := pushedBase != "" && queue.base != pushedBase
+	scope.staleCensusBase = &staleBase
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
@@ -449,10 +451,11 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 
 type windowReadinessRepo struct {
 	windowRepo
-	trunk        string
-	taskSubjects map[int]windowReadinessTaskSubject
-	pushCensus   bool
-	repairs      map[int]windowReadinessRepair
+	trunk           string
+	taskSubjects    map[int]windowReadinessTaskSubject
+	pushCensus      bool
+	staleCensusBase *bool
+	repairs         map[int]windowReadinessRepair
 }
 
 type windowReadinessTaskSubject struct {
@@ -731,29 +734,22 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var settlement []byte
 	var checkVersion *int64
 	var policyAt *time.Time
-	var supersededBase bool
 	observed := ""
 	if o != nil {
 		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
-			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo),
-			coalesce(tip.sha <> f.github_readiness->>'base'
-				and tip.observed_at > (f.github_readiness->>'read_at')::timestamptz, false)
+			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
-		left join workflow_task_readiness_base_tips tip on tip.repo = f.repo and tip.base_ref = $4
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed, p.BaseRef).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt, &supersededBase); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		_, native := repo.taskSubjects[p.Number]
 		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
-	}
-	if supersededBase && held != nil && o != nil && o.BaseRef != repo.trunk && o.BaseRef == held.BaseRef && o.Base == held.Base {
-		return false, tx.Commit(ctx)
 	}
 	if held != nil && held.Head != p.Head {
 		var holdsCurrentHead bool
@@ -850,9 +846,16 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
-		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+		moved, current, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt, o.BaseRef != repo.trunk)
 		if err != nil {
 			return false, err
+		}
+		if !current {
+			if repo.staleCensusBase != nil {
+				*repo.staleCensusBase = true
+				return true, tx.Commit(ctx)
+			}
+			return false, tx.Commit(ctx)
 		}
 		if moved {
 			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {

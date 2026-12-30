@@ -28,8 +28,8 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 	return err
 }
 
-func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (bool, error) {
-	var moved bool
+func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time, protectRecentPush bool) (bool, bool, error) {
+	var moved, current bool
 	err := tx.QueryRow(ctx, `
 		with tip as (
 			insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
@@ -37,19 +37,25 @@ func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string
 			on conflict (repo, base_ref) do update
 			set sha = excluded.sha, observed_at = excluded.observed_at
 			where held.observed_at < excluded.observed_at
+				and (not $5::bool or held.sha is null or held.sha = excluded.sha
+					or held.pushed_at is null or held.pushed_at <= excluded.observed_at - $6::interval)
 			returning old.sha is distinct from new.sha as moved
 		)
-		select exists(select from tip where moved)`, repo, base, sha, at).Scan(&moved)
-	return moved, err
+		select exists(select from tip where moved),
+			not $5::bool or exists(select from tip) or exists(
+				select from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2 and sha = $3)`,
+		repo, base, sha, at, protectRecentPush, windowReadinessPushDelay+windowReadinessRetry).Scan(&moved, &current)
+	return moved, current, err
 }
 
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {
 	_, err := tx.Exec(ctx, `
-		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
-		select $1, $2, nullif($4, ''), clock_timestamp()
+		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_at)
+		select $1, $2, nullif($4, ''), clock_timestamp(), clock_timestamp()
 		where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 		on conflict (repo, base_ref) do update
-		set sha = case when held.sha = $3 then excluded.sha end, observed_at = excluded.observed_at
+		set sha = case when held.sha = $3 then excluded.sha end,
+			observed_at = excluded.observed_at, pushed_at = excluded.pushed_at
 		where held.sha is distinct from excluded.sha
 		  and (held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5)`, repo, base, before, after, at)
 	return err

@@ -328,13 +328,20 @@ func TestGitHubReadinessPushCensusKeepsKnownReleaseTipAfterStaleAnswer(t *testin
 		}
 	}
 	requireTip()
+	f.pulls = 2
+	f.answer("base")
+	f.fake.mu.Lock()
+	f.fake.pulls[0], f.fake.pulls[1] = f.fake.pulls[1], f.fake.pulls[0]
+	f.fake.mu.Unlock()
 	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
 	before := f.requests.Load()
 	_, err := f.r.readOwedGitHubReadiness(ctx)
 	if (err != nil && !errors.Is(err, errReadinessIncomplete)) || f.requests.Load()-before != 2 {
 		t.Fatalf("the stale census sent %d GraphQL requests, want two: %v", f.requests.Load()-before, err)
 	}
-	f.requireBase(t, "base")
+	if got := f.covered(t, "base"); got != 0 {
+		t.Fatalf("the stale listing made %d pulls ready to reuse their old base evidence", got)
+	}
 	requireTip()
 
 	f.answer("release-new")
@@ -350,6 +357,16 @@ func TestGitHubReadinessPushCensusKeepsKnownReleaseTipAfterStaleAnswer(t *testin
 
 func TestGitHubReadinessPendingPushCensusCandidateWaitsForCoverage(t *testing.T) {
 	t.Parallel()
+	testPendingPushCensusCandidateWaitsForCoverage(t, false)
+}
+
+func TestGitHubReadinessHourlyCensusClaimingPushDefersPendingRetry(t *testing.T) {
+	t.Parallel()
+	testPendingPushCensusCandidateWaitsForCoverage(t, true)
+}
+
+func testPendingPushCensusCandidateWaitsForCoverage(t *testing.T, hourly bool) {
+	t.Helper()
 	f := newPushCensusFixture(t, "main", 1)
 	approve := func() {
 		f.fake.mu.Lock()
@@ -366,8 +383,13 @@ func TestGitHubReadinessPendingPushCensusCandidateWaitsForCoverage(t *testing.T)
 	f.fake.direct[7]["mergeable"] = "UNKNOWN"
 	f.fake.direct[7]["potentialMergeCommit"] = nil
 	f.fake.mu.Unlock()
+	delay := pushCensusBound + time.Second
+	if hourly {
+		f.advanceTo(t, f.clock.Now().Add(58*time.Minute))
+		delay = 2*time.Minute + time.Second
+	}
 	f.push(t, "main", "base", "new-base")
-	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	f.advanceTo(t, f.clock.Now().Add(delay))
 	if listed, _ := f.runDue(t); !listed {
 		t.Fatal("control: the push should start a census")
 	}
@@ -706,9 +728,28 @@ func TestGitHubReadinessStoresAttemptedBaseForIncompleteLandingRead(t *testing.T
 
 func TestGitHubReadinessPushCensusRetriesFalseZero(t *testing.T) {
 	t.Parallel()
+	testReadinessPushCensusRetriesFalseZero(t, false)
+}
+
+func TestGitHubReadinessPushCensusRetriesFalseZeroAfterOldWriter(t *testing.T) {
+	t.Parallel()
+	testReadinessPushCensusRetriesFalseZero(t, true)
+}
+
+func testReadinessPushCensusRetriesFalseZero(t *testing.T, oldWriter bool) {
+	t.Helper()
 	f := newPushCensusFixture(t, "main", 1)
 	f.answer("new-base")
-	f.push(t, "main", "base", "new-base")
+	if oldWriter {
+		tag, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
+			set base_sha = 'new-base', base_moved_at = clock_timestamp()
+			where repo = $1 and github_readiness_push_at is null and github_readiness_census_push_at is null`, pushCensusRepo)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("record the push using the old writer's columns: %v", err)
+		}
+	} else {
+		f.push(t, "main", "base", "new-base")
+	}
 	f.fake.mu.Lock()
 	f.fake.reply = func(w http.ResponseWriter, _, query string) bool {
 		if !isReadinessRunListing(query) {
@@ -1030,7 +1071,8 @@ func (f *pushCensusFixture) age(t *testing.T, by time.Duration) {
 			to_jsonb((github_readiness->>'read_at')::timestamptz - $2::interval))
 		where repo = $1 and github_readiness->>'read_at' is not null
 	), tips as (
-		update workflow_task_readiness_base_tips set observed_at = observed_at - $2::interval where repo = $1
+		update workflow_task_readiness_base_tips
+		set observed_at = observed_at - $2::interval, pushed_at = pushed_at - $2::interval where repo = $1
 	), pushes as (
 		update merge_window_events set recorded_at = recorded_at - $2::interval, event_at = event_at - $2::interval
 		where repo = $1 and kind = 'main_push'
