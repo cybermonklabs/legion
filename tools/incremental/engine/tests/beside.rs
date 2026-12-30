@@ -10,7 +10,7 @@ use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Claim, Ended, Given, Own, Question, Ran, Use, Why};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -519,4 +519,41 @@ fn a_unit_that_is_claimed_waits_for_no_unit_that_can_wait_for_another_run() {
 fn use_and_claim_are_words_for_a_host() {
     let words = json!([Use::Keep, Use::PutBack, Claim::Mine, Claim::Again, Claim::Busy, Ended::Again]);
     assert_eq!(words, json!(["keep", "put_back", "mine", "again", "busy", "again"]));
+}
+
+/// `a` and `b` come back together, and the records that another run made meanwhile say that the two raced. So they run one after
+/// the other, and the second one is let go before the first one starts: a third run can wait for it.
+#[test]
+fn a_unit_that_is_claimed_waits_for_none_that_came_back_with_it() {
+    let scratch = Scratch::new();
+    ["a", "b"].iter().for_each(|name| scratch.write(&format!("in.{name}"), "1"));
+    let make = |name: &str| {
+        let both = vec!["r/x".to_owned()];
+        let own = Own { changed: both.clone(), seen: both, ..Own::default() };
+        scratch.write(&format!("out.{name}"), &scratch.read(&format!("in.{name}")));
+        let asked = vec![Asked::Alone(file(&format!("in.{name}")))];
+        Ran { own: Some(Box::new(own)), ..with_path(done(name, asked), "text", &format!("out.{name}")) }
+    };
+    let answer = |_: Option<&str>, asked: &Question| yes(asked);
+    let calls = RefCell::new(Vec::new());
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], answer, |name| {
+        let is_first = !calls.borrow().contains(&name.to_owned());
+        calls.borrow_mut().push(name.to_owned());
+        if calls.borrow().len() == 1 {
+            let mut other = Closures::new(vec![unit("a"), unit("b")], answer, make);
+            other.takes = 2;
+            scratch.drive(&mut other);
+        }
+        if is_first { again(name) } else { make(name) }
+    });
+    plugin.takes = 2;
+    plugin.claim = Some(Box::new(|_, _| Claim::Mine));
+    scratch.drive(&mut plugin);
+    let claims = plugin.claims.take();
+    drop(plugin);
+    let calls = calls.into_inner();
+    assert_eq!(calls[..2].iter().collect::<BTreeSet<_>>().len(), 2, "they did not come back together: {calls:?}");
+    let [first, second] = [&calls[2], &calls[3]];
+    assert_ne!(first, second);
+    assert_eq!(claims[..2], [format!("{second} let go"), format!("{first} let go")], "{claims:?}");
 }
