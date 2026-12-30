@@ -383,7 +383,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
