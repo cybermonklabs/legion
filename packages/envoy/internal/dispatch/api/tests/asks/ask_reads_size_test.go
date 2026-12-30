@@ -196,7 +196,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, core.IncludedPageDefaultForTest(core.V2AskListForTest)}} {
+	}{{false, fallback}, {true, core.IncludedPageDefault(core.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -366,7 +366,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		core.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(access.ResolveArgumentSQL(core.AskV2ReadArgumentForTest(&read, string(credential)))))
 		b.Stage(call, "askSnapshotV2Query", api.AskSnapshotV2QueryForTest)
 		b.Stage(call, "askV2Read.countsQuery("+mode+")", core.AskV2ReadCountsQueryForTest(read), core.AskV2ReadArgumentsForTest(&read)...)
-		ids := b.v2AskPage(call, mode, read, core.IncludedPageDefaultForTest(core.V2AskListForTest))
+		ids := b.v2AskPage(call, mode, read, core.IncludedPageDefault(core.V2AskListForTest))
 		b.askDetails(call, ids)
 		b.listedAskThreads(call, ids, true)
 	}

@@ -31,8 +31,6 @@ const EventPayloadPrefixForTest = eventPayloadPrefix
 
 var FailedAttemptTimesQueryForTest = failedAttemptTimesQuery
 
-var IncludedPageDefaultForTest = includedPageDefault
-
 func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPointer {
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}
 }
