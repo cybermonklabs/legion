@@ -3,6 +3,7 @@ package outbox
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -582,6 +583,36 @@ func walkTheWholeSet(t *testing.T) {
 			t.Errorf("%s: its write recorded its rows in the place order %q, where the lookup path lists them %q", item.walked, inPlace, inList)
 		}
 	}
+	shown := []string{"access_group.changed", "architecture.sync_failed", "architecture.synced", "deploy.recorded", "deploy.written", "github_repository.invalidated", "merge_bot.group_recorded", "merge_window.stack_lending_changed", "priority.updated", "project.access_changed", "project.controller_changed", "project.created", "project.updated", "settings.architecture_source.updated", "settings.project_default_assignee.updated", "settings.repo_project.updated", "settings.spec_source.updated", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated"}
+	others := map[string][]string{}
+	var lines []string
+	for _, item := range appended {
+		var rows, named []string
+		for _, row := range recorded[item.event.ID] {
+			rows = append(rows, fmt.Sprintf("%s:%s:%s:%t", row.Kind, row.Addressee, row.Reason, row.FollowsThread))
+		}
+		for _, recipient := range answered[item.event.ID].Items {
+			named = append(named, recipient.Kind+":"+recipient.ID)
+		}
+		slices.Sort(named)
+		line := fmt.Sprintf("DUMP %s | notify %t | rows %q | lookup %q", item.walked, item.event.Notify, rows, named)
+		if slices.Contains(shown, item.event.Type) {
+			lines = append(lines, line)
+		} else {
+			others[item.event.Type] = append(others[item.event.Type], line)
+		}
+	}
+	for _, eventType := range slices.Sorted(maps.Keys(others)) {
+		sum := sha256.Sum256([]byte(strings.Join(others[eventType], "\n")))
+		withRows := 0
+		for _, line := range others[eventType] {
+			if !strings.Contains(line, "| rows [] |") {
+				withRows++
+			}
+		}
+		lines = append(lines, fmt.Sprintf("DUMPH %s events %d, with a row %d, sum %x", eventType, len(others[eventType]), withRows, sum[:6]))
+	}
+	t.Errorf("the recipients:\n%s", strings.Join(lines, "\n"))
 	listed := listedPairs()
 	for _, pair := range sortedPairs(listed) {
 		if !reached[pair] {
