@@ -100,15 +100,18 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes, originBytes := 0, 0, 0
+			overhead, headerBytes, originBytes, keyedBytes := 0, 0, 0, 0
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				overhead = len(stored.Data) - len(calibration)
-				withoutOrigin := maps.Clone(stored.Header)
-				withoutOrigin.Del(native.HeaderOriginSubject)
-				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
-				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - headerBytes
+				header := maps.Clone(stored.Header)
+				whole := inventoryMessageBytes(&natsgo.Msg{Header: header})
+				header.Del(bus.KeptKeyedHeader)
+				withoutKeyed := inventoryMessageBytes(&natsgo.Msg{Header: header})
+				header.Del(native.HeaderOriginSubject)
+				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
+				originBytes, keyedBytes = withoutKeyed-headerBytes, whole-withoutKeyed
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -184,6 +187,9 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					wantBytes := probe.data + headerBytes
 					if wantBytes+originBytes <= maxPayload {
 						wantBytes += originBytes
+						if wantBytes+keyedBytes <= maxPayload {
+							wantBytes += keyedBytes
+						}
 					}
 					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != probe.data || storedBytes != wantBytes {
 						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, probe.data, wantBytes)
