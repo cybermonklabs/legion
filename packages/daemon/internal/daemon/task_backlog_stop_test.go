@@ -130,10 +130,28 @@ func (d *backlogStopDispatch) noWrites(t *testing.T) {
 func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	raw, err := d.commit(key, changed, by, change)
+	d.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", key, raw)
+	if err != nil {
+		t.Fatalf("decode the event of %s's move: %v", key, err)
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		t.Fatalf("the event of %s's move decodes to %T, want an issue fact", key, fact)
+	}
+	return issue
+}
+
+// commit changes the issue in the stand-in Dispatch as actor and stores the event Dispatch writes for
+// it; the caller holds d.mu.
+func (d *backlogStopDispatch) commit(key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) (json.RawMessage, error) {
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
-		t.Fatalf("the stand-in Dispatch shows no %s", key)
+		return nil, fmt.Errorf("the stand-in Dispatch shows no %s", key)
 	}
 	summary := d.listed[at]
 	labelled := summary.HandedOver
@@ -162,15 +180,7 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 		d.logs = map[string][]json.RawMessage{}
 	}
 	d.logs[key] = append(d.logs[key], raw)
-	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", key, raw)
-	if err != nil {
-		t.Fatalf("decode the event of %s's move: %v", key, err)
-	}
-	issue, ok := fact.(intake.DispatchIssue)
-	if !ok {
-		t.Fatalf("the event of %s's move decodes to %T, want an issue fact", key, fact)
-	}
-	return issue
+	return raw, nil
 }
 
 // statusSource is who set the issue's current status, as the workflow's people block names it: the
@@ -244,6 +254,29 @@ func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispat
 	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the stand-in Dispatch selects no plan for " + issue}
 }
 
+// CheckIssueAdmission answers as Dispatch's admission check does: the issue's revision while Dispatch
+// still admits it at the revision the daemon read, 0 for a refusal, and with moveToActive the move of
+// the todo issue to in_progress by the daemon's session.
+func (c backlogStopTasks) CheckIssueAdmission(_ context.Context, key string, revision int64, _ string, moveToActive bool) (int64, error) {
+	c.client.mu.Lock()
+	defer c.client.mu.Unlock()
+	at := slices.IndexFunc(c.client.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		return 0, nil
+	}
+	summary := c.client.listed[at]
+	if summary.LastSeq != revision || !summary.HandedOver || summary.Status == record.DoneStatus || dispatch.Parked(summary.Status) || summary.Status == "triage" {
+		return 0, nil
+	}
+	if !moveToActive {
+		return summary.LastSeq, nil
+	}
+	if _, err := c.client.commit(key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, backlogStopTo("in_progress")); err != nil {
+		return 0, err
+	}
+	return summary.LastSeq + 1, nil
+}
+
 type backlogStopRig struct {
 	w      *workflowRuntime
 	client *backlogStopDispatch
@@ -311,10 +344,7 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	}
 	queue.life = life
 	w.taskIssues = queue
-	w.admission.UseTaskReader(w.readAdmittedTask)
-	w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, w.wakeIssueReconcile)
-	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
-	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+	w.useTaskAdmission(tasks)
 	return &backlogStopRig{w: w, client: client}
 }
 
