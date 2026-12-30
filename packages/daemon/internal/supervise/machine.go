@@ -319,6 +319,15 @@ func (c Claim) ProjectReleased() bool {
 	return c.State == StateQueued && c.ProjectReleaseStopped
 }
 
+// ReleaseGeneration is the generation a release restart of the claim binds: the stopped process of a released claim
+// that kept its session. Zero binds none.
+func (c Claim) ReleaseGeneration() uint64 {
+	if !c.ProjectReleased() || c.Session == "" {
+		return 0
+	}
+	return c.Generation
+}
+
 type ClaimView struct {
 	Claim
 	Stopping    bool
