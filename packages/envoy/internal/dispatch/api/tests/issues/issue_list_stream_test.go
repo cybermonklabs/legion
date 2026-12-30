@@ -791,13 +791,17 @@ func TestAStreamReachesTheRowsOfItsLargestBlockByKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const list = api.DefaultIssueStreamBlockSizeForTest + api.DefaultIssueStreamRunForTest + 1000
+	seedStarted := time.Now()
 	seedLongStreamIssues(t, database, "LONG", list)
 	seedSmallStreamIssues(t, database, "SHORT", 5)
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum and analyze the issues: %v", err)
 	}
+	t.Logf("seeded and vacuumed the %d-issue listing and its five-issue control in %s", list, time.Since(seedStarted))
 	plans := &explainedStatements{}
-	explaining, _ := explainingConnection(t, database, plans, "set auto_explain.log_parameter_max_length = 0")
+	explaining, _ := explainingConnection(t, database, plans,
+		"set auto_explain.log_parameter_max_length = 0",
+		"set auto_explain.log_timing = off")
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: explaining, Identity: apitest.HeaderIdentity(database)})
 	plansOf := func(project string, issues int) map[string][]json.RawMessage {
 		t.Helper()
@@ -882,6 +886,9 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 				select $1::text || '-' || n, $1, n, 'Issue ' || n || repeat(' of a long list', 8), 'todo', lpad(n::text, 8, '0'),
 				       '{"kind":"user","id":"alice"}', 'alice', case when n % 4 = 0 then $1 || '-' || n / 4 end
 				from generate_series(1, $2::int) n`, []any{project, count}},
+			{`set local session_replication_role = origin`, nil},
+			{`insert into issue_resolved (issue_key, repo_too_deep)
+				select key, false from issues where project_key = $1`, []any{project}},
 		} {
 			if _, err := tx.Exec(ctx, statement.sql, statement.arguments...); err != nil {
 				return err
@@ -891,7 +898,18 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 	}); err != nil {
 		t.Fatalf("seed %d issues of %s: %v", count, project, err)
 	}
-	recomputePriorityProjections(t, database)
+	var projected int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*)
+		from issues i join issue_resolved r on r.issue_key = i.key
+		where i.project_key = $1 and not r.repo_too_deep and r.repo is null
+			and r.priority is null and r.priority_source is null and r.component_owner is null
+	`, project).Scan(&projected); err != nil {
+		t.Fatalf("read the repository and priority projection of %s: %v", project, err)
+	}
+	if projected != count {
+		t.Fatalf("%s has %d of %d issues with no inherited repository, priority or component", project, projected, count)
+	}
 }
 
 func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
