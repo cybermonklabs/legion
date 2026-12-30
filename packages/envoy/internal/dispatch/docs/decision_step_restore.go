@@ -214,7 +214,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
 		return DecisionPass{}, fmt.Errorf("take the decision step's lock: %w", err)
 	}
-	owed, err := graphcensus.AsksOwed(ctx, s.database)
+	owed, err := graphcensus.ObjectsOwed(ctx, s.database)
 	if err != nil {
 		return DecisionPass{}, err
 	}
