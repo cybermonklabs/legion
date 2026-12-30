@@ -65,6 +65,8 @@ Four questions exist for every language:
   A record that is gone takes no question away, because each later one has what it carries.
   If the file of a unit's last run is damaged, the engine can't know what that run asked, and each unit with the word runs that has no later record.
   If somebody removes that file, or lets `collect --drop-refused` remove it, nothing is left of the run, and the unit is decided as if it had not been.
+  A result can hold then that did not hold before.
+  So never remove single files of `records` by hand: remove a whole store or nothing of it, and make it smaller with `collect`.
   Say what your own questions rest on: the engine asks a carried one before and after the run, and if nobody can tell whether it changed meanwhile, the record holds for nothing.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
@@ -610,6 +612,7 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.

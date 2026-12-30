@@ -150,6 +150,7 @@ A file or directory that a compile makes for itself under a random name is no in
   A program with a fault can be named as a control: then it also fails if that program leaves nothing wrong after any edit of some kind.
 - `test/losses.py` has the edits after which a module no longer gives its importers something: a name, an instance, a notation, an attribute, or an import.
   Each is a small project of its own, and says which modules have to compile, and why, from what the language says.
+- `test/listing.py` compares what the plug-in knows of each module by the short reply of `lakeside` with Lake's own values, in a project with odd names.
 - `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.

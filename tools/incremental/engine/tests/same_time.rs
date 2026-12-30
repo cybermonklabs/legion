@@ -246,6 +246,84 @@ fn an_open_store_has_the_same_order_as_a_new_one() {
     }
 }
 
+/// An engine that stays open knows the files by their stamps from the store and has decided by one record. Then another engine
+/// writes a record of the same millisecond, and a file is another one or none is. The open engine says then what one says that
+/// opens all anew: it counts both as the last run, and it looks at a file that changed and does not go by the stamp it knew.
+#[test]
+fn an_engine_that_stays_open_says_what_a_new_one_says() {
+    let runs = Runs::new();
+    let all = ["a", "b", "c"];
+    // What a store knows of the files as they are now.
+    let known = || {
+        // A digest is kept only of a file that did not change just now.
+        std::thread::sleep(Duration::from_millis(60));
+        let run = |unit: &str| reads(&runs.scratch, unit, &all);
+        runs.scratch.drive(&mut Closures::new(vec![unit("w")], |_, asked| yes(asked), run));
+        let known = runs.scratch.store().stamps().unwrap();
+        for path in all {
+            assert!(known.files[&runs.scratch.path(path)].content.is_some(), "the store does not know {path}");
+        }
+        known
+    };
+    let mut stamps = known();
+    let said = |verdict: Verdict| match verdict {
+        Verdict::Keep { outputs, .. } | Verdict::Restore { outputs, .. } => Some(text(&outputs).to_owned()),
+        Verdict::Run(_) => None,
+    };
+    for older in [0, 1] {
+        for (begins_with, other) in [("b=1", "c=1"), ("c=1", "b=1")] {
+            for changed in [None, Some("b"), Some("c")] {
+                for number in 0..NAMES / 2 {
+                    let (store, at) = (runs.store(older), now());
+                    let more = |of: u64| Record { took_ms: NAMES * of + number, ..runs.of("v", "b=1") };
+                    runs.write(&store, at, &[runs.of("u", begins_with), more(1)]);
+                    Store::open(&store).unwrap().keep_stamps(&stamps).unwrap();
+                    let plugin = || {
+                        let mut plugin =
+                            Closures::new(vec![u(older)], |_, asked| yes(asked), |unit| panic!("{unit} ran"));
+                        plugin.root = Some(runs.scratch.path(""));
+                        plugin
+                    };
+                    let world = || World::new(runs.scratch.path(""));
+                    let mut open_plugin = plugin();
+                    let mut open =
+                        Engine::new(world(), Store::open(&store).unwrap(), Some(&mut open_plugin), Maker::default())
+                            .unwrap();
+                    assert_eq!(said(open.hold(&[u(older)]).unwrap().remove(0)), Some(begins_with.to_owned()));
+                    runs.write(&store, at, &[runs.of("u", other), more(2)]);
+                    changed.iter().for_each(|path| runs.scratch.write(path, "2"));
+                    open.look_again(&["u"]).unwrap();
+                    let of_open = said(open.hold(&[u(older)]).unwrap().remove(0));
+                    drop(open);
+                    let mut new_plugin = plugin();
+                    let mut new =
+                        Engine::new(world(), Store::open(&store).unwrap(), Some(&mut new_plugin), Maker::default())
+                            .unwrap();
+                    let of_new = said(new.hold(&[u(older)]).unwrap().remove(0));
+                    drop(new);
+                    let case = format!("older {older}, began with {begins_with}, {changed:?} changed");
+                    assert_eq!(of_open, of_new, "{case}: the open engine and the new one");
+                    match (older, changed) {
+                        (0, None) => assert!(of_open.is_some(), "{case}"),
+                        (0, Some(path)) => {
+                            assert_eq!(of_open.as_deref(), Some(if path == "b" { "c=1" } else { "b=1" }), "{case}")
+                        }
+                        _ => assert_eq!(of_open, None, "{case}: each lacks what the other one asked"),
+                    }
+                    if let Some(path) = changed {
+                        runs.scratch.write(path, "1");
+                        let (at, before) = (runs.scratch.path(path), std::mem::replace(&mut stamps, known()));
+                        assert_ne!(
+                            stamps.files[&at].stamp, before.files[&at].stamp,
+                            "the store knows {path} as it was"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The place in a file is a number: the tenth comes after the ninth, and so on, before and after a collection moves both.
 #[test]
 fn a_place_in_a_file_is_a_number() {
@@ -320,11 +398,11 @@ fn no_file_that_an_engine_writes_has_two_records_of_one_unit() {
 
 /// Puts a record of `u` by another engine into the store: a copy of the newest one with this output, made so many milliseconds
 /// after it. Gives the name of the one that was there.
-fn another_engine_writes(store: &Path, after_ms: u64, change: impl Fn(&mut Record)) -> String {
+fn another_engine_writes(store: &Path, after_ms: u64, change: impl Fn(&Store, &mut Record)) -> String {
     let now = Store::open(store).unwrap();
     let own = &now.records("u")[0];
     let mut other = Record { of: None, ..Record::clone(own) };
-    change(&mut other);
+    change(&now, &mut other);
     let (name, bytes) = write_records(&now.facts, &own.maker, own.at_ms + after_ms, &[other]);
     fs::write(store.join("records").join(name), bytes).unwrap();
     own.first().to_owned()
@@ -359,7 +437,7 @@ fn what_a_run_missed_is_said_of_its_own_record() {
                 }
                 while engine.event(Some(Instant::now())).unwrap().is_some() {}
                 engine.flush().unwrap();
-                let own = another_engine_writes(&scratch.store_dir(), after_ms, |other| {
+                let own = another_engine_writes(&scratch.store_dir(), after_ms, |_, other| {
                     other.outputs.insert("text".to_owned(), Kept::Text(format!("of the other one, {number}")));
                 });
                 engine.look_again(&[]).unwrap();
@@ -413,7 +491,7 @@ fn a_unit_that_is_decided_again_in_its_run_goes_by_its_own_record() {
                 if unit != "w" || claims.get() != 2 {
                     return Claim::Mine;
                 }
-                another_engine_writes(&scratch.store_dir(), after_ms, |other| {
+                another_engine_writes(&scratch.store_dir(), after_ms, |_, other| {
                     other.outputs.insert("text".to_owned(), Kept::Text(format!("of the other one, {number}")));
                     other.complete = Complete::No("it skipped a part".into());
                 });
@@ -427,5 +505,82 @@ fn a_unit_that_is_decided_again_in_its_run_goes_by_its_own_record() {
             assert!(claims.get() >= 2, "nothing was decided again: {ends:?}");
             assert_eq!(ran.into_inner(), ["u", "t", "v"], "{after_ms} ms after it: {ends:?}");
         }
+    }
+}
+
+/// `u` runs in an engine and asks this. Then another engine writes a record of `u` whose run did not ask it, in the same
+/// millisecond or later, and the first engine reads that, as it does before it decides anything again under a claim. What
+/// `then` finds after that goes by the own run of the engine, whichever name comes first.
+fn after_a_run_that_asked_less(
+    asked: &Asked,
+    answer: impl Fn(&Question) -> incremental::message::Given,
+    then: impl Fn(&Scratch, &mut Engine, &str),
+) {
+    let (Asked::Alone(question) | Asked::Got(question, _)) = asked else { unreachable!() };
+    for after_ms in [0, 1] {
+        for number in 0..NAMES / 2 {
+            let scratch = Scratch::new();
+            scratch.write("x", "1");
+            let run = |name: &str| match name {
+                "u" => done(name, vec![asked.clone()]),
+                _ => {
+                    scratch.write("x", "2");
+                    with_path(done(name, Vec::new()), "x", "x")
+                }
+            };
+            let units = [unit("u"), unit("v")];
+            let mut plugin = Closures::new(units.to_vec(), |_, asked| answer(asked), run);
+            let mut engine = scratch.engine(&mut plugin);
+            engine.look_back();
+            engine.hold(&units).unwrap();
+            engine.start(vec![("u".to_owned(), Why::NoRecord)]).unwrap();
+            while engine.event(None).unwrap().is_some() {}
+            engine.flush().unwrap();
+            another_engine_writes(&scratch.store_dir(), after_ms, |store, other| {
+                let is_other = |note: &u32| store.facts.question(*note) != question;
+                let lists = other.notes.iter().map(|list| list.iter().copied().filter(is_other).collect());
+                other.notes = lists.collect();
+                other.outputs.insert("text".to_owned(), Kept::Text(format!("of the other one, {number}")));
+            });
+            engine.look_again(&[]).unwrap();
+            assert_eq!(engine.store().records("u").len() + engine.store().older("u").len(), 2, "it read the other one");
+            then(&scratch, &mut engine, &format!("{after_ms} ms after it, {number}"));
+        }
+    }
+}
+
+/// Somebody changes a file after `u` read it and ended, and only the record of its run says that it was read.
+#[test]
+fn what_changed_since_a_run_is_seen_by_its_own_record() {
+    after_a_run_that_asked_less(&Asked::Alone(file("x")), yes, |scratch, engine, case| {
+        assert_eq!(engine.saw_another(), None, "{case}: nothing has changed");
+        scratch.write("x", "2");
+        assert_eq!(engine.saw_another(), Some(scratch.path("x")), "{case}");
+    });
+}
+
+/// `v` makes the file that `u` read before that. So `u` saw something else than what is there now.
+#[test]
+fn what_another_unit_made_since_a_run_is_seen_by_its_own_record() {
+    after_a_run_that_asked_less(&Asked::Alone(file("x")), yes, |_, engine, case| {
+        let others = std::collections::BTreeSet::from(["v"]);
+        assert!(engine.sees_another("u", &others).is_none(), "{case}: `v` made nothing yet");
+        engine.start(vec![("v".to_owned(), Why::NoRecord)]).unwrap();
+        while engine.event(None).unwrap().is_some() {}
+        engine.flush().unwrap();
+        assert!(engine.sees_another("u", &others).is_some(), "{case}");
+    });
+}
+
+/// The run of `u` said itself what the plug-in answers to a question of its own, and now the plug-in says something else.
+#[test]
+fn what_the_plug_in_says_otherwise_since_a_run_is_seen_by_its_own_record() {
+    let own = own("kind", "of it");
+    for (says, is_another) in [("1", false), ("2", true)] {
+        let answer = |asked: &Question| if *asked == own { steady(says) } else { yes(asked) };
+        after_a_run_that_asked_less(&got(own.clone(), "1"), answer, |_, engine, case| {
+            let otherwise = engine.answered_otherwise(&[unit("u")], false).unwrap();
+            assert_eq!(otherwise.contains("u"), is_another, "{case}: it says {says}");
+        });
     }
 }

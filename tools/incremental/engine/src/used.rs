@@ -171,7 +171,7 @@ impl Engine<'_> {
     }
 
     /// Takes the lists of these units.
-    pub(super) fn take_lists(&mut self, units: &[Unit]) -> Result<()> {
+    pub(super) fn take_lists<'u>(&mut self, units: impl Iterator<Item = &'u Unit>) -> Result<()> {
         let mut said: Map<QuestionNo, &str> = Map::default();
         for unit in units {
             match &unit.sees {
@@ -201,10 +201,11 @@ impl Engine<'_> {
         let entry = |seen: &Seen| match seen {
             Seen::Got(question, answer) => {
                 let answer = self.world.hide(question, answer.clone())?;
-                Ok(Entry::Note(self.store.facts.note(question.clone(), answer)))
+                let question = self.store.facts.questions.number_of(question);
+                Ok(Entry::Note(self.store.facts.notes.number(Note { question, answer, for_all: None })))
             }
             Seen::Asked(question) => {
-                let number = self.store.facts.questions.number(question.clone());
+                let number = self.store.facts.questions.number_of(question);
                 Ok(match question {
                     Question::View(_) => Entry::List(number),
                     Question::Output(..) => Entry::Output(number),
@@ -219,8 +220,8 @@ impl Engine<'_> {
     }
 
     /// What each of these units sees today. All that they need is settled.
-    pub(super) fn sights(&mut self, units: &[Unit]) -> Result<Vec<Sight>> {
-        self.take_lists(units)?;
+    pub(super) fn sights(&mut self, units: &[&Unit]) -> Result<Vec<Sight>> {
+        self.take_lists(units.iter().copied())?;
         self.lists.answers = Map::default();
         let lists: Vec<Option<Rc<[Entry]>>> =
             units.iter().map(|unit| self.lists.of_unit.get(&unit.unit).cloned()).collect();
