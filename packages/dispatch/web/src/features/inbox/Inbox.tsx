@@ -148,7 +148,7 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { focusAnswerField } from "./answer-place";
+import { changeFormIn, focusAnswerField, focusChangeForm } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
@@ -2076,8 +2076,16 @@ function InboxBody({
   /** Change answer's press, on a row of Done (R4): the ask's card opens in its change form with
    *  no page between - the row is selected and its card opens in the reading column, or below
    *  1280 px in the row's reading view. The row keeps the place it had (`keepPlace`). The form
-   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. */
+   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. Where
+   *  the form is already open, the press takes the reader into it and leaves its words. */
   const changeAnswer = (answered: AnsweredAsk, pressed: HTMLElement) => {
+    const open = answerChangeUnderWay(answered.id)
+      ? changeFormIn(regionRef.current, answered.id)
+      : null;
+    if (open !== null) {
+      focusChangeForm(open);
+      return;
+    }
     const fromRow = rowAround(pressed);
     changeWatch.start(
       true,
@@ -2099,6 +2107,10 @@ function InboxBody({
               paneRef.current
           )),
     }));
+    const { queryKey } = askThreadQuery(answered.id);
+    if (queryClient.getQueryState(queryKey)?.status === "error") {
+      void queryClient.refetchQueries({ exact: true, queryKey });
+    }
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
   const changeOwed = useCallback((press: number) => press > changeSpent.current, []);
