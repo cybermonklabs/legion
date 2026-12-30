@@ -23,10 +23,11 @@ var listedProofPerson = dispatch.Actor{Kind: "user", ID: "a-person"}
 
 type listedProofSnapshots struct {
 	dispatch.TaskIssueClient
-	mu       sync.Mutex
-	snapshot dispatch.WorkflowSnapshot
-	reads    map[string]int
-	applied  int
+	mu         sync.Mutex
+	snapshot   dispatch.WorkflowSnapshot
+	descendant dispatch.WorkflowSnapshot
+	reads      map[string]int
+	applied    map[string]int
 }
 
 func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -36,26 +37,43 @@ func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string)
 		s.reads = make(map[string]int)
 	}
 	s.reads[issue]++
+	if issue == s.descendant.Issue {
+		return s.descendant, nil
+	}
 	return s.snapshot, nil
 }
 
-func (s *listedProofSnapshots) apply(context.Context, dispatch.WorkflowSnapshot) error {
+func (s *listedProofSnapshots) apply(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.applied++
+	if s.applied == nil {
+		s.applied = make(map[string]int)
+	}
+	s.applied[snapshot.Issue]++
 	return nil
 }
 
 func (s *listedProofSnapshots) counts(issue string) (reads, applied int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reads[issue], s.applied
+	return s.reads[issue], s.applied[issue]
 }
 
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.snapshot.Revision, s.snapshot.Labeled = seq, handed
+}
+
+type listedProofBoard struct {
+	*eventLogDispatch
+}
+
+func (b listedProofBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if err := b.logErrs[issue]; err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(issue, after, b.logs[issue])
 }
 
 type listedProofRig struct {
@@ -85,6 +103,10 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
 	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps}
+}
+
+func (r listedProofRig) serveNumberedHistory() {
+	r.w.dispatch = listedProofBoard{r.w.dispatch.(*eventLogDispatch)}
 }
 
 func lingeringProofRoot() record.Issue {
@@ -193,6 +215,7 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 				listedProofMove(5, listedProofPerson, "todo", true),
 			}
 			r := newListedProofRig(t, log, child, lingeringProofRoot())
+			r.serveNumberedHistory()
 			if tc.walked {
 				r.mark(writeChild)
 				if tc.heldAt > 0 {
@@ -242,16 +265,13 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 	}
 }
 
-// TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook: writeChild and its sibling
-// CAPTURE-872 are held by the walk's mark of the stop of CAPTURE-860, and writeChild's notice at 3
-// is only in Dispatch's log. The first listing at 4 hands that notice to the issue worker, which
-// takes it and wakes the sibling. The second listing at 4 finds the notice taken: it offers the
-// issue worker no notice and wakes no other issue the stop holds.
+// TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook checks that the worker takes
+// the listed child's stored stop once. The first listing wakes its unheld descendant for its own
+// read. The second listing offers neither the taken notice nor another descendant read.
 func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing.T) {
 	t.Parallel()
-	const sibling = "CAPTURE-872"
-	parent := writeRoot
-	held := func(key, rank string) record.Issue {
+	const descendant = "CAPTURE-872"
+	recordedChild := func(key, parent, rank string) record.Issue {
 		return record.Issue{Key: key, Tree: writeRoot, Project: "CAPTURE", Title: key, Parent: &parent, Phase: phase.Done,
 			Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: rank, LastDispatchSeq: 2,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -261,24 +281,28 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 		listedProofNotice(3, 9),
 		listedProofMove(4, listedProofPerson, "todo", true, "labels"),
 	}
-	r := newListedProofRig(t, log, held(writeChild, "B"), lingeringProofRoot(), held(sibling, "C"))
-	for _, key := range []string{writeChild, sibling} {
-		r.mark(key)
-	}
+	r := newListedProofRig(t, log, recordedChild(writeChild, writeRoot, "B"), lingeringProofRoot(), recordedChild(descendant, writeChild, "C"))
+	r.serveNumberedHistory()
+	r.snaps.descendant = dispatch.WorkflowSnapshot{Issue: descendant, Project: "CAPTURE", Open: true, Status: "todo",
+		Revision: 2, Parent: &dispatch.WorkflowTaskReference{Issue: writeChild, TaskKey: "default/child"}}
+	r.mark(writeChild)
 	notice := &countedIssueEventBoard{Client: r.w.dispatch, event: intake.IssueHint{Issue: writeChild, Event: 1003}}
 	r.w.dispatch = notice
 
 	r.listing(4, true)
-	wakes, applied := r.snaps.counts(sibling)
-	if wakes == 0 || notice.reads != 1 || applied != 1 {
-		t.Fatalf("first listing at 4 read %s %d times, looked up the notice at 3 %d times, and applied %d snapshots, want a wake, one notice read, and one application",
-			sibling, wakes, notice.reads, applied)
+	wakes, descendantApplied := r.snaps.counts(descendant)
+	_, childApplied := r.snaps.counts(writeChild)
+	if wakes == 0 || notice.reads != 1 || childApplied != 1 || descendantApplied != 1 {
+		t.Fatalf("first listing at 4 read %s %d times, looked up the notice at 3 %d times, and applied %d child and %d descendant snapshots, want a wake, one notice read, and one application for each issue",
+			descendant, wakes, notice.reads, childApplied, descendantApplied)
 	}
 
 	r.listing(4, true)
-	if again, more := r.snaps.counts(sibling); again != wakes || notice.reads != 1 || more != applied {
-		t.Fatalf("second listing at 4 read %s %d times (%d before), looked up the notice at 3 %d times (1 before), and applied %d snapshots (%d before), want no extra work",
-			sibling, again, wakes, notice.reads, more, applied)
+	again, moreDescendant := r.snaps.counts(descendant)
+	_, moreChild := r.snaps.counts(writeChild)
+	if again != wakes || notice.reads != 1 || moreChild != childApplied || moreDescendant != descendantApplied {
+		t.Fatalf("second listing at 4 read %s %d times (%d before), looked up the notice at 3 %d times (1 before), and applied %d child and %d descendant snapshots (1 each before), want no extra work",
+			descendant, again, wakes, notice.reads, moreChild, moreDescendant)
 	}
 	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
 		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",

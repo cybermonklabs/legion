@@ -468,7 +468,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	})
 	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
-	if err != nil || recipient == nil || result.Duplicate {
+	if err != nil || recipient == nil || result.Duplicate || result.Unspent {
 		return err
 	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
