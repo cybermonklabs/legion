@@ -209,20 +209,6 @@ func secretEnv(name, secret, key string) corev1.EnvVarArgs {
 	}
 }
 
-func secretListEnv(name string, values []dispatchSecretKey) corev1.EnvVarArray {
-	if len(values) == 1 {
-		return corev1.EnvVarArray{secretEnv(name, values[0].name, values[0].key)}
-	}
-	env := make(corev1.EnvVarArray, 0, len(values)+1)
-	references := make([]string, len(values))
-	for i, value := range values {
-		part := name + "_" + strconv.Itoa(i+1)
-		env = append(env, secretEnv(part, value.name, value.key))
-		references[i] = "$(" + part + ")"
-	}
-	return append(env, valueEnv(name, strings.Join(references, " ")))
-}
-
 func refuseDispatchSeed(value pulumi.StringInput, dispatch, input string) pulumi.StringOutput {
 	return value.ToStringOutput().ApplyT(func(v string) (string, error) {
 		if bus.HoldsSeed(v) {
@@ -427,10 +413,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return strings.Join(keys, " ")
 		}).(pulumi.StringOutput)
 	}
-	if args.PushKeySecretName == "" {
+	if s.generatedPushKey {
 		pushKey, err := random.NewRandomBytes(ctx, s.hostname+"-push-vapid-key", &random.RandomBytesArgs{
 			Length: pulumi.Int(32),
-		}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection))
+		}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection && args.PushKeySecretName == ""))
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}

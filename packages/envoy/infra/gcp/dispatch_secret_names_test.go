@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
@@ -40,16 +41,20 @@ func requireDispatchSecretNames(t *testing.T, m *pulumitest.Mocks) {
 		dispatchResourceName{randomPasswordType, "example-dispatch-signing-key"},
 		dispatchResourceName{"kubernetes:core/v1:Secret", "example-dispatch-listener"},
 	), dispatchRegistrations(m), "the component makes none of the values that it reads by name")
-	require.Equal(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, secretDataKeys(dispatchSecretData(t, m)))
+	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, secretDataKeys(dispatchSecretData(t, m)))
+	requireDispatchSecretEnv(t, m)
+}
 
+func requireDispatchSecretEnv(t *testing.T, m *pulumitest.Mocks) {
+	t.Helper()
 	app := appEnv(t, m)
-	require.Equal(t, dispatchSecretRef("example-signing-key-2", dispatchNamedKey), app["DISPATCH_SIGNING_KEY_1"])
-	require.Equal(t, dispatchSecretRef("example-signing-key-1", dispatchNamedKey), app["DISPATCH_SIGNING_KEY_2"])
-	require.Equal(t, "$(DISPATCH_SIGNING_KEY_1) $(DISPATCH_SIGNING_KEY_2)", app["DISPATCH_SIGNING_KEY"])
+	require.Equal(t, dispatchSecretRef("example-signing-key-2", dispatchNamedKey), app["SIGNING_KEY_1"])
+	require.Equal(t, dispatchSecretRef("example-signing-key-1", dispatchNamedKey), app["SIGNING_KEY_2"])
+	require.Equal(t, "$(SIGNING_KEY_1) $(SIGNING_KEY_2)", app["DISPATCH_SIGNING_KEY"])
 	require.Equal(t, dispatchSecretRef("example-push-key-1", dispatchNamedKey), app["DISPATCH_PUSH_VAPID_KEY"])
 	require.Equal(t, dispatchSecretRef("example-sign-in-1", dispatchNamedKey), app["DISPATCH_SIGNIN_CLIENT_SECRET"])
-	requireRightAfter(t, m, "DISPATCH_SIGNING_KEY_1", "DISPATCH_SIGNING_KEY_2")
-	requireRightAfter(t, m, "DISPATCH_SIGNING_KEY_2", "DISPATCH_SIGNING_KEY")
+	requireRightAfter(t, m, "SIGNING_KEY_1", "SIGNING_KEY_2")
+	requireRightAfter(t, m, "SIGNING_KEY_2", "DISPATCH_SIGNING_KEY")
 }
 
 func TestDispatchReadsItsSecretsByName(t *testing.T) {
@@ -79,8 +84,8 @@ func TestConstructReadsItsSecretsByName(t *testing.T) {
 	m := newMocks()
 	_, err := constructDispatchOnMocks(t, m, inputs)
 	require.NoError(t, err)
-	require.Equal(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, secretDataKeys(dispatchSecretData(t, m)))
-	require.Equal(t, "$(DISPATCH_SIGNING_KEY_1) $(DISPATCH_SIGNING_KEY_2)", appEnv(t, m)["DISPATCH_SIGNING_KEY"])
+	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, secretDataKeys(dispatchSecretData(t, m)))
+	requireDispatchSecretEnv(t, m)
 }
 
 func TestDispatchTakesOneNamedSigningKeyWithoutAList(t *testing.T) {
@@ -92,7 +97,50 @@ func TestDispatchTakesOneNamedSigningKeyWithoutAList(t *testing.T) {
 	require.NoError(t, err)
 	app := appEnv(t, m)
 	require.Equal(t, dispatchSecretRef("example-signing-key-2", dispatchNamedKey), app["DISPATCH_SIGNING_KEY"])
-	require.NotContains(t, app, "DISPATCH_SIGNING_KEY_1")
+	require.NotContains(t, app, "SIGNING_KEY_1")
+}
+
+func TestDispatchKeepsTheReplacedValuesForOneMoreUpdate(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.SigningKeyGenerations = []int{1}
+	before, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	args = dispatchArgs()
+	secret := args.SignInClientSecret
+	setDispatchSecretNames(args)
+	args.SigningKeyGenerations, args.GeneratedPushKey, args.SignInClientSecret = []int{1}, pulumi.BoolRef(true), secret
+	kept, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.Equal(t, dispatchSecretData(t, before), dispatchSecretData(t, kept), "a pod from before the update can restart until the roll replaces it")
+	requireDispatchSecretEnv(t, kept)
+	for name, value := range appEnv(t, kept) {
+		if ref, ok := value.(map[string]any); ok && ref["name"] == "example-dispatch-dispatch" {
+			require.Contains(t, []any{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, ref["key"], "%s reads a value that the next update takes away", name)
+		}
+	}
+	pushKey := func(m *pulumitest.Mocks) bool {
+		return m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect()
+	}
+	require.True(t, pushKey(before))
+	require.False(t, pushKey(kept), "Pulumi refuses to delete a protected key in the next update")
+}
+
+func TestDispatchAddsNoVariableThatTheServersConfigCheckRefuses(t *testing.T) {
+	t.Parallel()
+	byDefault, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	args := dispatchArgs()
+	setDispatchSecretNames(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	settings := appEnvNames(t, byDefault)
+	for _, name := range appEnvNames(t, m) {
+		if strings.HasPrefix(name, "DISPATCH_") {
+			require.Contains(t, settings, name, "config check counts a DISPATCH_ name that is no setting as an error")
+		}
+	}
 }
 
 func TestDispatchHoldsAGeneratedSigningKeyBesideANamedOne(t *testing.T) {
@@ -116,9 +164,9 @@ func TestDispatchHoldsAGeneratedSigningKeyBesideANamedOne(t *testing.T) {
 			require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m), "the running deployment's key keeps its resource")
 			require.Equal(t, signingKeyResults([]int{0}), dispatchSigningKey(t, m))
 			app := appEnv(t, m)
-			require.Equal(t, row.first, app["DISPATCH_SIGNING_KEY_1"])
-			require.Equal(t, row.second, app["DISPATCH_SIGNING_KEY_2"])
-			require.Equal(t, "$(DISPATCH_SIGNING_KEY_1) $(DISPATCH_SIGNING_KEY_2)", app["DISPATCH_SIGNING_KEY"])
+			require.Equal(t, row.first, app["SIGNING_KEY_1"])
+			require.Equal(t, row.second, app["SIGNING_KEY_2"])
+			require.Equal(t, "$(SIGNING_KEY_1) $(SIGNING_KEY_2)", app["DISPATCH_SIGNING_KEY"])
 		})
 	}
 }
@@ -166,9 +214,12 @@ func TestDispatchRefusesABadSecretName(t *testing.T) {
 		edit        func(*gcp.DispatchArgs)
 		want        string
 	}{
-		{"both key sets", "signingKeys", func(a *gcp.DispatchArgs) {
-			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{key}, []int{0}
-		}, "signingKeys is set beside signingKeyGenerations"},
+		{"a generation beside the kept ones", "signingKeys", func(a *gcp.DispatchArgs) {
+			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{key, generation(0)}, []int{0}
+		}, "signingKeys has a generation beside signingKeyGenerations"},
+		{"a repeated kept generation", "signingKeyGenerations", func(a *gcp.DispatchArgs) {
+			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{key}, []int{1, 1}
+		}, "signingKeyGenerations[1] repeats generation 1"},
 		{"an empty signing key", "signingKeys", signingKeys(key, gcp.DispatchSigningKeyArgs{}), "signingKeys[1] names no key"},
 		{"a generation with a Secret", "signingKeys", signingKeys(gcp.DispatchSigningKeyArgs{
 			Generation: pulumi.IntRef(0), SecretName: "example-secret", SecretKey: dispatchNamedKey,
@@ -176,9 +227,15 @@ func TestDispatchRefusesABadSecretName(t *testing.T) {
 		{"a negative generation", "signingKeys", signingKeys(key, generation(-1)), "signingKeys[1] is generation -1"},
 		{"two generations", "signingKeys", signingKeys(generation(0), key, generation(1)), "signingKeys[2] is a second generation"},
 		{"a repeated signing key", "signingKeys", signingKeys(key, generation(0), key), "signingKeys[2] repeats the Secret example-secret's key value"},
-		{"the generated key by its name", "signingKeys", signingKeys(generation(0), gcp.DispatchSigningKeyArgs{
+		{"the component's own Secret as a signing key", "signingKeys", signingKeys(generation(0), gcp.DispatchSigningKeyArgs{
 			SecretName: "example-dispatch-dispatch", SecretKey: "DISPATCH_SIGNING_KEY",
-		}), "signingKeys[1] repeats the Secret example-dispatch-dispatch's key DISPATCH_SIGNING_KEY"},
+		}), `signingKeys[1].secretName "example-dispatch-dispatch" is the Secret that the component writes`},
+		{"the component's own Secret as the push key", "pushKeySecretName", func(a *gcp.DispatchArgs) {
+			a.PushKeySecretName, a.PushKeySecretKey = "example-dispatch-dispatch", "DISPATCH_PUSH_VAPID_KEY"
+		}, `pushKeySecretName "example-dispatch-dispatch" is the Secret that the component writes`},
+		{"the component's own Secret as the client secret", "signInClientSecretName", func(a *gcp.DispatchArgs) {
+			a.SignInClientSecretName, a.SignInClientSecretKey = "example-dispatch-dispatch", "DISPATCH_SIGNIN_CLIENT_SECRET"
+		}, `signInClientSecretName "example-dispatch-dispatch" is the Secret that the component writes`},
 		{"a signing key without its key", "signingKeys", signingKeys(gcp.DispatchSigningKeyArgs{SecretName: "example-secret"}),
 			"signingKeys[0].secretKey required when signingKeys[0].secretName is set"},
 		{"an invalid signing key Secret", "signingKeys", signingKeys(gcp.DispatchSigningKeyArgs{SecretName: "Example_Secret", SecretKey: dispatchNamedKey}),
@@ -189,9 +246,12 @@ func TestDispatchRefusesABadSecretName(t *testing.T) {
 			"pushKeySecretKey required when pushKeySecretName is set"},
 		{"a push key's key alone", "pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = dispatchNamedKey },
 			"pushKeySecretName required when pushKeySecretKey is set"},
-		{"both client secrets", "signInClientSecret", func(a *gcp.DispatchArgs) {
+		{"no push key at all", "generatedPushKey", func(a *gcp.DispatchArgs) { a.GeneratedPushKey = pulumi.BoolRef(false) },
+			"generatedPushKey is false without pushKeySecretName"},
+		{"a client secret's name in the sandbox", "signInClientSecretName", func(a *gcp.DispatchArgs) {
+			*a = *dispatchSandboxArgs()
 			a.SignInClientSecretName, a.SignInClientSecretKey = "example-secret", dispatchNamedKey
-		}, "signInClientSecret is set beside signInClientSecretName and signInClientSecretKey"},
+		}, "signInClientSecretName configures browser sign-in"},
 		{"a client secret name alone", "signInClientSecretKey", func(a *gcp.DispatchArgs) {
 			a.SignInClientSecret, a.SignInClientSecretName = nil, "example-secret"
 		}, "signInClientSecretKey required when signInClientSecretName is set"},

@@ -4,13 +4,13 @@ gcp:Dispatch · Deployment and operations
 
 ## Inputs
 
-The schema requires `region` and `hostname` alone. Fourteen inputs that configure Dispatch itself
+The schema requires `region` and `hostname` alone. Sixteen inputs that configure Dispatch itself
 are optional in the schema, and the resolver is what requires them while `clusterOnly` is off.
 Three of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, and `natsUrl` —
 every deployment sets, and each missing one is refused by name as it always was. Of
 `natsSeedSecret` and `natsAudience`, the pods' NATS credential, every deployment sets exactly one,
 and with neither `natsSeedSecret` is refused by name, as `natsSeedSecret is required unless
-natsAudience is set` (below). The other nine are two groups, each set whole or left wholly unset:
+natsAudience is set` (below). The other eleven are two groups, each set whole or left wholly unset:
 the tailnet group `tailnetDnsName`, `tags`, `tailscaleImage`, `frontDoorToolsImage` and exactly one
 of `tailnetAuthKey` and `tailnetIdentity`, which builds the front door and serves Dispatch at its
 tailnet name, and the sign-in group `signInClientId`, `signInClientSecret` (or
@@ -821,7 +821,8 @@ start with the input `false`, so the app's pods never start: set it `false` only
 ### Values in Secrets of your own
 
 Each of these plain inputs names a value in an existing Kubernetes Secret in the component's namespace, by the Secret's name and its key.
-The component then makes no such value, and its Secret `<hostname>-dispatch` does not hold it.
+The app's pods then read the value there and not in the component's Secret `<hostname>-dispatch`.
+The component refuses `<hostname>-dispatch` as such a name, since a value that you name leaves it.
 An external sync such as GKE SecretSync creates the Secrets, and the consumer orders the component after it with `DependsOn`; a pod starts once each Secret that it reads exists.
 Unset, the component renders what it rendered before these inputs existed.
 
@@ -833,23 +834,36 @@ Unset, the component renders what it rendered before these inputs existed.
 
 An entry of `signingKeys` is `{secretName, secretKey}` or `{generation}`, a generation as `signingKeyGenerations` names it.
 The list holds one generation at most, since `<hostname>-dispatch` holds the generated keys as one value.
-Several entries render as numbered variables, such as `DISPATCH_SIGNING_KEY_1`, which the setting joins with one space.
+Several entries render as numbered variables, such as `SIGNING_KEY_1`, which the setting joins with one space.
 Dispatch splits the joined value at each whitespace character and refuses an empty entry, so a value in a list ends with no line feed.
+Check that each Secret holds a value before you name it: Dispatch reads past an empty value at either end of the list, and the first two lists below would not show that it is missing.
 
 A running pod keeps the value that it started with, and the component does not see a value change inside a Secret of yours.
 Give each new value a Secret name of its own: the changed name rolls the pods, and a pod of the roll's old side can still restart with the old value.
 
-To move a running deployment's signing key without signing anyone out, apply these lists in turn, each once every server runs the one before:
+**Keep a replaced value for one more update.**
+An update changes `<hostname>-dispatch` before the migration Job and the roll.
+So a value that leaves it at once is missing for each pod from before the update whose container restarts in between, and that container cannot start.
+The old input beside the new one keeps the value there while no new pod reads it: `signingKeyGenerations` beside a `signingKeys` without a generation, `generatedPushKey: true` beside `pushKeySecretName`, and `signInClientSecret` beside `signInClientSecretName`.
+Leave the old input out in the next update, once every pod from before is gone. Each of the two updates rolls the app's pods.
 
-1. `[{generation: 0}, {secretName, secretKey}]`: every server still signs with the generated key and accepts the new one.
+To move a running deployment's signing key without signing anyone out, apply these in turn, each once every server runs the one before.
+`<n>` is the generation that the deployment runs now: the entry of its `signingKeyGenerations`, or 0 where that was never set.
+Any other number drops the key that signs today and signs everyone out.
+A deployment that runs two generations finishes that rotation first.
 
-2. `[{secretName, secretKey}, {generation: 0}]`: every server signs with the new key.
+1. `signingKeys: [{generation: <n>}, {secretName, secretKey}]`, without `signingKeyGenerations`: every server still signs with the generated key and accepts the new one.
 
-3. `[{secretName, secretKey}]`: the generated key is destroyed.
+2. `signingKeys: [{secretName, secretKey}, {generation: <n>}]`: every server signs with the new key.
+
+3. `signingKeys: [{secretName, secretKey}]` and `signingKeyGenerations: [<n>]`: no server accepts the generated key any more.
    [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key) says how long to wait first.
 
+4. `signingKeys: [{secretName, secretKey}]`: the generated key is destroyed.
+
 `deletionProtection` protects the generated Web Push key, and Pulumi refuses to delete a protected resource.
-So unprotect `<hostname>-push-vapid-key` in an update before the one that sets `pushKeySecretName`, with a transform or with `pulumi state unprotect <urn>`.
+The update with `generatedPushKey: true` beside `pushKeySecretName` takes that protection off, so the next one can delete the key.
+Without that update, take it off first with `pulumi state unprotect <urn>`.
 A key other than the generated one ends every existing push subscription.
 
 `listenerSharedToken`, `true` by default, gives the listener the shared bearer token `<hostname>-listener-token` as `ENVOY_API_TOKEN`, and Dispatch the same token as `ENVOY_TOKEN`.
@@ -1363,11 +1377,12 @@ other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS su
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
 `databaseVersion` that is not `POSTGRES_17` or later, a negative `signingKeyGenerations` entry,
 which names no resource, or a repeated one, which would render the same key twice and which the
-server refuses at its boot, a `signingKeys` beside `signingKeyGenerations`, with a second
-generation, a negative one or a repeated entry, or with an entry that gives neither a generation
-nor a Secret or gives both, a `signInClientSecretName` beside `signInClientSecret`, one half of a
-Secret's name and key without the other, a name in one of these that is not a DNS subdomain or a
-key that is no Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
+server refuses at its boot, a `signingKeys` with a second generation, with one beside
+`signingKeyGenerations`, with a negative one or a repeated entry, or with an entry that gives
+neither a generation nor a Secret or gives both, a `generatedPushKey` of `false` without
+`pushKeySecretName`, one half of a Secret's name and key without the other, a name in one of these
+that is not a DNS subdomain or is `<hostname>-dispatch`, a key that is no Secret's key, missing
+inputs, and nkey seeds in its own name and in plain inputs
 before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless
