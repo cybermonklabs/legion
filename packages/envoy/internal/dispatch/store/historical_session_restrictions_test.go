@@ -291,7 +291,7 @@ func TestTheHistoricalMigrationWaitsForAnOpenWrite(t *testing.T) {
 			// The runner's lock watch arms a timer on this clock too, after a 25th of the lock timeout. That is another moment
 			// than the pause after a refusal, so the wait below ends with the refusal.
 			fake := underLocking(database, 30*time.Second)
-			pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause)
+			pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 			applied := make(chan error, 1)
 			go func() { applied <- database.applyMigration(ctx, migrations, migration) }()
 			testwait.UntilBeforeAnswer(t, "the migration to be refused beside the open write", "the migration", applied, func() (bool, bool) {
@@ -301,7 +301,7 @@ func TestTheHistoricalMigrationWaitsForAnOpenWrite(t *testing.T) {
 			if err := writer.Commit(ctx); err != nil {
 				t.Fatalf("commit the open write: %v", err)
 			}
-			fake.Advance(pgmigrate.LockTimeoutRetryPause)
+			fake.Advance(pgmigrate.LockRefusedRetryPause)
 			if err := testwait.Receive(t, "the migration after the write's commit", applied); err != nil {
 				t.Fatalf("apply the historical session restrictions: %v", err)
 			}
