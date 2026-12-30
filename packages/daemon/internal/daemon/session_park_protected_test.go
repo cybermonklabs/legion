@@ -248,6 +248,7 @@ func TestAProtectedProjectsStoppedRootDoesNotResumeOnTheControllersTodo(t *testi
 func TestAProtectedProjectsResumedRootLeavesItsChildStoppedUntilItsOwnTodo(t *testing.T) {
 	t.Parallel()
 	p := newProtectedParkRig(t, "descendant")
+	defer p.lineCounts(t)
 	tree := p.trees[0]
 	p.gates(t, tree)
 	p.controllerStopsRoot(t, tree)
@@ -1149,4 +1150,31 @@ func (p *protectedParkRig) withheld(t *testing.T, tree admittedParkTree, seq int
 			tree.root, read.LastDispatchSeq, read.StoppedBy, seq)
 	}
 	t.Logf("withheld: before the controller changes, the daemon reads %s at sequence %d, before the park at %d, stopped by nobody", tree.root, read.LastDispatchSeq, seq)
+}
+
+func (p *protectedParkRig) lineCounts(t *testing.T) {
+	t.Helper()
+	wanted := []string{"has not reported its process", "waits for its task custody to be released", "does not fit this launch of tree"}
+	counts := make([]int, len(wanted))
+	naks, lines := 0, 0
+	for _, line := range strings.Split(p.logs.String(), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		lines++
+		text := fmt.Sprint(entry["msg"], " ", entry["error"])
+		if entry["msg"] == "intake: the issue worker could not settle the notification" {
+			naks++
+		}
+		for i, want := range wanted {
+			if strings.Contains(text, want) {
+				counts[i]++
+			}
+		}
+	}
+	t.Logf("linecount: %d daemon log lines read, %d NAK lines", lines, naks)
+	for i, want := range wanted {
+		t.Logf("linecount: %q in %d lines", want, counts[i])
+	}
 }
