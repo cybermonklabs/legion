@@ -947,6 +947,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAStoredDecisionStaysCurrentUntilALaterRevision"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAStoredDecisionStaysCurrentUntilALaterRevision"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASubArchitectsDoneOnAnIssueUnderItsOwnStands"]	300	-
+//packages/daemon/internal/admit:admit_test	go	["TestATickWhoseSlotsReadingFailsStillPromotesAndLogsTheFailure"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController"]]
 //packages/daemon/internal/admit:admit_test	go	["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]]
 //packages/daemon/internal/admit:admit_test	go	["TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne"]]
 //packages/daemon/internal/admit:admit_test	go	["TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue"]]
@@ -1034,6 +1035,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestHashCohortTransitionPreservesRecordedLaunchPrompts"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestHashGateReadmissionKeepsTheVerdict"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestHashGateReadmissionKeepsTheVerdict"]]
 //packages/daemon/internal/admit:admit_test	go	["TestNestedQueuedRootsJoinTheLiveTreeAtTheTop"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestNestedQueuedRootsJoinTheLiveTreeAtTheTop"]]
+//packages/daemon/internal/admit:admit_test	go	["TestNoControllerWakeCarriesWhatLegionWaitsOn"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestTheTickAloneCarriesWhatLegionWaitsOn"]]
 //packages/daemon/internal/admit:admit_test	go	["TestNoIssueIsBothUnstartedAndUnreported"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestNoIssueIsBothUnstartedAndUnreported"]]
 //packages/daemon/internal/admit:admit_test	go	["TestNoTriageWakeForAChildOrARecordedRoot"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestNoTriageWakeForAChildOrARecordedRoot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestNothingAPersonStoppedIsStarted"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestNothingAPersonStoppedIsStarted"]]
@@ -1122,6 +1124,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheClaimHoldersAnswerBeforeARegistrationIsNotToldInPlace"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestTheClaimHoldersAnswerBeforeARegistrationIsNotToldInPlace"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheCloseOfABlockerLegionKeepsNoRecordOfAdmitsTheRoot"]	300	-
+//packages/daemon/internal/admit:admit_test	go	["TestTheControllerTickWakesNoControllerWhateverTheSlots"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestTheControllerTickWakesARegisteredControllerWhateverTheSlots"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheDispatchShapeReachesTheRecordFromBytes"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTheDispatchShapeReachesTheRecordFromBytes"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheEndOfARunReadsNoOtherIssuesRuns"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheEndOfARunReadsNoOtherIssuesRuns"]]
@@ -1155,7 +1158,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheStateGivesEachPriorityAndTheNumberOfP0Holders"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheStateGivesEachPriorityAndTheNumberOfP0Holders"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheStateGivesTheOwnAndTheResolvedPriorityApart"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestTheStateGivesTheOwnAndTheResolvedPriorityApart"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange"]]
+//packages/daemon/internal/admit:admit_test	go	["TestTheTickLogsTheSlotsLine"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestTickNoticeCarriesTheSlotsLine"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheTickNamesAWaitingParentBlockedByItsOpenChildren"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheTickNamesAWaitingParentBlockedByItsOpenChildren"]]
+//packages/daemon/internal/admit:admit_test	go	["TestTheTickReadsEachHeldIssueAsTheStateDoes"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestTheTickNoticeCarriesTheHeldIssues"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]]
 //packages/daemon/internal/admit:admit_test	go	["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]]

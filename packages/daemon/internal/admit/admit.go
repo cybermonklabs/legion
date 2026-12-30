@@ -73,8 +73,6 @@ type Admission struct {
 	waitsLogged map[string][]string
 	waitsPass   uint64
 
-	openCapabilities func() []string
-
 	unclassifiedLogged map[string]uint64
 
 	p0Configured *int
@@ -96,10 +94,6 @@ type operation struct {
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
-}
-
-func (a *Admission) ReportCapabilities(open func() []string) {
-	a.openCapabilities = open
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {
@@ -387,7 +381,7 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, _ []string, tick, bl
 		return err
 	}
 	if tick {
-		if err := a.logTick(ctx, tx, final); err != nil {
+		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
 		}
 	}
@@ -423,7 +417,7 @@ func afterCommit(ctx context.Context, fn func()) {
 	}
 }
 
-func (a *Admission) logTick(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
 		return err
@@ -434,9 +428,6 @@ func (a *Admission) logTick(ctx context.Context, tx pgx.Tx, final func() (*passJ
 	} else {
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
-	}
-	if a.openCapabilities != nil {
-		a.openCapabilities()
 	}
 	return nil
 }
