@@ -1520,7 +1520,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
             os.utime(path, (1, 1))
         monkeypatch.chdir(place)
         found = stage(lambda: _do(steps))
-        return {**found, "began": None, "as_of": [*found["as_of"]]}
+        return {**found, "began": None, "ended": None, "as_of": [*found["as_of"]]}
 
     for steps in (
         *_HARD_TO_MEET,
