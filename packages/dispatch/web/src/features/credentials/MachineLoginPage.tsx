@@ -1,14 +1,14 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, inputClasses, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
@@ -92,12 +92,14 @@ interface ApprovalPress {
 
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
+  const lookupErrorId = useId();
   const queryClient = useQueryClient();
   const [ticked, setTicked] = useState<readonly string[]>([]);
   const submitGuard = useSubmitGuard();
 
   const lookup = useKeyedWrite<RecordResponse, string>({
     inline: true,
+    stored: false,
     label: () => "Lookup of a machine login code",
     onSettled: () => submitGuard.release(),
     onSuccess: (lookedUp) =>
@@ -120,6 +122,7 @@ export function MachineLoginPage(): ReactNode {
         bounds
       ),
     inline: true,
+    stored: false,
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
@@ -153,6 +156,7 @@ export function MachineLoginPage(): ReactNode {
     write: (_variables, bounds) =>
       api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
     inline: true,
+    stored: false,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
@@ -197,13 +201,12 @@ export function MachineLoginPage(): ReactNode {
     <section className="space-y-6">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
       <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
-        <div className="flex flex-col gap-1">
-          <label className={`text-sm font-medium ${textMutedOnCanvas}`} htmlFor="machine-code">
-            Code shown on the machine
-          </label>
-          <input
-            className={`rounded-lg border px-3 py-2 font-mono ${inputClasses(false)} ${textPrimaryOnCanvas}`}
-            id="machine-code"
+        <Field
+          label="Code shown on the machine"
+          {...(lookup.isError ? { describedBy: lookupErrorId } : {})}
+        >
+          <Input
+            mono
             onChange={(event) => {
               const cleaned = event.target.value
                 .toUpperCase()
@@ -214,7 +217,7 @@ export function MachineLoginPage(): ReactNode {
             placeholder="XXXX-XXXX"
             value={code}
           />
-        </div>
+        </Field>
         <Button
           onClick={armHeldClick}
           pending={lookup.isPending}
@@ -227,9 +230,8 @@ export function MachineLoginPage(): ReactNode {
           {lookup.isPending ? "Looking up…" : "Look up"}
         </Button>
       </form>
-      {}
       {lookup.isError ? (
-        <p className={dangerText}>
+        <p className={dangerText} id={lookupErrorId}>
           {lookup.error instanceof SendStoppedError
             ? stoppedWriteNote("the lookup of that code", "made", {
                 anew: "Look up sends the code in the field as a new lookup.",

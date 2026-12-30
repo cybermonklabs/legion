@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -80,6 +81,8 @@ type Options struct {
 	RepositoryVisibility RepositoryVisibilityReader
 	RepositoryRenames    ghrepo.Renames
 	Serving              func(recorded ghrepo.Repository) ghrepo.Repository
+	PrivateNameRulesFile string
+	LeakCheck            leakguard.Setting
 	Releaser             store.TreeReleaser
 	Trees                TreeLifecycles
 	Experiments          []config.Experiment
@@ -165,6 +168,8 @@ type server struct {
 	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
 	repositoryVisibilityRead RepositoryVisibilityReader
 	githubAPI                string
+	privateNameRulesFile     string
+	leakCheck                leakguard.Setting
 	grants                   *credential.Grants
 	releaser                 store.TreeReleaser
 	trees                    TreeLifecycles
@@ -264,6 +269,8 @@ func newServer(opts Options) *server {
 		serving:                  completion.serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
+		privateNameRulesFile:     opts.PrivateNameRulesFile,
+		leakCheck:                opts.LeakCheck,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,

@@ -245,8 +245,8 @@ func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string,
 
 func ReturnDeclined(ctx context.Context, q store.Queryer, work graphcensus.RestoreWork) (bool, error) {
 	var specID string
-	ask, err := ScanAsk(q.QueryRow(ctx, `
-		select `+AskColumns+`, spec.id::text from asks a
+	ask, err := asks.Scan(q.QueryRow(ctx, `
+		select `+asks.Columns+`, spec.id::text from asks a
 		join artifacts spec on spec.ref_key = $2
 		where a.id = $1::uuid`, work.Ask, work.Spec), &specID)
 	if err != nil {

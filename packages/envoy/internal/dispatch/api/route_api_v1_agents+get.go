@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightUntilPrivate,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightUntilPrivateForAPI,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from "+
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
 		"Includes only sessions the caller may read. "+agentRosterScope+" "+
@@ -20,13 +22,15 @@ var _ = declareRoute(routeDecl{
 		"Retry-After is the listener's value, or %s seconds if it did not send one. If the listener is "+
 		"unreachable, the route returns 503 ENVOY_UNAVAILABLE. Dispatch can reuse the refusal for up to %d "+
 		"seconds without calling the listener again. Neither refusal is an empty list.",
-		wholeDurationUnits(routeRosterTTL, time.Second), envoyRefillingRetryAfter,
-		wholeDurationUnits(routeRosterSilenceTTL, time.Second)),
-	Handler:   (*server).listAgents,
-	Successor: successorIs(http.MethodGet, "/agents"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape: routeShape{
-		Status: http.StatusOK, Response: []agentResponse{},
+		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.EnvoyRefillingRetryAfter,
+		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second)),
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listAgents(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/agents"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: []core.AgentResponse{},
 		TaggedAtV1: "A page that reads every session polls this list while it is open. Each row carries its " +
 			"session's last_seen, which every heartbeat moves, and its last activity and open asks, so a poll " +
 			"that names the tag of the list it holds is answered 304 with no body only while no session joined, " +

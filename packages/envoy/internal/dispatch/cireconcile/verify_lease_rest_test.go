@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -279,7 +279,7 @@ type slowThenFailedStop struct {
 }
 
 func (w slowThenFailedStop) RetireVerify(context.Context, contracts.CIVerifyRequest) (retirementOutcome, uint64, error) {
-	return cistore.RetirementRefused, 0, w.slow.fail()
+	return cirecord.RetirementRefused, 0, w.slow.fail()
 }
 
 type leasedPass struct {

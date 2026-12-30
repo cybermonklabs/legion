@@ -265,6 +265,23 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
 }
 
+// NoteOpenFailure notes a later failure of a message whose failure is on record, and nothing where
+// no record of it stands: a second delivery of the message can have ended and deleted it.
+func (s *Postgres) NoteOpenFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, bool, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `select id from intake_failures
+		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 for update`,
+		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IntakeFailure{}, false, nil
+	}
+	if err != nil {
+		return IntakeFailure{}, false, fmt.Errorf("lock the record of %s's message %d: %w", message.Consumer, message.StreamSeq, err)
+	}
+	failure, err := s.NoteFailure(ctx, tx, message, delivered, lastError, now)
+	return failure, err == nil, err
+}
+
 func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
 	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = $1 and project = $2 and kind = 'review' for key share`,
 		reviewID, project); err != nil {
