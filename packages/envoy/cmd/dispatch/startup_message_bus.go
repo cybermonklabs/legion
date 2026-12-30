@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var outboxSendBuckets = func() []float64 {
@@ -190,12 +191,16 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
+func storeReplies() bus.ConnectOption {
+	return bus.WithStoreReplies(bus.Stream, natslayout.SharedReplies)
+}
+
 func dispatchPublisherOptions(boot bootConfig, env settingValues) ([]bus.ConnectOption, error) {
 	credential, err := busCredential(boot.NATSCredential)
 	if err != nil {
 		return nil, err
 	}
-	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch")), nil
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch"), storeReplies()), nil
 }
 
 func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
