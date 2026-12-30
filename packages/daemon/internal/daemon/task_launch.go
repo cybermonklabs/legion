@@ -115,6 +115,21 @@ func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (
 	return hold == taskWorkFree && err == nil, err
 }
 
+var errTaskLaunchHeld = errors.New("the task launch is held")
+
+func (w *workflowRuntime) taskLaunchHold(ctx context.Context, issue string) error {
+	hold, err := w.taskWorkHold(ctx, issue)
+	switch {
+	case err != nil:
+		return err
+	case hold == taskWorkReplaced || hold == taskWorkReleased:
+		return fmt.Errorf("%w: %s: %w", errTaskLaunchHeld, hold, runtime.ErrProjectReleased)
+	case hold != taskWorkFree:
+		return fmt.Errorf("%w: %s: %s", errTaskLaunchHeld, issue, hold)
+	}
+	return nil
+}
+
 // taskWorkHold says what holds the work of an issue back, and nothing when none does. A daemon that
 // is being replaced, a project release and a pause hold the work for a while; a stopped issue ends
 // it. The answer of "may I start" tells those apart, and taskLaunchAllowed does not.
@@ -1038,10 +1053,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	launchAllowed := func(ctx context.Context) error {
-		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
-			return errors.Join(err, runtime.ErrProjectReleased)
+		if afterClose {
+			lost, err := w.retroLostToCleanup(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if lost {
+				return runtime.ErrProjectReleased
+			}
 		}
-		return nil
+		return w.taskLaunchHold(ctx, issue)
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
