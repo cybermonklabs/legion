@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -46,7 +47,10 @@ func servedRef(t *testing.T, routes []core.ApiRouteForTest, name string) core.Ro
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	theCatalogueIsTheDispatchToolsThatWrite(t, composedRows(t))
+}
+
+func theCatalogueIsTheDispatchToolsThatWrite(t *testing.T, routes []core.ApiRouteForTest) {
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
 		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
@@ -91,7 +95,11 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 // the call the tool spec carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
+	everyGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func everyGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T, routes []core.ApiRouteForTest) {
+	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -133,7 +141,11 @@ func (d *countingDoer) Do(request *http.Request) (*http.Response, error) {
 // anything. The action it does hold is the control: that one is sent.
 func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
+	aGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func aGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testing.T, routes []core.ApiRouteForTest) {
+	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -312,7 +324,11 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 // refuses it before any request, naming what the issue row needs.
 func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
+	aGoingResultCallNamingAProjectFillsNoRoute(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func aGoingResultCallNamingAProjectFillsNoRoute(t *testing.T, routes []core.ApiRouteForTest) {
+	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -336,8 +352,12 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 
 func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 	t.Parallel()
+	aGoingCarryUsesOnlyTheDedicatedRoute(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func aGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T, routes []core.ApiRouteForTest) {
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), version)
+		catalogue, err := api.BuildGoingCatalogueForTest(routes, version)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -400,7 +420,11 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 // sends no such header.
 func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
+	aGoingCallerNamesItsRunOnEveryWriteItMakes(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func aGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T, routes []core.ApiRouteForTest) {
+	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -440,7 +464,11 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 
 func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
+	aGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func aGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T, routes []core.ApiRouteForTest) {
+	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -488,16 +516,20 @@ func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
+	aGoingRelationOutsideBothEdgeFamiliesFails(t, composedRows(t, apptest.WithoutTestHooks()))
+}
+
+func aGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T, routes []core.ApiRouteForTest) {
 	families := api.EdgeFamiliesForTest()
 	if slices.Contains(families, "reminds_of") {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
 	withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
-		Route: servedRef(t, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), "POST /api/v1/projects"), Path: map[string]string{},
+		Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
-	_, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
+	_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}

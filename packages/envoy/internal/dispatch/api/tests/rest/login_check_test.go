@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -112,7 +113,7 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	bob := "bob"
 	writes := 0
 	for _, route := range api.ServerRoutesForTest(served) {

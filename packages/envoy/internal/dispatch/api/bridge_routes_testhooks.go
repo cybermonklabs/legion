@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
 
@@ -12,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
+var AnswerSetOfForTest = answerSetOf
 
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
@@ -92,6 +92,8 @@ func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
 
+var NewQuestionMapETagSealForTest = newQuestionMapETagSeal
+
 func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {
 	return &routeLayer{applies: f.Applies, judge: f.Judge, wrap: f.Wrap}
 }
@@ -103,6 +105,8 @@ var OpenAPIEmitterRecipientAnswerForTest = (*openAPIEmitter).recipientAnswer
 func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { return v.reflector }
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
+
+var OpenAPIHookRoutesForTest = openAPIHookRoutes
 
 var OpenAPIRoutesForTest = openAPIRoutes
 
@@ -135,6 +139,10 @@ var RequestKeyExpiredForTest = requestKeyExpired
 var RequestKeyLoginForTest = requestKeyLogin
 
 type RequestKeyReceivedForTest = requestKeyReceived
+
+var RequireAbsentReversalBodyForTest = requireAbsentReversalBody
+
+type ResidentRoomsForTest = residentRooms
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
@@ -186,9 +194,15 @@ var ServerJudgeRulesForTest = (*server).judgeRules
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
+func ServerOperationsForTest(v *server) map[string]core.ApiRoute { return v.operations }
+
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
+
+var ServerQuestionMapAADForTest = (*server).questionMapAAD
+
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
 
 var ServerReadEventRowsForTest = (*server).ReadEventRows
 
