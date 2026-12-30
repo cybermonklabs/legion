@@ -44,10 +44,11 @@ import (
 // After the containment cut the seven and that client also aim the republish of a new stream, the
 // republish of a bucket and the delivery of a consumer at the record's key, each on the messages of a
 // bucket that stands in the records' account and whose keys cross into CLIENTS. The new stream mirrors
-// that bucket, since the server stores no republished message of a stream that sources one. A write of
-// that bucket after each try leaves the last number of the records' bucket as it was. At the first
-// hold the same calls of that client each write the record, which shows that they reach one that no
-// account keeps from them.
+// that bucket, since the server stores no republished message of a stream that sources one. A client
+// in the records' account subscribes to the key, since the server starts a delivery only where
+// somebody subscribes to exactly its subject. A write of that bucket after each try leaves the last
+// number of the records' bucket as it was. At the first hold the same calls of that client each write
+// the record, which shows that they reach one that no account keeps from them.
 func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -333,6 +334,9 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				aimed := kvStream(consumernames.SessionBucket)
 				records := static(t, r.s.url, sides[stream].name, sides[stream].seed)
 				source := static(t, r.s.url, sides[aimed].name, sides[aimed].seed)
+				_, err := records.SubscribeSync(key)
+				require.NoError(t, err)
+				require.NoError(t, records.Flush())
 				lastNumber := func() uint64 {
 					t.Helper()
 					info, err := stores[stream].Info(rigContext(t))
