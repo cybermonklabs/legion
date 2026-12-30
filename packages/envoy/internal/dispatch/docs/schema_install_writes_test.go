@@ -55,6 +55,7 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)
+	placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
 	installAtFirstWriteCheck(t, service)
@@ -77,6 +78,10 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 	}
 	if stored := latestVersionMarkdown(t, service, id); stored != answered {
 		t.Errorf("the version queued after the upload holds %q, want the %q the upload answered", stored, answered)
+	}
+	number := latestVersionNumber(t, service, id)
+	if stored, held := versionTokens(t, service, id, number); stored != held {
+		t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, stored, held)
 	}
 }
 

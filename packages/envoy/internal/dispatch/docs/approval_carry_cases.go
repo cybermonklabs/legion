@@ -392,7 +392,7 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 		tree, overtaken = parsed, false
-	} else if overtaken && !textSaysTree(stored.Text, tree) {
+	} else if !provedByItsText(overtaken, stored.Text, tree) {
 		return false, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
@@ -410,7 +410,10 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	return alone, nil
 }
 
-func textSaysTree(markdown string, tree *pmdoc.Node) bool {
+func provedByItsText(overtaken bool, markdown string, tree *pmdoc.Node) bool {
+	if !overtaken {
+		return true
+	}
 	parsed, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return false

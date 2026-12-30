@@ -105,19 +105,18 @@ func requireMovedDefaults(t *testing.T, service *Service, id, stored string) {
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 
 func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T) {
+	named := func(ctx context.Context, service *Service, id string) error {
+		_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
+		return err
+	}
+	install := func() { installCalloutDefaults(t, "warning", "Draft") }
 	for _, test := range []struct {
 		name  string
 		check int32
 		write func(ctx context.Context, service *Service, id string) error
 	}{
-		{"a named version", 1, func(ctx context.Context, service *Service, id string) error {
-			_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
-			return err
-		}},
-		{"a snapshot", 1, func(ctx context.Context, service *Service, id string) error {
-			_, err := service.SnapshotVersion(ctx, id, reuseAgent)
-			return err
-		}},
+		{"a named version, before its first read", 0, named},
+		{"a named version, after its first read", 1, named},
 		{"an edit's version", 2, func(ctx context.Context, service *Service, id string) error {
 			if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, nil); err != nil {
 				return err
@@ -133,9 +132,16 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 			waitForLandedAppends(t, service, id)
 			installCalloutDefaults(t, "note", nil)
 			versions, _ := documentRowCounts(t, service, id)
-			installAtSchemaCheck(t, service, test.check, func() { installCalloutDefaults(t, "warning", "Draft") })
+			if test.check > 0 {
+				installAtSchemaCheck(t, service, test.check, install)
+			}
 
-			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error { return test.write(ctx, service, id) }); err != nil {
+			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				if test.check == 0 {
+					install()
+				}
+				return test.write(ctx, service, id)
+			}); err != nil {
 				t.Fatalf("the version across the install answered %v, want it stored", err)
 			}
 			if got, _ := documentRowCounts(t, service, id); got != versions+1 {
@@ -196,8 +202,13 @@ func TestAnInstallThatMovesADefaultUnderASettlementsVersionHasItsDocumentReadAga
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgain(t *testing.T) {
+	const (
+		beforeSettlement = "before the settlement"
+		beforeFirstRead  = "after the repairs, before the version's first read"
+		afterFirstRead   = "after the version's first read"
+	)
 	carol := model.Actor{Kind: "user", ID: "carol"}
-	settle := func(t *testing.T, overtaken bool) (string, []model.Actor) {
+	settle := func(t *testing.T, install string) (string, []model.Actor) {
 		t.Helper()
 		pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
 		service, id := newUnreadableAskService(t)
@@ -205,16 +216,18 @@ func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgai
 		waitForLandedAppends(t, service, id)
 		service.addConnection(id, 2, carol)
 		typeAsCarol := func() { editAsPeer(t, service, id, appendBlocks(t, "Carol's line.\n")) }
-		moved := func() { installCalloutDefaults(t, "warning", "Draft") }
-		if overtaken {
-			installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
-			installAtSchemaCheck(t, service, 1, func() {
-				moved()
-				typeAsCarol()
-			})
-		} else {
-			moved()
+		moved := func() {
+			installCalloutDefaults(t, "warning", "Draft")
 			typeAsCarol()
+		}
+		switch install {
+		case beforeSettlement:
+			moved()
+		case beforeFirstRead:
+			installBeforeSettlementsVersionRead(t, service, moved)
+		case afterFirstRead:
+			installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
+			installAtSchemaCheck(t, service, 1, moved)
 		}
 		versions, _ := documentRowCounts(t, service, id)
 
@@ -234,18 +247,19 @@ func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgai
 		}
 		return stored, authors
 	}
-	var wantText, text string
-	var wantAuthors, authors []model.Actor
-	t.Run("both edits and the install before the settlement", func(t *testing.T) { wantText, wantAuthors = settle(t, false) })
-	t.Run("the install and an edit after the repairs", func(t *testing.T) { text, authors = settle(t, true) })
-	if text != wantText {
-		t.Errorf("the overtaken settlement stored\n%s\nwant\n%s", text, wantText)
+	texts, authors := make(map[string]string), make(map[string][]model.Actor)
+	for _, install := range []string{beforeSettlement, beforeFirstRead, afterFirstRead} {
+		t.Run("the install and an edit "+install, func(t *testing.T) { texts[install], authors[install] = settle(t, install) })
+		slices.SortFunc(authors[install], func(a, b model.Actor) int { return strings.Compare(a.ID, b.ID) })
 	}
-	byID := func(a, b model.Actor) int { return strings.Compare(a.ID, b.ID) }
-	slices.SortFunc(authors, byID)
-	slices.SortFunc(wantAuthors, byID)
-	if !slices.Contains(wantAuthors, reuseBob) || !slices.Contains(wantAuthors, carol) || !slices.Equal(authors, wantAuthors) {
-		t.Errorf("the overtaken settlement credits %+v, want %+v, bob and carol among them", authors, wantAuthors)
+	if want := authors[beforeSettlement]; !slices.Contains(want, reuseBob) || !slices.Contains(want, carol) {
+		t.Errorf("the undisturbed settlement credits %+v, want bob and carol among them", want)
+	}
+	for _, install := range []string{beforeFirstRead, afterFirstRead} {
+		if texts[install] != texts[beforeSettlement] || !slices.Equal(authors[install], authors[beforeSettlement]) {
+			t.Errorf("the settlement with the install %s stored, by %+v,\n%s\nwant, by %+v,\n%s",
+				install, authors[install], texts[install], authors[beforeSettlement], texts[beforeSettlement])
+		}
 	}
 }
 

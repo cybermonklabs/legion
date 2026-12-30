@@ -707,13 +707,32 @@ func bridgesMinutes(element Element) bool {
 // element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
 // attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
-	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
+	held := elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
+	return max(held, active.Load().writtenDefaultsSince(doc))
+}
+
+func (m *compiledManifest) writtenDefaultsSince(doc *Node) int {
+	highest := 0
+	Walk(doc, func(node *Node) bool {
+		typ := m.types[node.Type]
+		for _, declared := range typ.Attributes {
+			if _, held := node.Attrs.Block[declared.Name]; held || !m.writesDefault(typ.Name, declared) {
+				continue
+			}
+			eachAttributeElement(typ, declared.Name, declared.Default, func(element Element) bool {
+				highest = max(highest, m.versions[element].Since)
+				return true
+			})
+		}
+		return true
+	})
+	return highest
 }
 
 // LiveDocumentSince returns D, the highest since among the declared elements doc holds, each
 // versioned attribute a node holds a value for among them: a client whose schema version is D or
-// more can represent all of doc in its copy of the live document. It is DocumentSince where no
-// node holds such an attribute.
+// more can represent all of doc in its copy of the live document. An attribute that a typed block
+// lacks counts for nothing here, since the live document does not hold its default.
 func LiveDocumentSince(doc *Node) int {
 	return elementsSince(doc, func(Element) bool { return true })
 }
@@ -737,9 +756,9 @@ func elementsSince(doc *Node, counts func(Element) bool) int {
 }
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
-// returns false: each node, mark and typed block, each attribute a typed block holds a value for or
-// the writer gives its default, each versioned attribute a node holds a value for, and each enum
-// attribute's value. It reports whether yield never returned false.
+// returns false: each node, mark and typed block, each attribute a typed block holds a value for,
+// each versioned attribute a node holds a value for, and each enum attribute's value. It reports
+// whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -749,27 +768,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			attribute := func(name string, value any) bool {
-				if value == nil {
-					return true
-				}
-				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
-					return false
-				}
-				choice, ok := value.(string)
-				return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
-					yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice})
-			}
 			for name, value := range node.Attrs.Block {
-				if !attribute(name, value) {
-					return false
-				}
-			}
-			for _, declared := range typ.Attributes {
-				if _, held := node.Attrs.Block[declared.Name]; held {
-					continue
-				}
-				if value, written := writtenDefault(typ, declared); written && !attribute(declared.Name, value) {
+				if !eachAttributeElement(typ, name, value, yield) {
 					return false
 				}
 			}
@@ -793,6 +793,18 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 		}
 	}
 	return true
+}
+
+func eachAttributeElement(typ BlockTypeSchema, name string, value any, yield func(Element) bool) bool {
+	if value == nil {
+		return true
+	}
+	if !yield(Element{Kind: AttributeElement, Block: typ.Name, Name: name}) {
+		return false
+	}
+	choice, ok := value.(string)
+	return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
+		yield(Element{Kind: ChoiceElement, Block: typ.Name, Attribute: name, Name: choice})
 }
 
 func holdsNodeAttribute(node *Node, name string) bool {

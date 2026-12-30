@@ -326,15 +326,19 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 					t.Errorf("the unrecorded refusal left %d issues, want the original and %s", count, created.Key)
 				}
 				var outcome string
-				var reason, issue, spec *string
+				var reason, issue, spec, stage *string
+				var timed bool
 				if err := database.Pool.QueryRow(t.Context(), `
-					select outcome, reason, issue_key, spec from near_copy_checks where id = $1::uuid
-				`, rowID).Scan(&outcome, &reason, &issue, &spec); err != nil {
+					select outcome, reason, issue_key, spec, read_ms is not null, read_stage from near_copy_checks where id = $1::uuid
+				`, rowID).Scan(&outcome, &reason, &issue, &spec, &timed, &stage); err != nil {
 					t.Fatalf("read the repeated gate's replacement record: %v", err)
 				}
 				if outcome != core.NearCopyNotMade || core.Deref(reason) != core.NearCopyNotMadeUnrecorded || core.Deref(issue) != created.Key || spec != nil {
 					t.Errorf("the repeated gate's replacement record = %s, %q, %q, spec %v; want not_made/unrecorded for %s and no spec",
 						outcome, core.Deref(reason), core.Deref(issue), spec, created.Key)
+				}
+				if !timed || core.Deref(stage) != core.NearCopyStageScore {
+					t.Errorf("the replacement record holds a read time: %t, and read_stage %q; want those of the repeated gate", timed, core.Deref(stage))
 				}
 				if versions := apitest.DocumentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
 					t.Errorf("the fallback create stored %d versions, want one", len(versions))

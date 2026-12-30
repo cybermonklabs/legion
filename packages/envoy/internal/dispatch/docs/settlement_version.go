@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
+func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
@@ -36,32 +36,32 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
-			return settleDone, settleOutcome{}
+			return settleOutcome{}
 		}
-		return settleDone, st.abandon(err)
+		return st.abandon(err)
 	}
 	st.staged = staged
 
 	if st.roomRefusedUpdate() {
-		return settleDone, st.endOnRefusedUpdate()
+		return st.endOnRefusedUpdate()
 	}
 	state.mu.Lock()
 	if s.stopping.Load() || state.failed != nil || (state.roomGeneration != st.generation && len(st.slots) == 0) {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
-		return settleDone, settleOutcome{}
+		return settleOutcome{}
 	}
 	s.unlockState(room, state)
 
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
 		if len(st.slots) == 0 && errors.Is(err, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, err) {
-			return settleDone, settleOutcome{}
+			return settleOutcome{}
 		}
-		return settleDone, st.abandon(err)
+		return st.abandon(err)
 	}
 	if err := ledger.writes.Send(ctx); err != nil {
-		return settleDone, st.abandon(err)
+		return st.abandon(err)
 	}
 	st.published = ledger.events
 	committed := authorCapture{state: state}
@@ -77,7 +77,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			state.settleFailures = 0
 		}
 	}); err != nil {
-		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
+		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
 	st.letClose()
@@ -91,7 +91,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if !st.issueClosed {
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
-	return settleDone, settleOutcome{}
+	return settleOutcome{}
 }
 
 func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {

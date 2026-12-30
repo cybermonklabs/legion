@@ -154,7 +154,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			s.postponeFullDocument(parent, room)
 		}
 	}()
-	ledger := &Ledger{service: s, ownTx: true, schema: pmdoc.ServedSchema(), pinned: true}
+	ledger := &Ledger{service: s, ownTx: true, pinned: true}
 	settle.ledger = ledger
 	defer func() { settle.ledger.Discard() }()
 	defer settle.letClose()
@@ -181,6 +181,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
 		return settle.stoppedShort(err)
 	}
+	ledger.schema = pmdoc.ServedSchema()
 	ctx = withOwnerVerified(ctx)
 	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
 		return outcome
@@ -194,8 +195,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.commitRepairs(ctx); step != settleOn {
 		return outcome
 	}
-	_, outcome := settle.commitVersion(ctx)
-	return outcome
+	return settle.commitVersion(ctx)
 }
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {

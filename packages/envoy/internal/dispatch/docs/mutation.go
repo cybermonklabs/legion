@@ -773,13 +773,11 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if held {
 		ledgerFrom(ctx).tookSchema(artifactID, judged)
 	}
-	ran := false
 	working := s.stillWorkingIn(ctx)
-	made, err := underDocumentSchema(ctx, artifactID, func() (seedWrite, error) {
-		if held && ran {
+	made, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (seedWrite, error) {
+		if held && overtaken {
 			return seedWrite{}, ErrSeedOvertaken
 		}
-		ran = true
 		seeded, read, err := seedRendering(markdown, working)
 		if err != nil {
 			return seedWrite{}, err
@@ -2727,8 +2725,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 }
 
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func(tree *pmdoc.Node) error) (stagedVersion, error) {
-	overtaken := false
-	return underDocumentSchema(ctx, artifactID, func() (stagedVersion, error) {
+	return repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (stagedVersion, error) {
 		made := rendered
 		if overtaken {
 			var err error
@@ -2737,14 +2734,17 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 			}
 			made.head = rendered.head
 		}
-		overtaken = true
 		if removals != nil {
 			if err := removals(made.tree); err != nil {
 				return stagedVersion{}, err
 			}
 		}
-		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree), since: pmdoc.DocumentSince(made.tree)}, nil
+		return s.stampedVersion(artifactID, made), nil
 	})
+}
+
+func (s *Service) stampedVersion(artifactID string, rendered renderedTree) stagedVersion {
+	return stagedVersion{rendered: rendered, stamp: renderStampOf(s.logger, artifactID, rendered.tree), since: pmdoc.DocumentSince(rendered.tree)}
 }
 
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {

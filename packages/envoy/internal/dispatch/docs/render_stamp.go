@@ -40,11 +40,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if written, held := l.wholeTextOf(artifactID); held && written.markdown == markdown {
 		return written.stamp
 	}
-	rendered := l.writtenRendering(artifactID)
-	if rendered.tree == nil || rendered.markdown != markdown {
-		return RenderStamp{}
-	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	return RenderStamp{}
 }
 
 var storedVersionSQL = `

@@ -69,6 +69,14 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 	}
 }
 
+func repeatUnderDocumentSchema[T any](ctx context.Context, artifactID string, step func(overtaken bool) (T, error)) (T, error) {
+	runs := 0
+	return underDocumentSchema(ctx, artifactID, func() (T, error) {
+		runs++
+		return step(runs > 1)
+	})
+}
+
 func (l *Ledger) atWriteStep() {
 	l.service.commitHooks.writeStep(l)
 }
