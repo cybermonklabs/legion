@@ -48,6 +48,9 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 	if command == "run" && !h.blind {
 		args = append(args, "--watch")
 	}
+	if command == "run" && h.forced {
+		args = append(args, "--force")
+	}
 	for _, name := range given {
 		if name != h.withheld {
 			args = append(args, "--give", name)

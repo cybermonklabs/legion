@@ -41,6 +41,8 @@ type host struct {
 	// withheld is a variable that the plug-in does not get from the engine, and blind a run that nobody watches.
 	withheld string
 	blind    bool
+	// forced is a run in which every test runs, whatever its records say.
+	forced bool
 	// rewriter is the program of the first arguments, where a prepared binary has taken their place.
 	rewriter string
 	args     []string
