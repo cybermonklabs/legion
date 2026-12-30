@@ -344,7 +344,7 @@ func TestNumberedMigrationImportsUnmintedGrantsOldMarksAndNullableFacts(t *testi
 	s, pool := newStore(t)
 	beforeTokenFacts(t, pool)
 	applyTokenFacts(t, pool)
-	prerequisite, err := os.ReadFile("../store/migrations/0076_oauth_token_facts_changed.up.sql")
+	prerequisite, err := os.ReadFile("../store/migrations/0077_oauth_token_facts_changed.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestNumberedMigrationImportsUnmintedGrantsOldMarksAndNullableFacts(t *testi
 		t.Fatal(err)
 	}
 	markOld(t, pool, "ended", "account:first", "account:second")
-	migration, err := os.ReadFile("../store/migrations/0077_numbered_oauth_uses.up.sql")
+	migration, err := os.ReadFile("../store/migrations/0078_numbered_oauth_uses.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

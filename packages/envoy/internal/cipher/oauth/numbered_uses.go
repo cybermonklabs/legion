@@ -118,8 +118,6 @@ func (s *useSender) messageEnded(err error) {
 	}
 }
 
-// A credential stops after its confirmed use and startup recovery, leaving other pages to the
-// background sender. Its wait never includes a historical-account mapping pass.
 func (s *useSender) send(ctx context.Context, until int64) error {
 	select {
 	case s.turn <- struct{}{}:

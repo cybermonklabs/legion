@@ -73,10 +73,12 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsClient     *bus.Client
-	presence       *streamPresence
-	agentStream    agentstream.Source
-	agentPublisher api.AgentPublisher
+	natsClient       *bus.Client
+	replyPath        *bus.ReplyPath
+	outboxLaneWindow int
+	presence         *streamPresence
+	agentStream      agentstream.Source
+	agentPublisher   api.AgentPublisher
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -103,6 +105,7 @@ type startupState struct {
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
+	keepWarm               *embed.AzureClient
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
@@ -117,9 +120,10 @@ type startupState struct {
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
 
-	listenerHub *pglisten.Hub
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
@@ -138,6 +142,7 @@ type startupState struct {
 	waitCounts       func()
 	waitPush         func()
 	waitShares       func()
+	waitKeepWarm     func()
 	waitCancel       func()
 	waitMergeReads   func()
 	stopGitHubRate   func()

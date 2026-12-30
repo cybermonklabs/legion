@@ -63,7 +63,6 @@ func TestFreshLastOffProcessIssuesWhileDispatchFails(t *testing.T) {
 	h.mu.Lock()
 	h.status = http.StatusServiceUnavailable
 	h.mu.Unlock()
-	// The new provider's readiness is still false; stored OFF must be sufficient.
 	settings = h.settings(t)
 	second := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = f.config; c.Uses = settings })
 	f.registers(t, account, "off-start-pod", "off-start")

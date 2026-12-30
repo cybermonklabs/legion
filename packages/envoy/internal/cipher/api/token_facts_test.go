@@ -84,7 +84,7 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 			}
 			rows, active, facts := state()
 			if rows != 1 || facts != 0 || (active == 1) != c.deletes {
-				t.Fatalf("failed capture left rows=%d active=%d facts=%d; want one token, no facts and active=%t", rows, active, facts, c.deletes)
+				t.Fatalf("while no facts can be kept, %d rows of the token are left, %d of them active, beside %d facts; want 1 row, active %t, and none", rows, active, facts, c.deletes)
 			}
 			exec(`alter table oauth_token_facts drop constraint planted`)
 			if !c.deletes {

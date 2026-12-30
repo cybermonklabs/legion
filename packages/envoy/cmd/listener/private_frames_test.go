@@ -284,7 +284,7 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 	mention := func(issue string) []byte {
 		return sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
 			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target},
-			model.CommentMentionIdempotencyKey(commentID, target, "steer"), "")
+			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1), "")
 	}
 	type verdictCase struct {
 		name    string
@@ -302,6 +302,7 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 		cases = append(cases,
 			verdictCase{frame.name, own, directPost(t, frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", with the command that answers it", own, directPost(t, frame.frame, directPostReplyWith), framePasses()},
 			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
 			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
 			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
