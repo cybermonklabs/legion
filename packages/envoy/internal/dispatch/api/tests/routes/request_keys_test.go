@@ -661,8 +661,8 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}
-	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict {
-		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
+	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict || first.Header().Get("Retry-After") != "1" {
+		t.Fatalf("the slow holder's answer: status=%d retry-after=%q body=%s, want 409 with Retry-After: 1", first.Code, first.Header().Get("Retry-After"), first.Body.String())
 	}
 	if writes := rig.Writes(t); len(writes) != 1 || writes[0] != 2 {
 		t.Fatalf("the rig's writes = %v, want the takeover's alone", writes)
