@@ -309,6 +309,7 @@ const PROMPT_CUTS = [
   { name: "row-without-completion", hold: "after-confirmRow" },
 ] as const;
 
+/** A person's message waits as a prompt of its own until the running turn takes it, and the host is killed at one step of that. */
 async function busyPrompt(
   scenarios: Scenarios,
   host: Host,
@@ -371,6 +372,7 @@ async function busyPrompt(
   await host.capture(`prompt-${name}-recovered`);
 }
 
+/** A person's message with a picture comes during a turn. A plugin can write no picture, so the message shows once, as its text. */
 async function pictureInATurn(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
   const marker = `HOST-RECORDS-TERMINAL-busy-picture-${randomUUID()}`;
@@ -453,6 +455,7 @@ export async function sourceCollisions(scenarios: Scenarios, host: Host): Promis
   await host.capture("source-sender-body-collisions");
 }
 
+/** Shows the session a message of another session with the ids of the event that Dispatch makes next, and returns the event id. */
 export async function forgeNextEvent(scenarios: Scenarios, host: Host): Promise<string> {
   const { relay } = scenarios;
   const [sequence] = await host.dispatchSql(
