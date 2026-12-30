@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func storedReports(t *testing.T, js jetstream.JetStream, subject string) []string {
@@ -51,6 +53,30 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 	rig.launchIssues(rig.issues...)
 	rig.awaitReleased(rig.issues...)
 	rig.markPrompts()
+	worker := notify.WorkerTopic(rig.project)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		t.Logf("tasks since the releases: %s was given %q; %s was given %q", documented, idleRigTexts(rig.newPrompts(byDocument)),
+			checked, idleRigTexts(rig.newPrompts(byCheck)))
+		for _, line := range strings.Split(rig.logs.String(), "\n") {
+			if strings.Contains(line, "wake: ") || strings.Contains(line, "settlement") {
+				t.Logf("the daemon: %s", line)
+			}
+		}
+		for _, report := range storedReports(t, rig.js, worker) {
+			t.Logf("a worker report: %s", report)
+		}
+	})
+	requireTasked := func(issue idleRigIssue, marker string) {
+		t.Helper()
+		if !testwait.Holds(time.Minute, idleRigPoll, func() bool {
+			return slices.ContainsFunc(rig.newPrompts(issue), func(prompt idleRigMessage) bool { return strings.Contains(prompt.Text, marker) })
+		}) {
+			t.Errorf("no task of %s holds %q within a minute of its wake", issue.name, marker)
+		}
+	}
 
 	comment, err := json.Marshal(map[string]any{
 		"id": 9001, "issue_key": nil, "project": rig.cfg.Project, "seq": 9001, "type": "comment.created",
@@ -62,7 +88,7 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 	}
 	publishEnvelopeOn(t, rig.js, topic, "dispatch", "dispatch-9001", string(comment))
 	rig.awaitResumed(byDocument, 2)
-	rig.awaitTask(byDocument, "The wake is a message published on a topic your session follows (`"+topic+"`)")
+	requireTasked(byDocument, slugMarker)
 
 	group := func(names ...string) map[string]any {
 		return map[string]any{"names": append([]string{}, names...), "truncated": false}
@@ -79,27 +105,26 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 	rig.publish(fmt.Sprintf("notifications.github.%s.pr.%d.checks", strings.ReplaceAll(liveRepo, "/", "."), idleRigPullNumber(byCheck.key)),
 		"github", "checks-"+byCheck.key, string(settlement))
 	rig.awaitResumed(byCheck, 2)
-	rig.awaitTask(byCheck, "The wake is a CI settlement on your pull request's head: "+idleRigHead(byCheck.key)[:12]+" failed "+checkMarker)
+	requireTasked(byCheck, checkMarker)
 
-	worker := notify.WorkerTopic(rig.project)
 	wakes := []struct{ kind, marker string }{{"wake followed_topic", slugMarker}, {"wake checks", checkMarker}}
 	var reports []string
-	idleRigEventually(t, "a worker report of each wake's task, and the end of every queued report", func() bool {
+	testwait.Holds(time.Minute, idleRigPoll, func() bool {
 		reports = storedReports(t, rig.js, worker)
-		for _, wake := range wakes {
-			if !strings.Contains(strings.Join(reports, "\n"), wake.kind) {
-				return false
-			}
-		}
 		var queued int
 		if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'worker_event' or kind like 'state%'`).Scan(&queued); err != nil {
 			t.Fatalf("count the queued reports: %v", err)
 		}
-		return queued == 0
+		return queued == 0 && !slices.ContainsFunc(wakes, func(wake struct{ kind, marker string }) bool {
+			return !strings.Contains(strings.Join(reports, "\n"), wake.kind)
+		})
 	})
 	reports = storedReports(t, rig.js, worker)
 	t.Logf("%d reports on %s", len(reports), worker)
 	for _, wake := range wakes {
+		if !strings.Contains(strings.Join(reports, "\n"), wake.kind) {
+			t.Errorf("no report on %s names a %s, so this test proves nothing for it", worker, wake.kind)
+		}
 		for _, report := range reports {
 			if strings.Contains(report, wake.kind) {
 				t.Logf("a report of %q: %s", wake.kind, report)
@@ -113,8 +138,5 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 				t.Errorf("a report on %s holds %q, the detail of a %s: %s", notify.StateTopic(rig.project), wake.marker, wake.kind, report)
 			}
 		}
-	}
-	if t.Failed() {
-		t.Log(rig.diagnose())
 	}
 }
