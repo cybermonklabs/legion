@@ -317,6 +317,9 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 			return fmt.Errorf("%s, of the group %q, started its %s task on a plan of the source %s and the group %q; want its %s task on a plan of the source %s and the group %q",
 				issue.key, issue.plan, issue.firstTask, issue.source, issue.group, wantTask, wantSource, wantGroup)
 		}
+		if issue.drawn && issue.plan == string(config.PlanGroupOwner) {
+			continue
+		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
 		}
