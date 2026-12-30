@@ -38,6 +38,8 @@ type launcher struct {
 	turn      string
 	state     []json.RawMessage
 	partBytes int
+	dropped   int64
+	refusals  int
 	leaks     bool
 	clients   map[net.Conn]string
 	cancels   []string
@@ -96,7 +98,7 @@ func (l *launcher) serve(conn net.Conn) {
 			}
 			meta := acp.Meta{}
 			for key, value := range map[string]any{
-				"dev.theorem.legion/log": l.log, "dev.theorem.legion/logStart": l.start, "dev.theorem.legion/first": 1,
+				"dev.theorem.legion/log": l.log, "dev.theorem.legion/logStart": l.start, "dev.theorem.legion/first": l.dropped + 1,
 				"dev.theorem.legion/last": len(l.lines), "dev.theorem.legion/state": l.state, "dev.theorem.legion/turn": l.runningTurn(),
 			} {
 				raw, _ := json.Marshal(value)
@@ -113,7 +115,6 @@ func (l *launcher) serve(conn net.Conn) {
 				l.t.Errorf("a stop that does not decode: %v", err)
 			}
 			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta["dev.theorem.legion/turn"])
-		case "_session/history":
 		case "$/cancel_request":
 		case "session/set_config_option":
 			var change struct{ SessionID, ConfigID, Value string }
@@ -130,11 +131,23 @@ func (l *launcher) serve(conn net.Conn) {
 			default:
 				l.write(conn, asked.ID, map[string]any{"configOptions": l.options})
 			}
+		case "_session/history":
 			var params legionacp.SessionHistoryParams
 			if err := json.Unmarshal(asked.Params, &params); err != nil {
 				l.t.Errorf("a history request that does not decode: %v", err)
 			}
 			l.reads++
+			if l.refusals > 0 {
+				l.refusals--
+				l.refuse(conn, asked.ID, `{"code":-32603,"message":"Internal error"}`)
+				l.mu.Unlock()
+				continue
+			}
+			if params.To <= l.dropped {
+				l.refuse(conn, asked.ID, fmt.Sprintf(`{"code":-32602,"message":"Invalid params","data":{"error":"these lines are gone","dev.theorem.legion/first":%d}}`, l.dropped+1))
+				l.mu.Unlock()
+				continue
+			}
 			answer := l.part(params)
 			if reading := l.reading; reading != nil {
 				l.reading = nil
@@ -167,7 +180,7 @@ func (l *launcher) runningTurn() string {
 func (l *launcher) part(asked legionacp.SessionHistoryParams) legionacp.SessionHistoryResult[json.RawMessage] {
 	answer := legionacp.SessionHistoryResult[json.RawMessage]{From: asked.To + 1, To: asked.To, Updates: []json.RawMessage{}}
 	size := 0
-	for number := asked.To; number >= asked.From; number-- {
+	for number := asked.To; number >= max(asked.From, l.dropped+1); number-- {
 		line := l.lines[number-1]
 		if size += len(line); size > l.partBytes && number != asked.To {
 			break
@@ -191,6 +204,12 @@ func (l *launcher) write(conn net.Conn, id json.RawMessage, result any) {
 
 func (l *launcher) refuse(conn net.Conn, id json.RawMessage, refusal string) {
 	_, _ = conn.Write(append(encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": json.RawMessage(refusal)}), '\n'))
+}
+
+func (l *launcher) drop(lines int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropped = lines
 }
 
 func (l *launcher) say(session string, updates ...string) {

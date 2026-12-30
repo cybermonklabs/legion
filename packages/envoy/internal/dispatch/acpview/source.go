@@ -28,6 +28,7 @@ import (
 
 const (
 	joinTimeout    = 10 * time.Second
+	readTimeout    = time.Minute
 	readAtMost     = 4 << 20
 	keptRows       = 1000
 	pictureCharsIn = (contracts.AgentStreamHistoryBytes - 1024) / 4 * 4
@@ -240,7 +241,7 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 		}
 		return agentstream.Frame(encode(answer)), nil
 	}
-	want := span{session: cmp.Or(at.session, c.log.root), to: at.line - 1, at: at.at}
+	want := span{session: cmp.Or(at.session, c.log.root), to: at.line - 1, at: at.at, given: at.offset}
 	if at.line == 0 {
 		want.to = c.newest()
 	}
@@ -250,7 +251,7 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	}
 	answer.Frames = append(answer.Frames, read.frames...)
 	if !read.start {
-		answer.Earlier = place{log: c.log.name, line: read.place, at: read.at, picture: noPicture, session: at.session}.cursor()
+		answer.Earlier = read.earlier(c.log.name, at.session)
 	}
 	return agentstream.Frame(encode(answer)), nil
 }
@@ -386,14 +387,20 @@ type span struct {
 	session string
 	to      int64
 	at      int64
+	given   int
 	live    bool
 }
 
 func (c *client) read(ctx context.Context, want span, rows, size int) (*fold, cut, error) {
 	var lines []line
 	bytesRead := 0
-	for from := want.to + 1; from > c.first; {
-		start, updates, err := c.lines(ctx, want.session, c.first, from-1)
+	first, from := c.first, want.to+1
+	for from > first {
+		start, updates, err := c.lines(ctx, want.session, first, from-1)
+		if gone := goneUntil(err); gone >= from {
+			first = gone
+			break
+		}
 		if err != nil {
 			return nil, cut{}, err
 		}
@@ -406,22 +413,81 @@ func (c *client) read(ctx context.Context, want span, rows, size int) (*fold, cu
 			}
 		}
 		lines = append(older, lines...)
-		if from > c.first && len(updates) == 0 {
+		if from > first && len(updates) == 0 {
 			continue
 		}
-		f := c.fold(want, from, lines)
+		f := c.fold(want, from, from <= first, lines)
 		enough := bytesRead >= readAtMost
 		if read, ok := f.page(rows, size, enough); ok && (read.start || read.full || enough) {
-			return f, read, nil
+			return c.endOpenCalls(ctx, f, read, rows, size)
 		}
 	}
-	f := c.fold(want, c.first, lines)
+	f := c.fold(want, from, true, lines)
 	read, _ := f.page(rows, size, false)
 	return f, read, nil
 }
 
-func (c *client) fold(want span, from int64, lines []line) *fold {
-	f := newFold(c.log, want.session, from, from <= c.first)
+func (c *client) endOpenCalls(ctx context.Context, f *fold, read cut, rows, size int) (*fold, cut, error) {
+	if f.whole || f.stop.number < read.place {
+		return f, read, nil
+	}
+	open, err := c.openCalls(ctx, f.session, f.from-1)
+	if err != nil {
+		return nil, cut{}, err
+	}
+	if len(open) == 0 {
+		return f, read, nil
+	}
+	f.know(open)
+	for _, call := range f.running(0) {
+		if call.unread {
+			f.stopCall(call, f.stop)
+		}
+	}
+	read, _ = f.page(rows, size, true)
+	return f, read, nil
+}
+
+func (c *client) openCalls(ctx context.Context, session string, last int64) (open []*call, err error) {
+	ended := map[string]bool{}
+	for from := last + 1; from > c.first; {
+		start, updates, err := c.lines(ctx, session, c.first, from-1)
+		if goneUntil(err) >= from {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		from = start
+		for _, raw := range slices.Backward(updates) {
+			l, _ := readLine(raw)
+			id := l.update.ToolCallID
+			switch {
+			case l.update.endsTurn():
+				return open, nil
+			case l.update.ends():
+				ended[id] = true
+			case l.update.Kind == "tool_call" && !ended[id]:
+				open = append(open, &call{id: id, first: l.number, unread: true})
+			}
+		}
+	}
+	return open, nil
+}
+
+func goneUntil(err error) (first int64) {
+	var refusal *acp.RequestError
+	if errors.As(err, &refusal) {
+		var data map[string]json.RawMessage
+		_ = json.Unmarshal(refusal.Data, &data)
+		_ = json.Unmarshal(data[legionacp.KeyFirst], &first)
+	}
+	return first
+}
+
+func (c *client) fold(want span, from int64, whole bool, lines []line) *fold {
+	f := newFold(c.log, want.session, from, whole)
+	f.given = want.given
 	for _, l := range c.state {
 		if l.number < from {
 			f.setState(l)
@@ -479,6 +545,7 @@ type view struct {
 	joining *joining
 	client  *client
 	fold    *fold
+	held    []line
 	sent    int64
 	sentAt  time.Time
 	timer   clock.Timer
@@ -559,7 +626,9 @@ func (v *view) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	f, _, err := c.read(ctx, span{session: c.log.root, to: c.last, live: true}, v.source.rows, contracts.AgentStreamHistoryBytes)
+	reading, cancel := v.source.clock.WithTimeout(v.source.ctx, readTimeout)
+	defer cancel()
+	f, _, err := c.read(reading, span{session: c.log.root, to: c.last, live: true}, v.source.rows, contracts.AgentStreamHistoryBytes)
 	if err != nil {
 		_ = c.conn.Close()
 		return err
@@ -579,12 +648,12 @@ func (v *view) start(ctx context.Context) error {
 		_ = c.conn.Close()
 		return errors.New("the page left")
 	}
+	v.client, v.fold, v.sent, joined = c, f, f.last, true
 	for _, l := range early {
 		if l.number > c.last {
-			f.add(l)
+			v.take(l)
 		}
 	}
-	v.client, v.fold, v.sent, joined = c, f, f.last, true
 	go v.waitForLoss(c)
 	return nil
 }
@@ -612,7 +681,33 @@ func (v *view) close() {
 	}
 }
 
+func (v *view) readCalls() {
+	ctx, cancel := v.source.clock.WithTimeout(v.source.ctx, readTimeout)
+	defer cancel()
+	open, err := v.client.openCalls(ctx, v.client.log.root, v.fold.from-1)
+	v.mu.Lock()
+	v.fold.know(open)
+	held := v.held
+	v.held, v.fold.callsRead = nil, true
+	for _, l := range held {
+		v.take(l)
+	}
+	v.mu.Unlock()
+	if err != nil {
+		v.send()
+		_ = v.client.conn.Close()
+	}
+}
+
 func (v *view) take(l line) {
+	if f := v.fold; v.held == nil && l.session == f.session && l.update.stops() && f.turnEnd == 0 && !f.whole && !f.callsRead {
+		v.held = []line{}
+		go v.readCalls()
+	}
+	if v.held != nil {
+		v.held = append(v.held, l)
+		return
+	}
 	v.fold.add(l)
 	if v.timer != nil {
 		return
@@ -689,7 +784,7 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 		shown.place, shown.at = f.last+1, f.at
 	}
 	if !shown.start {
-		earlier := place{log: f.log.name, line: shown.place, at: shown.at, picture: noPicture}.cursor()
+		earlier := shown.earlier(f.log.name, "")
 		whole.Earlier = &earlier
 	}
 	return agentstream.Frame(encode(whole)), lists

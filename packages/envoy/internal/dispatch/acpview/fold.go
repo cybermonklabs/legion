@@ -43,10 +43,12 @@ type fold struct {
 	calls     map[string]*call
 	callEnded bool
 	bounded   bool
+	callsRead bool
 	moved     bool
 	message   string
-	turnLine  int64
-	startless int64
+	turnEnd   int64
+	stop      line
+	given     int
 	turnID    string
 	started   bool
 	model     string
@@ -104,6 +106,7 @@ type call struct {
 	args     string
 	row      *row
 	first    int64
+	unread   bool
 	streamed capped
 	output   string
 	pictures []picture
@@ -171,12 +174,9 @@ func (f *fold) add(l line) {
 		f.messageState(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
-		f.turnLine = l.number
 		f.turn(l.number, u.Turn)
-	case legionacp.UpdateTurnComplete:
-		f.endTurn(l, u.StopReason != "end_turn")
-	case legionacp.UpdateSessionEnded:
-		f.endTurn(l, true)
+	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
+		f.endTurn(l, u.stops())
 	default:
 		f.setState(l)
 	}
@@ -443,7 +443,7 @@ func (f *fold) toolCall(l line, begins bool) {
 		r.touch(l)
 		f.moved = true
 	}
-	ends := u.Status == "completed" || u.Status == "failed" || u.Meta.Exit != nil
+	ends := u.ends()
 	if c.describe(u) && c.row != nil {
 		c.row.touch(l)
 	}
@@ -454,6 +454,18 @@ func (f *fold) toolCall(l line, begins bool) {
 		f.end(c, l)
 		f.callEnded = true
 	}
+}
+
+func (u update) ends() bool {
+	return u.Status == "completed" || u.Status == "failed" || u.Meta.Exit != nil
+}
+
+func (u update) endsTurn() bool {
+	return u.Kind == legionacp.UpdateTurnComplete || u.Kind == legionacp.UpdateSessionEnded
+}
+
+func (u update) stops() bool {
+	return u.endsTurn() && u.StopReason != "end_turn"
 }
 
 func (f *fold) end(c *call, l line) {
@@ -524,21 +536,49 @@ func (f *fold) endTurn(l line, stopped bool) {
 	f.closeReply(l)
 	f.moved = true
 	f.turn(l.number, "")
+	before := f.turnEnd
+	f.turnEnd = l.number
+	if before == 0 {
+		f.stop = line{}
+		if stopped {
+			f.stop = l
+		}
+	}
 	if !stopped {
 		return
 	}
-	if f.turnLine == 0 {
-		f.startless = l.number
+	for _, c := range f.running(before) {
+		f.stopCall(c, l)
 	}
+}
+
+func (f *fold) running(since int64) (running []*call) {
 	for _, c := range f.calls {
-		if c.ended == 0 && c.row != nil && c.first >= f.turnLine {
-			c.failed = true
-			if c.streamed.units == 0 {
-				c.output = stoppedOutput
-			}
-			f.end(c, l)
-			c.row.last = l.number
+		if c.ended == 0 && (c.row != nil || c.unread) && c.first > since {
+			running = append(running, c)
 		}
+	}
+	return running
+}
+
+func (f *fold) know(open []*call) {
+	for _, c := range open {
+		if known := f.calls[c.id]; known != nil {
+			known.first, known.unread = c.first, true
+			continue
+		}
+		f.calls[c.id] = c
+	}
+}
+
+func (f *fold) stopCall(c *call, l line) {
+	c.failed = true
+	if c.streamed.units == 0 {
+		c.output = stoppedOutput
+	}
+	f.end(c, l)
+	if c.row != nil {
+		c.row.last = l.number
 	}
 }
 

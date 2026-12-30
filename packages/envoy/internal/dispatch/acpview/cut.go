@@ -16,12 +16,14 @@ type cut struct {
 	frames []json.RawMessage
 	place  int64
 	at     int64
+	given  int
 	start  bool
 	full   bool
 }
 
 func (f *fold) page(rows, size int, enough bool) (cut, bool) {
-	records := f.records()
+	all := f.records()
+	records := all[:len(all)-min(f.given, len(all))]
 	if len(records) == 0 {
 		return cut{start: f.whole}, f.whole
 	}
@@ -52,15 +54,21 @@ func (f *fold) page(rows, size int, enough bool) (cut, bool) {
 	}
 	frames = frames[:len(records)-best]
 	slices.Reverse(frames)
-	first := records[best]
-	return cut{frames: frames, place: first.place, at: first.at(), start: f.whole && best == 0, full: full}, true
+	first, given := records[best], 0
+	if best > 0 && records[best-1].place == first.place {
+		for _, r := range all[best:] {
+			if r.place == first.place {
+				given++
+			}
+		}
+	}
+	return cut{frames: frames, place: first.place, at: first.at(), given: given, start: f.whole && best == 0, full: full}, true
 }
 
 func (f *fold) cleanCuts(records []record, wholeCalls, enough bool) []bool {
 	clean := make([]bool, len(records))
 	var reached int64
 	if !enough && !f.whole {
-		reached = f.startless
 		for _, c := range f.calls {
 			if c.row == nil {
 				reached = max(reached, c.shown)
@@ -95,6 +103,14 @@ type place struct {
 }
 
 const noPicture = -1
+
+func (c cut) earlier(log, session string) string {
+	before := place{log: log, line: c.place, at: c.at, picture: noPicture, offset: c.given, session: session}
+	if c.given > 0 {
+		before.line++
+	}
+	return before.cursor()
+}
 
 func (p place) cursor() string {
 	made := fmt.Sprintf("%s%s|%d|%d|%d|%d|%s", cursorPrefix, p.log, p.line, p.at, p.picture, p.offset, p.session)
