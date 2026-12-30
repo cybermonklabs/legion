@@ -60,6 +60,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	for path := range core.SearchBM25PathsForTest {
+		parameters := authorOnItsPath(parameters, path, "alice")
 		probes := func(read string) float64 {
 			var loops float64
 			for _, node := range explaintest.Nodes(t, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
@@ -98,8 +99,8 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	} {
 		for path := range core.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+				parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), path, "alice")
 				read := testserver.Bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
 				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
@@ -131,6 +132,7 @@ func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
 	}
 	for path := range core.SearchBM25PathsForTest {
+		parameters := authorOnItsPath(parameters, path, "alice")
 		read := testserver.Bm25ReadOn(parameters, path)
 		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
 			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))
