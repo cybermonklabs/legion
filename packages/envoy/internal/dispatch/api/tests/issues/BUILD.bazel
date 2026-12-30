@@ -253,6 +253,7 @@ go_test(
         "v2_priority_none_plan_test.go",
         "v2_priority_successors_test.go",
         "v2_priority_trees_test.go",
+        "workflow_import_named_issues_test.go",
         "xid_fixture_test.go",
     ],
     args = skipped_tests(),  # keep
