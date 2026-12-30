@@ -1,7 +1,21 @@
 import { expect, test } from "bun:test";
 
-import { changePlan, planRow } from "./plan-fixture";
-import { type Part, partsText, planCount, rowView, type ValueChange } from "./plan-rows";
+import {
+  broadcastCall,
+  callRow,
+  changePlan,
+  commentCall,
+  issueCall,
+  planRow,
+} from "./plan-fixture";
+import {
+  type Part,
+  partsText,
+  planCount,
+  rowView,
+  type ValueChange,
+  type ValueView,
+} from "./plan-rows";
 
 function changeText(change: ValueChange): string {
   return `${change.label}: ${partsText(change.before)} → ${partsText(change.after)}`;
@@ -401,4 +415,118 @@ test("a document change gives its summary and the lines it takes out and puts in
     { kind: "same", text: "…" },
     { kind: "added", text: "New second." },
   ]);
+});
+
+function valueLine(value: ValueView): string {
+  return `${value.label}: ${partsText(value.parts)}`;
+}
+
+test("a comment call row reads as its route's words on the linked issue and shows its body as a comment row does", () => {
+  const view = rowView(commentCall, changePlan([commentCall]), {});
+  expect(partsText(view.sentence)).toBe(
+    "Post a comment on an issue “Footnotes in documents” DEMO-1"
+  );
+  expect(view.sentence.at(-1)).toEqual({
+    key: "DEMO-1",
+    kind: "issue",
+    title: "Footnotes in documents",
+  });
+  expect(
+    view.values.map(({ label, prose, text, where }) => ({ label, prose, text, where }))
+  ).toEqual([{ label: "Body", prose: true, text: "The ferry is late.", where: "body" }]);
+  expect(view.kept).toBe(false);
+});
+
+test("a broadcast-like call row lists its recipients as items and its words as a body, and cannot be undone", () => {
+  const view = rowView(broadcastCall, changePlan([broadcastCall]), {});
+  expect(partsText(view.sentence)).toBe("Send a message to agent sessions");
+  expect(view.values.map(valueLine)).toEqual([
+    "Body: Standup moves to ten.",
+    "Delivery: aside",
+    "Session ids: s-ana s-ben",
+  ]);
+  expect(view.values[2]?.parts).toEqual([
+    { kind: "item", text: "s-ana" },
+    { kind: "item", text: "s-ben" },
+  ]);
+  expect(view.values.map((value) => value.prose)).toEqual([true, false, false]);
+  expect(view.kept).toBe(true);
+});
+
+test("a call value shows a record as its members, a list of records as items and an absent value as the none word, never JSON", () => {
+  const row = callRow(0, "POST", "/api/v2/sessions/s-ana/messages", [
+    { editable: false, in: "path", name: "session_id", type: "string", value: "s-ana" },
+    { editable: false, in: "body", name: "options", value: { silent: true, ttl_minutes: 5 } },
+    { editable: false, in: "body", name: "links", value: [{ href: "a", title: null }] },
+    { editable: false, in: "body", name: "note", type: "string", value: null },
+    { editable: false, in: "body", name: "parent", type: "string", value: "DEMO-1" },
+  ]);
+  const view = rowView(row, changePlan([row]), {});
+  expect(partsText(view.sentence)).toBe("Change");
+  expect(view.values.map(valueLine)).toEqual([
+    "Session id: s-ana",
+    "Options: silent Yes, ttl minutes 5",
+    "Links: (href a, title None)",
+    "Note: None",
+    "Parent: “Footnotes in documents” DEMO-1",
+  ]);
+  expect(view.values.map(valueLine).join(" ")).not.toMatch(/[{}"[\]]/u);
+});
+
+test("each editable call value gets an input that fits its type, a query value too, and a value not in editable gets none", () => {
+  const view = rowView(issueCall, changePlan([issueCall]), {});
+  expect(partsText(view.sentence)).toBe("Change an issue “Export the board as CSV” DEMO-15");
+  expect(view.values.map((value) => [value.name, value.where, value.input])).toEqual([
+    ["labels", "body", undefined],
+    ["priority", "body", "number"],
+    ["status", "body", "choice"],
+    ["title", "body", "text"],
+    ["notify", "query", "check"],
+  ]);
+  expect(view.values.map(valueLine)).toEqual([
+    "Labels: export",
+    "Priority: P2",
+    "Status: Todo",
+    "Title: Export the board",
+    "Notify: No",
+  ]);
+  expect(view.values[2]?.choices.map((choice) => choice.words)).toEqual([
+    "Todo",
+    "In progress",
+    "Done",
+  ]);
+  const unlisted = { ...issueCall, editable: ["title"] };
+  expect(rowView(unlisted, changePlan([unlisted]), {}).values.map((value) => value.input)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    "text",
+    undefined,
+  ]);
+});
+
+test("an edited call value shows as the person typed it, and an edit to a value that is not editable shows nothing", () => {
+  const view = rowView(
+    issueCall,
+    changePlan([issueCall]),
+    {},
+    {
+      0: { labels: ["docs"], notify: true, priority: "1", status: "done", title: "Export it" },
+    }
+  );
+  expect(view.values.map(valueLine)).toEqual([
+    "Labels: export",
+    "Priority: P1",
+    "Status: Done",
+    "Title: Export it",
+    "Notify: Yes",
+  ]);
+  expect(view.values[1]?.text).toBe("1");
+  expect(view.values[2]?.chosen).toBe('"done"');
+});
+
+test("the plan count names issues only when every call row changes one", () => {
+  expect(planCount([commentCall, { ...issueCall, row: 1 }])).toBe("2 changes on 2 issues");
+  expect(planCount([broadcastCall])).toBe("1 change");
+  expect(planCount([commentCall, { ...broadcastCall, row: 1 }])).toBe("2 changes");
 });
