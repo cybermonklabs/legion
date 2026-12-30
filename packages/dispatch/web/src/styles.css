@@ -23,7 +23,7 @@
 }
 
 @custom-variant ask-tight {
-  @container askhead (width < 37rem) {
+  @container askhead (width < --theme(--container-card-head-tight)) {
     @slot;
   }
 }

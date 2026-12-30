@@ -189,7 +189,7 @@ const TIGHT_KIND = {
   thread: "@max-[30rem]/askhead:sr-only",
 } as const;
 
-const KIND_WORD_ROOM = "@max-[51rem]/askhead:sr-only";
+const KIND_WORD_ROOM = "@max-card-head-kind-word/askhead:sr-only";
 
 function KindLabel({
   compact,
@@ -320,8 +320,8 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
 
 const GIVES_WAY = {
   assign: {
-    inHead: "md:not-empty:@min-[64rem]/askhead:flex",
-    inMenu: "md:@min-[64rem]/askhead:hidden",
+    inHead: "md:not-empty:@min-card-head-assign/askhead:flex",
+    inMenu: "md:@min-card-head-assign/askhead:hidden",
   },
   pin: {
     inHead: "md:not-empty:not-ask-tight:flex",
@@ -516,10 +516,10 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           data-inbox-reply-chip=""
           title={`${replied} replied`}
         >
-          <span className="md:@max-[72rem]/askhead:sr-only">{replied} replied</span>
+          <span className="md:@max-card-head-replied-word/askhead:sr-only">{replied} replied</span>
           <span
             aria-hidden="true"
-            className="hidden size-5 items-center justify-center md:@max-[72rem]/askhead:inline-flex"
+            className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/askhead:inline-flex"
           >
             <KindGlyph kind="agent" />
           </span>
