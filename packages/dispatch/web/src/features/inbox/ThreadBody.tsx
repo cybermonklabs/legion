@@ -531,7 +531,7 @@ function ThreadTurns({
         <QuotableText onQuote={onQuote}>{turnView(root)}</QuotableText>
         {openingNote}
         {newest === undefined && composer === null && !awaitsReplyBox ? null : (
-          <HeldFoot held>
+          <HeldFoot held={false}>
             {newest === undefined ? (
               awaitsReplyBox && thread.reply.id !== threadId ? (
                 <FootLineRoom />
