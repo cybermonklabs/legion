@@ -109,8 +109,8 @@ func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
 }
 
-// PeerReadDeferred is, by pull request number, whether the window keeps the run already posted at
-// its head while only a peer's facts are unread (judgement.peerReadOnly), for those tests.
+// PeerReadDeferred is, by pull request number, whether the window gives the pull request a wait
+// for a peer's read (judgement.peerReadOnly), which sets its PeerReadUntil, for those tests.
 func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
 	deferred := map[int]bool{}
 	for _, h := range Evaluate(s, a).Heads {

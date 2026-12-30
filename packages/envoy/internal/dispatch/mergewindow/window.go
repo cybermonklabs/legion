@@ -118,6 +118,8 @@ type Holder struct {
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
+// Asked names, by a fact of Unread, the pull request whose fact it is and which the window could
+// not tell apart from a holder of this one, so the title and the line can say so.
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {

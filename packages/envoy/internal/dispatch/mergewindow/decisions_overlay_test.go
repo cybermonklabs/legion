@@ -128,9 +128,9 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 
 // TestARefusedPullRequestGetsNoWaitForAPeerRead: the only fact #1 is not judged on is the checks of
 // #2, which conflicts with it, ranks ahead and pushed a head the window has not read the checks
-// at. A ready #1 waits for that read. A refusal that Dispatch read gets no wait: a request for
-// changes, or a failed required check of #1's own, so the window publishes at once and the label
-// follows the refusal.
+// at. A ready #1 waits for that read: the window sets its PeerReadUntil, which the decision
+// journal, the CI gate and the merge bot's wait read. A refusal that Dispatch read gets no wait: a
+// request for changes, or a failed required check of #1's own.
 func TestARefusedPullRequestGetsNoWaitForAPeerRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
