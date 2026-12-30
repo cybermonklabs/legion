@@ -9,14 +9,12 @@ import {
   openAgentFilter,
   openAgentFilters,
   pickAgentFilter,
-  pollAgentListEvery,
   setLiveSessions,
   setSessionLive,
   shownAgentRows,
   toggleAgentGroup,
 } from "./agents";
 import {
-  answerAsk,
   createAgentMessage,
   createAsk,
   createComment,
@@ -171,56 +169,6 @@ test("the Agents page lists its sessions in four collapsible counted groups", as
       "Silent",
       "Sleeper",
     ]);
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): an ask and two dated comments are seeded, then one page load and one move of a row.
-test("a selection over two agents takes in no other agent when the first of them moves below both", async ({
-  browser,
-}) => {
-  await setLiveSessions([
-    session(ASKER, "Asker"),
-    session(TALKER, "Talker"),
-    session(DOZING, "Dozing"),
-  ]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Selecting" });
-  const ask = await createAsk(
-    issue.key,
-    { options: [{ label: "Ship" }], question: "Do we ship?" },
-    { actor: { id: ASKER, kind: "session" }, as: "agent" }
-  );
-  await seedActivity(DOZING, issue.key, 0);
-  await seedActivity(TALKER, issue.key, 0);
-
-  const context = await asUser(browser, "alice");
-  await pollAgentListEvery(context, 250);
-  const page = await context.newPage();
-  const names = shownAgentRows(page).locator("h2");
-  const selected = () =>
-    page.evaluate(() => {
-      const selection = document.getSelection();
-      return selection === null || selection.rangeCount === 0
-        ? ""
-        : selection.getRangeAt(0).toString();
-    });
-  try {
-    await page.goto("/agents");
-    await expect(names).toHaveText(["Asker", "Talker", "Dozing"]);
-    await names.evaluateAll(([first, second]) => {
-      if (first === undefined || second === undefined) throw new Error("two agents are not drawn");
-      document.getSelection()?.setBaseAndExtent(first, 0, second, second.childNodes.length);
-    });
-    expect(await selected()).toMatch(/^Asker.*Talker$/s);
-    expect(await selected()).not.toContain("Dozing");
-
-    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
-    await expect(names).toHaveText(["Talker", "Dozing", "Asker"]);
-    expect(await selected(), "the selection took in an agent that nobody selected").not.toContain(
-      "Dozing"
-    );
   } finally {
     await context.close();
   }

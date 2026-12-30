@@ -1907,7 +1907,7 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <KeptSelection>
+          <KeptSelection within="[data-agents-list]">
             <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
           </KeptSelection>
         </>
