@@ -1056,6 +1056,8 @@ var RowSecurityClasses = RowSecurityList{
 
 	"access_group_members":                     {Class: RowSecurityNone},
 	"access_groups":                            {Class: RowSecurityNone},
+	"access_list_changes":                      {Class: RowSecurityNone},
+	"access_lists":                             {Class: RowSecurityNone},
 	"agent_read_tokens":                        {Class: RowSecurityNone},
 	"applied_deliveries":                       {Class: RowSecurityNone},
 	"block_index_event_cursors":                {Class: RowSecurityNone, Surface: "content"},
