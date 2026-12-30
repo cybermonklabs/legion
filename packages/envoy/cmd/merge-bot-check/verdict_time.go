@@ -408,6 +408,9 @@ type sourceEvent struct {
 	source, kind, sourceID, head string
 	number                       int
 	at                           time.Time
+	// shared says the source ID names more than one event: a push's commit, which every push of
+	// that commit shares, or a workflow node, which Dispatch journals at each write.
+	shared bool
 }
 
 func (e sourceEvent) String() string {
@@ -620,13 +623,13 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 	var events []sourceEvent
 	for _, entry := range r.Activity {
 		if entry.Ref == "refs/heads/"+r.Branch && slices.Contains(mainPushTypes, entry.ActivityType) && inDay(entry.Timestamp) {
-			events = append(events, sourceEvent{source: "github", kind: "main_push", sourceID: entry.After, head: entry.After, at: entry.Timestamp})
+			events = append(events, sourceEvent{source: "github", kind: "main_push", sourceID: entry.After, head: entry.After, at: entry.Timestamp, shared: true})
 		}
 	}
 	for _, p := range r.PullRequests {
 		branch := pushes[p.Number]
 		push := func(head string, at time.Time) sourceEvent {
-			return sourceEvent{source: "github", kind: "push", sourceID: head, head: head, number: p.Number, at: at}
+			return sourceEvent{source: "github", kind: "push", sourceID: head, head: head, number: p.Number, at: at, shared: true}
 		}
 		if inDay(p.CreatedAt) {
 			events = append(events, push(p.headAt(branch, p.CreatedAt), p.CreatedAt))
@@ -670,11 +673,11 @@ func (p dayPull) issueSource(branch []repoActivity, e issueEvent) sourceEvent {
 func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, error) {
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
-	on := func(kind, id string, numbers []int, at time.Time) {
+	on := func(kind, id string, shared bool, numbers []int, at time.Time) {
 		slices.Sort(numbers)
 		for _, number := range slices.Compact(numbers) {
 			if p := pulls[number]; p != nil && p.open(at) {
-				events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: p.headAt(pushes[number], at), number: number, at: at})
+				events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: p.headAt(pushes[number], at), number: number, at: at, shared: shared})
 			}
 		}
 	}
@@ -699,7 +702,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			numbers = []int{e.Payload.Number}
 		}
 		for _, kind := range kinds {
-			on(kind, strconv.FormatInt(e.ID, 10), numbers, e.CreatedAt)
+			on(kind, strconv.FormatInt(e.ID, 10), false, numbers, e.CreatedAt)
 		}
 	}
 	for _, change := range r.DesignGateChanges {
@@ -708,7 +711,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			if err != nil {
 				return nil, err
 			}
-			on("design_gate", strconv.FormatInt(change.ID, 10), numbers, change.ChangedAt)
+			on("design_gate", strconv.FormatInt(change.ID, 10), false, numbers, change.ChangedAt)
 		}
 	}
 	for _, change := range r.WorkflowChanges {
@@ -717,7 +720,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			if err != nil {
 				return nil, err
 			}
-			on("result", change.Node, numbers, change.ChangedAt)
+			on("result", change.Node, true, numbers, change.ChangedAt)
 		}
 	}
 	group := func(kind string, staging stagingSpan, at time.Time) {
@@ -740,8 +743,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 
 // joinRow picks the journal row of event among the rows not yet used: a row with the event's
 // source ID before any other, then the row nearest the event. A row decided before the event is
-// another event's, whatever its source ID: a decision is at or after its event. So is a row timed
-// after the event beyond the join slack: it is a later write of the same source ID.
+// another event's, whatever its source ID: a decision is at or after its event.
 func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	best, gap, bestByID := -1, time.Duration(0), false
 	for i, row := range rows {
@@ -755,19 +757,13 @@ func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	return best
 }
 
-// commitKeyed reports whether event's source ID is a commit, which every push of that commit
-// shares, rather than an ID that names one event.
-func commitKeyed(event sourceEvent) bool {
-	return event.source == "github" && (event.kind == "push" || event.kind == "main_push")
-}
-
 // joinGap reports how far row lies from event, whether the two share a source ID, and whether row
-// can be event's journal row at all. One source ID can name more than one event: Dispatch writes a
-// workflow run's start and its end with the run's node, and a push's source ID is its commit, which
-// every push of that commit shares. A row timed after the event beyond the join slack is a later
-// event's, such as the run's end or the next day's push of the commit. A row timed before the event
-// may be the event's own on GitHub's clock, as a rank row is, except for a push: a row of the same
-// commit timed before this push, beyond the slack, is an earlier push's.
+// can be event's journal row at all. An ID that names one event, such as a review's, a check run's
+// or a Dispatch event's, joins its row whatever the row's time: Dispatch stamps some rows with the
+// time it received the event, such as a review's dismissal, which can come well after GitHub's time.
+// A shared ID names more than one event, such as each push of one commit or each write of one
+// workflow node, and each of those rows carries its own event's time; so only a row timed within
+// the join slack of the event, before or after, is its row.
 func joinGap(event sourceEvent, row journalRow) (time.Duration, bool, bool) {
 	if row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
 		return 0, false, false
@@ -775,12 +771,9 @@ func joinGap(event sourceEvent, row journalRow) (time.Duration, bool, bool) {
 	if row.DecidedAt != nil && !row.DecidedAt.IsZero() && row.DecidedAt.Before(event.at) {
 		return 0, false, false
 	}
-	if row.EventAt.After(event.at.Add(verdictJoinSlack)) {
-		return 0, false, false
-	}
 	d := row.EventAt.Sub(event.at).Abs()
 	if event.sourceID != "" && row.SourceID != "" {
-		if commitKeyed(event) && d > verdictJoinSlack {
+		if event.shared && d > verdictJoinSlack {
 			return 0, false, false
 		}
 		return d, true, row.SourceID == event.sourceID
