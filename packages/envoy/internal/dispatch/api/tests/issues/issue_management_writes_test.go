@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -816,12 +818,45 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 								{"worker-on-root", worker},
 								{"manager-of-another-tree", managerActor},
 								{"unrelated-architect", unrelatedActor},
-								{"project-daemon", daemon},
 								{"person", person},
 								{"shared-token-spoof", spoof},
 							} {
 								t.Run(caller.name, func(t *testing.T) {
 									requireRootDisplayRefused(t, rig, newRoot(t), route, caller.as, stage)
+								})
+							}
+							for _, plan := range []struct {
+								name  string
+								tasks []map[string]any
+								held  bool
+								taken bool
+							}{
+								{"no-plan", nil, false, true},
+								{"plan-of-steps", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, false, true},
+								{"plan-of-steps-whose-plan-task-is-held", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, true, false},
+								{"plan-of-tasks", []map[string]any{{"id": "work", "role": "implementer"}}, false, false},
+							} {
+								t.Run("project-daemon/"+plan.name, func(t *testing.T) {
+									root := newRoot(t)
+									if plan.tasks != nil {
+										apitest.RequireTaken(t, "the daemon selects the "+plan.name, daemon.Send(t, http.MethodPut,
+											"/api/"+route.version+"/issues/"+root+"/plans/"+uuid.NewString(),
+											map[string]any{"source": "default", "generation": 1, "tasks": plan.tasks}), http.StatusOK)
+									}
+									if plan.held {
+										workflow := "/api/v2/issues/" + root
+										read := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
+										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
+											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)
+									}
+									if !plan.taken {
+										requireRootDisplayRefused(t, rig, root, route, daemon, stage)
+										return
+									}
+									seq := apitest.IssueLastSeq(t, rig.Database, root)
+									apitest.RequireTaken(t, "the project's daemon sets "+stage, route.Write(t, rig, daemon, root, stage, false), http.StatusOK)
+									requireRootDisplayPatchRecord(t, rig, root, seq, stage, "status", stage, daemonEvent)
 								})
 							}
 							t.Run("root-architect", func(t *testing.T) {

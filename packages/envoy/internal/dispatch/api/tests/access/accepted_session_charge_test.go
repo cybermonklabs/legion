@@ -260,6 +260,42 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		})
 	}
 
+	t.Run("both calls of a keyed follower write by the session its path names", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A session follows an ask itself", "A spec")
+		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
+		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
+		follow := func() *http.Request {
+			req := jsonRequest(t, http.MethodPut, "/api/v2/asks/"+askID+"/followers/"+pathSession, token.Token,
+				map[string]any{"actor": map[string]any{"kind": "session", "id": pathSession}})
+			req.Header.Set("Idempotency-Key", "a-session-follows-itself")
+			return req
+		}
+		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK)
+		measured.Send(t, follow(), pathSession)
+		measured.Send(t, follow(), pathSession)
+	})
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run("both calls of a keyed "+version+" ask whose body names the session that asks", func(t *testing.T) {
+			rig := newRig(t)
+			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A session asks", "A spec")
+			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
+			ask := func() *http.Request {
+				req := jsonRequest(t, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/asks", token.Token, map[string]any{
+					"question": "Which option?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}, "actor": namedActor,
+				})
+				req.Header.Set("Idempotency-Key", "a-keyed-ask")
+				return req
+			}
+			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
+			measured.Send(t, ask(), named)
+			measured.Send(t, ask(), named)
+		})
+	}
+
 	t.Run("both calls of a keyed unsubscribe report by a token without the person scope", func(t *testing.T) {
 		rig := newRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
