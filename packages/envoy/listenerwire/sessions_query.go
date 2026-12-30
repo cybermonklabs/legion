@@ -1,8 +1,12 @@
 package listenerwire
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
+	"strings"
 )
 
 // The query keys of GET /v1/sessions.
@@ -79,25 +83,162 @@ func (e *SessionsQueryError) Error() string { return e.Reason }
 
 // Values is the query a client sends for q: one key for each field q sets.
 func (q SessionsQuery) Values() url.Values {
-	return url.Values{}
+	values := url.Values{}
+	if q.IDs != nil {
+		values.Set(SessionsIDsKey, strings.Join(q.IDs, ","))
+	}
+	if q.IncludeUnresponsive {
+		values.Set(SessionsIncludeKey, SessionsIncludeUnresponsive)
+	}
+	for key, value := range map[string]string{SessionsDirKey: q.Dir, SessionsTitleKey: q.Title, SessionsMachineKey: q.Machine, SessionsPageTokenKey: q.PageToken} {
+		if value != "" {
+			values.Set(key, value)
+		}
+	}
+	if q.OmitSubagents {
+		values.Set(SessionsSubagentsKey, "false")
+	}
+	if q.OmitUntitled {
+		values.Set(SessionsUntitledKey, "false")
+	}
+	if len(q.ExcludeIDs) > 0 {
+		values.Set(SessionsExcludeIDsKey, strings.Join(q.ExcludeIDs, ","))
+	}
+	if q.Limit > 0 {
+		values.Set(SessionsLimitKey, strconv.Itoa(q.Limit))
+	}
+	return values
 }
 
 // ParseSessionsQuery reads GET /v1/sessions's query as the listener does. A refused query is a
 // *SessionsQueryError.
 func ParseSessionsQuery(values url.Values) (SessionsQuery, error) {
-	return SessionsQuery{}, nil
+	q := SessionsQuery{
+		IncludeUnresponsive: slices.Contains(strings.Split(values.Get(SessionsIncludeKey), ","), SessionsIncludeUnresponsive),
+		Dir:                 values.Get(SessionsDirKey),
+		Title:               values.Get(SessionsTitleKey),
+		Machine:             values.Get(SessionsMachineKey),
+		PageToken:           values.Get(SessionsPageTokenKey),
+	}
+	var err error
+	if values.Has(SessionsIDsKey) {
+		if q.IDs, err = sessionIDList(values, SessionsIDsKey); err != nil {
+			return SessionsQuery{}, err
+		}
+	}
+	if values.Has(SessionsExcludeIDsKey) {
+		excluded, err := sessionIDList(values, SessionsExcludeIDsKey)
+		if err != nil {
+			return SessionsQuery{}, err
+		}
+		if len(excluded) > 0 {
+			q.ExcludeIDs = excluded
+		}
+	}
+	keepSubagents, err := sessionsFlag(values, SessionsSubagentsKey)
+	if err != nil {
+		return SessionsQuery{}, err
+	}
+	keepUntitled, err := sessionsFlag(values, SessionsUntitledKey)
+	if err != nil {
+		return SessionsQuery{}, err
+	}
+	q.OmitSubagents, q.OmitUntitled = !keepSubagents, !keepUntitled
+	if limit := values.Get(SessionsLimitKey); limit != "" {
+		if q.Limit, err = strconv.Atoi(limit); err != nil || q.Limit < 1 || q.Limit > MaxSessionPageLimit {
+			return SessionsQuery{}, &SessionsQueryError{Key: SessionsLimitKey, Reason: fmt.Sprintf("%s takes a whole number from 1 to %d", SessionsLimitKey, MaxSessionPageLimit)}
+		}
+	}
+	return q, nil
+}
+
+func sessionIDList(values url.Values, key string) ([]string, error) {
+	sent := values[key]
+	if len(sent) != 1 {
+		return nil, &SessionsQueryError{Key: key, Reason: fmt.Sprintf("send the %s parameter once", key)}
+	}
+	ids := []string{}
+	seen := map[string]bool{}
+	for field := range strings.SplitSeq(sent[0], ",") {
+		id := strings.TrimSpace(field)
+		if id == "" || seen[id] {
+			continue
+		}
+		if len(ids) == MaxSessionQueryIDs {
+			return nil, &SessionsQueryError{Key: key, Reason: fmt.Sprintf("%s may name at most %d sessions", key, MaxSessionQueryIDs)}
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func sessionsFlag(values url.Values, key string) (bool, error) {
+	if !values.Has(key) {
+		return true, nil
+	}
+	switch values.Get(key) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, &SessionsQueryError{Key: key, Reason: key + " takes true or false"}
 }
 
 // SessionsNextPage reads the target of the one Link with rel="next" in a GET /v1/sessions answer's
 // header. The target is a path-absolute reference, which the client resolves against the request's
-// URL and sends as it is. Without such a link, the page is the read's last and ok is false.
+// URL and sends as it is. Without such a link, the page is the read's last and ok is false; ok is
+// also false for a header with more than one such link, since it names no one next page.
 func SessionsNextPage(header http.Header) (target string, ok bool) {
-	return "", false
+	var targets []string
+	for _, value := range header.Values("Link") {
+		rest := strings.TrimSpace(value)
+		for strings.HasPrefix(rest, "<") {
+			end := strings.IndexByte(rest, '>')
+			if end < 0 {
+				break
+			}
+			linked, params := rest[1:end], rest[end+1:]
+			rest = ""
+			if comma := strings.IndexByte(params, ','); comma >= 0 {
+				params, rest = params[:comma], strings.TrimSpace(params[comma+1:])
+			}
+			if nextRelation(params) {
+				targets = append(targets, linked)
+			}
+		}
+	}
+	if len(targets) != 1 {
+		return "", false
+	}
+	return targets[0], true
+}
+
+func nextRelation(params string) bool {
+	for param := range strings.SplitSeq(params, ";") {
+		name, value, found := strings.Cut(strings.TrimSpace(param), "=")
+		if !found || !strings.EqualFold(strings.TrimSpace(name), "rel") {
+			continue
+		}
+		for relation := range strings.FieldsSeq(strings.Trim(strings.TrimSpace(value), `"`)) {
+			if strings.EqualFold(relation, "next") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SessionsTotal reads total from a GET /v1/sessions page's header: how many sessions the read's
 // selectors kept when its first page was read. ok is false for an answer with no total, which a
-// request with neither limit nor page_token gets.
+// request with neither limit nor page_token gets, and for a header that holds anything but one
+// whole number.
 func SessionsTotal(header http.Header) (total int, ok bool) {
-	return 0, false
+	values := header.Values(SessionsTotalHeader)
+	if len(values) != 1 || values[0] == "" || strings.Trim(values[0], "0123456789") != "" {
+		return 0, false
+	}
+	total, err := strconv.Atoi(values[0])
+	return total, err == nil
 }
