@@ -93,6 +93,23 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			continue
 		}
+		if recorded := records[fact.Key]; w.taskIssues != nil && recorded != nil && recorded.Parent == nil && fact.Parent == "" &&
+			recorded.StoppedBy != "" && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
+			// took its revision while the stop holds would leave that event outdated, so the root would stay
+			// done at its old generation once the issue worker's custody write clears the stop.
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read whether the stopped root's todo waits for its own event", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if len(events) > 0 {
+				w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
+				continue
+			}
+		}
 		recorded := records[fact.Key]
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
 			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
@@ -392,7 +409,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
