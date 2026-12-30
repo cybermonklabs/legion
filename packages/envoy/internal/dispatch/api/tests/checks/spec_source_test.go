@@ -211,3 +211,12 @@ func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
 		t.Errorf("the spec source events are %q, want %q", got, want)
 	}
 }
+
+// A limited member reads who wrote a spec source only where they may know that person in the project. Each other member
+// reads every writer.
+func TestALimitedMemberReadsNoUnknownWriterOfASpecSource(t *testing.T) {
+	t.Parallel()
+	f := sourceWritersFixture(t, testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/app", "acme/lib")),
+		specSourcePath("CORE", "acme/app"), specSourcePath("CORE", "acme/lib"))
+	requireSourceWriters(t, f, []sourceWritersAnswer{{http.MethodGet, "/api/v1/projects/CORE/spec-sources", nil, true}})
+}

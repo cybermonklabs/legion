@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A limited member no longer reads the name of a person they may not know from a project's architecture sources and spec sources. In the lists and in the answers of a sync, `created_by` is then `{"kind":"system","id":"dispatch"}`. Every other member reads what they read before.
+time: 2026-12-30T20:00:00Z
+custom:
+  Issue: INFRA-10019

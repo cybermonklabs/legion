@@ -50,6 +50,9 @@ const projectDefaultAssigneeText = "the person a project's unowned work lands on
 
 const architectureSourceText = "components how many components the project holds from it"
 
+const unknownSourceWriterText = "for a limited member, created_by is the system actor dispatch unless the member may know " +
+	"the source's writer in the project"
+
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"
 
@@ -391,6 +394,10 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sources = append(sources, synced)
+	}
+	if err := hideUnknownSourceWriters(r.Context(), s.Deps.Store.Pool, sources); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }

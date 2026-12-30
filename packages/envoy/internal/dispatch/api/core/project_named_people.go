@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -97,4 +99,31 @@ func ProjectNamedPeople(ctx context.Context, q Queryer, viewer model.Viewer, pro
 		return nil, fmt.Errorf("read people visible in the project: %w", err)
 	}
 	return people, nil
+}
+
+// HideUnknownPeople puts the system actor in place of each actor whose person a limited member may not know in project.
+func HideUnknownPeople(ctx context.Context, q Queryer, project string, actors ...*model.Actor) error {
+	viewer, limited := RestrictedPersonViewer(ctx)
+	if !limited {
+		return nil
+	}
+	people := make([]string, 0, len(actors))
+	for _, actor := range actors {
+		if person, acts := ActorPerson(*actor); acts {
+			people = append(people, person)
+		}
+	}
+	if len(people) == 0 {
+		return nil
+	}
+	known, err := ProjectNamedPeople(ctx, q, viewer, project, people)
+	if err != nil {
+		return err
+	}
+	for _, actor := range actors {
+		if person, acts := ActorPerson(*actor); acts && !slices.Contains(known, person) {
+			*actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+		}
+	}
+	return nil
 }

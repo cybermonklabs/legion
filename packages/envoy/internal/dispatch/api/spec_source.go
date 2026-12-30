@@ -127,6 +127,14 @@ func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	writers := make([]*model.Actor, 0, len(sources))
+	for i := range sources {
+		writers = append(writers, &sources[i].CreatedBy)
+	}
+	if err := core.HideUnknownPeople(r.Context(), pool, key, writers...); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, sources)
 }
 
