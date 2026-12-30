@@ -346,7 +346,7 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
       expect(page.url()).toContain(`item=${seeded.question}`);
     }
     const card = page.getByTestId(`ask-${seeded.question}`);
-    await expect(card.getByText("Which rollout flag?")).toBeVisible();
+    await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
     await expectLoadSettled(traffic);
     expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
@@ -404,7 +404,7 @@ test("on a folding phone the Inbox opens with the one read unfolded and folded, 
       const age = row.locator("time").first();
       await (phone ? age.tap() : age.click());
       const card = page.getByTestId(`ask-${seeded.question}`);
-      await expect(card.getByText("Which rollout flag?")).toBeVisible();
+      await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
       await expectLoadSettled(traffic);
       traffic.reset();
       let loads = 0;
@@ -418,7 +418,7 @@ test("on a folding phone the Inbox opens with the one read unfolded and folded, 
           seeded.question
         );
         await expect(
-          card.getByText("Which rollout flag?"),
+          card.getByText("Which rollout flag?", { exact: true }),
           `${size}: the opened item's question`
         ).toBeVisible();
         await expect(
