@@ -8,6 +8,7 @@ The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_mi
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
 An index an operator built by hand is not owed where the catalog reads it as built, and one dropped by hand or by its down file is owed again.
+Run no statement of an owed index by hand, which would race the job's build.
 A marked build whose version is not recorded is not owed.
 
 **The job holds a key of its own and builds one index at a time, on one session.**
