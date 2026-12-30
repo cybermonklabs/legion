@@ -24,7 +24,15 @@ const (
 type stepLayout struct {
 	Layout      string             `json:"layout"`
 	Deployments []layoutDeployment `json:"deployments"`
+	Listener    *layoutListener    `json:"listener,omitempty"`
 	Pods        []layoutPod        `json:"pods"`
+}
+
+// layoutListener is the size of the run's one listener pod, which takes the sessions and the webhooks. A
+// larger load takes a larger pod, so the result names the size beside production's one pod.
+type layoutListener struct {
+	CPU    string `json:"cpu"`
+	Memory string `json:"memory"`
 }
 
 type layoutDeployment struct {
@@ -182,13 +190,15 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []meas
 }
 
 type reportBackground struct {
-	Start           *backgroundFile         `json:"start"`
-	End             *backgroundFile         `json:"end"`
-	Prewindow       *reportPrewindow        `json:"prewindow,omitempty"`
-	Webhooks        *webhooksSummary        `json:"webhooks,omitempty"`
-	CompactionSweep *compactionSweepReading `json:"compaction_sweep,omitempty"`
-	UpkeepRecount   *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
-	OneSourceSeed   *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
+	Start            *backgroundFile         `json:"start"`
+	End              *backgroundFile         `json:"end"`
+	Prewindow        *reportPrewindow        `json:"prewindow,omitempty"`
+	PrewindowNotPart string                  `json:"prewindow_not_part,omitempty"`
+	Webhooks         *webhooksSummary        `json:"webhooks,omitempty"`
+	CIRecords        *ciRecordsRecord        `json:"ci_records,omitempty"`
+	CompactionSweep  *compactionSweepReading `json:"compaction_sweep,omitempty"`
+	UpkeepRecount    *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
+	OneSourceSeed    *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
 }
 
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
@@ -202,6 +212,11 @@ func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 	for _, d := range l.Deployments {
 		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s |\n", d.Name, strings.Join(d.Roles, ","), d.Replicas, d.CPU, d.Memory, poolSettingsText(d.Pools))
+	}
+	if l.Listener == nil {
+		fmt.Fprintf(b, "\nThe step's %s holds no size of the listener.\n", layoutFileName)
+	} else {
+		fmt.Fprintf(b, "\nThe sessions and the webhooks go to one listener pod of %s CPU and %s.\n", l.Listener.CPU, l.Listener.Memory)
 	}
 	if len(l.Pods) == 0 {
 		return
@@ -225,6 +240,47 @@ func poolSettingsText(pools map[string]string) string {
 	return strings.Join(parts, ", ")
 }
 
+// owedLoop is what one background loop owed before and after the measured window. A cell is a count, or
+// says that the loop was unmeasured, inactive or not counted at that end.
+type owedLoop struct {
+	Loop  string `json:"loop"`
+	Unit  string `json:"unit"`
+	Start string `json:"start"`
+	End   string `json:"end"`
+	How   string `json:"how"`
+}
+
+func (bg reportBackground) owedLoops() []owedLoop {
+	var rows []owedLoop
+	for at, f := range []*backgroundFile{bg.Start, bg.End} {
+		if f == nil {
+			continue
+		}
+		for _, l := range f.Loops {
+			i := slices.IndexFunc(rows, func(r owedLoop) bool { return r.Loop == l.Loop })
+			if i < 0 {
+				i = len(rows)
+				rows = append(rows, owedLoop{Loop: l.Loop, Unit: l.Unit, Start: "—", End: "—"})
+			}
+			r, cell := &rows[i], countOf(f, l.Loop)
+			if at == 0 {
+				r.Start, r.How = cell, l.How
+				continue
+			}
+			r.End = cell
+			why := map[string]string{"unmeasured": l.Unmeasured, "inactive": l.Inactive}[cell]
+			if why == "" || strings.Contains(r.How, why) {
+				continue
+			}
+			if r.How != "" {
+				r.How += "; "
+			}
+			r.How += "at the window's end, " + cell + ": " + why
+		}
+	}
+	return rows
+}
+
 func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprint(b, "\n## Background work\n\n")
 	if bg.Start == nil && bg.End == nil {
@@ -233,41 +289,6 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 		return
 	}
 	defer renderPrewindowMarkdown(b, bg)
-	type row struct {
-		unit, how, start, end string
-	}
-	rows := map[string]*row{}
-	var order []string
-	add := func(f *backgroundFile, end bool) {
-		if f == nil {
-			return
-		}
-		for _, l := range f.Loops {
-			r := rows[l.Loop]
-			if r == nil {
-				r = &row{unit: l.Unit, start: "—", end: "—"}
-				rows[l.Loop] = r
-				order = append(order, l.Loop)
-			}
-			cell := countOf(f, l.Loop)
-			if !end {
-				r.start, r.how = cell, l.How
-				continue
-			}
-			r.end = cell
-			why := map[string]string{"unmeasured": l.Unmeasured, "inactive": l.Inactive}[cell]
-			if why != "" && !strings.Contains(r.how, why) {
-				ended := "at the window's end, " + cell + ": " + why
-				if r.how == "" {
-					r.how = ended
-				} else {
-					r.how += "; " + ended
-				}
-			}
-		}
-	}
-	add(bg.Start, false)
-	add(bg.End, true)
 	switch {
 	case bg.Start == nil:
 		fmt.Fprintf(b, "The step holds no %s: the owed work at the window's start was not counted.\n\n", backgroundStartFile)
@@ -279,9 +300,8 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	}
 	fmt.Fprintln(b, "| loop | unit | owed at start | owed at end | how |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- |")
-	for _, name := range order {
-		r := rows[name]
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", name, r.unit, r.start, r.end, strings.ReplaceAll(r.how, "|", "\\|"))
+	for _, r := range bg.owedLoops() {
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", r.Loop, r.Unit, r.Start, r.End, strings.ReplaceAll(r.How, "|", "\\|"))
 	}
 	fmt.Fprintf(b, "\n%s\n", compactionSweepSentence(bg.CompactionSweep))
 	fmt.Fprintf(b, "\n%s\n", searchUpkeepSentence(bg.Start, bg.End))
@@ -363,12 +383,46 @@ func renderScheduleMarkdown(b *strings.Builder, s *mixScheduleRecord) {
 		return
 	}
 	fmt.Fprint(b, "\n## Schedule\n\n")
+	if s.MeanRate != "" {
+		renderMeanRateMarkdown(b, s)
+		return
+	}
 	fmt.Fprintf(b, "File `%s`, SHA-256 `%s`.\n\n", s.Name, s.SHA256)
-	fmt.Fprintf(b, "Source hour %s; start minute %d. Busiest minute %d: %d requests, factor %.9g.\n\n", s.Hour.UTC().Format(time.RFC3339), s.StartMinute, s.BusiestMinute, s.BusiestCount, s.BusiestFactor)
+	at := func(minute int) string {
+		return s.Hour.UTC().Add(time.Duration(minute) * time.Minute).Format(time.RFC3339)
+	}
+	fmt.Fprintf(b, "Source hour %s; start minute %d. Busiest minute %d, %s: %d requests, factor %.9g.\n\n", at(0), s.StartMinute, s.BusiestMinute, at(s.BusiestMinute), s.BusiestCount, s.BusiestFactor)
+	switch {
+	case !s.MinutesChecked:
+		fmt.Fprint(b, "No minute was checked for downtime or lost log lines, so none was filled.\n\n")
+	case len(s.Filled) == 0:
+		fmt.Fprint(b, "Each minute was checked for downtime and lost log lines, and none was filled.\n\n")
+	default:
+		fmt.Fprint(b, "Filled minutes, missing or down in production, each sent at factor 1, the mean of the other minutes:\n\n| minute | at | requests counted | why |\n| ---: | --- | ---: | --- |\n")
+		for _, f := range s.Filled {
+			fmt.Fprintf(b, "| %d | %s | %d | %s |\n", f.Minute, at(f.Minute), f.Count, f.Why)
+		}
+		fmt.Fprintln(b)
+	}
 	fmt.Fprintln(b, "Arrivals are attributed to their scheduled source minute, excluding warm-up. Sent counts transport-confirmed requests; offered minus dropped also includes requests that failed before transmission.")
 	fmt.Fprint(b, "\n| minute | at | factor | seconds | offered | dropped | sent |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, m := range s.Minutes {
 		fmt.Fprintf(b, "| %d | %s | %.9g | %g | %d | %d | %d |\n", m.Minute, m.At.UTC().Format(time.RFC3339), m.Factor, m.Seconds, m.Offered, m.Dropped, m.Sent)
+	}
+}
+
+func renderMeanRateMarkdown(b *strings.Builder, s *mixScheduleRecord) {
+	fmt.Fprintf(b, "The step was %s. Its minutes count from the window's start, each planned at the same rate.\n\n", s.MeanRate)
+	under := 0
+	for _, m := range s.Minutes {
+		if m.Offered > 0 && float64(m.Sent) < scheduleMinuteSentFloor*float64(m.Offered) {
+			under++
+		}
+	}
+	fmt.Fprintf(b, "Minutes that sent under %.2f of what they offered: %d of %d.\n", scheduleMinuteSentFloor, under, len(s.Minutes))
+	fmt.Fprint(b, "\n| minute | from | seconds | offered | dropped | sent |\n| ---: | --- | ---: | ---: | ---: | ---: |\n")
+	for _, m := range s.Minutes {
+		fmt.Fprintf(b, "| %d | %s | %g | %d | %d | %d |\n", m.Minute, m.At.UTC().Format(time.RFC3339), m.Seconds, m.Offered, m.Dropped, m.Sent)
 	}
 }
 

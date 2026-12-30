@@ -19,7 +19,7 @@ PREWINDOW_CLOCK_QUANTUM_NS=10000000
 PREWINDOW_PROBE_SECONDS=1
 
 prewindow_check_opts() {
-  local cmd=$1 f
+  local cmd=$1 f schema
   PHASE_EMBED_FLOOR=1000
   if [ -n "${OPT[background-multiple]:-}" ]; then
     valid multiple "${OPT[background-multiple]}" || die "$cmd: --background-multiple '${OPT[background-multiple]}' is not a whole number from 1 to 100"
@@ -29,9 +29,16 @@ prewindow_check_opts() {
     [ -n "${OPT[embed-pending]:-}" ] ||
       die "$cmd: --background-multiple needs --embed-pending <n>: the pending rows step 0 brings the embedding queue down to before it reads each loop's count B"
   else
-    for f in phase-duration embed-pending background-base; do
+    for f in phase-duration embed-pending background-base phase-mix; do
       [ -z "${OPT[$f]:-}" ] || die "$cmd: --$f belongs to --background-multiple: the pre-window phase reads it"
     done
+  fi
+  if [ -n "${OPT[phase-mix]:-}" ]; then
+    [ -f "${OPT[phase-mix]}" ] || die "$cmd: --phase-mix '${OPT[phase-mix]}' is not a file"
+    schema=$(mix_schema "${OPT[phase-mix]}")
+    [ "$schema" = 1 ] || die "$cmd: --phase-mix '${OPT[phase-mix]}' has schema $schema, not 1: the pre-window phase replays a day's capture"
+  elif [ -n "${OPT[background-multiple]:-}" ] && [ "$(mix_schema "${OPT[mix]}")" = 2 ]; then
+    die "$cmd: --phase-mix <file> is required beside --background-multiple: --mix '${OPT[mix]}' is a load by agents (schema 2), and the pre-window phase replays a day's capture (schema 1)"
   fi
   if [ -n "${OPT[background-base]:-}" ]; then
     [ "${OPT[background-multiple]}" != 1 ] ||
@@ -73,7 +80,7 @@ webhook_rates_needed() {
     return 0
   fi
   [ "$load" = true ] && [ -z "${OPT[webhook-rates]:-}${OPT[webhook-no-record]:-}" ] || return 0
-  die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state the day holds none: the webhook sender is the only producer of what CI verify and the intakes work on"
+  die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, a shape run, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state the day holds none: the webhook sender is the only producer of what CI verify and the intakes work on"
 }
 
 background_multiple_fits() {
@@ -159,13 +166,29 @@ replay_settler_log() {
 }
 
 replay_webhooks_start() {
-  local name=$1 job=$2 out=$3 hour=$4 duration=$5 secrets
-  shift 5
+  local name=$1 job=$2 out=$3 mix=$4 hour=$5 duration=$6 secrets
+  shift 6
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
   runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://${P}listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
-    -copy "$COPY_DIR/copy.json" -mix "/work/steps/$name/${OPT[mix]##*/}" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+    -copy "$COPY_DIR/copy.json" -mix "$mix" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+}
+
+# The reader opens a database connection at each edge and holds none between them, and it takes the keys
+# of the CI records alone, so that it weighs little on what the window measures.
+replay_ci_records_start() {
+  local job=ci-records-$1
+  endpoints "$job"
+  note "replay-mix $1: starting loadgen ci-records, which reads how late the CI record watch is at the window's start and end"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen ci-records -meta "/work/steps/$1/meta.json" -pg-file "$JOB_SECRETS/pg-url" \
+    -nats "nats://${P}nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" -out "/work/steps/$1/ci-records.json"
+}
+
+replay_ci_records_ended() {
+  local rc
+  rc=$(runner_wait "ci-records-$1" 60 "$2") || rc=lost
+  [ "$rc" = 0 ] || note "replay-mix $1: loadgen ci-records ended with $rc, so the run may not say how late the CI record watch was, which no verdict reads (see $2/ci-records-$1.log)"
 }
 
 replay_pr_subscribers_start() {
@@ -455,7 +478,7 @@ prewindow_rooms_end() {
 }
 
 replay_prewindow() {
-  local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
+  local name=$1 mix=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
   local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker stopped probes phase merges=() phase_parts=()
   PREWINDOW_PROBES_DIR=$dir/phase-probes
   PREWINDOW_SINCE=$(utc_now)
@@ -480,13 +503,13 @@ replay_prewindow() {
   prewindow_probe_start run "$RUNNER_POD" runner /work/phase-run.sock
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
-    -mix "$step/$base" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 \
+    -mix "$mix" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 \
     "${REPLAY_PHASE_SESSION_FLAGS[@]}" "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" -phase-probe /work/phase-run.sock \
     ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     prewindow_probe_start webhooks "$RUNNER_POD" runner /work/phase-webhooks.sock
-    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$hour" "$t" -phase-copies "$m" -phase-probe /work/phase-webhooks.sock
+    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$mix" "$hour" "$t" -phase-copies "$m" -phase-probe /work/phase-webhooks.sock
   fi
   seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
   rc=$(runner_wait "phase-$name" "$seconds" "$dir")
@@ -506,10 +529,12 @@ replay_prewindow() {
   prewindow_probe_finish webhooks
   probes=$(prewindow_probe_records)
   # shellcheck disable=SC2016 # jq expands these variables
-  phase=$(jq -c --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --slurpfile p <(printf '%s' "$stopped") \
+  local phase_mix=${OPT[phase-mix]:-${OPT[mix]}}
+  phase=$(jq -c --argjson m "$m" --arg t "$t" --arg mix "${phase_mix##*/}" --arg mix_sha "$(sha256_of "$phase_mix")" --argjson n "${OPT[embed-pending]}" --slurpfile p <(printf '%s' "$stopped") \
     --arg source "$PREWINDOW_CLOCK_SOURCE" --argjson q "$PREWINDOW_CLOCK_QUANTUM_NS" "$ONE_DOCUMENT_JQ"'
     ($p | one("the pods that step 4 stopped")) as $p
-    | {multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), cutoff: $p.cutoff, rooms_stopped_at: $p.rooms_stopped_at, pods: $p.pods, clock: {source: $source, quantum_ns: $q}}' "$STATE") ||
+    | {multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), cutoff: $p.cutoff, rooms_stopped_at: $p.rooms_stopped_at, pods: $p.pods, clock: {source: $source, quantum_ns: $q},
+      mix: {file: $mix, sha256: $mix_sha}}' "$STATE") ||
     die "replay-mix $name: could not assemble $dir/$PREWINDOW_FILE"
   printf '%s,"receipt_probes":%s}\n' "${phase%\}}" "$probes" >"$dir/$PREWINDOW_FILE" ||
     die "replay-mix $name: could not write $dir/$PREWINDOW_FILE"

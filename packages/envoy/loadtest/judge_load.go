@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -10,48 +12,51 @@ const (
 	measureCopySnapshotToBuild   = "copy.snapshot_to_build_hours"
 	measureRunReadyToStart       = "run.ready_to_start_hours"
 	measureLoadRateMultiple      = "load.rate_multiple"
-	measureLoadPeakOffered       = "load.peak_offered_rps"
+	measureLoadShare             = "load.share"
+	measureLoadOneProject        = "load.one_project"
 	measureLoadSentOverOffered   = "load.sent_over_offered"
-	measureLoadDayRPS            = "load.day_rps"
 	measureLoadLiveSessions      = "load.live_sessions"
 	measureLoadSessionsScheduled = "load.live_sessions_over_scheduled"
 	measureLoadRegistered        = "load.registered_sessions"
 	measureLoadRegisteredShare   = "load.registered_sessions_over_scheduled"
 	floorsTenfold                = "tenfold"
 	tenfoldBoundHours            = 24
-	tenfoldPeakOfferedRPS        = 3340
 	tenfoldSentOverOffered       = 0.95
-	tenfoldDayRPS                = 1819
 	tenfoldLiveSessions          = 22890
 	tenfoldRegisteredSessions    = tenfoldLiveSessions / 10
 	tenfoldSessionsOverScheduled = 0.95
 	unitHours                    = "h"
-	unitPerSecond                = "requests/s"
 	unitSessions                 = "sessions"
 	unitMultiple                 = "multiple"
 	floorsReportedReason         = "reported; held to its limit under loadgen judge -floors tenfold"
 )
 
 type loadFacts struct {
-	RunStart            time.Time `json:"run_start"`
-	Offered             int64     `json:"offered"`
-	Sent                int64     `json:"sent"`
-	WindowSeconds       float64   `json:"window_s"`
-	MixDailyTotal       float64   `json:"mix_daily_total"`
-	RateMultiple        float64   `json:"rate_multiple"`
-	MixHour             string    `json:"mix_hour,omitempty"`
-	TenfoldRateMultiple float64   `json:"tenfold_rate_multiple,omitempty"`
-	BusiestHour         int       `json:"busiest_hour"`
-	BusiestHourRPS      float64   `json:"busiest_hour_rps,omitempty"`
-	SessionsHeld        *int64    `json:"sessions_held,omitempty"`
-	SessionsHeldReason  string    `json:"sessions_held_reason,omitempty"`
-	SessionsScheduled   int       `json:"sessions_scheduled"`
-	RegisteredScheduled int       `json:"registered_scheduled,omitempty"`
-	SessionsListed      *int64    `json:"sessions_listed,omitempty"`
-	SessionsListedNote  string    `json:"sessions_listed_note,omitempty"`
-	Subscribers         *int64    `json:"subscribers,omitempty"`
-	SubscribersReason   string    `json:"subscribers_reason,omitempty"`
+	RunStart            time.Time          `json:"run_start"`
+	Offered             int64              `json:"offered"`
+	Sent                int64              `json:"sent"`
+	WindowSeconds       float64            `json:"window_s"`
+	MixSHA256           string             `json:"mix_sha256"`
+	MixChanges          []string           `json:"mix_changes,omitempty"`
+	OneProject          string             `json:"one_project,omitempty"`
+	LeftOut             []mixLeftOut       `json:"left_out,omitempty"`
+	RateMultiple        float64            `json:"rate_multiple"`
+	Share               float64            `json:"share,omitempty"`
+	SessionMultiple     float64            `json:"session_multiple"`
+	MixHour             string             `json:"mix_hour,omitempty"`
+	BusiestHour         int                `json:"busiest_hour"`
+	SessionsHeld        *int64             `json:"sessions_held,omitempty"`
+	SessionsHeldReason  string             `json:"sessions_held_reason,omitempty"`
+	SessionsScheduled   int                `json:"sessions_scheduled"`
+	RegisteredScheduled int                `json:"registered_scheduled,omitempty"`
+	SessionsListed      *int64             `json:"sessions_listed,omitempty"`
+	SessionsListedNote  string             `json:"sessions_listed_note,omitempty"`
+	Subscribers         *int64             `json:"subscribers,omitempty"`
+	SubscribersReason   string             `json:"subscribers_reason,omitempty"`
+	SocketsMean         map[string]float64 `json:"sockets_mean,omitempty"`
 }
+
+type loadLine func(id, unit string, comparison measureComparison, limit float64, value *float64, reason string) measure
 
 func prSubscribersHeld(rec prSubscribersRecord, we time.Time) (*int64, string) {
 	n := len(rec.Sessions)
@@ -68,6 +73,56 @@ func prSubscribersHeld(rec prSubscribersRecord, we time.Time) (*int64, string) {
 	return new(int64(n)), ""
 }
 
+func shareVerdict(share float64) string {
+	if share <= 0 || share >= 1 {
+		return ""
+	}
+	return fmt.Sprintf("a share of %g of the load: this decides nothing about the run at ten times", share)
+}
+
+func oneProjectVerdict(project string) string {
+	return fmt.Sprintf("extra requests to the one project %s: this decides nothing about the run at ten times", project)
+}
+
+func (run reportRun) loadVerdicts() []string {
+	var verdicts []string
+	if verdict := shareVerdict(run.Multiples.Share); verdict != "" {
+		verdicts = append(verdicts, verdict)
+	}
+	if run.OneProject != nil {
+		verdicts = append(verdicts, oneProjectVerdict(run.OneProject.Project))
+	}
+	if s := run.Schedule; s.atMeanRate() {
+		verdicts = append(verdicts, "a step after the measured hour, "+s.MeanRate+": it decides nothing about that hour")
+	}
+	return verdicts
+}
+
+func (in judgeInput) oneProjectMeasures(line loadLine) []measure {
+	if in.Load.OneProject == "" {
+		return nil
+	}
+	m := line(measureLoadOneProject, unitCount, compareAtMost, 0, nil, "")
+	m.Gated, m.Reason = true, oneProjectVerdict(in.Load.OneProject)+"; each other line keeps its value and its limit, and the extra requests count in the planned and the sent requests of their routes"
+	return []measure{m}
+}
+
+func (in judgeInput) shareMeasures(line loadLine) []measure {
+	share, sender := in.Load.Share, in.Background.Webhooks
+	if share == 0 && (sender == nil || sender.Share == 0) {
+		return nil
+	}
+	share = cmp.Or(share, 1)
+	m := line(measureLoadShare, unitRatio, compareEqual, 1, &share, "the run sent the whole planned load")
+	if verdict := shareVerdict(share); verdict != "" {
+		m.Gated, m.State, m.Reason = true, measureUnmeasured, verdict+"; each other line keeps its value and its limit, and each route is held to that share of its planned rate"
+	}
+	if sender != nil && cmp.Or(sender.Share, 1) != share {
+		m.Gated, m.State, m.Reason = true, measureFail, fmt.Sprintf("the run's requests were sent at a share of %g of the load and its webhooks at a share of %g, so the step holds no one load", share, cmp.Or(sender.Share, 1))
+	}
+	return []measure{m}
+}
+
 func loadMeasures(in judgeInput) []measure {
 	if in.Load == nil {
 		return nil
@@ -78,8 +133,13 @@ func loadMeasures(in judgeInput) []measure {
 		m := measure{ID: id, Unit: unit, Limit: &l, Comparison: comparison, Gated: gated, State: measureUnmeasured, Value: value}
 		if value != nil {
 			held := *value <= limit
-			if comparison == compareAtLeast {
+			switch comparison {
+			case compareAtLeast:
 				held = *value >= limit
+			case compareEqual:
+				held = *value == limit
+			case compareWithin:
+				held = math.Abs(*value-limit) <= openSocketsTolerance*limit
 			}
 			m.State = measureFail
 			if held {
@@ -98,27 +158,16 @@ func loadMeasures(in judgeInput) []measure {
 	out = append(out, line(measureCopySnapshotToBuild, unitHours, compareAtMost, tenfoldBoundHours, built, builtReason))
 	ready, readyReason := readyToStartHours(in.Copy, f.RunStart)
 	out = append(out, line(measureRunReadyToStart, unitHours, compareAtMost, tenfoldBoundHours, ready, readyReason))
-	out = append(out, rateMultipleLine(f, line))
-	if f.WindowSeconds > 0 {
-		peak := float64(f.Offered) / f.WindowSeconds
-		out = append(out, line(measureLoadPeakOffered, unitPerSecond, compareAtLeast, tenfoldPeakOfferedRPS, &peak,
-			fmt.Sprintf("%d requests offered over the %.0f s window", f.Offered, f.WindowSeconds)))
-	} else {
-		out = append(out, line(measureLoadPeakOffered, unitPerSecond, compareAtLeast, tenfoldPeakOfferedRPS, nil, "the run names no measured window"))
-	}
+	out = append(out, in.shareMeasures(line)...)
+	out = append(out, in.oneProjectMeasures(line)...)
+	out = append(out, planMeasures(in, line)...)
+	out = append(out, in.routeCallsMeasures(line)...)
 	if f.Offered > 0 {
 		share := float64(f.Sent) / float64(f.Offered)
 		out = append(out, line(measureLoadSentOverOffered, unitRatio, compareAtLeast, tenfoldSentOverOffered, &share,
 			fmt.Sprintf("%d sent of %d offered", f.Sent, f.Offered)))
 	} else {
 		out = append(out, line(measureLoadSentOverOffered, unitRatio, compareAtLeast, tenfoldSentOverOffered, nil, "the schedule offered no request in the window"))
-	}
-	if f.MixDailyTotal > 0 && f.RateMultiple > 0 {
-		day := f.MixDailyTotal * f.RateMultiple / (24 * time.Hour).Seconds()
-		out = append(out, line(measureLoadDayRPS, unitPerSecond, compareAtLeast, tenfoldDayRPS, &day,
-			fmt.Sprintf("the kept mix's %.0f requests a day at the rate multiple %g", f.MixDailyTotal, f.RateMultiple)))
-	} else {
-		out = append(out, line(measureLoadDayRPS, unitPerSecond, compareAtLeast, tenfoldDayRPS, nil, "the run names no mix total or rate multiple"))
 	}
 	var held *float64
 	var heldReason, of string
@@ -169,15 +218,6 @@ func loadMeasures(in judgeInput) []measure {
 			fmt.Sprintf("%.0f held%s of the %d the schedule named", *held, of, f.SessionsScheduled)))
 	}
 	return out
-}
-
-func rateMultipleLine(f *loadFacts, line func(id, unit string, comparison measureComparison, limit float64, value *float64, reason string) measure) measure {
-	if f.TenfoldRateMultiple <= 0 {
-		return line(measureLoadRateMultiple, unitMultiple, compareAtLeast, 0, nil, "the run's record states no rate multiple of the kept mix")
-	}
-	return line(measureLoadRateMultiple, unitMultiple, compareAtLeast, f.TenfoldRateMultiple, new(f.RateMultiple),
-		fmt.Sprintf("R2's rate multiple of the kept mix: its busiest hour of the lines the replay offers, %02d:00Z, offers %.1f requests a second at multiple 1, and %d over that, rounded up to one decimal, is %g",
-			f.BusiestHour, f.BusiestHourRPS, tenfoldPeakOfferedRPS, f.TenfoldRateMultiple))
 }
 
 const seedHoldsNoDump = "the copy is of a seed, which holds no dump of production, so the copy's freshness bounds do not apply"
