@@ -3,6 +3,7 @@ package requests
 import (
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -180,15 +181,32 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 					t.Fatalf("AirlockConnection before the change = %+v, %v; want the reader", conn, err)
 				}
 				if change == "group" && use == "connection" {
+					// An unread requesters group pauses the grant. The refusal is
+					// podperson.ErrRosterUnavailable, which the proxy answers 503 ROSTER_UNAVAILABLE and the
+					// command makes again; never ErrGrantNotLive, whose 407 ends the calls the proxy carries
+					// for the grant.
 					f.directory.MarkStale(approversGroup)
 					_, err := m.AirlockConnection(ctx, password)
 					var ended *EndedGrantError
-					if !errors.Is(err, ErrGrantNotLive) || errors.As(err, &ended) || f.grantRevoked(t, grant) {
-						t.Fatalf("AirlockConnection with an unread group = %v; want a refusal with the grant still live", err)
+					if !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || errors.As(err, &ended) ||
+						!strings.Contains(fmt.Sprint(err), placementReader) || f.grantRevoked(t, grant) {
+						t.Fatalf("AirlockConnection with an unread group = %v; want podperson.ErrRosterUnavailable naming %s, with the grant still live", err, placementReader)
 					}
 					f.directory.Set(approversGroup, groupMember)
 					if conn, err := m.AirlockConnection(ctx, password); err != nil || conn.GrantID != grant {
 						t.Fatalf("AirlockConnection after a fresh group read = %+v, %v; want the original grant", conn, err)
+					}
+				}
+				if change == "group" && use == "sibling" {
+					// A read of the enrollment's other grants leaves the paused grant out, ends nothing,
+					// and refuses nothing else of the enrollment.
+					f.directory.MarkStale(approversGroup)
+					if grants, err := m.ProxyGrantsOfEnrollment(ctx, enrollment, "", []string{placementReader}); err != nil || len(grants) != 0 || f.grantRevoked(t, grant) {
+						t.Fatalf("ProxyGrantsOfEnrollment with an unread group = %+v, %v; want no grant, no error, and the grant still live", grants, err)
+					}
+					f.directory.Set(approversGroup, groupMember)
+					if grants, err := m.ProxyGrantsOfEnrollment(ctx, enrollment, "", []string{placementReader}); err != nil || len(grants) != 1 || grants[0].GrantID != grant {
+						t.Fatalf("ProxyGrantsOfEnrollment after a fresh group read = %+v, %v; want the original grant", grants, err)
 					}
 				}
 				if change == "placement" {
@@ -204,8 +222,13 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 				case "reuse":
 					checkPlacementRequest(t, askPlacementReader(t, m, enrollment, key), false)
 				case "connection":
-					if conn, err := m.AirlockConnection(ctx, password); !errors.Is(err, ErrGrantNotLive) || len(conn.Names) != 0 {
-						t.Fatalf("AirlockConnection after the change = %+v, %v; want ErrGrantNotLive", conn, err)
+					// A real end is an EndedGrantError naming the grant, which the proxy answers 407 and
+					// which makes the pod drop the grant's values.
+					conn, err := m.AirlockConnection(ctx, password)
+					var ended *EndedGrantError
+					if !errors.Is(err, ErrGrantNotLive) || !errors.As(err, &ended) || ended.GrantID != grant ||
+						errors.Is(err, podperson.ErrRosterUnavailable) || len(conn.Names) != 0 {
+						t.Fatalf("AirlockConnection after the change = %+v, %v; want an EndedGrantError of grant %s", conn, err, grant)
 					}
 				case "sibling":
 					if grants, err := m.ProxyGrantsOfEnrollment(ctx, enrollment, "", []string{placementReader}); err != nil || len(grants) != 0 {

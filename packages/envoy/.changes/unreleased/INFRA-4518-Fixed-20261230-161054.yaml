@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The airlock no longer ends the open calls of a grant while a group that one of its names'
+  requesters tag names has no fresh read. A call of such a grant is refused 503 ROSTER_UNAVAILABLE,
+  which the command makes again, and the grant carries calls again once a read lists the person.
+  Before, the airlock answered 407 GRANT_NOT_LIVE, as for a revoked or expired grant, and ended the
+  grant's open calls.
+time: 2026-12-30T16:10:54Z
+custom:
+  Issue: INFRA-4518
