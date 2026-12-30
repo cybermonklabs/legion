@@ -106,12 +106,13 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 				row.request = kind.request
 			}
 			request := repeated(t, row.request(roles))
-			graph, events := rig.graph(t), projectEvents(t, roles)
+			graph, events, stored := rig.graph(t), projectEvents(t, roles), storedOf(t, rig.Database, roles.project+"-%")
 			before := len(logged.String())
 			wantConflict(t, ends(everyAttempt, request()))
-			if rig.graph(t) != graph || projectEvents(t, roles) != events {
-				t.Error("the ended write left a change")
+			if rig.graph(t) != graph {
+				t.Error("the ended write left a change of the graph")
 			}
+			requireStored(t, rig.Database, roles.project+"-%", stored)
 			wantConflictLogged(t, logged.String()[before:], `route="`+row.route+`"`, "PostgreSQL ended it as a deadlock", "SQLSTATE 40P01")
 			if answer := rig.Serve(request()); answer.Code/100 != 2 {
 				t.Fatalf("the same request again answered %d %s", answer.Code, answer.Body)
@@ -203,6 +204,7 @@ func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 			takes := row.takes(roles)
 			gate, crossing := hold(t, rig.Database, takes[1]), hold(t, rig.Database, takes[2])
 			request := repeated(t, row.request(roles))
+			stored := storedOf(t, rig.Database, roles.project+"-%")
 			write := start(t, rig.Handler, request(), nil)
 			write.waitsBehind(t, rig.Database, gate)
 			crossed := make(chan error, 1)
@@ -222,6 +224,7 @@ func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			crossing.release(t)
+			requireStored(t, rig.Database, roles.project+"-%", stored)
 			apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
 		})
 	}

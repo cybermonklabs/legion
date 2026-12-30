@@ -86,6 +86,27 @@ func eventsOf(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
+func storedOf(t *testing.T, database *store.Store, issues string) string {
+	t.Helper()
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_pretty(jsonb_build_object(
+			'project', (select jsonb_build_object('last_seq', last_seq, 'next_number', next_number) from projects where key = split_part($1, '-', 1)),
+			'issues', (select jsonb_agg(to_jsonb(i) order by i.key) from issues i where i.key like $1),
+			'links', (select jsonb_agg(to_jsonb(l) order by l.issue_key, l.kind, l.target_key) from issue_links l where l.issue_key like $1),
+			'events', (select count(*) from events where coalesce(issue_key, payload->>'issue') like $1)))`, issues).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func requireStored(t *testing.T, database *store.Store, issues, before string) {
+	t.Helper()
+	if now := storedOf(t, database, issues); now != before {
+		t.Errorf("the refused write left of %s:\n%s\nwant:\n%s", issues, now, before)
+	}
+}
+
 func requireStatusOf(t *testing.T, roles dependencyRoles, role, want string) {
 	t.Helper()
 	var status string
@@ -110,13 +131,11 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 		link := func() *http.Request {
 			return keyed(patching("v1", "issue", map[string]any{"blocked_by": []string{roles.key("first")}})(roles), key)
 		}
-		before := eventsOf(t, rig.Database, roles.key("issue"))
+		before, stored := eventsOf(t, rig.Database, roles.key("issue")), storedOf(t, rig.Database, roles.key("issue"))
 		wantConflict(t, missesRounds(t, rig.Database, roots,
 			func() *writing { return start(t, rig.Handler, link(), nil) },
 			linking(t, rig.Database)))
-		if now := eventsOf(t, rig.Database, roles.key("issue")); now != before {
-			t.Errorf("the refused write left %d events, want %d", now, before)
-		}
+		requireStored(t, rig.Database, roles.key("issue"), stored)
 		for range 2 {
 			apitest.WantStatus(t, "the same request again", rig.Serve(link()), http.StatusOK)
 			if now := eventsOf(t, rig.Database, roles.key("issue")); now != before+1 {
@@ -144,6 +163,7 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 		write := start(t, rig.Handler, request(), nil)
 		<-stepped
 		(*api.ServerStatusChangeAfterStepForTest(rig.Served)) = nil
+		stored := storedOf(t, rig.Database, roles.key("issue"))
 		answer := missesRounds(t, rig.Database, roots,
 			func() *writing { close(resume); return write },
 			moving(t, rig.Database))
@@ -153,6 +173,7 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 		}
 		requireStatusOf(t, roles, "child", "done")
 		requireStatusOf(t, roles, "issue", "todo")
+		requireStored(t, rig.Database, roles.key("issue"), stored)
 		closed := eventsOf(t, rig.Database, roles.key("child"))
 		apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
 		requireStatusOf(t, roles, "issue", "done")
@@ -227,7 +248,10 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 		})
 		write.arrives(t)
 		appears(t, rig.Database, roles.key("late"), roles.key(parent))
-		return roles, again, write.answers(t)
+		stored := storedOf(t, rig.Database, project+"-%")
+		answer := write.answers(t)
+		requireStored(t, rig.Database, project+"-%", stored)
+		return roles, again, answer
 	}
 	for i, write := range []struct {
 		name, parent, tree, route string
@@ -258,15 +282,6 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 			roles, again, answer := parked(t, fmt.Sprintf("LATER%d", i), write.parent, write.request)
 			wantConflict(t, answer)
 			wantConflictLogged(t, logged.String()[before:], write.route, "it reads an issue created after it took its locks", "rounds=1", "trees=["+roles.key(write.tree)+"]")
-			var changed int
-			if err := rig.Database.Pool.QueryRow(t.Context(), `
-				select (select count(*) from issues where project_key = $1 and (key = $2 or number > 90) and (number > 90 or repo is not null))
-				     + (select count(*) from issue_links where target_key = $2)`, roles.project, roles.key("late")).Scan(&changed); err != nil {
-				t.Fatal(err)
-			}
-			if changed != 0 {
-				t.Errorf("the refused write left %d rows", changed)
-			}
 			if answer := rig.Serve(again()); answer.Code/100 != 2 {
 				t.Errorf("the same request again answered %d %s", answer.Code, answer.Body)
 			}
