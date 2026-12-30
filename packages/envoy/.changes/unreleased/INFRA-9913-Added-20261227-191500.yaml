@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-probe role-send --project PROJECT --role ROLE` sends one message to a role through the role service, as the session whose environment it runs in, and prints the answer as one JSON object. It exits 0 only for `delivered` or `stored`, 3 when the role service answered something else, 4 when no answer came and 2 when nothing was sent, so an operator can prove the path after a deployment. `--id` with the `publication_id` of an earlier send makes the same send again. With no argument `envoy-probe` starts the probe as before, and it now refuses any other argument, which it ignored until now.
+time: 2026-12-27T19:15:00Z
+custom:
+    Issue: INFRA-9913
