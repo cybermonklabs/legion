@@ -49,11 +49,12 @@ It scrapes every `envoy_dispatch_` series of each process, and the final lines c
   Both paths are at `0` from the start.
 
 Two test hooks serve the load test's arms.
-Each is set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API table does not mount, and production sets neither.
+Only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/), the build with `-tags testhooks`, takes them, and it refuses to start on a route the API table does not mount.
+Every other build, production's included, refuses to start with either set.
 
 - `DISPATCH_TEST_ROUTE_DELAY=<METHOD> <pattern>=<Go duration>`: that route waits the duration before its handler, inside the time its line and its series record.
 
-- `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the issue's `GET /api/v1/issues/{key}` answer as the server's own viewer reads it, whoever asked.
+- `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the stored issue, whoever asked and whatever they may read.
   The item is a member `planted` of an object answer, or one element more of an array answer.
 
 With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with every `envoy_dispatch_` series the process registers in the log, the five and the judge's other three among them.

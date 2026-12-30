@@ -160,3 +160,14 @@ bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
   --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json \
   --sessions-saved 2026-12-28-hub-a.json --sessions-saved 2026-12-29-hub-a.json
 ```
+
+## Answers check
+
+`answers-check.sh` checks an issue's implement-handoff answer table against its findings and proposals documents and against the specs its answers name, reading Dispatch only through the `dispatch` command.
+
+```bash
+scripts/dispatch/answers-check.sh --issue <KEY>
+bash scripts/dispatch/answers-check.test.sh
+```
+
+`scripts/dispatch/answers-check.sh --help` gives its flags, what each row must hold and its exit statuses; its test runs it against a fake `dispatch` on `PATH`.

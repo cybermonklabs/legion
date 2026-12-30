@@ -122,6 +122,10 @@ var copyBootWork = map[string]copyBootWorkRun{
 			}
 		}
 	}},
+	"search_word_projects": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
+		_, err := database.FillSearchWordCounts(ctx, map[string]int{})
+		return err
+	}},
 	"search_coverage_deltas":         {skip: copyQueueOfALoop},
 	"refs_forms_owed":                {skip: copyQueueOfALoop},
 	"refs_decisions_forms_owed":      {skip: copyQueueOfALoop},

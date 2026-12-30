@@ -74,6 +74,9 @@ A test that needs a build of this repository's Go code that no `go_binary` gives
 Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
 A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
 `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
+A test that type-checks packages of this repository from their source, running no `go` command, imports what they import from compiler export data.
+A `go_exports` target (`bazel/go/exports.bzl`) of those packages writes a manifest of their Go files, the export data of each direct dependency and the standard library's, and has those files as its runfiles.
+The test holds that target in `data` and names the manifest in `env` as `$(rlocationpath)`, as `//packages/envoy/loadtest:loadtest_test` does for `packages/envoy/internal/wirecheck` (`WIRECHECK_EXPORTS`).
 For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.

@@ -107,7 +107,8 @@ Each `api` process needs its own live-view notifications and recomputation becau
 Store each build's dashboard assets in Postgres so a process of another build can serve the content-hashed chunks an open tab requests during a roll or rollback.
 Some test-hook calls fan out across processes because the request can reach a different process from the sockets or documents they must affect.
 Split large test-hook calls across notifications because PostgreSQL's `NOTIFY` payload must be shorter than 8000 bytes.
-Use a document socket upgrade's `X-Dispatch-Process` header to check which host a load-balanced connection reached.
+Use an HTTP answer's `X-Dispatch-Process` header, a document socket's `101` included, to check which host a load-balanced request or connection reached.
+The header names the process that answers: a keyed replay carries the replaying process, not the one that stored the answer.
 
 `maxAwarenessClientsPerSocket` leaves room for echoes because Hocuspocus sends every client touched by an awareness update, including other readers whose presence the tab just received.
 Discarding an echo loses no new presence state, while bounding the clients that a socket holds at once bounds the cursors that it shows, but not how often it can notify.
