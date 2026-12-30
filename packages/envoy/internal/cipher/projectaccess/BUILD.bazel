@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "kept.go",
         "list.go",
+        "mail.go",
         "member.go",
         "person.go",
         "projectaccess.go",
@@ -33,6 +34,7 @@ go_test(
         "kept_project_test.go",
         "kept_test.go",
         "list_test.go",
+        "mail_test.go",
         "member_test.go",
         "person_test.go",
         "projectaccess_test.go",

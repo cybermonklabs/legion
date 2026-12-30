@@ -1,14 +1,14 @@
 # nats-cut-ended-operator-takes-its-routes: the operator's routes take the token of a pod that the operator has ended.
 # package: ./internal/cipher/api/
 # must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
---- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
-+++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
-@@ -70,7 +70,7 @@
- 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
- 		return caller{}, false
- 	}
--	if s.refuseEndedCaller(w, r, verified) {
-+	if false && s.refuseEndedCaller(w, r, verified) {
- 		return caller{}, false
- 	}
- 	return caller{operator: verified.Account.Address}, true
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -66,7 +66,7 @@
+ 	switch {
+ 	case err != nil:
+ 		writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
+-	case ended:
++	case false && ended:
+ 		writeHoldRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, nil)
+ 	default:
+ 		return caller{operator: who.Account.Address}, true

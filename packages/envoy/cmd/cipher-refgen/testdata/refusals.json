@@ -90,6 +90,7 @@
     "GET /v1/nats-hold": [
       "400 bad_request",
       "403 not_operator",
+      "403 service_ended",
       "404 no_row",
       "409 bad_signature",
       "409 below_floor",
@@ -118,7 +119,6 @@
       "403 not_operator",
       "403 service_ended",
       "429 RATE_LIMITED",
-      "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable",
       "503 try_again"
     ],
@@ -127,7 +127,6 @@
       "403 not_operator",
       "403 service_ended",
       "429 RATE_LIMITED",
-      "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable",
       "503 try_again"
     ],
@@ -854,7 +853,6 @@
       "409 transfer_used",
       "429 RATE_LIMITED",
       "500 INTERNAL",
-      "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable",
       "503 try_again"
     ],
@@ -1049,10 +1047,14 @@
       "restore_gen"
     ],
     "service_ended": [
+      "change",
       "current",
       "error",
+      "from_path_ended",
+      "from_path_ends",
       "hold_id",
       "message",
+      "path",
       "restore_gen"
     ],
     "too_large": [
