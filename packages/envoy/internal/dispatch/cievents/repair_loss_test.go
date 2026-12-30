@@ -789,7 +789,7 @@ func freshProofJudgements(t *testing.T, pool *store.Pool, coverage receiptCovera
 	if err := step.rearmLossBounds(ctx); err != nil {
 		t.Fatalf("re-arm the work rows: %v", err)
 	}
-	cursors, err := collect(ctx, pool, pendingLossRanges, lossCursorRow, lossRangesPerPass)
+	cursors, err := collect(ctx, pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, true)
 	if err != nil || len(cursors) != 2 {
 		t.Fatalf("pending loss ranges %+v (%v), want the range and its control", cursors, err)
 	}

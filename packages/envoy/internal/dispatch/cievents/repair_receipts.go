@@ -354,9 +354,11 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	}
 	tag, err := tx.Exec(ctx, `with authorizing as materialized (
 			select l.id from ci_loss_recovery l
-			where not $11 and l.id = $17 and l.earliest_at = $18 and l.stream_epoch = $7 and l.phase = 'ready'
+			where not $11 and l.id = $17 and l.earliest_at = $18 and l.stream_epoch = $7
 				and $8 between l.first_seq and l.last_seq
-				and ($19 or ($9 >= l.request_retained_through and l.request_earliest_at is not null))
+				and (($19 and l.phase = 'ready') or (not $19 and l.request_phase = 'ready'
+					and $9 >= l.request_retained_through and l.request_earliest_at is not null
+					and l.request_receipt_covered_at >= l.request_earliest_at and l.request_receipt_covered_epoch > 0))
 			for share of l
 		)
 		update ci_receipt_debts d set claimed_through = $9, claim_versioned = true

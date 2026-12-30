@@ -83,8 +83,10 @@ func (r awaitedRig) lose(phase, reason string) {
 func (r awaitedRig) loseOf(epoch int64, phase, reason string) {
 	r.t.Helper()
 	r.exec(`insert into ci_loss_recovery
-		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,unknown_reason,request_retained_through,request_earliest_at)
-		values ($1,40,60,$2,now() - interval '1 day',now(),$3,$4,$2,now() - interval '1 day')`, epoch, awaitedRead, phase, reason)
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,unknown_reason,request_retained_through,
+		 request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values ($1,40,60,$2,now() - interval '1 day',now(),$3,$4,$2,now() - interval '1 day',
+			case when $3 = 'ready' then now() end,case when $3 = 'ready' then 900 else 0 end,$3)`, epoch, awaitedRead, phase, reason)
 }
 
 func (r awaitedRig) park(guid string, reason string) {
@@ -123,6 +125,16 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("waiting", "")
 		}, awaitedStream, 50, true, false},
+		{"lost, a checked request window with incomplete proof", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.lose("ready", "")
+			rig.exec(`update ci_loss_recovery set phase='unknown', unknown_reason=$1`, CIReceiptWindowIncomplete)
+		}, awaitedStream, 50, true, true},
+		{"lost, only delivery proof recorded", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.lose("waiting", "")
+			rig.exec(`update ci_loss_recovery set request_retained_through=null, request_earliest_at=null`)
+		}, awaitedStream, 50, false, false},
 		{"lost, its message parked as poison", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("ready", "")

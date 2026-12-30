@@ -43,7 +43,9 @@ with judged as materialized (
 	from ci_receipt_debts r
 	left join ci_event_positions p on p.worker = 0 and p.durable = case r.raw_stream when $1 then $2 else $3 end
 	left join lateral (
-		select bool_or(l.phase in ('waiting', 'ready')) as repairable from ci_loss_recovery l
+		select bool_or(case when r.raw_stream = $1 then l.request_earliest_at is not null
+			and l.request_phase in ('waiting', 'ready') else l.phase in ('waiting', 'ready') end) as repairable
+		from ci_loss_recovery l
 		where l.stream_epoch = r.stream_epoch and r.raw_seq between l.first_seq and l.last_seq
 	) lost on true
 )
