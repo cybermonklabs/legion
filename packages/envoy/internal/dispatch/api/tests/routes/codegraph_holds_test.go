@@ -15,6 +15,7 @@ import (
 )
 
 func TestCodegraphHoldRoutesGuardBothWritesAndStatus(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Admins: []string{"alice"}, CodegraphOwnerProject: "CGB"})
 	apitest.CreateTestProject(t, handler, "CGB")
 	const set = "/api/v2/codegraph-test-holds"

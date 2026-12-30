@@ -28,7 +28,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// Not parallel: the Storage client reads the emulator endpoint from the environment.
+//nolint:paralleltest // newBuildRestartFixture sets STORAGE_EMULATOR_HOST for the test process.
 func TestC_R17RestartSettlesAgedOutPublication(t *testing.T) {
 	for _, kind := range []codegraphsched.JobKind{codegraphsched.KindFull, codegraphsched.KindUpdate} {
 		for _, state := range []string{"created-mark=true", "created-mark=false", "legacy-unsealed"} {
@@ -116,7 +116,7 @@ func TestC_R17RestartSettlesAgedOutPublication(t *testing.T) {
 	}
 }
 
-// Not parallel: the Storage client reads the emulator endpoint from the environment.
+//nolint:paralleltest // newBuildRestartFixture sets STORAGE_EMULATOR_HOST for the test process.
 func TestC_R17AgedOutUnmarkedUpdateFallsBackFromRetainedInvariant(t *testing.T) {
 	ctx := t.Context()
 	f := newBuildRestartFixture(t)
@@ -174,7 +174,7 @@ func TestC_R17AgedOutUnmarkedUpdateFallsBackFromRetainedInvariant(t *testing.T) 
 	require.EqualValues(t, 3, f.posts.Load(), "one new full build after the aged-out update")
 }
 
-// Not parallel: the fixture configures the Storage emulator and captures the default logger.
+//nolint:paralleltest // The fixture sets STORAGE_EMULATOR_HOST and captures the default logger.
 func TestC_R17ReplacementJobUIDMismatch(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

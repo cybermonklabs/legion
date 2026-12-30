@@ -21,7 +21,6 @@ func TestReceiptReconcileRequiresAnObservedTerminalManagerJob(t *testing.T) {
 	if finished != nil {
 		t.Fatalf("unfinished manager Job closed despite still running: finished_at=%v", finished)
 	}
-	// A missing Job can settle from retained pod receipts if the result reader finds them.
 	delete(f.ports.jobs, job.Name)
 	delete(f.ports.results, job.Name)
 	f.restart()

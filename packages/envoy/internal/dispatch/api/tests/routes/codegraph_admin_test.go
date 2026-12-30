@@ -53,6 +53,7 @@ func codegraphFixtureGitHub(t *testing.T) apitest.GithubTestOptions {
 }
 
 func TestCodegraphEnrollmentRequiresMeasuredBuildPair(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
 	})
@@ -90,6 +91,7 @@ func TestCodegraphEnrollmentRequiresMeasuredBuildPair(t *testing.T) {
 }
 
 func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
 	})
@@ -127,6 +129,7 @@ func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing
 }
 
 func TestCodegraphEnrollmentDistinguishesEffectiveEngineIdentity(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
 	})
