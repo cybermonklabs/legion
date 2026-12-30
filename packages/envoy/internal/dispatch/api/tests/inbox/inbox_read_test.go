@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -624,7 +625,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.Done)
 	var ends []apitest.StatementTraceEvent
 	for _, event := range trace.Recorded() {
-		if event.Ended && event.Sql == api.InboxReadLockThreadsForTest {
+		if event.Ended && event.Sql == inbox.InboxReadLockThreadsForTest {
 			ends = append(ends, event)
 		}
 	}

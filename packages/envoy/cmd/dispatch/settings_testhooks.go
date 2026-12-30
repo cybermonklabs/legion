@@ -13,7 +13,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -295,17 +298,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
-	if boot.SearchIndexRetry > api.SearchIndexBuildRetry {
+	if boot.SearchIndexRetry > apiMoveSearch.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apiMoveSearch.SearchIndexBuildRetry))
 	}
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
 	}
-	if boot.DefineBound > api.DefineBound {
+	if boot.DefineBound > core.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), api.DefineBound))
+			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), core.DefineBound))
 	}
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
@@ -331,7 +334,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_POOL_BUDGET", err)
 	boot.PoolBudget = int(budget)
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE")); raw != "" {
-		if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
+		if search, err := going.LoadGoingFrozenSearch(raw); err != nil {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=%q: %w", raw, err))
 		} else {
 			boot.GoingFrozenSearch = search

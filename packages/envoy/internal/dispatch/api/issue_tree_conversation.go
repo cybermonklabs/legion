@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,7 +20,7 @@ import (
 
 const conversationView = "conversation"
 
-func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) {
+func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) {
 	answer, err := s.issueConversationPage(r, tx, who, key, source, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -28,10 +29,10 @@ func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, 
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	var after *displaymodel.IssueTreeEnd
-	if c := query.cursor; c != nil {
+	if c := query.Cursor; c != nil {
 		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
 			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
@@ -44,7 +45,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	if !page.Found {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
 	}
-	if after != nil && query.cursor.Placement != page.Placement {
+	if after != nil && query.Cursor.Placement != page.Placement {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
 	}
 	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, who, key)
@@ -66,8 +67,8 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 		AgentThreads: &page.AgentThreads, MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
-		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode()
+		return (apiissues.TreeCursor{Issue: key, View: conversationView, Reader: query.Reader, Placement: page.Placement,
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode()
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {

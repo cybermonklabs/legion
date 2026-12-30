@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -384,7 +385,7 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 }
 
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
-	email, err := api.TimeSignIn(r.ctx.Identity, req)
+	email, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}

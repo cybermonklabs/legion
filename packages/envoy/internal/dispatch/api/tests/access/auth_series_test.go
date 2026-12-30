@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -410,7 +411,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	serve := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
-			if _, err := api.TimeSignIn(signIn, req); err != nil {
+			if _, err := access.TimeSignIn(signIn, req); err != nil {
 				identity.WriteError(w, err)
 				return
 			}
@@ -452,7 +453,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 
 	unwrapped := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	unwrapped.AddCookie(cookie)
-	got, err := api.TimeSignIn(cookieIdentity, unwrapped)
+	got, err := access.TimeSignIn(cookieIdentity, unwrapped)
 	if err != nil || got != person {
 		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
 	}

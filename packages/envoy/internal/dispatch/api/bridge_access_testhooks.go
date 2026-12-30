@@ -3,11 +3,14 @@
 package api
 
 import (
-	"context"
+	"net/http"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -17,41 +20,11 @@ const AnswerEndedQueryForTest = answerEndedQuery
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
-func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
-	return v.run
-}
-
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
-
-func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { return v.actor }
-
-type DocumentSocketReaderForTest = documentSocketReader
-
-type DocumentSocketReaderKeyForTest = documentSocketReaderKey
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-const MeInboxChunkEntriesForTest = meInboxChunkEntries
-
-type MeInboxCountsForTest = meInboxCounts
-
-type MeInboxEntryForTest = meInboxEntry
-
-type MeInboxPriorityRankForTest = meInboxPriorityRank
-
 var MountedPolicyForTest = mountedPolicy
-
-var PointerEndForTest = pointerEnd
-
-type PremortemCheckForTest = premortemCheck
-
-func PremortemCheckNodeOfForTest(v premortemCheck) model.GraphNode { return v.node }
-
-var PremortemChecksForTest = premortemChecks
-
-var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
-
-var RefuseUncoveredCheckForTest = refuseUncoveredCheck
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
@@ -59,9 +32,13 @@ var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
-var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
+var ServerChangeIssueStatusForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request) {
+	(&apiissues.Server{Server: apiMoveServer.Server}).ChangeIssueStatus(arg0, arg1)
+}
 
-var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillReadsRoom
+var ServerDocumentSocketStillReadsRoomForTest = func(apiMoveServer *server, arg0 *http.Request) error {
+	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillReadsRoom(arg0)
+}
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
 
@@ -71,7 +48,9 @@ var ServerJudgeV2AuthoritiesForTest = (*server).judgeV2Authorities
 
 var ServerJudgeV2BodyForTest = (*server).judgeV2Body
 
-var ServerListSessionAnswersForTest = (*server).listSessionAnswers
+var ServerListSessionAnswersForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request) {
+	(&conversations.Server{Server: apiMoveServer.Server}).ListSessionAnswers(arg0, arg1)
+}
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
@@ -87,20 +66,12 @@ var ServerTimeAuthForTest = (*server).timeAuth
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
-var ServerWriteMeInboxForTest = (*server).writeMeInbox
-
-type SessionMoveAnswerForTest = sessionMoveAnswer
-
-type SessionMoveConsumedForTest = sessionMoveConsumed
+var ServerWriteMeInboxForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 apiinbox.MeInbox) {
+	(&apiinbox.Server{Server: apiMoveServer.Server}).WriteMeInbox(arg0, arg1, arg2)
+}
 
 var SightClassRefusalsForTest = sightClassRefusals
 
 const SightUnsetForTest = sightUnset
 
 const StoredFilePickerUploadForTest = storedFilePickerUpload
-
-const TextNotFoundMessageForTest = textNotFoundMessage
-
-var TokenScopesForTest = tokenScopes
-
-var WithDocumentSocketCallerForTest = withDocumentSocketCaller
