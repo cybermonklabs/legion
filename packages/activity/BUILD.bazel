@@ -91,6 +91,7 @@ _UNASSIGNED_SURFACE_TESTS = [
 ]
 
 _SOURCES = [
+    "conformance/**",
     "server/**",
     "shared/**",
     "web/src/**",
