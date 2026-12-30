@@ -19,6 +19,7 @@
 ["TestAFailedReadingInALastMinuteIsABeforeResetErrorLine"]	120
 ["TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce"]	120
 ["TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound"]	120
+["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]	120
 ["TestALegacySessionCookieAloneIsNoGitHubPrincipal"]	120
 ["TestAListThatChangesAndARepositoryThatWentAreReadAgain"]	120
 ["TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn"]	120

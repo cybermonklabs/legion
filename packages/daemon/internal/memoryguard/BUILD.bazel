@@ -1,8 +1,4 @@
-load("@bazel_skylib//rules:build_test.bzl", "build_test")
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# keep
-LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "memoryguard",
@@ -47,10 +43,6 @@ go_test(
         "wake_linux_test.go",
         "warmup_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(LIVE_TESTS),
-    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],
@@ -68,42 +60,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_test_part(
-    name = "memoryguard_live_test",
-    size = "small",
-    timeout = "short",
-    of = "memoryguard_test",
-    args = [
-        "-test.run",
-        anchored(LIVE_TESTS),
-    ],
-    deadline = 0,
-    env_inherit = [
-        "LEGION_MEMORY_GUARD_LIVE",
-        "LEGION_MEMORY_GUARD_LIVE_CPU_SECONDS",
-        "LEGION_MEMORY_GUARD_LIVE_EXPECT",
-        "LEGION_MEMORY_GUARD_LIVE_GUARD",
-        "LEGION_MEMORY_GUARD_LIVE_ISSUE_POD",
-        "LEGION_MEMORY_GUARD_LIVE_RUN",
-        "LEGION_MEMORY_GUARD_LIVE_SCENARIO",
-        "LEGION_MEMORY_GUARD_LIVE_SECONDS",
-        "LEGION_MEMORY_GUARD_LIVE_SETTINGS",
-        "LEGION_MEMORY_GUARD_LIVE_SPARED_BYTES",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-        "x86_64",
-    ],
-)
-
-# keep
-build_test(
-    name = "memoryguard_live_build_test",
-    size = "small",
-    tags = ["x86_64"],
-    targets = [":memoryguard_live_test_inner"],
 )

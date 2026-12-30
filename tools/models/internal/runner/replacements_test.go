@@ -17,18 +17,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	var children []string
 	if os.Getenv(declaredChild) == "" {
-		children = append(children, "TestDeclaredBinaryChild")
-	}
-	if os.Getenv("MODELS_FIT_DURATION_SAMPLES") == "" && os.Getenv("MODELS_FIT_ZERO_GIT_SAMPLES") == "" {
-		children = append(children, "TestFitDurationAnomalies")
-	}
-	if os.Getenv("MODELS_JAVA") != "1" {
-		children = append(children, "TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile")
-	}
-	if len(children) > 0 {
-		testwait.SkipChildTests(children...)
+		testwait.SkipChildTests("TestDeclaredBinaryChild")
 	}
 	if os.Getenv("LEGION_TEST_CHECKOUT") != "" {
 		os.Exit(testwait.Run(m))

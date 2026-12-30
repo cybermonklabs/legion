@@ -1,12 +1,9 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:build_tags testhooks
 
 workspace_sources(name = "tree")
-
-# keep
-POOL_HOLD_TESTS = ["TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool"]
 
 go_library(
     name = "storetest",
@@ -105,10 +102,6 @@ go_test(
         "template_lock_timeout_test.go",
         "template_restore_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(POOL_HOLD_TESTS),
-    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
@@ -139,23 +132,4 @@ go_test(
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
-)
-
-# keep
-go_test_part(
-    name = "storetest_pool_hold_test",
-    size = "small",
-    timeout = "short",
-    of = "storetest_test",
-    args = [
-        "-test.run",
-        anchored(POOL_HOLD_TESTS),
-    ],
-    deadline = 0,
-    env_inherit = ["STORETEST_POOL_HOLD"],
-    race = "on",
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
 )

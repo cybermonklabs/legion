@@ -200,18 +200,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
-	var children []string
 	if os.Getenv("TEST_GH_RELAY_LOCK_PATH") == "" {
-		children = append(children, "TestTheCacheLockHolder")
-	}
-	if os.Getenv("LEGION_TEST_SHARED_GH_CHECK") == "" {
-		children = append(children, "TestNumberedPullRequestsWithTheInstalledLeakChecker")
-	}
-	if os.Getenv("LEGION_TEST_PANE_USER") == "" && os.Getenv("LEGION_TEST_SUDO") == "" && os.Getenv("LEGION_TEST_LEGION") == "" {
-		children = append(children, "TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails")
-	}
-	if len(children) > 0 {
-		testwait.SkipChildTests(children...)
+		testwait.SkipChildTests("TestTheCacheLockHolder")
 	}
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
 }
