@@ -163,7 +163,7 @@ func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T)
 				func() {
 					defer close(release)
 					testwait.Receive(t, "the first resolution to ask the issue's own repository for the commit", held)
-					apitest.WantStatus(t, "edit the checks", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, artifacts, edit, "bob"), http.StatusCreated)
+					apitest.WantStatus(t, "edit the checks", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, artifacts, edit, apitest.BrokerTestPerson), http.StatusCreated)
 				}()
 				answer := apitest.WantStatus(t, "resolve the commit again", testwait.Receive(t, "the later resolution to answer", answered), test.status)
 				if test.status != http.StatusCreated {

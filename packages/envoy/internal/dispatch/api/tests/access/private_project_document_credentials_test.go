@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -190,9 +191,10 @@ func TestATokenNamingAPrivateProjectWritesNothingThereWhereItsPersonReadsNoneOfI
 		ID string `json:"id"`
 	}](t, posted).ID
 	rig.MakePrivate(t)
-	missing := apitest.ProjectFixture{Key: apitest.MissingProject, Issue: apitest.MissingIssue, Ask: apitest.MissingComment,
-		Comment: apitest.MissingComment, Message: apitest.MissingComment, Result: apitest.MissingComment}
-	asHidden := strings.NewReplacer(missing.Issue, hidden.Issue, missing.Key, hidden.Key)
+	missing := apitest.ProjectFixture{Key: apitest.MissingProject, Issue: apitest.MissingIssue, Ask: uuid.NewString(),
+		Comment: uuid.NewString(), Message: uuid.NewString(), Result: uuid.NewString()}
+	asHidden := strings.NewReplacer(missing.Issue, hidden.Issue, missing.Key, hidden.Key, missing.Ask, hidden.Ask,
+		missing.Comment, hidden.Comment, missing.Message, hidden.Message, missing.Result, hidden.Result)
 	for _, write := range []struct {
 		route, path string
 		body        any
