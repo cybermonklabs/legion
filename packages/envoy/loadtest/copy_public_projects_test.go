@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -126,44 +129,85 @@ func TestADatabaseOutsideThePodIsProductionsData(t *testing.T) {
 	}
 }
 
-// TestThePublicProjectsAreReadAsProductionShowsThem gives what public-projects.sql prints to the
-// reader. A login that sees no project gives a file that vouches for nothing.
+// listPublicProjects gives what public-projects.sql prints to the reader.
+func (c scrubRulesCopy) listPublicProjects() (publicProjects, error) {
+	c.Helper()
+	sql, err := os.ReadFile("public-projects.sql")
+	if err != nil {
+		c.Fatal(err)
+	}
+	conn, err := c.database.Pool.Acquire(c.Context())
+	if err != nil {
+		c.Fatal(err)
+	}
+	defer conn.Release()
+	results, err := conn.Conn().PgConn().Exec(c.Context(), string(sql)).ReadAll()
+	if err != nil {
+		c.Fatal(err)
+	}
+	var printed []byte
+	for _, result := range results {
+		for _, row := range result.Rows {
+			printed = append(printed, row[0]...)
+		}
+	}
+	path := filepath.Join(c.TempDir(), "public-projects.json")
+	if err := os.WriteFile(path, printed, 0o600); err != nil {
+		c.Fatal(err)
+	}
+	return readPublicProjects(path, time.Now())
+}
+
+// TestThePublicProjectsAreReadAsProductionShowsThem reads the file as production prints it. A login that
+// sees no project gives a file that vouches for nothing.
 func TestThePublicProjectsAreReadAsProductionShowsThem(t *testing.T) {
 	t.Parallel()
 	c, _ := openProductionCopy(t)
-	sql, err := os.ReadFile("public-projects.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func() (publicProjects, error) {
-		t.Helper()
-		conn, err := c.database.Pool.Acquire(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Release()
-		results, err := conn.Conn().PgConn().Exec(t.Context(), string(sql)).ReadAll()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var printed []byte
-		for _, result := range results {
-			for _, row := range result.Rows {
-				printed = append(printed, row[0]...)
-			}
-		}
-		path := filepath.Join(t.TempDir(), "public-projects.json")
-		if err := os.WriteFile(path, printed, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return readPublicProjects(path, time.Now())
-	}
-	if r, err := read(); err != nil || !slices.Equal(r.Keys, []string{"OPEN", "PRVB"}) || time.Since(r.ReadAt) > time.Minute {
+	if r, err := c.listPublicProjects(); err != nil || !slices.Equal(r.Keys, []string{"OPEN", "PRVB"}) || time.Since(r.ReadAt) > time.Minute {
 		t.Errorf("the answer reads as %+v, %v, want OPEN and PRVB, read now", r, err)
 	}
 	c.exec(`update projects set visibility = 'private'`)
-	if r, err := read(); err == nil || !strings.Contains(err.Error(), "names no project") {
+	if r, err := c.listPublicProjects(); err == nil || !strings.Contains(err.Error(), "names no project") {
 		t.Errorf("the answer with no public project reads as %+v, %v, want it refused", r, err)
+	}
+}
+
+// TestTheSQLFilesHideAProjectAsTheServerDoes takes one project through each visibility and each order of switches.
+// dump-counts.sql and public-projects.sql run on databases that no Dispatch package reaches, so they spell the
+// server's condition out, and their answers have to be the server's.
+func TestTheSQLFilesHideAProjectAsTheServerDoes(t *testing.T) {
+	t.Parallel()
+	c := openScrubRulesCopy(t)
+	for _, visibility := range []string{"public", "private"} {
+		for _, switches := range [][]string{
+			nil, {"preparing"}, {"committed"}, {"cancelled"},
+			{"preparing", "committed"}, {"preparing", "cancelled"}, {"committed", "cancelled"},
+			{"cancelled", "preparing"}, {"cancelled", "committed"},
+		} {
+			c.exec(`update projects set visibility = $1 where key = 'PRVB'`, visibility)
+			c.exec(`delete from project_privacy_preparations`)
+			for i, state := range switches {
+				c.exec(`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRVB', $1, $2, 'alice', now())`, i+1, state)
+			}
+			var hidden int64
+			if err := c.database.Pool.QueryRow(t.Context(), `select count(*) from projects p where `+store.HiddenProjectSQL).Scan(&hidden); err != nil {
+				t.Fatal(err)
+			}
+			counts, err := countDump(t.Context(), c.database.Pool, nil, log.New(io.Discard, "", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counts.PrivateProjects != hidden {
+				t.Errorf("a %s project with the switches %v: dump-counts.sql counts %d projects that are not public, want the server's %d", visibility, switches, counts.PrivateProjects, hidden)
+			}
+			public, err := c.listPublicProjects()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if listed := slices.Contains(public.Keys, "PRVB"); listed != (hidden == 0) {
+				t.Errorf("a %s project with the switches %v: public-projects.sql lists it is %t, and the server hides %d projects", visibility, switches, listed, hidden)
+			}
+		}
 	}
 }
 
