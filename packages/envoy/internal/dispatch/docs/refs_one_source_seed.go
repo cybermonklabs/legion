@@ -21,7 +21,7 @@ import (
 // count times the time one source's index takes, times (oneSourceTickBudget + blockIndexStep) /
 // oneSourceTickBudget.
 // kept for one release: one-source-ref-repair
-const oneSourceTickBudget = blockIndexStep / 4
+const oneSourceTickBudget = time.Nanosecond
 
 // oneSourceSeedBatchTarget is how long one batch of the one source seed may run before the next
 // reads fewer sources, and oneSourceSeedBatchMost the most sources a batch reads however fast the
