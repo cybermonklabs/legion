@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,10 +21,10 @@ const conversationView = "conversation"
 func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) {
 	answer, err := s.issueConversationPage(r, tx, who, key, source, query)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) (displaymodel.IssueTreeRead, error) {
@@ -31,7 +32,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	var after *displaymodel.IssueTreeEnd
 	if c := query.cursor; c != nil {
 		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		after = c.Node
 	}
@@ -40,24 +41,24 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 		return displaymodel.IssueTreeRead{}, err
 	}
 	if !page.Found {
-		return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
+		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
 	}
 	if after != nil && query.cursor.Placement != page.Placement {
-		return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
+		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
 	}
 	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, who, key)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
 	for index := range page.Nodes {
 		node := &page.Nodes[index]
-		reader.textIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
+		reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
 		if node.Answer != nil {
-			reader.textOf(&node.Answer.TextTree, node.Answer.Text)
+			reader.TextOf(&node.Answer.TextTree, node.Answer.Text)
 		}
 	}
-	reader.resolve()
+	reader.Resolve()
 	answer := displaymodel.IssueTreeRead{
 		Issue: key, View: conversationView, Nodes: []displaymodel.IssueTreeNode{},
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
@@ -91,10 +92,10 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 }
 
 func conversationProjection(ctx context.Context) issuetree.ConversationProjection {
-	if !viewerHidesRows(ctx) {
+	if !core.ViewerHidesRows(ctx) {
 		return func(_ model.Actor, text string) string { return text }
 	}
-	sees := projectSeen(ctx)
+	sees := core.ProjectSeen(ctx)
 	return func(author model.Actor, text string) string {
 		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
 			text, _ = contracts.RedactDispatchStatusComment(text, sees)
@@ -103,15 +104,15 @@ func conversationProjection(ctx context.Context) issuetree.ConversationProjectio
 	}
 }
 
-func conversationWriteRoute() apiRoute {
-	return apiRoute{routeRow: routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/tree", Caller: callerRule{Kind: callerSignedIn},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+func conversationWriteRoute() core.ApiRoute {
+	return core.ApiRoute{RouteRow: core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 	}}
 }
 
 func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, who model.Actor, key string) (bool, bool, error) {
-	_, open, err := issueStatus(r.Context(), key, pooledOwnerRead(tx))
+	_, open, err := core.IssueStatus(r.Context(), key, core.PooledOwnerRead(tx))
 	if err != nil || !open {
 		return false, false, err
 	}
@@ -122,23 +123,23 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, who model.Acto
 	return true, who.Credential.Holds(model.ScopeApprove), nil
 }
 
-func (s *server) conversationWriteAdmitted(r *http.Request, q queryer) (bool, error) {
+func (s *server) conversationWriteAdmitted(r *http.Request, q core.Queryer) (bool, error) {
 	route := conversationWriteRoute()
-	if _, _, refused := s.limitedTokenRefusal(route)(r); refused {
+	if _, _, refused := s.LimitedTokenRefusal(route)(r); refused {
 		return false, nil
 	}
-	if _, required, err := s.signInRequired(r); err != nil || required {
+	if _, required, err := s.SignInRequired(r); err != nil || required {
 		return false, err
 	}
-	caller, broker, err := s.brokerCredentialActor(r)
+	caller, broker, err := s.BrokerCredentialActor(r)
 	if err != nil {
 		return false, err
 	}
 	if !broker || caller.Project == nil || *caller.Project == "" {
 		return true, nil
 	}
-	r = requestWithViewer(r, caller)
-	viewer, err := s.requestViewer(r.Context())
+	r = core.RequestWithViewer(r, caller)
+	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
 		return false, err
 	}
