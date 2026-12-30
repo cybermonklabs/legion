@@ -116,7 +116,7 @@ export interface Lease {
   readonly cutAfter: number;
   readonly lastRead: SentRead;
   readonly lookedAt: number;
-  readonly looks: Readonly<Partial<Record<Reason, number>>>;
+  readonly looks: Readonly<Partial<Record<Reason, number | undefined>>>;
   readonly superseded: { readonly after: number; readonly until: number } | undefined;
   readonly toldLostBy: number | undefined;
   readonly claim: DueClaim | undefined;
@@ -125,7 +125,7 @@ export interface Lease {
   readonly claimedAt: number;
   readonly rightsAt: number;
   readonly rests: Readonly<Record<LeaseVerb, number>>;
-  readonly waits: Readonly<Partial<Record<LeaseVerb, Wait>>>;
+  readonly waits: Readonly<Partial<Record<LeaseVerb, Wait | undefined>>>;
   readonly said: Said | undefined;
   readonly endedAfter: number | undefined;
 }
