@@ -507,10 +507,12 @@ function useLostFirstPages(): ReadonlySet<string> {
       client.getQueryCache().subscribe((event) => {
         if (event.type !== "updated") return;
         const { action, query } = event;
-        if (!query.queryKey.includes(TAB_READ) || query.state.fetchMeta?.fetchMore !== undefined) {
+        if (!query.queryKey.includes(TAB_READ)) return;
+        const hash = query.queryHash;
+        if (query.state.fetchMeta?.fetchMore !== undefined) {
+          if (action.type === "success" && lost.has(hash)) query.invalidate();
           return;
         }
-        const hash = query.queryHash;
         if (action.type === "error" && query.state.data !== undefined) {
           setLost((was) => (was.has(hash) ? was : new Set([...was, hash])));
         } else if (action.type === "success" && action.manual !== true) {
@@ -519,7 +521,7 @@ function useLostFirstPages(): ReadonlySet<string> {
           );
         }
       }),
-    [client]
+    [client, lost]
   );
   return lost;
 }

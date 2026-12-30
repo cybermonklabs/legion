@@ -2189,6 +2189,64 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
   }
 });
 
+test("a reader who leaves after a failed refresh and a loaded older page, and comes back, gets the first page read again, with no read mark before it answers and Retry if it fails", async () => {
+  const viewport = installIntersectionObserver();
+  let first = Promise.withResolvers<CommentThreadPage>();
+  const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) =>
+    input?.before === undefined
+      ? first.promise
+      : { before: null, remaining: 0, threads: [commentThread("c-2", 2)] }
+  );
+  const firstReads = () => reads.mock.calls.filter(([, input]) => input?.before === undefined);
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
+      more: true,
+    });
+    readSeeds(client);
+    const left = drawThreads(client);
+    await rowDrawn("reply:c-4");
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    act(() => {
+      void client.invalidateQueries({ queryKey: key });
+    });
+    await waitFor(() => expect(firstReads()).toHaveLength(1));
+    act(() => screen.getByRole("button", { name: /^Show more/u }).click());
+    await act(async () => first.reject(absent()));
+    await rowDrawn("reply:c-2");
+    await screen.findByRole("alert");
+    left.unmount();
+    const readBefore = firstReads().length;
+
+    first = Promise.withResolvers<CommentThreadPage>();
+    drawThreads(client);
+    const newest = await rowDrawn("reply:c-4");
+    const older = await rowDrawn("reply:c-3");
+    await waitFor(() =>
+      expect(firstReads(), "coming back reads the first page").toHaveLength(readBefore + 1)
+    );
+    expect(watchers(viewport, newest), "the stale newest row is watched for the read mark").toBe(
+      watchers(viewport, older)
+    );
+    await act(async () => first.reject(absent()));
+    const line = await screen.findByRole("alert");
+    expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
+
+    first = Promise.withResolvers<CommentThreadPage>();
+    first.resolve({
+      before: CURSOR,
+      remaining: 1,
+      threads: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+    });
+    act(() => inside(line).getByRole("button", { name: "Retry" }).click());
+    await rowDrawn("reply:c-5");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  } finally {
+    reads.mockRestore();
+    viewport.restore();
+  }
+});
+
 test("under Agents, a refresh of the handoffs that fails keeps every handoff row, says so with Retry, and Retry reads the handoffs again and clears the line", async () => {
   const handoffs = [
     handoff("handoff-5", "2026-11-26T12:05:00Z"),
