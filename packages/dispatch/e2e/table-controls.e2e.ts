@@ -2301,9 +2301,12 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(bar, "the x key").toContainText("1 selected");
   await page.keyboard.press("h");
   await expect(
-    listTrigger(peek, "Snooze selected asks"),
+    page
+      .getByRole("listbox", { name: "Snooze selected asks options" })
+      .getByRole("option", { name: "Tomorrow" }),
     "the h key, with a row marked"
-  ).toBeFocused();
+  ).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Search snooze times" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask, "the Escape key, out of the bulk picker").toBeFocused();
   await page.keyboard.press("Escape");
