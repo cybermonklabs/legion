@@ -2190,26 +2190,21 @@ const PullRequestHeadBatch = 200
 // an earlier read chose. Restricting this term to uncredited rows could leave that attribution
 // in place without a later full read.
 //
-// A change of attribution ranking can move a credited row, so rows already credited are read
-// again with the rest. This includes open rows: no timer reads an open row a read has stamped.
+// A rule-based read can move a credited row, so this term includes both credited and uncredited
+// open and merged rows older than attributionGitHubReadRule.
 // The rule term excludes rows offered by the unread term, which already offers them whenever
 // there is room under the limit, so a row is not read twice in one pass.
 //
-// Each unread write, attribution rule version, or missing base observation owes one offer. The
-// read ends the offer whatever it concluded, but for a read that itself leaves the row unread
-// (headReadConflict, and a refresh whose commit list GitHub failed to return now,
-// readPullRequestHead). Only a reader of GitHub stamps attribution_rule and checked_at — the
+// An unread write, an older rule that qualifies for a read, or a missing base observation owes
+// one offer. The read ends the offer unless it leaves the row unread (headReadConflict or a
+// refresh whose commit list GitHub failed to return, readPullRequestHead).
+// Readers stamp attribution_rule and checked_at:
 // reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
 // not read at all, the read-through, and a complete envelope that says the state. A merge
 // envelope that leaves an attributed pull without both GitHub IDs keeps it due for a refresh.
-// Other refreshes stamp the current rule
-// whether or not GitHub's answer attributed the row or let it read every source (but for a commit
-// list GitHub failed to return now, above), and the row comes
-// back only when a later write leaves it unread or a later build raises that constant, which is
-// how a change to the attribution reaches the rows already stored, and how a column a merged row
-// gains is filled: rule 6's refresh stores each merged row's merge commit and merge time from
-// GitHub's answer (headRow, upsertHeadRow). The `checked_at is null` of the unread term keeps
-// that bound: without it every row would come back every pass for ever.
+// Refreshes stamp the current rule whether or not GitHub's answer attributed the row, except
+// when GitHub failed to return the commit list. The row comes back when a later write leaves it
+// unread or it still owes a base observation or an identity read.
 // A row that keeps its issue because a GitHub repository id is unknown (AttributionRuleVersion) is
 // left out until the issue's project has recorded one, since a read before that changes nothing
 // and would take the place of a row it could settle. A row credited to nobody that an id could
@@ -2225,10 +2220,10 @@ const PullRequestHeadBatch = 200
 // `state = 'merged' and checked_at is null`, and pull_request_heads_merged_rule, 20261111060005.
 // PostgreSQL still reads the whole table for the rule half where it expects that to cost less.
 //
-// The rule half also offers, once, an open row a complete read stamped under this build's rule that
-// stores no read inputs (read_inputs_digest), as every row written before them does: its refresh
-// stores the inputs and, where the commits can decide its issue, the commit keys, so an event the
-// row's read stands for keeps it without a read (keptHeadRead) and the keys are filled off the
+// The rule half also offers a complete open row stamped under the read rule or the current rule
+// that stores no read inputs (read_inputs_digest). Its refresh stores the inputs and, where the
+// commits can decide its issue, the commit keys, so an event the row's read stands for keeps it
+// without a read (keptHeadRead) and the keys are filled off the
 // event path. A stamp of a row the refresh could not read (MarkPullRequestHeadChecked,
 // stampRefusedWindowHead) stores inputs that equal no event's, so the row is not offered again.
 //
@@ -2240,9 +2235,9 @@ const PullRequestHeadBatch = 200
 // plus commit pages when no rank above commit trailers names an issue, even when title or body
 // mentions already do (attributeHead), at most 100 commits per page. RejudgedHeadsPerPass bounds
 // rows per pass, and the reconcile reads the rule half under a budget of RuleRaiseCallsPerPass
-// calls (reconcilePullRequestHeads), after it has stamped the rows whose stored inputs settle the
-// raise with no call (settleSameRepositoryHeads). At most one pass runs in each 4.5-minute period of
-// the reconcile's lease. RejudgedHeadsPerPass applies to the sum of the two selects, so a pass
+// calls (reconcilePullRequestHeads). The reconcile also stamps same-repository rows from stored
+// inputs without a call (settleSameRepositoryHeads). At most one pass runs in each 4.5-minute
+// period of the reconcile's lease. RejudgedHeadsPerPass applies to the sum of the two selects, so a pass
 // never offers more than limit rows. The rule half
 // offers open rows before merged ones within that same bound: an open row's head decides a live
 // result and was stamped recently by its own events, so read-time order alone would leave it
@@ -2252,9 +2247,8 @@ const PullRequestHeadBatch = 200
 // requests step reads it, with the fork's installation token (readPullRequestHead mints
 // read_via's, whoever reads the row) and under its own caller kind (Reconcile.ReadParentPullRequests):
 // an open one once its last read is ParentPullRequestReadEvery old, and a merged one if no read
-// has stamped it. A merged one whose last read is that old is read too while it stands at an older
-// attribution rule and does not wait for a repository id. An offer here would read the row a second
-// time, counted under delivery_reconcile.
+// has stamped it. A merged one whose last read is that old is also read if it stands below
+// attributionGitHubReadRule and does not wait for a repository id. An offer here would read the row twice.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	unread, rejudged, err := listStaleHeadHalves(ctx, pool, limit)
 	if err != nil {
@@ -2283,17 +2277,16 @@ func listStaleHeadHalves(ctx context.Context, pool *store.Pool, limit int) (unre
 	}
 	rejudged, err = listStaleHeads(ctx, pool, `
 		with recursive `+issuesAwaitingRepositoryID+`
-		select repo, number from pull_request_heads s
+		select repo, number from pull_request_heads
 		where read_via is null
 		  and checked_at is not null
 		  and ((state in ('open', 'merged') and attribution_rule < $1 and not `+headAwaitsRepositoryID+`)
 		    or (state = 'open' and attribution_complete and
-		        ((attribution_rule = $1 and read_inputs_digest is null)
+		        ((attribution_rule in ($1, $3) and read_inputs_digest is null)
 		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered)))))
-		  and ($1 = $3::int and (`+sameRepositoryRuleRaiseProof+`)) is not true
 		order by state <> 'open', checked_at, repo, number
 		limit $2
-	`, AttributionRuleVersion, rejudge, headRepositoryRule)
+	`, attributionGitHubReadRule, rejudge, AttributionRuleVersion)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2316,8 +2309,6 @@ const headRepositoryRule = 21
 // stored row's at once.
 const SettledHeadsPerPass = 500
 
-// A row waiting for this database-only settlement is never offered to the GitHub reader,
-// including when the settlement's batch leaves it for a later pass.
 const sameRepositoryRuleRaiseProof = `
 	s.attribution_rule = $1::int - 1 and s.attribution_complete and s.url is not null
 	and (s.state = 'merged' or s.read_inputs_digest is not null)

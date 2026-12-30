@@ -180,7 +180,7 @@ var dueParentPullRequestsQuery = `
 	limit $2`
 
 func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore time.Time, limit int) ([]PullRequestHead, error) {
-	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit, AttributionRuleVersion)
+	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit, attributionGitHubReadRule)
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
 	}

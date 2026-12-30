@@ -121,8 +121,8 @@ func TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs(t *testing.T) {
 		t.Errorf("GitHub was asked %d times for #%d, want never: its stored inputs settle the rule", asked[settles], settles)
 	}
 	for _, number := range numbers[1:] {
-		if asked[number] == 0 {
-			t.Errorf("control: GitHub was never asked for #%d, want it read: its stored inputs do not settle the rule", number)
+		if asked[number] != 0 {
+			t.Errorf("GitHub was asked %d times for checked rule-20 head #%d, want none: main does not revisit it", asked[number], number)
 		}
 	}
 }
@@ -135,13 +135,14 @@ func TestRule21KeepsMainGitHubReadEligibility(t *testing.T) {
 	parentID, forkID := testRepositoryID(parentRepo), testRepositoryID(forkRepo)
 	rows := []struct {
 		name, state, readVia string
-		number, rule, reads int
+		number, rule, reads  int
 	}{
 		{name: "checked installed parent", state: "merged", number: 907, rule: 20},
 		{name: "installed parent under an older rule", state: "merged", number: 908, rule: 19, reads: 1},
 		{name: "checked parent through a fork", state: "merged", readVia: forkRepo, number: 909, rule: 20},
 		{name: "parent through a fork under an older rule", state: "merged", readVia: forkRepo, number: 910, rule: 19, reads: 1},
-		{name: "open head missing its inputs digest", state: "open", number: 911, rule: 20, reads: 1},
+		{name: "rule 20 open head missing its inputs digest", state: "open", number: 911, rule: 20, reads: 1},
+		{name: "rule 21 open head missing its inputs digest", state: "open", number: 912, rule: 21, reads: 1},
 	}
 	pulls := make(map[string]map[string]any, len(rows))
 	for _, row := range rows {
@@ -369,9 +370,10 @@ func newRuleRaiseRig(t *testing.T, rows, failures int) *ruleRaiseRig {
 			t.Fatalf("store open head #%d: %v", number, err)
 		}
 	}
+	const dueOnMain = 19
 	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $2 where repo = 'acme/widgets' and number = any($1)`,
-		rig.numbers, AttributionRuleVersion-1); err != nil {
-		t.Fatalf("stamp the heads with rule %d: %v", AttributionRuleVersion-1, err)
+		rig.numbers, dueOnMain); err != nil {
+		t.Fatalf("stamp the heads with rule %d: %v", dueOnMain, err)
 	}
 	rig.fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		if !rig.answers(w, r) {
@@ -550,66 +552,35 @@ func TestARuleRaiseReadsAtMostItsCallBudgetAPass(t *testing.T) {
 	})
 }
 
-// TestTheMovesOfInstalledParentsShareTheRuleRaisesCallBudget shows that one reconcile pass reads
-// the rule half and guards the move of each row keyed under a fork whose parent the App is
-// installed on under one budget of RuleRaiseCallsPerPass GitHub requests, retries included. Two
-// rows of the rule before this one and fifteen such rows, every page answered 502 twice before its
-// answer, cost 90 requests, so the first pass moves what the rule half leaves room for and a later
-// pass moves the rest. Control: the first pass moves a row, and every row is moved and read.
-// Mutant: M-MoveUnmetered, M-MoveBudgetNotShared.
-func TestTheMovesOfInstalledParentsShareTheRuleRaisesCallBudget(t *testing.T) {
+func TestLiveMovesOfInstalledParentsUseStoredEvidence(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRaiseRig(t, 2, 2)
-	const firstMove, moves = 951, 15
-	readAt := time.Now().Add(-time.Hour)
-	for number := firstMove; number < firstMove+moves; number++ {
-		storeForkKeyedRow(t, rig.ctx, rig.pool, number, parentURL(number), "open", "", readAt)
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC()
+	numbers := []int{951, 952}
+	for _, number := range numbers {
+		storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", "", now.Add(-time.Minute))
+		storeMatchingParentMoveHead(t, ctx, pool, number, now)
 	}
-	if _, err := rig.pool.Exec(rig.ctx, `update pull_request_heads set read_inputs_digest = 'stored' where repo = $1 and number >= $2`,
-		forkRepo, firstMove); err != nil {
-		t.Fatalf("store the read inputs of the rows under the fork, so the rule half offers none: %v", err)
+	if got := owedMoves(t, ctx, pool); len(got) != len(numbers) {
+		t.Fatalf("the live queue holds %v, want a move of each of %v", got, numbers)
 	}
-	rig.fake.handle("GET /repos/upstream/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
-		if !rig.answers(w, r) {
-			return
-		}
-		number, _ := strconv.Atoi(r.PathValue("number"))
-		mustEncode(t, w, parentPullJSON(number, "the work", "legion/work", fmt.Sprintf("%040x", number), "open"))
-	})
-	rig.fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, r *http.Request) {
-		if !rig.answers(w, r) {
-			return
-		}
-		mustEncode(t, w, map[string]any{"full_name": forkRepo, "fork": true, "parent": map[string]any{"full_name": parentRepo}})
-	})
-	keyed := func(repo string) int {
-		t.Helper()
-		var n int
-		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where repo = $1 and number >= $2`, repo, firstMove).Scan(&n); err != nil {
-			t.Fatalf("count the rows under %s: %v", repo, err)
-		}
-		return n
+
+	fake := newFakeGitHub(t)
+	client, sent := recordedClient(t, fake)
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	if err := reconcile.ReadParentPullRequests(ctx, now); err != nil {
+		t.Fatalf("the parent pass: %v", err)
 	}
-	for pass := 1; ; pass++ {
-		sent := rig.pass(func() { rig.reconcile.runOnce(rig.ctx) })
-		if sent > RuleRaiseCallsPerPass {
-			t.Errorf("pass %d sent %d GitHub requests for the rule half and the moves' guards, retries included, want at most %d",
-				pass, sent, RuleRaiseCallsPerPass)
-		}
-		underFork := keyed(forkRepo)
-		if pass == 1 && underFork == moves {
-			t.Fatalf("control: the first pass moved none of the %d rows, want it to move what the rule half left room for", moves)
-		}
-		if underFork == 0 && rig.underOldRule() == 0 {
-			break
-		}
-		if pass == 5 {
-			t.Fatalf("after %d passes %d rows are under the fork and %d under the old rule, want none", pass, underFork, rig.underOldRule())
-		}
+	want := "GET /repos/" + parentRepo + "/installation"
+	if got := sent(); len(got) != 1 || got[0] != want {
+		t.Errorf("the parent pass sent %q, want only %q: main only checks the installation", got, want)
 	}
-	var held int
-	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where repo = $1 and number >= $2 and head_repo = $3 and read_via is null`,
-		parentRepo, firstMove, forkRepo).Scan(&held); err != nil || held != moves {
-		t.Fatalf("control: %d rows (%v) are under %s with head %s and no read_via, want all %d", held, err, parentRepo, forkRepo, moves)
+	for _, number := range numbers {
+		if row, held := readParentRow(t, ctx, pool, parentRepo, number); !held || row.readVia != nil || row.headRepo == nil || *row.headRepo != forkRepo {
+			t.Errorf("the parent row of #%d is %+v (held %t), want the fork's head and no read_via", number, row, held)
+		}
+		if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+			t.Errorf("the fork still holds the moved row #%d", number)
+		}
 	}
 }

@@ -27,8 +27,8 @@ import (
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
 // the five above, that names an issue as above, and of that source's issues the first whose issue
 // resolves to the repository the pull request is in. pull_request_heads.attribution_rule records
-// the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
-// rule that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go).
+// the rule that last judged a row. Rule-based GitHub reads use attributionGitHubReadRule
+// (ListStalePullRequestHeads, listDueParentPullRequests).
 // 0 is what a row written before that column has: the rule that took the first candidate
 // outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
@@ -56,21 +56,10 @@ import (
 // 21 is the rule of 20 with a pull request whose head is another repository's held to that
 // repository, known by its GitHub id: its title and body are no source, its issue must resolve to
 // the head's repository, and no commit is read where no issue can; a parent's pull request is
-// keyed under the parent whether or not the App is installed on it. Raising it offers each open or
-// merged row once, and that refresh stores its head repository and id (pull_request_heads.head_repo,
-// head_repo_id). It changes no verdict of a pull request whose head is in its own repository, so
-// the reconcile first settles each rule-20 row whose stored inputs show its head in its own
-// repository (settleSameRepositoryHeads: no GitHub call), and reads the rest under a budget of
-// RuleRaiseCallsPerPass calls a pass (reconcilePullRequestHeads), so the raise costs a bounded
-// number of GitHub calls an hour, not one read of every row at once.
-//
-// Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
-// row a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), a
-// merged row is written once more at most, and the walk of the stored rows (AttributePullRequests)
-// judges only the delivery population's merged pull requests, from their stored inputs — so a
-// change made without raising it leaves every other pull request judged before it by the rule of
-// its day until its next event, and a merged one for good.
+// keyed under the parent whether or not the App is installed on it. It applies to new observations
+// and to the delivery pass that judges merged rows from stored inputs (AttributePullRequests).
+// The head reconcile can also stamp an already-judged same-repository row from stored evidence
+// (settleSameRepositoryHeads).
 //
 // A change that alters the keys a merged row stores (what attributionInputsFrom takes from the
 // title, body, branch and commits) must also mark those stored inputs unread, as migration
@@ -112,6 +101,8 @@ import (
 // The issue is read before the ids that judge it (headAttribution), so an id recorded between the two
 // leaves it kept and the row due, where the other order would miss it.
 const AttributionRuleVersion = 21
+
+const attributionGitHubReadRule = 20
 
 const (
 	attributionRuleUnidentified = 0
