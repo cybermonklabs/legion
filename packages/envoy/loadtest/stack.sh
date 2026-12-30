@@ -1174,7 +1174,7 @@ extend_events() {
 
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
-seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)"; }
+seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/%s?sslmode=disable\n' "$(port postgres)" "${1:-dispatch}"; }
 
 seed_step() {
   case $1 in
@@ -1263,6 +1263,13 @@ stack_seed_check() {
   seed_template_check sql "$1" "$build_versions"
 }
 
+stack_template_check() {
+  local build_versions
+  stack_seed_check "$1"
+  build_versions=$(stack_build_migration_versions) || exit 1
+  upkeep_counted_check sql "$1" "$build_versions"
+}
+
 cmd_seed() {
   local force=false min_events="" corpus="" polls=false asks_census="" asks_sha=""
   while [ $# -gt 0 ]; do
@@ -1305,7 +1312,7 @@ cmd_seed() {
     die "LOADTEST_CORPUS_DUMP_OUT requires a new corpus. Use stack.sh seed --force --corpus dispatch-seed to replace dispatch_seed."
   fi
   if [ "$seeded" = true ] && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    stack_seed_check dispatch_seed
+    stack_template_check dispatch_seed
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
       die "the seed dispatch_seed holds corpus '${made:-none}', not '$corpus' (seed.meta.json corpus); stack.sh seed --force --corpus $corpus reseeds"
     fi
@@ -1433,7 +1440,7 @@ cmd_reset() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   db_exists dispatch_seed || die "no template database dispatch_seed; stack.sh seed first"
-  stack_seed_check dispatch_seed
+  stack_template_check dispatch_seed
   stop_one dispatch
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
