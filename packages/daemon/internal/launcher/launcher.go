@@ -732,6 +732,7 @@ type child struct {
 	status       *os.File
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
+	sessions     string // the launcher's own URL of the session database through proxy
 	keeper       *claudeKeeper
 	stopBy       time.Time
 	user         *os.File
@@ -1036,7 +1037,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
 		login = NewAgentLogin(m, command)
-		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
+		active := &child{generation: command.Generation, dir: dir, proxy: proxy, sessions: clientURL, keeper: keeper, taskScope: command.TaskScope,
 			login:    login,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}

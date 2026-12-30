@@ -387,7 +387,7 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 	const told = envoySessionVariable + "=a-session-of-the-old-way"
 	const kept = "ENVOY_SESSION_ROLE=tester"
 	env = append(env, told, kept)
-	settings, program, err := m.agentSettings(command, env, dir)
+	settings, program, err := m.agentSettings(command, env, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
