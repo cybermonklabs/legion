@@ -23,7 +23,6 @@ var faultSentinels = [...]error{
 	pmdoc.ErrTooManyElements,
 	ErrIssueClosed,
 	writequeue.ErrSealed,
-	ErrPreconditionBusy,
 	pmdoc.ErrPanic,
 	context.Canceled,
 	context.DeadlineExceeded,

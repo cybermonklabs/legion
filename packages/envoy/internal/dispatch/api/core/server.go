@@ -1776,12 +1776,19 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 // BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// Under a boundedTransaction context each run of opening has Postgres's limits, as begin's caller
+// has.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	return pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := limitToTransactionBound(ctx, tx); err != nil {
+			return fmt.Errorf("set the transaction's bound: %w", err)
+		}
+		return opening(ctx, tx)
+	})
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

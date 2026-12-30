@@ -130,3 +130,9 @@ exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["outside_turn.txt"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
+)

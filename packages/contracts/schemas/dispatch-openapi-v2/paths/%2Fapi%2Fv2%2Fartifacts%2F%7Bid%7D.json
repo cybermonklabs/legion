@@ -357,8 +357,12 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+<<<<<<< e3bec9baf45e7c7f5de94e6ffd7fd771b64be9ac
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
+=======
+      "EDIT_QUEUE_FULL": 429,
+>>>>>>> 3fccbb93744d105fcc48b70247cea93eabc4e49a
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
@@ -569,8 +573,12 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+<<<<<<< e3bec9baf45e7c7f5de94e6ffd7fd771b64be9ac
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
+=======
+      "EDIT_QUEUE_FULL": 429,
+>>>>>>> 3fccbb93744d105fcc48b70247cea93eabc4e49a
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,

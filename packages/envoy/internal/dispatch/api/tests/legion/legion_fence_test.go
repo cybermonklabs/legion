@@ -1870,17 +1870,6 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 // fence's step, and one that wrote is refused under a raise with the fence's STALE_EPOCH and stores
 // nothing.
 //
-//   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
-//     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon: held
-//     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
-//     at its step. The document service's seam between the admission and the request's own
-//     transaction (docs' AfterConditionalEditAdmissionForTest) reads the document's conditional
-//     edit queue there and finds no row, so the admission stored nothing. Nothing read after the
-//     edit could show that: the request's release clears a row the admission stored, and the
-//     request's own transaction, refused at its step in turn, is counted as the admission's refusal
-//     would be. The edit answers 409 STALE_EPOCH, the document is as it was and the queue holds no
-//     row of it. An edit at the fence's own epoch, 3, is then stored, its admission and its own
-//     transaction each counted passed.
 //   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
 //     near-copy gate, of the related-item check and of the items the check offered, that an issue
 //     create writes once its own transaction has committed, POST /api/v1/issues by FENCEA's daemon:
@@ -1897,71 +1886,14 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     the raise commits 5, and each retry, which takes the create's fence step over, reads 5 and is
 //     refused: no row of either commits after the raise returned.
 //
-// A control of each at the fence's own epoch, with no raise, stores the edit, the near-copy check,
-// the related check and a row for each item the check offered, so each refusal is the fence's.
+// A control of each at the fence's own epoch, with no raise, stores the near-copy check, the
+// related check and a row for each item the check offered, so each refusal is the fence's.
 func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
-	type admissionRows struct {
-		rows int64
-		err  error
-	}
-	var rig *fenceRig
-	var watchAdmission atomic.Bool
-	atAdmission := make(chan admissionRows, 1)
 	fake := clocktest.New(time.Now())
-	rig = newFenceRigOn(t, testserver.TestServerOptions{Clock: fake, Settle: time.Hour, AfterConditionalEditAdmission: func(artifactID string) {
-		if !watchAdmission.CompareAndSwap(true, false) {
-			return
-		}
-		var seen admissionRows
-		seen.err = rig.Database.Pool.QueryRow(context.Background(),
-			`select count(*) from doc_conditional_edit_queue where artifact_id = $1`, artifactID).Scan(&seen.rows)
-		atAdmission <- seen
-	}})
-	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	rig := newFenceRigOn(t, testserver.TestServerOptions{Clock: fake, Settle: time.Hour})
+	requireFenceAnswer(t, "the raise to 3", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
 	daemon := apitest.DaemonSessionOf(fenceTestProject)
-
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
-	edit := func(t *testing.T, epoch int64, find, with string) *http.Request {
-		t.Helper()
-		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
-			"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
-			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
-			"actor":        daemon,
-		})
-	}
-	queued := func() int64 {
-		t.Helper()
-		return apitest.CountRows(t, rig.Database, `select count(*) from doc_conditional_edit_queue where artifact_id = $1`, notes)
-	}
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	checks := rig.checkCounts(t)
-	reached, release := rig.check.arm(t)
-	edited := rig.sent(edit(t, 2, "before", "refused"))
-	testwait.Receive(t, "the conditional edit to pass the first check", reached)
-	requireFenceAnswer(t, "the raise to 3 while the edit is held", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
-	watchAdmission.Store(true)
-	release()
-	requireFenceRefusal(t, "the conditional edit once the fence stands at 3", testwait.Receive(t, "the conditional edit", edited),
-		http.StatusConflict, contracts.StaleEpochCode, "")
-	seen := testwait.Receive(t, "the seam after the conditional edit's admission", atAdmission)
-	if seen.err != nil {
-		t.Fatalf("read the document's conditional edit queue at the seam after its admission: %v", seen.err)
-	}
-	if seen.rows != 0 {
-		t.Errorf("at the seam after its admission, the document's conditional edit queue holds %d rows of the edit made under the raise, want none: the admission was stored after the raise", seen.rows)
-	}
-	if text := apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Markdown; text != "before\n" {
-		t.Errorf("the refused edit left the document %q, want %q as before it", text, "before\n")
-	}
-	if rows := queued(); rows != 0 {
-		t.Errorf("the refused admission left %d rows of the document's conditional edit queue, want none", rows)
-	}
-	rig.requireChecksCounted(t, "the refused conditional edit", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
-	checks = rig.checkCounts(t)
-	apitest.WantStatus(t, "the daemon's conditional edit at the fence", rig.Serve(edit(t, 3, "before", "control")), http.StatusOK)
-	rig.requireChecksCounted(t, "the daemon's conditional edit at the fence", checks,
-		map[string]int64{"request/passed": 1, "transaction/passed": 2})
 
 	create := func(t *testing.T, title string, epoch int64) *http.Request {
 		t.Helper()
@@ -1991,7 +1923,7 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	}
 	apitest.CreatedIssue(t, "the create the next ones are offered", rig.Serve(create(t, "A create whose check offers it to the next", 3)))
 	testserver.AwaitBackgroundWrites(t, rig.Served)
-	checks = rig.checkCounts(t)
+	checks := rig.checkCounts(t)
 	answered := rig.Serve(create(t, "A create whose check is recorded", 3))
 	control := apitest.CreatedIssue(t, "the daemon's create at the fence", answered)
 	if rows, want := suggested(control.Key), offered(t, "the daemon's create at the fence", answered); rows != want {
@@ -2007,7 +1939,7 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	checks = rig.checkCounts(t)
 	raiseServer, raisePID := rig.oneConnectionServer(t)
-	reached, release = rig.step.arm(t)
+	reached, release := rig.step.arm(t)
 	created := rig.sent(create(t, "A create whose check a raise overtakes", 3))
 	testwait.Receive(t, "the create's transaction to hold the gate", reached)
 	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 4))
@@ -2065,79 +1997,44 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 2})
 }
 
-// TestARefusedConditionalEditLeavesItsQueueAsItWas: a conditional edit that a raise refuses after
-// its admission leaves this process's count of the document's queued edits and its queue row as
-// they stood before the admission. Its release lowers that count and writes that row
-// (doc_conditional_edit_queue) on a context not derived from the request (docs'
-// releaseConditionalEdit), whatever the fence did to the edit. FENCEA's daemon edits a document
-// with a precondition at FENCEA/2; at the seam after its admission (docs'
-// AfterConditionalEditAdmissionForTest) the count is 1 and the row is there, and the fence is
-// raised from 2 to 3 before the edit goes on, so the edit's own transaction is refused at its step:
-// the edit answers 409 STALE_EPOCH, its admission counted passed and its own transaction refused,
-// the document is as it was, and the count and the row are back to none.
-func TestARefusedConditionalEditLeavesItsQueueAsItWas(t *testing.T) {
+// TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack: FENCEA's daemon edits a document
+// with a precondition at FENCEA/2 (POST /api/v1/artifacts/{id}/edits). Held after the first check,
+// the fence is raised from 2 to 3, so the edit's one transaction, which has its turn at the
+// document, is refused at its step: the edit answers 409 STALE_EPOCH and the document is as it
+// was. An edit of the same document at 3 is then stored, which waits for ever behind a refused
+// edit that kept its turn.
+func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	t.Parallel()
-	type queue struct {
-		counted int
-		rows    int64
-		err     error
-	}
-	var rig *fenceRig
-	var watchAdmission atomic.Bool
-	atAdmission := make(chan queue, 1)
-	resume := make(chan struct{})
-	goOn := sync.OnceFunc(func() { close(resume) })
-	rig = newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour, AfterConditionalEditAdmission: func(artifactID string) {
-		if !watchAdmission.CompareAndSwap(true, false) {
-			return
-		}
-		seen := queue{counted: rig.Deps.Docs.(*docs.Service).QueuedConditionalEditsForTest(artifactID)}
-		seen.err = rig.Database.Pool.QueryRow(context.Background(),
-			`select count(*) from doc_conditional_edit_queue where artifact_id = $1`, artifactID).Scan(&seen.rows)
-		atAdmission <- seen
-		<-resume
-	}})
-	t.Cleanup(goOn)
+	rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
-	documents := rig.Deps.Docs.(*docs.Service)
-	queued := func() queue {
-		t.Helper()
-		return queue{
-			counted: documents.QueuedConditionalEditsForTest(notes),
-			rows:    apitest.CountRows(t, rig.Database, `select count(*) from doc_conditional_edit_queue where artifact_id = $1`, notes),
-		}
-	}
-	if before := queued(); before.counted != 0 || before.rows != 0 {
-		t.Fatalf("before the edit, this process counts %d queued edits of the document and the queue holds %d rows, want none", before.counted, before.rows)
+	edit := func(epoch int64, with string) *http.Request {
+		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
+			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
+			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
+			"actor":        apitest.DaemonSessionOf(fenceTestProject),
+		})
 	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	checks := rig.checkCounts(t)
-	watchAdmission.Store(true)
-	edited := rig.sent(rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", 2, map[string]any{
-		"ops":          []map[string]string{{"op": "replace", "find": "before", "with": "refused"}},
-		"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
-		"actor":        apitest.DaemonSessionOf(fenceTestProject),
-	}))
-	admitted := testwait.Receive(t, "the seam after the conditional edit's admission", atAdmission)
-	if admitted.err != nil {
-		t.Fatalf("read the document's conditional edit queue at the seam after its admission: %v", admitted.err)
-	}
-	if admitted.counted != 1 || admitted.rows != 1 {
-		t.Fatalf("at the seam after its admission, this process counts %d queued edits of the document and the queue holds %d rows, want the admitted edit's 1 and 1", admitted.counted, admitted.rows)
-	}
-	requireFenceAnswer(t, "the raise to 3 after the edit's admission", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
-	goOn()
+	reached, release := rig.check.arm(t)
+	edited := rig.sent(edit(2, "refused"))
+	testwait.Receive(t, "the conditional edit to pass the first check", reached)
+	requireFenceAnswer(t, "the raise to 3 while the edit is held", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	release()
 	requireFenceRefusal(t, "the conditional edit once the fence stands at 3", testwait.Receive(t, "the conditional edit", edited),
 		http.StatusConflict, contracts.StaleEpochCode, "")
 	if text := apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Markdown; text != "before\n" {
 		t.Errorf("the refused edit left the document %q, want %q as before it", text, "before\n")
 	}
-	if after := queued(); after.counted != 0 || after.rows != 0 {
-		t.Errorf("after the refused edit, this process counts %d queued edits of the document and the queue holds %d rows, want none, as before its admission", after.counted, after.rows)
+	rig.requireChecksCounted(t, "the refused conditional edit", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+	checks = rig.checkCounts(t)
+	stored := testwait.Receive(t, "the edit at the fence, behind the refused one", rig.sent(edit(3, "after")))
+	apitest.WantStatus(t, "the daemon's conditional edit at the fence", stored, http.StatusOK)
+	rig.requireChecksCounted(t, "the daemon's conditional edit at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
+	if text := apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Markdown; text != "after\n" {
+		t.Errorf("after the edit at the fence the document is %q, want %q", text, "after\n")
 	}
-	rig.requireChecksCounted(t, "the conditional edit refused after its admission", checks,
-		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
 
 // TestAStaleEpochAtCommitIsAnsweredOnce: a keyed daemon write whose commit the fence refuses

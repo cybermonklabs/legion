@@ -52,6 +52,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	var facts asks.Facts
 	var lock store.OwnerLock
 	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		requested = RunRequested{}
 		if facts, err = asks.FactsUnchecked(ctx, tx, asked.AskID); err != nil {
 			return err
 		}
