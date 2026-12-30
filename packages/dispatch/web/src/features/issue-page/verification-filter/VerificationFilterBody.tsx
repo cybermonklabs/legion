@@ -39,7 +39,7 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
+import { useKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
@@ -235,31 +235,112 @@ export function VerificationFilterBody({
     }
     return reached.length > 0;
   };
-  const keyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
-    if (appKeymap.pending() !== "") return;
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
-    if (target.isContentEditable || target.matches("input, select, textarea")) return;
-    const key = event.key;
-    if (!TREE_KEYS.has(key)) return;
-    const elements = [...event.currentTarget.querySelectorAll<HTMLElement>(TREE_ROW)];
-    const row = target.closest<HTMLElement>(TREE_ROW);
-    const at = row === null ? -1 : elements.indexOf(row);
-    if (row === null || at === -1) return;
-    const to = moveTarget(key, row, elements, at);
-    if (to != null) {
-      event.preventDefault();
-      const id = to.dataset.verificationRow;
-      if (id !== undefined) setRovingId(id);
-      if (id !== undefined) setKeyMovedIn(following);
-      moveToRow(to);
-      return;
-    }
-    const acted =
-      key === "Enter" ? target === row && pressChecks(row) : key === "o" && keepChecks(row);
-    if (acted) event.preventDefault();
+  const rowElements = () => [...(tree.current?.querySelectorAll<HTMLElement>(TREE_ROW) ?? [])];
+  const rowInHand = (): HTMLElement | null => {
+    const focus = document.activeElement;
+    if (!(focus instanceof HTMLElement) || focus.isContentEditable) return null;
+    if (focus.matches("input, select, textarea")) return null;
+    const row = focus.closest<HTMLElement>(TREE_ROW);
+    return row !== null && tree.current?.contains(row) === true ? row : null;
   };
+  const moveTo = (to: HTMLElement | null | undefined) => {
+    if (to == null) return;
+    const id = to.dataset.verificationRow;
+    if (id !== undefined) {
+      setRovingId(id);
+      setKeyMovedIn(following);
+    }
+    moveToRow(to);
+  };
+  const step = (by: 1 | -1) => {
+    const row = rowInHand();
+    const elements = rowElements();
+    const at = row === null ? -1 : elements.indexOf(row);
+    if (at !== -1) moveTo(elements[Math.min(Math.max(at + by, 0), elements.length - 1)]);
+  };
+  const checkBeside = () => {
+    const row = rowInHand();
+    return row?.matches(STATEMENT_ROW) === true ? row.querySelector<HTMLElement>(CHECK_ROW) : null;
+  };
+  const statementAbove = () => {
+    const row = rowInHand();
+    return row?.matches(CHECK_ROW) === true
+      ? (row.parentElement?.closest<HTMLElement>(STATEMENT_ROW) ?? null)
+      : null;
+  };
+  const rowWithChecks = () => {
+    const row = rowInHand();
+    return row !== null && checksOf(row).length > 0 ? row : null;
+  };
+  useKeymap("issue", [
+    {
+      action: "issue.tree-next",
+      effect: "moves the reader",
+      palette: false,
+      run: () => step(1),
+      when: () => rowInHand() !== null,
+    },
+    {
+      action: "issue.tree-previous",
+      effect: "moves the reader",
+      palette: false,
+      run: () => step(-1),
+      when: () => rowInHand() !== null,
+    },
+    {
+      action: "issue.tree-first",
+      effect: "moves the reader",
+      palette: false,
+      run: () => moveTo(rowElements()[0]),
+      when: () => rowInHand() !== null,
+    },
+    {
+      action: "issue.tree-last",
+      effect: "moves the reader",
+      palette: false,
+      run: () => moveTo(rowElements().at(-1)),
+      when: () => rowInHand() !== null,
+    },
+    {
+      action: "issue.tree-unfold",
+      effect: "moves the reader",
+      label: "Move to the focused statement's first check",
+      palette: false,
+      run: () => moveTo(checkBeside()),
+      when: () => checkBeside() !== null,
+    },
+    {
+      action: "issue.tree-fold",
+      effect: "moves the reader",
+      label: "Move to the focused check's statement",
+      palette: false,
+      run: () => moveTo(statementAbove()),
+      when: () => statementAbove() !== null,
+    },
+    {
+      action: "issue.verification-facts",
+      effect: "moves nothing",
+      run: () => {
+        const row = rowWithChecks();
+        if (row !== null) pressChecks(row);
+      },
+      when: () => {
+        const row = rowWithChecks();
+        return row !== null && row === document.activeElement;
+      },
+    },
+    {
+      action: "issue.tree-pin",
+      effect: "moves nothing",
+      label: "Keep the facts of the focused row's checks open",
+      palette: false,
+      run: () => {
+        const row = rowWithChecks();
+        if (row !== null) keepChecks(row);
+      },
+      when: () => rowWithChecks() !== null,
+    },
+  ]);
   const drawnBody = (
     <div className={BODY} data-verification-body="">
       {}
@@ -277,7 +358,6 @@ export function VerificationFilterBody({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
-        onKeyDown={keyDown}
         ref={tree}
         role="tree"
         tabIndex={-1}
@@ -507,47 +587,6 @@ function pressIsOwn(event: MouseEvent<HTMLElement>): boolean {
 const TREE_ROW = "[data-node-row]";
 const CHECK_ROW = "[data-verification-check]";
 const STATEMENT_ROW = "[data-verification-card]";
-
-const TREE_KEYS: ReadonlySet<string> = new Set([
-  "j",
-  "k",
-  "ArrowDown",
-  "ArrowUp",
-  "Home",
-  "End",
-  "ArrowRight",
-  "ArrowLeft",
-  "Enter",
-  "o",
-]);
-
-function moveTarget(
-  key: string,
-  row: HTMLElement,
-  elements: readonly HTMLElement[],
-  at: number
-): HTMLElement | null | undefined {
-  switch (key) {
-    case "j":
-    case "ArrowDown":
-      return elements[Math.min(at + 1, elements.length - 1)];
-    case "k":
-    case "ArrowUp":
-      return elements[Math.max(at - 1, 0)];
-    case "Home":
-      return elements[0];
-    case "End":
-      return elements.at(-1);
-    case "ArrowRight":
-      return row.matches(STATEMENT_ROW) ? row.querySelector<HTMLElement>(CHECK_ROW) : undefined;
-    case "ArrowLeft":
-      return row.matches(CHECK_ROW)
-        ? row.parentElement?.closest<HTMLElement>(STATEMENT_ROW)
-        : undefined;
-    default:
-      return undefined;
-  }
-}
 
 const STATEMENT_TONES: Readonly<Record<StatementState, string>> = {
   met: pageStateText.passed,

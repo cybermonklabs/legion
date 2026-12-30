@@ -375,7 +375,6 @@ export const ISSUE_ACTIONS = {
     fixedKeys: ["Enter"],
     palette: false,
     surface: "issue-outline",
-    waiting: true,
   },
   // Fires from the row's own text, the editor the caret is in, which is what it leaves.
   "tree-leave-caret": {

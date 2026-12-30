@@ -23,7 +23,7 @@ import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { appKeymap } from "../../shell/keymap";
+import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
@@ -104,6 +104,11 @@ function testClient(): QueryClient {
   });
 }
 
+function IssueScope(): ReactNode {
+  useKeymapScope("issue");
+  return null;
+}
+
 function bodyOf(
   statements: readonly TreeNode[],
   checks: readonly CheckBlock[],
@@ -140,7 +145,12 @@ function bodyOf(
   return (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>
-        <MemoryRouter>{staged ? <ViewStage>{slot}</ViewStage> : slot}</MemoryRouter>
+        <MemoryRouter>
+          <KeymapProvider>
+            <IssueScope />
+            {staged ? <ViewStage>{slot}</ViewStage> : slot}
+          </KeymapProvider>
+        </MemoryRouter>
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
@@ -188,8 +198,8 @@ function holdKeys(): { held: string[]; stop: () => void } {
   const hold = (event: KeyboardEvent) => {
     if (event.defaultPrevented) held.push(event.key);
   };
-  document.addEventListener("keydown", hold);
-  return { held, stop: () => document.removeEventListener("keydown", hold) };
+  window.addEventListener("keydown", hold);
+  return { held, stop: () => window.removeEventListener("keydown", hold) };
 }
 
 function refusedReads(
@@ -2307,20 +2317,16 @@ test("the view's tree answers the outline's keys, and a check's facts open from 
         },
       },
     ]);
-    const keymap = render(<KeymapProvider>{null}</KeymapProvider>);
     try {
       held.length = 0;
       await user.keyboard("t");
       expect(appKeymap.pending()).toBe("t");
-      await user.keyboard("j");
-      expect(standing()).toEqual({ focus: "issue", stop: ["issue"] });
-      await user.keyboard("tk");
+      await user.keyboard("k");
       expect(turnedOff).toBe(1);
       expect(appKeymap.pending()).toBe("");
       expect(standing()).toEqual({ focus: "issue", stop: ["issue"] });
-      expect(held).toEqual([]);
+      expect(held).toEqual(["t", "k"]);
     } finally {
-      keymap.unmount();
       unregister();
       appKeymap.handleKeyDown(new KeyboardEvent("keydown", { key: "Escape" }));
     }
