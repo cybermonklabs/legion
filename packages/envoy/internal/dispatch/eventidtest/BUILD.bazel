@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "eventidtest.go",
         "parse.go",
+        "tree.go",
         "walk.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/eventidtest",
@@ -20,6 +21,7 @@ go_test(
     name = "eventidtest_test",
     srcs = [
         "parse_test.go",
+        "tree_test.go",
         "walk_test.go",
     ],
     embed = [":eventidtest"],
