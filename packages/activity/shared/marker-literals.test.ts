@@ -119,15 +119,16 @@ function copiesIn(path: string, source: string): string[] {
   return findings;
 }
 
-/** The code files under `folder`, from the package's root. */
+/** The code files under `folder`, from the package's root, without the folders of other rows. */
 function codeFiles(folder: string): string[] {
   const files: string[] = [];
   const walk = (directory: string) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (!skippedFolders.has(entry.name)) walk(join(directory, entry.name));
+        if (!skippedFolders.has(entry.name) && !folders.includes(relative(root, path))) walk(path);
       } else if (codeFile.test(entry.name)) {
-        files.push(relative(root, join(directory, entry.name)));
+        files.push(relative(root, path));
       }
     }
   };
@@ -136,8 +137,25 @@ function codeFiles(folder: string): string[] {
 }
 
 // The package's code by folder, so each row reads a part of it: the web code and its tests, the
-// server's code and tests, the browser tests, and the speed and calibration tools.
-const folders = ["web/src", "web/test", "server", "shared", "perf", "e2e", "scripts"];
+// server's code and tests, the browser tests, and the speed and calibration tools. The server's
+// larger folders, each surface among them, have rows of their own, which their parent's row leaves
+// out, so each row stays well inside the deadline that a test row has.
+const surfaceFolders = readdirSync(join(root, "server/surfaces"), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && !skippedFolders.has(entry.name))
+  .map((entry) => `server/surfaces/${entry.name}`)
+  .sort();
+const folders = [
+  "web/src",
+  "web/test",
+  "server",
+  "server/model",
+  "server/sources",
+  ...surfaceFolders,
+  "shared",
+  "perf",
+  "e2e",
+  "scripts",
+];
 
 test("the marker module exports the values this test looks for", () => {
   // An empty set would pass every row below.
@@ -153,10 +171,12 @@ test.each(folders)("no code in %s copies a value of the marker module", (folder)
   expect(findings).toEqual([]);
 });
 
-test("the test reads every test file of the package", () => {
-  const tests = folders.flatMap(codeFiles).filter((path) => /\.test\.tsx?$/.test(path));
+test("the test reads every test file of the package, each in one row", () => {
+  const read = folders.flatMap(codeFiles);
+  const tests = read.filter((path) => /\.test\.tsx?$/.test(path));
   const browserTests = codeFiles("e2e").filter((path) => path.endsWith(".e2e.ts"));
   expect([tests.length > 100, browserTests.length > 0]).toEqual([true, true]);
+  expect(read.length).toBe(new Set(read).size);
 });
 
 // Fails if the rules miss a copied marker or route, or flag a common word or a longer name that
