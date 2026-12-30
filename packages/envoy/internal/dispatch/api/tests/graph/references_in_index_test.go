@@ -99,13 +99,13 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		}
 	})
 	referencedBy := recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
-		if _, err := refs.ReferencedBy(ctx, recorded, who, document, text.Origins{}); err != nil {
+		if _, err := refs.PrepareReferencedBy(ctx, recorded, who, document, text.Origins{}); err != nil {
 			t.Fatalf("read what references %s: %v", document, err)
 		}
 	})
 	reads = append(reads,
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
-		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
+		edgeRead{"readEdgeRows' statement as PrepareReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
 
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
 		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {

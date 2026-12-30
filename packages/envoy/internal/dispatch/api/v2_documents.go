@@ -424,12 +424,12 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		referencedBy, err := refs.ReferencedBy(r.Context(), s.Deps.Store.Pool, reader, artifact.RefKey, s.Deps.Origins)
+		backlinks, err := refs.PrepareReferencedBy(r.Context(), s.Deps.Store.Pool, reader, artifact.RefKey, s.Deps.Origins)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		referencedBy = seenReferencedBy(r.Context(), referencedBy)
+		referencedBy := seenReferencedBy(r.Context(), backlinks.Resolve(r.Context(), refs.ConversationsOf(r.Context())))
 		items = make([]artifactReferenceV2, len(referencedBy))
 		for index, edge := range referencedBy {
 			items[index] = artifactReferenceV2{

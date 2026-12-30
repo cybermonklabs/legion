@@ -662,16 +662,31 @@ func mergePending[Key comparable, Target any](
 	}
 }
 
-func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
-	edges, err := resolveEdges(ctx, q, who, Query{
+// PrepareReferencedBy reads document backlinks and defers conversation admission until SQL is done.
+func PrepareReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins) (Prepared[[]model.ReferencedBy], error) {
+	edges, err := prepareEdges(ctx, q, who, Query{
 		Origins: origins, Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})
 	if err != nil {
-		return nil, err
+		return Prepared[[]model.ReferencedBy]{}, err
 	}
+	var recipients recipientSet
+	for _, edge := range edges {
+		recipients.add(edge.recipient)
+		recipients.add(edge.blockRecipient)
+	}
+	return prepared(recipients, func(allowed map[conversationRecipient]bool) []model.ReferencedBy {
+		return referencedByRows(edges, allowed)
+	}), nil
+}
+
+func referencedByRows(edges []resolvedEdge, allowed map[conversationRecipient]bool) []model.ReferencedBy {
 	references := make([]model.ReferencedBy, 0, len(edges))
 	seen := make(map[[2]string]struct{}, len(edges))
 	for _, edge := range edges {
+		if !edge.recipient.allowed(allowed) || !edge.blockRecipient.allowed(allowed) {
+			continue
+		}
 		source := [2]string{edge.Node.Kind, edge.Node.ID}
 		if _, listed := seen[source]; listed {
 			continue
@@ -695,7 +710,7 @@ func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey s
 		}
 		return references[left].ID < references[right].ID
 	})
-	return references, nil
+	return references
 }
 
 func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
