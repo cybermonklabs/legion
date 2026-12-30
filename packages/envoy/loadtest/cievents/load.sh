@@ -7,13 +7,21 @@ ENVOY=$ROOT/packages/envoy
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/pg-url.sh
 . "$ENVOY/scripts/lib/pg-url.sh"
 SMOKE=0
+ANSWERS=
+PASSES=10
+RECEIPTS=1065528
 LISTENER_BIN=
 RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
-USAGE="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
+USAGE="usage: load.sh [--smoke | --answers N [--passes N]] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
+    --answers | --passes)
+      [ "$#" -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || { echo "$USAGE" >&2; exit 2; }
+      if [ "$1" = --answers ]; then ANSWERS=$2; else PASSES=$2; fi
+      shift
+      ;;
     --listener-bin)
       [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
       LISTENER_BIN=$2
@@ -29,8 +37,8 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-OUT=${OUT:-/work/out/ci-events}
-DATA=${DATA:-/work/data/ci-events}
+OUT=${OUT:-${TMPDIR:-/tmp}/ci-events-out}
+DATA=${DATA:-${TMPDIR:-/tmp}/ci-events-data}
 NATS_URL=nats://127.0.0.1:14222
 NATS_URLS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
 LISTENER_URL=http://127.0.0.1:19020
@@ -351,6 +359,56 @@ if [ "$SMOKE" = 1 ]; then
   wait "$OBSERVER" || :
   forget_pid "$OBSERVER"
   printf 'PASS: 60 CI deliveries sent, answered 2xx, one copy each on the stream and each applied or parked once; the control'"'"'s one wrongly signed delivery was answered 401 and verify named it; evidence: %s\n' "$OUT"
+  exit 0
+fi
+
+if [ -n "$ANSWERS" ]; then
+  epoch=$(nats stream info ENVOY_CI_COPIES --json | python3 -c 'import calendar, json, re, sys, time
+stamp = re.fullmatch(r"(.*?)(?:\.(\d+))?Z", json.load(sys.stdin)["created"])
+print(calendar.timegm(time.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S")) * 1000000 + int(((stamp[2] or "") + "000000")[:6]))') ||
+    unknown "the copy stream names no creation time"
+  pg_url_run "$DATABASE" psql -X -v epoch="$epoch" -v receipts="$RECEIPTS" -f "$HERE/fill.sql" > "$OUT/fill.log" 2>&1 ||
+    unknown "the tables were not filled; see $OUT/fill.log"
+  seconds=$((PASSES * 270))
+  jq --arg quiet 5m --arg busy "${seconds}s" '{concurrency, heads_every, phases: [[.phases[] | select(.name == "1x")][0] |
+    (.name = "quiet" | .duration = $quiet), (.name = "answers" | .duration = $busy)]}' "$RATES" > "$DATA/answers-rates.json"
+  answers_with() {
+    "$DATA/bin/replay" answers -nats "$NATS_URL" -database "$1" -receipts "$RECEIPTS" -answers "$ANSWERS" -passes "$PASSES" \
+      -out "$OUT/passes.jsonl" -samples "$OUT/answer-samples.jsonl"
+  }
+  phase quiet start
+  run_phase quiet "$DATA/answers-rates.json" "$OUT/quiet-sent.jsonl" > "$OUT/quiet-replay.log" 2>&1 || failed "the phase without answers fell short; see $OUT/quiet-replay.log"
+  phase quiet end
+  phase answers start
+  run_phase answers "$DATA/answers-rates.json" "$OUT/answers-sent.jsonl" > "$OUT/answers-replay.log" 2>&1 &
+  REPLAY=$!
+  PIDS+=("$REPLAY")
+  taken=1
+  pg_url_run "$DATABASE" answers_with > "$OUT/answers.log" 2>&1 || taken=0
+  wait "$REPLAY" || failed "the ordinary events beside the answers fell short; see $OUT/answers-replay.log"
+  forget_pid "$REPLAY"
+  phase answers end
+  for name in quiet answers; do
+    jq -r 'select(.event | IN("workflow_job", "check_run", "workflow_run", "check_suite")) | select(.status >= 200 and .status < 300) | [.guid, .time] | @tsv' \
+      "$OUT/$name-sent.jsonl" > "$DATA/$name-sent.tsv"
+    pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 > "$OUT/$name-waits.json" << SQL || unknown "the waits of phase $name were not read"
+CREATE TEMP TABLE sends (delivery text, sent_at timestamptz);
+\copy sends FROM '$DATA/$name-sent.tsv'
+SELECT json_build_object('phase', '$name', 'events', count(*), 'not_applied', count(*) FILTER (WHERE a.applied_at IS NULL),
+  'median_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
+  'p99_seconds', percentile_cont(0.99) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
+  'most_seconds', max(extract(epoch FROM a.applied_at - s.sent_at)))
+FROM sends s LEFT JOIN applied_deliveries a ON a.delivery_id = s.delivery AND a.effect LIKE 'ci\_%';
+SQL
+  done
+  cat "$OUT/passes.jsonl" "$OUT/quiet-waits.json" "$OUT/answers-waits.json"
+  tail -n 1 "$OUT/answer-samples.jsonl"
+  stop_sampler
+  kill "$OBSERVER"
+  wait "$OBSERVER" || :
+  forget_pid "$OBSERVER"
+  [ "$taken" = 1 ] || failed "a pass was not taken before the next was due; see $OUT/answers.log"
+  printf 'PASS: Dispatch and the listener took each of %s passes of %s answers before the next was due; evidence: %s\n' "$PASSES" "$ANSWERS" "$OUT"
   exit 0
 fi
 
