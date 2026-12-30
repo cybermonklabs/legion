@@ -97,7 +97,6 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})
 	runner.startJob(jobBlockTextCompaction, func() {
-		documentService.RunBlockTextCompaction(ctx, leases.jobs[jobBlockTextCompaction], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
 	if runner.allows(jobDisplayTreeFill) {
 		if boot.TextTreeFillOff {
