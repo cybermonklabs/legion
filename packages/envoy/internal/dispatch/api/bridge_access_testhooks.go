@@ -12,6 +12,8 @@ import (
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+const AnswerEndedQueryForTest = answerEndedQuery
+
 const AuthSecondsMetricForTest = authSecondsMetric
 
 var CheckStatesSettlerRunForTest = (*checkStatesSettler).run
@@ -23,6 +25,8 @@ func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { ret
 type DocumentSocketReaderForTest = documentSocketReader
 
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
+
+const KeyedClaimTriesForTest = keyedClaimTries
 
 const MaxTokenProjectsForTest = maxTokenProjects
 

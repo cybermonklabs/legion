@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,8 +79,6 @@ var (
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
 const CrossProjectGraceForTest = crossProjectGrace
-
-type CrossProjectOutcomeForTest = crossProjectOutcome
 
 var ErrSearchWithoutOriginForTest = errSearchWithoutOrigin
 
@@ -708,7 +707,7 @@ const SearchWindowCandidatesForTest = searchWindowCandidates
 
 var SearchWindowLimitForTest = searchWindowLimit
 
-func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome crossProjectOutcome) {
+func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
 		source:      source,
 		suggestions: suggestions,

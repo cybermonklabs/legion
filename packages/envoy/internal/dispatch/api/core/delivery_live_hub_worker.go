@@ -158,7 +158,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	now := h.Clock.Now()
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
-	noProject := refused && spec.reader == nil && code == apicode.ProjectNotFound.V1Name()
+	noProject := refused && spec.reader == nil && code == apicode.ProjectNotFound
 	if err == nil || refused && !noProject {
 		h.holdLegionSubsLocked(g, view, checks, now)
 	}

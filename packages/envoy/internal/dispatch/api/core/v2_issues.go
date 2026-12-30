@@ -205,7 +205,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !ViewerReads(viewer, LegionProjectOf(key)) }), nil
+		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !viewer.Reads(LegionProjectOf(key)) }), nil
 	} else if ref != nil {
 		if err := validateIssueRef(*ref); err != nil {
 			s.WriteHandlerError(w, r, err)
