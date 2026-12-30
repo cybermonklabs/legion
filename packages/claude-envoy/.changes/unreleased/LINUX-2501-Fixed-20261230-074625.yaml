@@ -4,9 +4,10 @@ body: |-
   the events of the Claude Code mod too large. Claude Code refuses a request body over 4,194,304
   characters, and the mod sent all its waiting events in one request, so Claude Code refused all
   of them: the picture's row, the end of the turn and any other event that waited with them. The
-  mod now sends its events in order, in requests under that limit. An event that is over the
-  limit alone goes without the bytes of its pictures and documents, and names their size in
-  place of them. The view shows a picture as a placeholder, so it does not need those bytes.
+  mod now sends its events in order and ends a request before it passes that limit. An event that
+  is over the limit alone goes without the bytes of its pictures and documents, and names their
+  size in place of them; nothing reads those bytes from the event. An event whose text alone is
+  over the limit is still refused, but it no longer takes other events with it.
 time: 2026-12-30T07:46:25Z
 custom:
     Issue: LINUX-2501
