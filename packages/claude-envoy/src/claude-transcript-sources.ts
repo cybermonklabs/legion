@@ -169,6 +169,7 @@ export interface ClaudeTranscriptStart {
   readonly transcript: string
   readonly source: string | undefined
   readonly launch: () => ProcessArguments | undefined
+  readonly inPane: boolean
   readonly previous: ServedBefore
   readonly readUntil: number
 }
@@ -193,15 +194,16 @@ async function sessionLeft(
 }
 
 export async function claudeSources(start: ClaudeTranscriptStart): Promise<KeptSources> {
-  const { kept, previous, readUntil, source, transcript } = start
+  const { inPane, kept, previous, readUntil, source, transcript } = start
   if (kept?.complete && (source === "resume" || source === "compact")) {
-    return { complete: addsOnlyItsOwnWords(start.launch()), sessions: [] }
+    return { complete: addsOnlyItsOwnWords(start.launch(), inPane), sessions: [] }
   }
   const copy = await readCopy(transcript, readUntil)
   const firstOfProcess =
     previous.kind === "nothing" ||
     (previous.kind === "session" && previous.id === start.claudeSession)
-  if (source === "startup" && firstOfProcess && !copy.rows && opensNoConversation(start.launch())) {
+  const began = source === "startup" && firstOfProcess && !copy.rows
+  if (began && opensNoConversation(start.launch(), inPane)) {
     return { complete: true, sessions: [] }
   }
   const left = await sessionLeft(start, copy, firstOfProcess)
