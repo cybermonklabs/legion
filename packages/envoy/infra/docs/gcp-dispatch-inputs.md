@@ -125,7 +125,7 @@ instance's `deletionProtectionEnabled`, which refuses a delete from the API or t
 and the `dispatch` database's `deletionPolicy` `PREVENT` (otherwise `DELETE`), which keeps an
 instance replacement from deleting the database first.
 It guards only what the component makes: its own cluster, its own Cloud SQL instance and `dispatch` database, the Tailscale Service, and the Web Push key.
-A cluster that `existingCluster` names, an instance that `existingDatabaseInstance` names, its database, and a network that `existingNetwork` names keep only the protection that their own program gives them.
+A cluster that `existingCluster` names, an instance that `existingDatabaseInstance` names, its database, and a network that `existingNetwork` or `adoptedNetwork` names keep only the protection that their own program gives them.
 `existingNamespace`, `false` by default, makes the component use
 the namespace as it exists in the cluster rather than create it, for a deployment where another
 program owns the namespace. On a stack that has already applied, turning it on removes the
@@ -202,6 +202,16 @@ instance the component no longer makes. Without `existingCluster` it refuses
 `regionalNetwork: false`, since the component's own cluster takes its addresses from that
 subnetwork, and beside `existingNetwork` it refuses `regionalNetwork` set at all.
 
+Set `adoptedNetwork` to use a caller-owned VPC and subnet while this component manages the
+Autopilot cluster and Cloud SQL instance. Set `network` to
+`projects/<project>/global/networks/<name>` and `subnetwork` to
+`projects/<project>/regions/<region>/subnetworks/<name>`. Compute self links are also accepted.
+The subnet must be in the network's project and the cluster's region. This component registers
+no network, subnet, router, Cloud NAT, private services access range, or connection. Keep the
+subnet, network admission, and private services access connection ready for both resources.
+Use plain strings for both paths and leave `existingCluster`, `existingDatabaseInstance`,
+`existingNetwork` and `regionalNetwork` unset.
+
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
 carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
@@ -237,8 +247,8 @@ both modes build, but this mode always makes its own cluster on the subnetwork. 
 nothing, and the component refuses `false` as `regionalNetwork false leaves the cluster clusterOnly
 builds no subnetwork: unset regionalNetwork`. It refuses every other input by name, as `<input>
 configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly`.
-`existingCluster`, `existingDatabaseInstance` and `existingNetwork` are among them, since this
-mode always makes its own cluster on its own network and uses no database. So are `databaseName`,
+`existingCluster`, `existingDatabaseInstance`, `existingNetwork` and `adoptedNetwork` are among
+them, since this mode always makes its own cluster on its own network and uses no database. So are `databaseName`,
 `databaseUser` and `databasePassword`. It also refuses `tailnetAuthKey` and `tailnetIdentity` by
 their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
 build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
