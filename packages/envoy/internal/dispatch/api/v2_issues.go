@@ -447,6 +447,7 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
+	declareReadBoundAtCut(w, r, issueReadAtCutReadBound)
 	key := r.PathValue("key")
 	query := core.V2Query[issueReadV2Query](r)
 	var shape core.ReadShape

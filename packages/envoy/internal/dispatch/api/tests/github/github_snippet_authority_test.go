@@ -21,9 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -47,6 +49,7 @@ type snippetAuthorityGitHub struct {
 	denied     map[string]bool
 	arrivals   []snippetAuthorityArrival
 	holdToken  string
+	refresh    time.Duration
 	arrived    chan struct{}
 	release    chan struct{}
 }
@@ -61,6 +64,13 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case r.URL.Path == "/login/oauth/access_token":
+			if g.refresh > 0 {
+				select {
+				case <-time.After(g.refresh):
+				case <-r.Context().Done():
+					return
+				}
+			}
 			fmt.Fprint(w, `{"access_token":"ghu_refreshed","expires_in":28800,"refresh_token":"ghr_rotated","refresh_token_expires_in":15897600,"token_type":"bearer"}`)
 		case r.URL.Path == "/graphql":
 			var query struct {
@@ -181,6 +191,14 @@ func (rig *snippetAuthorityRig) Connect(t *testing.T, person string, id int64) {
 	sealed := "gh1:" + base64.RawURLEncoding.EncodeToString(seal.Seal(nil, nil, []byte("ghu_"+person), []byte("access\x00"+owner)))
 	apitest.SeedExec(t, rig.database, "linked connection", `insert into github_connections
 		(issuer, subject, state, github_user_id, github_login, access_token) values ($1,$2,'connected',$3,$2,$4)`, issuer, person, id, sealed)
+}
+
+func (rig *snippetAuthorityRig) connectExpired(t *testing.T) {
+	t.Helper()
+	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
+	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey), "alice", principal, githuboauth.User{ID: 10, Login: "alice"},
+		githuboauth.Tokens{AccessToken: principal.Subject + "_expired_not_a_secret", RefreshToken: principal.Subject + "_refresh_not_a_secret", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
+	apitest.SeedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
 }
 
 func (rig *snippetAuthorityRig) response(t *testing.T, process int, person, ref, path string) *httptest.ResponseRecorder {
@@ -309,10 +327,7 @@ func TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses(t *testing.T) {
 func TestASnippetReadRefreshesAnExpiredTokenAndKeepsTheConnection(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
-	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey), "alice", principal, githuboauth.User{ID: 10, Login: "alice"},
-		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
-	apitest.SeedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+	rig.connectExpired(t)
 	connection := func() (state string, generation int64) {
 		t.Helper()
 		if err := rig.database.Pool.QueryRow(t.Context(), `select state, token_generation from github_connections`).Scan(&state, &generation); err != nil {
@@ -325,6 +340,23 @@ func TestASnippetReadRefreshesAnExpiredTokenAndKeepsTheConnection(t *testing.T) 
 	requireLines(t, answer, snippetCommit, 10, 12)
 	if state, after := connection(); state != "connected" || after != before+1 {
 		t.Errorf("after the read the connection is %s at token generation %d, want connected at %d", state, after, before+1)
+	}
+}
+
+func TestASnippetReadWhoseTokenRefreshOutlivesTheDefaultSendsItsLines(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.connectExpired(t)
+	rig.github.refresh = apitest.ApiReadBound + apitest.ApiReadBound/2
+	server, _ := apitest.AnswerSocketServer(t, rig.handlers[0], httpanswer.Options{Bounds: httpanswer.Bounds{Read: apitest.ApiReadBound}})
+	read := apitest.ReadThroughBoundary(t, server, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12))
+	var answer apiMoveGithub.GitHubSnippetAnswerForTest
+	if err := json.Unmarshal(read.Body, &answer); read.Status != http.StatusOK || err != nil {
+		t.Fatalf("a snippet whose token refresh outlives the default answered %d %q after %s, want its lines", read.Status, read.Body, read.Took)
+	}
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if read.Took < rig.github.refresh {
+		t.Errorf("the snippet took %s, less than its %s refresh, so it does not show the declaration", read.Took, rig.github.refresh)
 	}
 }
 

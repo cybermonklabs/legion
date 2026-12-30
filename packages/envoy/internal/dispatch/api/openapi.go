@@ -807,6 +807,9 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
+	if facts.Method == http.MethodGet {
+		codes = append(codes, apicode.RequestTimeout)
+	}
 	if !p.CallerIntrospection {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)

@@ -1,4 +1,5 @@
-// Package httpanswer bounds HTTP response writes and recovers handler-goroutine panics.
+// Package httpanswer bounds HTTP response writes and a read's wait for its answer, and recovers
+// handler-goroutine panics.
 //
 // The boundary only sets its connection's deadlines, every one through one function, and only
 // until the connection is hijacked. It clears and lifts none: net/http clears the write deadline
@@ -10,11 +11,21 @@
 // stream arm again before each write and each flush, the boundary's last flush included, so what
 // net/http sends after the handler returns goes out under a deadline that has not passed. An
 // abort sets both deadlines to the moment it aborts.
+//
+// A GET or HEAD also has a read deadline, counted on the boundary's clock from the moment the
+// boundary receives it (Bounds.Read). It ends the request's context with a cause of its own
+// (accesslog.ErrReadDeadline), from a timer and never from a goroutine that races the handler.
+// The timer stops when the handler declares a download, an event stream, a fixed end or an
+// upgrade, and when the answer's header goes to net/http, where the bound of the answer's kind
+// takes over. A route's own bound (DeclareReadBound) moves it. When the deadline has passed before
+// the answer's header went out, the boundary sends its 503 in place of whatever the handler
+// answers or declares, but a recovered panic keeps its fixed 500.
 package httpanswer
 
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -54,11 +65,22 @@ const (
 // WholeBound is a whole answer's production write budget, counted from its header.
 const WholeBound = 25 * time.Second
 
-// Bounds holds write budgets. Zero selects production defaults.
+// ReadBound is a GET's or HEAD's production read bound: the longest the boundary waits, from the
+// moment it receives the request, for the answer's header, unless the route declares a bound of its
+// own (DeclareReadBound) or an answer of another kind.
+const ReadBound = 20 * time.Second
+
+// OwnBoundMargin is how long a route's declared read bound (DeclareReadBound) outlasts a bound
+// that the route sets in code for the same work, so that the route's own bound ends that work
+// first, with the answer it gives today.
+const OwnBoundMargin = 5 * time.Second
+
+// Bounds holds write budgets and a read's bound. Zero selects production defaults.
 type Bounds struct {
 	Whole      time.Duration
 	Download   time.Duration
 	EventFrame time.Duration
+	Read       time.Duration
 }
 
 // Options supplies the server's clock, bounds, metrics registry and logger.
@@ -89,10 +111,15 @@ func (b Bounds) defaults() Bounds {
 	if b.EventFrame == 0 {
 		b.EventFrame = 10 * time.Second
 	}
+	if b.Read == 0 {
+		b.Read = ReadBound
+	}
 	return b
 }
 
-// Declare names an answer before its first transport header is committed.
+// Declare names an answer before its first transport header is committed. A download, an event
+// stream and an upgrade stop the read deadline; one declared after the deadline passed still gets
+// the boundary's 503.
 func Declare(w http.ResponseWriter, kind Kind) {
 	answer := find(w)
 	if answer == nil {
@@ -105,6 +132,9 @@ func Declare(w http.ResponseWriter, kind Kind) {
 		panic("httpanswer: answer kind declared after commitment")
 	}
 	answer.setKind(kind)
+	if kind != Whole {
+		answer.stopRead()
+	}
 }
 
 // BeginFrame arms an event stream's write budget for the frame it begins.
@@ -115,7 +145,7 @@ func BeginFrame(w http.ResponseWriter) {
 }
 
 // DeclareUntil names an answer whose every write and flush ends at end, before its first
-// transport header is committed.
+// transport header is committed. It stops the read deadline, as Declare does.
 func DeclareUntil(w http.ResponseWriter, end time.Time) {
 	answer := find(w)
 	if answer == nil {
@@ -126,6 +156,18 @@ func DeclareUntil(w http.ResponseWriter, end time.Time) {
 	}
 	answer.setKind(fixedEnd)
 	answer.end = end
+	answer.stopRead()
+}
+
+// DeclareReadBound gives a GET's or HEAD's read a bound of its own, counted from now, in place of
+// the read's default bound or of the bound it declared before: at that bound the boundary ends the
+// read with the same 503, whose error names this bound. It does nothing once the read deadline has
+// passed, once the handler has declared another kind of answer, or once the answer's header has
+// gone to net/http.
+func DeclareReadBound(w http.ResponseWriter, bound time.Duration) {
+	if answer := find(w); answer != nil {
+		answer.declareRead(bound)
+	}
 }
 
 func find(w http.ResponseWriter) *writer {
@@ -142,7 +184,8 @@ func find(w http.ResponseWriter) *writer {
 	return nil
 }
 
-// Wrap applies one write-deadline and recovery boundary to every mount beneath next.
+// Wrap applies one write-deadline, read-deadline and recovery boundary to every mount beneath
+// next.
 func Wrap(next http.Handler, options Options) http.Handler {
 	options.Clock = cmp.Or[clock.Clock](options.Clock, clock.Real())
 	options.Bounds = options.Bounds.defaults()
@@ -154,6 +197,10 @@ func Wrap(next http.Handler, options Options) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer := &writer{ResponseWriter: w, options: &options, observation: accesslog.AnswerObservation{Whole: true}}
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			r = answer.startRead(r)
+			defer answer.endRead()
+		}
 		if r.Body != nil && r.Body != http.NoBody {
 			answer.body.ReadCloser = r.Body
 			inner := *r
@@ -179,6 +226,11 @@ type writer struct {
 	hijacked    net.Conn
 	held        *[accesslog.BufferBeforeChunkingSize]byte
 	heldLen     int
+	read        context.Context
+	cancelRead  context.CancelCauseFunc
+	readTimer   clock.Timer
+	readBound   time.Duration
+	readCut     bool
 }
 
 type requestBody struct {
@@ -192,6 +244,64 @@ func (b *requestBody) Read(p []byte) (int, error) {
 		b.ended = true
 	}
 	return n, err
+}
+
+type readDeadlineCause struct{ bound time.Duration }
+
+func (c readDeadlineCause) Error() string {
+	return fmt.Sprintf("the read ran past its %s bound", c.bound)
+}
+
+func (readDeadlineCause) Unwrap() error { return accesslog.ErrReadDeadline }
+
+const readTimeoutBody = "{\"code\":\"REQUEST_TIMEOUT\",\"error\":\"%s; send it again\"}\n"
+
+func (w *writer) startRead(r *http.Request) *http.Request {
+	w.read, w.cancelRead = context.WithCancelCause(r.Context())
+	w.armRead(w.options.Bounds.Read)
+	return r.WithContext(w.read)
+}
+
+func (w *writer) armRead(bound time.Duration) {
+	cancel := w.cancelRead
+	w.readBound = bound
+	w.readTimer = w.options.Clock.AfterFunc(bound, func() { cancel(readDeadlineCause{bound}) })
+}
+
+func (w *writer) declareRead(bound time.Duration) {
+	if w.readTimer == nil || !w.stopReadTimer() {
+		return
+	}
+	w.armRead(bound)
+}
+
+func (w *writer) stopRead() {
+	if w.readTimer != nil {
+		w.stopReadTimer()
+		w.readTimer = nil
+	}
+}
+
+func (w *writer) stopReadTimer() bool {
+	if w.readTimer.Stop() {
+		return true
+	}
+	w.cancelRead(readDeadlineCause{w.readBound})
+	return false
+}
+
+func (w *writer) endRead() {
+	w.stopRead()
+	w.cancelRead(nil)
+}
+
+func (w *writer) readEnded() (readDeadlineCause, bool) {
+	var cause readDeadlineCause
+	return cause, w.read != nil && errors.As(context.Cause(w.read), &cause)
+}
+
+func (w *writer) readCutErr() error {
+	return context.Cause(w.read)
 }
 
 type deadline uint8
@@ -276,6 +386,16 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 }
 
 func (w *writer) answerInternal() {
+	w.answerFixed(http.StatusInternalServerError, internalBody)
+}
+
+func (w *writer) answerReadDeadline(cause readDeadlineCause) {
+	w.answerFixed(http.StatusServiceUnavailable, fmt.Sprintf(readTimeoutBody, cause.Error()), [2]string{"Retry-After", "1"}, [2]string{"Cache-Control", "no-store"})
+	w.readCut = true
+	w.observation.Record(accesslog.ReadDeadline)
+}
+
+func (w *writer) answerFixed(status int, body string, headers ...[2]string) {
 	w.status, w.heldLen = 0, 0
 	w.setKind(Whole)
 	header := w.Header()
@@ -286,9 +406,12 @@ func (w *writer) answerInternal() {
 	}
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Content-Type-Options", "nosniff")
-	header.Set("Content-Length", strconv.Itoa(len(internalBody)))
-	w.WriteHeader(http.StatusInternalServerError)
-	written, _ := io.WriteString(w, internalBody)
+	for _, pair := range headers {
+		header.Set(pair[0], pair[1])
+	}
+	header.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	written, _ := io.WriteString(w, body)
 	w.observation.FixedBody = int64(written)
 }
 
@@ -308,6 +431,9 @@ func (w *writer) setKind(kind Kind) {
 }
 
 func (w *writer) beginFrame() {
+	if w.readCut {
+		return
+	}
 	if w.kind != EventStream {
 		panic("httpanswer: frame on a non-event answer")
 	}
@@ -384,6 +510,10 @@ func (w *writer) WriteHeader(status int) {
 		return
 	}
 	if status == http.StatusSwitchingProtocols {
+		w.stopRead()
+		if _, ended := w.readEnded(); ended {
+			return
+		}
 		w.status = status
 		w.observation.Status = status
 		w.observation.CommittedAt = w.options.Clock.Now()
@@ -399,6 +529,10 @@ func (w *writer) WriteHeader(status int) {
 func (w *writer) commit() error {
 	if w.observation.Status != 0 || w.status < http.StatusOK {
 		return nil
+	}
+	w.stopRead()
+	if cause, ended := w.readEnded(); ended && w.observation.Outcome != accesslog.Panic500 {
+		w.answerReadDeadline(cause)
 	}
 	w.observation.Status = w.status
 	w.observation.CommittedAt = w.options.Clock.Now()
@@ -442,6 +576,9 @@ func bodyAllowed(status int) bool {
 }
 
 func (w *writer) Write(body []byte) (int, error) {
+	if w.readCut {
+		return 0, w.readCutErr()
+	}
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
@@ -457,6 +594,9 @@ func (w *writer) Write(body []byte) (int, error) {
 	}
 	if err := w.commit(); err != nil {
 		return 0, err
+	}
+	if w.readCut {
+		return 0, w.readCutErr()
 	}
 	return w.write(body)
 }
@@ -504,6 +644,10 @@ func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err := w.commit(); err != nil {
 		return nil, nil, err
 	}
+	w.stopRead()
+	if _, ended := w.readEnded(); ended {
+		return nil, nil, w.readCutErr()
+	}
 	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
 		w.setKind(Upgrade)
@@ -519,6 +663,9 @@ func (w *writer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 type writerOnly struct{ io.Writer }
 
 func (w *writer) ReadFrom(source io.Reader) (int64, error) {
+	if w.readCut {
+		return 0, w.readCutErr()
+	}
 	from, optimized := w.ResponseWriter.(io.ReaderFrom)
 	if !optimized || w.kind == Download {
 		buffer := copyBuffers.Get().(*[copyChunk]byte)
@@ -530,6 +677,9 @@ func (w *writer) ReadFrom(source io.Reader) (int64, error) {
 	}
 	if err := w.commit(); err != nil {
 		return 0, err
+	}
+	if w.readCut {
+		return 0, w.readCutErr()
 	}
 	if err := w.arm(); err != nil {
 		return 0, err

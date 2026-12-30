@@ -37,6 +37,8 @@ func ArtifactUploadPreparationInputForTest(v *ArtifactUploadPreparation) *artifa
 	return &v.Input
 }
 
+var ArtifactVersionReadBoundsForTest = artifactVersionReadBounds
+
 const AsOfCallerForTest = AsOfCallerForAPI
 
 const AsOfMemberReadsForTest = AsOfMemberReadsForAPI
@@ -156,6 +158,8 @@ type EventListOptionsFieldsForTest struct {
 	Descending bool
 	Limit      int
 }
+
+const FileOpenReadBoundForTest = fileOpenReadBound
 
 var GzipListAnswerForTest = gzipListAnswer
 

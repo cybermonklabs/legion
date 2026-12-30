@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+const AgentPodsReadBoundForTest = agentPodsReadBound
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerRowForTest = asOfCallerRow
@@ -60,6 +62,10 @@ var CallerRuleAlternativeForTest = callerRuleAlternative
 
 var CallerRuleRefusalsForTest = callerRuleRefusals
 
+const CheckResultsReadBoundForTest = checkResultsReadBound
+
+const CommentsAtCutReadBoundForTest = commentsAtCutReadBound
+
 var ComposedRoutesForTest = composedRoutes
 
 const ContextEndLineForTest = contextEndLine
@@ -80,6 +86,12 @@ const HorizonObserveEveryForTest = horizonObserveEvery
 
 const IncludedPageMaxForTest = includedPageMax
 
+const IssueListingAtCutReadBoundForTest = issueListingAtCutReadBound
+
+const IssueReadAtCutReadBoundForTest = issueReadAtCutReadBound
+
+const IssueReadReadBoundForTest = issueReadReadBound
+
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
 type LayerJudgeForTest = layerJudge
@@ -95,6 +107,8 @@ var MarkPathIDHiddenForTest = markPathIDHidden
 type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
+
+const MergeBotShadowReadBoundForTest = mergeBotShadowReadBound
 
 var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
 
@@ -130,6 +144,8 @@ var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
 
 var PressTimeWaitForTest = (*pressTime).wait
 
+const PriorityReadBoundForTest = priorityReadBound
+
 var ProvesControllerSessionForTest = provesControllerSession
 
 type RawFieldForTest = rawField
@@ -141,6 +157,8 @@ var RawFieldMatchForTest = rawFieldMatch
 type ReadWritesForTest = readWrites
 
 type ReferenceRowV2ForTest = referenceRowV2
+
+const ReferencesReadBoundForTest = referencesReadBound
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
@@ -181,6 +199,8 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
 
 var ServerDeleteLegionSettingForTest = (*server).deleteLegionSetting
+
+var ServerForwardMergeBoundForTest = (*server).forwardMergeBound
 
 var ServerGateCallerRuleForTest = (*server).gateCallerRule
 

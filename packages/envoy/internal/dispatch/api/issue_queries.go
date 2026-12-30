@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -267,6 +268,7 @@ var issueSubjectsJoins = `left join (
 	) open_asks on open_asks.issue_key = i.key`
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	declareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
@@ -361,6 +363,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	cut, atCut := asof.CutFrom(r.Context())
 	deadline := time.Now().Add(s.issueStreamBound())
+	if page == nil && !atCut {
+		httpanswer.DeclareReadBound(w, s.issueStreamReadBound())
+	}
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			s.streamIssues(w, r, deadline, priorityListings.keys, []any{priority, open}, false, nil)
@@ -816,6 +821,9 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 }
 
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
+	if !declareReadBoundAtCut(w, r, issueReadAtCutReadBound) {
+		httpanswer.DeclareReadBound(w, issueReadReadBound)
+	}
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return

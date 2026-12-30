@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -551,6 +552,9 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
 	body, live, err := s.readPriorities(r.Context(), projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

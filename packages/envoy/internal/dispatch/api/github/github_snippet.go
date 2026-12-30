@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,7 +112,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
 		}
 	}
-	reader, as, err := s.snippetReader(r, caller, human)
+	reader, as, err := s.snippetReader(w, r, caller, human)
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
 		reader, as = githubauthority.Reader{}, githubapp.Credential{}
@@ -126,6 +127,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
+	httpanswer.DeclareReadBound(w, snippetReadBound)
 	file, err := s.GithubSnippets.Read(r.Context(), s.Deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
 		warn("dispatch: the file of a GitHub snippet could not be read", err)
