@@ -122,6 +122,21 @@ describe("the context ring", () => {
     }
   });
 
+  test("the ring says its tokens as its description, and a held Enter opens the panel once", async () => {
+    const user = userEvent.setup();
+    const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);
+    try {
+      const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
+      expect(ring).toHaveAccessibleDescription("68,000 of 200,000 tokens");
+      act(() => ring.focus());
+      await user.keyboard("{Enter>4/}");
+      expect(ring).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
   test("Escape closes the panel and leaves the focus on the ring", async () => {
     const user = userEvent.setup();
     const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);

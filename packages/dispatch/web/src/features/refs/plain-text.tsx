@@ -5,7 +5,6 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useSt
 import type { DisplayTree } from "../../api/types";
 import {
   citedReferences,
-  type MarkdownHeadline,
   type ReferenceName,
   type ReferenceNameLookup,
   type ReferenceNaming,
@@ -207,10 +206,7 @@ function useOwnNameReads(
   );
 }
 
-export function useReferenceNames(
-  addresses: readonly string[],
-  issue: string | undefined
-): { names: ReferenceNameLookup; reads: ReactNode } {
+export function useReferenceNames(addresses: readonly string[], issue: string | undefined) {
   const lookup = useNameLookup();
   const reads = useOwnNameReads(addresses, issue, lookup);
   return { names: lookup.names, reads };
@@ -237,7 +233,7 @@ export function usePlainHeadline(
     source,
     taskComments,
   }: PlainHeadlineOptions
-): { reads: ReactNode; text: MarkdownHeadline | undefined } {
+) {
   const lookup = useNameLookup(seed);
   const [asksQuestions, setAsksQuestions] = useState(false);
   const questionMap = useQuestionMap(source, asksQuestions).answer;
