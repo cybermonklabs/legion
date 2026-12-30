@@ -84,6 +84,14 @@ ci_reconcile_passes server repositories
 ci_repair_needs open repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
+codegraph_attempts server repositories
+codegraph_chains server repositories
+codegraph_engines server repositories
+codegraph_index_watermarks server repositories
+codegraph_lists server repositories
+codegraph_runs server repositories
+codegraph_sources server repositories
+codegraph_withdrawals server repositories
 comment_block_refs link repositories
 comment_block_state project content
 comment_block_texts project content

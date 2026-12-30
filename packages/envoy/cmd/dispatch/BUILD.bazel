@@ -797,6 +797,7 @@ go_test(
     tools = [
         "git",
         "jq",
+        "zstd",
     ],  # keep
     visibility = [
         "//packages/envoy:__pkg__",
