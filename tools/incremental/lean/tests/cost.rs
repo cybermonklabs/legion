@@ -14,6 +14,7 @@ use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The size of the shared library that each module of `Use` loads.
 const LIBRARY: u64 = 1 << 20;
@@ -541,6 +542,17 @@ type Writes = Vec<(PathBuf, String)>;
 const GUESSED: &str = "guessed";
 const DECIDED: &str = "decided";
 
+/// Where the thread is then that loads the project: it has it, or knows that there is none, and ends.
+const LOADED: &str = "loaded";
+
+fn names_of_threads(dir: &str) -> BTreeSet<String> {
+    let names = fs::read_dir(dir).into_iter().flatten().flatten();
+    names
+        .filter_map(|thread| fs::read_to_string(thread.path().join("comm")).ok())
+        .map(|name| name.trim().to_owned())
+        .collect()
+}
+
 impl Project {
     fn apart(&self, text: &str) -> String {
         text.replace(self.0.to_str().unwrap(), "@")
@@ -572,14 +584,12 @@ impl Project {
         json
     }
 
-    /// The directory by which a test holds a run at this place, or at none (`src/hold.rs`).
-    fn holds(&self, at: Option<&str>) -> PathBuf {
+    /// The directory by which a test holds a run at these places (`src/hold.rs`).
+    fn holds(&self, at: &[&str]) -> PathBuf {
         let dir = self.0.join("holds");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).unwrap();
-        if let Some(at) = at {
-            fs::write(dir.join(format!("{at}.hold")), "").unwrap();
-        }
+        at.iter().for_each(|at| fs::write(dir.join(format!("{at}.hold")), "").unwrap());
         dir
     }
 
@@ -587,7 +597,42 @@ impl Project {
     /// Lake wrote these files.
     fn run_while(&self, at: Option<&str>, writes: &Writes, fails: bool) -> (Came, String) {
         settle();
-        let (holds, loading) = (self.holds(at), json!({"after": at, "write": writes, "fails": fails}).to_string());
+        self.run_held(&self.holds(at.as_slice()), &json!({"after": at, "write": writes, "fails": fails}))
+    }
+
+    /// Builds it, and has Lake load it before the run decides anything: the run waits with its guess until the thread that loads
+    /// the project has ended. Gives also whether the run came to where it has decided all that it can with its guess.
+    fn run_after_the_load(&self, fails: bool) -> (Came, String, bool) {
+        settle();
+        let holds = self.holds(&[LOADED, GUESSED, DECIDED]);
+        let at = |place: &str, what: &str| holds.join(format!("{place}.{what}"));
+        let (hold, reached) = (|place: &str| at(place, "hold"), |place: &str| at(place, "reached"));
+        let has_ended = AtomicBool::new(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let until = |what: &dyn Fn() -> bool| {
+            while !what() && !has_ended.load(Ordering::Relaxed) && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        std::thread::scope(|scope| {
+            let lets_go = scope.spawn(|| {
+                until(&|| reached(LOADED).exists());
+                let threads = format!("/proc/{}/task", fs::read_to_string(reached(LOADED)).unwrap_or_default());
+                fs::remove_file(hold(LOADED)).unwrap();
+                until(&|| !names_of_threads(&threads).contains("load"));
+                fs::remove_file(hold(GUESSED)).unwrap();
+                until(&|| reached(DECIDED).exists());
+                fs::remove_file(hold(DECIDED)).unwrap();
+                reached(DECIDED).exists()
+            });
+            let (came, said) = self.run_held(&holds, &json!({"after": null, "write": [], "fails": fails}));
+            has_ended.store(true, Ordering::Relaxed);
+            (came, said, lets_go.join().unwrap())
+        })
+    }
+
+    fn run_held(&self, holds: &Path, loading: &Value) -> (Came, String) {
+        let loading = loading.to_string();
         let more = [("INCREMENTAL_PROFILE", "1"), ("LOADING", &*loading), ("LEANPLUG_HOLDS", holds.to_str().unwrap())];
         let (is_good, ran, cost, [ends, said]) = self.try_with(&more);
         let profile = said.lines().find_map(|line| serde_json::from_str::<Value>(line).ok()).unwrap_or_default();
@@ -607,7 +652,7 @@ impl Project {
     /// Begins to build it and kills that run once it has come to this place.
     fn run_killed_at(&self, place: &str) {
         settle();
-        let holds = self.holds(Some(place));
+        let holds = self.holds(&[place]);
         let mut command = Command::new(env!("CARGO_BIN_EXE_leanplug"));
         let mut run = self.with(&mut command, &[], &[("LEANPLUG_HOLDS", holds.to_str().unwrap())]).spawn().unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -679,6 +724,54 @@ fn a_run_decides_while_the_project_is_loaded() {
     assert_eq!((same.started_over, same.ran.len()), (false, 0));
     let one = both_once("one", |project| project.write("Use.M3", TEXT), DECIDED, nothing);
     assert_eq!((one.started_over, names(&one.ran)), (false, vec!["Use.M3"]));
+}
+
+/// Lake has the project before the run has decided anything. Where it is another one than the run began with, the run starts over
+/// there: it does not decide all first with a project that nobody has any more.
+#[test]
+fn a_run_starts_over_as_soon_as_lake_has_another_project() {
+    type Before = fn(&Project);
+    let cases: [(&str, Before, bool, &[&str]); 5] = [
+        ("nothing", |_| (), false, &[]),
+        ("a text", |project| project.write("Use.M3", TEXT), false, &["Use.M3"]),
+        ("an import", |project| project.write("Use.M3", IMPORTS), true, &["Use.M3"]),
+        (
+            "a new module",
+            |project| {
+                project.write("Use.M4", "import Fast\n");
+                project.has(5);
+            },
+            true,
+            &["Use.M4"],
+        ),
+        ("an option", |project| project.says(&project.with_option()), true, &["Use.M0", "Use.M1", "Use.M2", "Use.M3"]),
+    ];
+    for (name, before, is_another, ran) in cases {
+        let project = Project::new(&format!("soon-{}", name.replace(' ', "-")), "-- one\n", 4);
+        project.run();
+        before(&project);
+        let (came, said, has_decided) = project.run_after_the_load(false);
+        assert_eq!((came.is_good, came.began, came.started_over), (true, true, is_another), "{name}: {said}");
+        assert_eq!(names(&came.ran), ran, "{name}");
+        assert_eq!(has_decided, !is_another, "{name}: whether it decided all with what it began with");
+        let (again, said) = project.run_while(Some(DECIDED), &Vec::new(), false);
+        assert_eq!(
+            (again.ran.len(), again.began, again.started_over),
+            (0, true, false),
+            "{name}: the run after it: {said}"
+        );
+    }
+}
+
+/// That Lake can not load the project is told as it is then too, and nobody takes it for another project.
+#[test]
+fn an_error_of_a_load_that_ends_early_is_told() {
+    let project = Project::new("soon-fails", "-- one\n", 4);
+    project.run();
+    project.write("Use.M3", TEXT);
+    let (failed, said, _) = project.run_after_the_load(true);
+    assert_eq!((failed.is_good, failed.ran.len(), &*failed.ends), (false, 0, ""), "{said}");
+    assert!(said.contains("lakeside ended before it answered"), "{said}");
 }
 
 /// What the last run kept is only a guess, and the project is another one when this run begins.

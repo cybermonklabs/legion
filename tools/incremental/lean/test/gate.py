@@ -33,6 +33,7 @@ TESTS = {
         ("lean", "cost", BROKEN + "while_it_kept_the_project"),
         ("lean", "cost", BROKEN + "while_it_kept_the_headers"),
     ],
+    "guessed-long": [("lean", "cost", "a_run_starts_over_as_soon_as_lake_has_another_project")],
     "guessed-sources": [
         ("lean", "cost", BEFORE + "an_import"),
         ("lean", "cost", WHILE + "a_source_before_it_decides"),

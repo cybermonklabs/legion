@@ -253,6 +253,10 @@ FAULTS = {
         "a run that began with other sources or other imports goes on",
         [("plug.rs", "if !self.0.graph.is_same(graph) {", 'if !self.0.graph.is_same(graph) && !crate::fault("guessed-sources") {')],
     ),
+    "guessed-long": (
+        "a run goes on to the gate with a project of which it is known that Lake loads another one",
+        [("plug.rs", "        if let Some(first) = &mut self.first\n", '        if let Some(first) = self.first.as_mut().filter(|_| !crate::fault("guessed-long"))\n')],
+    ),
     "guessed-names": (
         "a run that began with other modules than those that Lake loads goes on",
         [

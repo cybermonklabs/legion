@@ -139,6 +139,18 @@ enum Looked {
 pub struct Guess(Arc<Shared>);
 
 impl Guess {
+    /// Why the project that Lake loaded is another one, where the answer of `lakeside` or the graph says so. It looks at nothing
+    /// but these, so it can be asked as soon as both are there, and `None` says nothing of the rest ([`Guess::is_wrong`]).
+    pub fn is_another(&self, project: &Project, graph: &Graph) -> Option<String> {
+        if self.0.project.said() != project.said() {
+            return Some("Lake loads another project".to_owned());
+        }
+        if !self.0.graph.is_same(graph) {
+            return Some("a source was written, or imports something else".to_owned());
+        }
+        None
+    }
+
     /// Why it does not hold for the project as Lake loaded it now, with the graph of [`Graph::find`] after that. `None` where it
     /// holds: then each answer that the plug-in gave until now is the one that it gives with that project.
     ///
@@ -148,11 +160,8 @@ impl Guess {
     /// the load ([`native::loaded`]). The engine looks at the records below a module itself, since they are outputs of the
     /// units that it kept.
     pub fn is_wrong(&self, project: &Project, graph: &Graph) -> Option<String> {
-        if self.0.project.said() != project.said() {
-            return Some("Lake loads another project".to_owned());
-        }
-        if !self.0.graph.is_same(graph) {
-            return Some("a source was written, or imports something else".to_owned());
+        if let Some(why) = self.is_another(project, graph) {
+            return Some(why);
         }
         let changed = |path: &Path| format!("{} was written", path.display());
         if let Some(path) = self.0.project.toolchain_files.found_another() {
@@ -180,9 +189,14 @@ struct Steady {
     inputs: Option<String>,
 }
 
+/// Whether there is nothing more to ask ([`Lake::ask_first`]).
+pub type First = Box<dyn FnMut() -> Result<bool>>;
+
 /// The plug-in for one project.
 pub struct Lake {
     shared: Arc<Shared>,
+    /// See [`Lake::ask_first`].
+    first: Option<First>,
     jobs: usize,
     work: Option<Sender<Work>>,
     ran: Receiver<(Work, Ran, Option<&'static str>)>,
@@ -656,6 +670,7 @@ impl Lake {
         }
         Ok(Self {
             shared,
+            first: None,
             jobs: jobs.max(1),
             work: Some(work),
             ran,
@@ -717,6 +732,12 @@ impl Lake {
     /// What this takes for so, where its project is one that an earlier run kept.
     pub fn guess(&self) -> Guess {
         Guess(self.shared.clone())
+    }
+
+    /// Asks this before each answer to the engine, until it gives `true`. Where it gives an error, that is the answer, and the
+    /// run ends with it. So a run that began with a guess does not decide all with a project that is known to be another one.
+    pub fn ask_first(&mut self, first: First) {
+        self.first = Some(first);
     }
 
     fn looked(&self, what: impl FnOnce() -> Looked) {
@@ -879,6 +900,11 @@ impl Plugin for Lake {
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
+        if let Some(first) = &mut self.first
+            && first()?
+        {
+            self.first = None;
+        }
         // What is below many modules is found for all of them at once.
         let is_below = |question: &Question| matches!(question, Question::Own(kind, _) if kind == "below");
         let node = |question: &Question| match question {

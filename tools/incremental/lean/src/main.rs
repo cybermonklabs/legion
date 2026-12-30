@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -123,23 +124,42 @@ fn tell_others(project: &mut Project) -> Result<()> {
 enum Loading {
     Runs(JoinHandle<Result<Loaded>>),
     Is(Box<Loaded>),
+    /// It ended with an error, which nobody told yet.
+    Fails(Error),
     /// It ended with an error, which was told.
     Failed,
+}
+
+/// What the thread gave that loads the project. It waits for it.
+fn joined(thread: JoinHandle<Result<Loaded>>) -> Result<Box<Loaded>> {
+    let loaded = thread.join().map_err(|_| Error::new("the thread that loads the project ended"))?;
+    loaded.map(Box::new)
 }
 
 impl Loading {
     /// Waits for the project.
     fn wait(&mut self) -> Result<&mut Loaded> {
         *self = match std::mem::replace(self, Self::Failed) {
-            Self::Runs(thread) => {
-                let loaded = thread.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
-                Self::Is(Box::new(loaded))
-            }
+            Self::Runs(thread) => Self::Is(joined(thread)?),
+            Self::Fails(error) => return Err(error),
             other => other,
         };
         match self {
             Self::Is(loaded) => Ok(loaded),
             _ => Err(Error::new("the project could not be loaded")),
+        }
+    }
+
+    /// The project, where it is there by now. That it could not be loaded is told to whoever waits for it.
+    fn look(&mut self) -> Option<&Loaded> {
+        if matches!(self, Self::Runs(thread) if thread.is_finished())
+            && let Self::Runs(thread) = std::mem::replace(self, Self::Failed)
+        {
+            *self = joined(thread).map_or_else(Self::Fails, Self::Is);
+        }
+        match self {
+            Self::Is(loaded) => Some(loaded),
+            _ => None,
         }
     }
 
@@ -222,12 +242,28 @@ fn plugin((project, graph): Loaded, options: &Options) -> Result<Lake> {
 fn build_ahead(
     opened: Opened,
     guess: Loaded,
-    loading: &RefCell<Loading>,
+    loading: &Rc<RefCell<Loading>>,
     options: &Options,
 ) -> Result<Option<(Built, Lake)>> {
-    let is_asked = Cell::new(false);
+    let is_asked = Rc::new(Cell::new(false));
     let built = plugin(guess, options).and_then(|mut plugin| {
         let guess = plugin.guess();
+        // Lake is ready long before all is decided. Where it says another project, there is nothing to go on for.
+        let (of_loading, of_guess, was_asked) = (loading.clone(), plugin.guess(), is_asked.clone());
+        plugin.ask_first(Box::new(move || {
+            if was_asked.get() {
+                return Ok(true);
+            }
+            let mut loading = of_loading.borrow_mut();
+            let Some((project, graph)) = loading.look() else { return Ok(false) };
+            match of_guess.is_another(project, graph) {
+                None => Ok(true),
+                Some(why) => {
+                    profile::event_at(&why);
+                    Err(Error::guessed_wrong(why))
+                }
+            }
+        }));
         let gate = || {
             hold::at("decided");
             is_asked.set(true);
@@ -269,8 +305,14 @@ fn run(options: Options) -> Result<u8> {
     let (lakeside, cache, at) = (beside("lakeside", "LAKESIDE")?, options.cache.clone(), root.clone());
     let sources = Arc::new(Sources::default());
     let of_loading = sources.clone();
-    let loading = std::thread::spawn(move || load(&lakeside, &at, &cache, &of_loading));
-    let loading = RefCell::new(Loading::Runs(loading));
+    let load = move || {
+        let loaded = load(&lakeside, &at, &cache, &of_loading);
+        hold::at("loaded");
+        loaded
+    };
+    let loading =
+        std::thread::Builder::new().name("load".to_owned()).spawn(load).on("the thread that loads the project")?;
+    let loading = Rc::new(RefCell::new(Loading::Runs(loading)));
     // A check compares what each compile saw with what is so now, and saves nothing by a guess.
     let (cache, at) = (options.cache.clone(), root.clone());
     let guess = (!options.is_check).then(|| std::thread::spawn(move || kept::guess(&at, &cache, &sources)));
@@ -336,8 +378,8 @@ fn run(options: Options) -> Result<u8> {
         door::tell(format_args!("leanplug: the records of {count} modules do not say all, such as that of {first}"))?;
     }
     // The project that Lake loaded in this run, which is that of the plug-in where the run did not begin with a guess.
-    let loading = loading.into_inner();
-    let (project, graph) = match &loading {
+    let loaded = loading.borrow();
+    let (project, graph) = match &*loaded {
         Loading::Is(loaded) => (&loaded.0, &loaded.1),
         _ => (plugin.project(), plugin.graph()),
     };
@@ -347,7 +389,7 @@ fn run(options: Options) -> Result<u8> {
     let report = match (modules, answers) {
         (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, options.jobs)?,
         _ => {
-            std::mem::forget((plugin, ends, loading));
+            std::mem::forget((plugin, ends, loading.clone()));
             return Ok(u8::from(!is_built));
         }
     };
