@@ -485,9 +485,9 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	StopReachedEventType,
 })
 
-// managingParentStatusRole is the status_role Dispatch writes on the park it permits a child's
+// ManagingParentStatusRole is the status_role Dispatch writes on the park it permits a child's
 // current managing architect (envoy issue_status_rights.go, managingParentParkRole).
-const managingParentStatusRole = "managing_parent"
+const ManagingParentStatusRole = "managing_parent"
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
@@ -554,7 +554,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		controllerMove := actorSession != "" && moved && issue.StatusRole == string(claim.RoleController)
 		// Dispatch names the managing parent only on the park it verified for that parent's proven
 		// session, so that move carries the managing parent's authority over its child (R35).
-		managingPark := actorSession != "" && moved && issue.StatusRole == managingParentStatusRole
+		managingPark := actorSession != "" && moved && issue.StatusRole == ManagingParentStatusRole
 		statusRole := sessionStatusRole(actorSession, moved, issue.StatusRole)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)

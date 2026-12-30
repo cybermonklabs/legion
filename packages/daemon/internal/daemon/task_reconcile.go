@@ -1446,6 +1446,8 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 // applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
 // at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
 // event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
+// Where the workflow names the current backlog as the managing parent's park, the read spares the
+// child and holds what is beneath it, as that park's delivered event does (R35, R36).
 func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
@@ -1462,6 +1464,8 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	change.Actor = record.StopActorDispatch
 	if change.Parked {
 		change.Actor = stopActorOfRead(snapshot, *local)
+		change.ParentParked = managingParentParkOfRead(snapshot, *local)
+		fact.ManagingParentPark = change.ParentParked
 	}
 	hint := intake.IssueHint{Issue: snapshot.Issue, Revision: fact.Seq, Kind: "issue.updated", Lifecycle: true}
 	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
@@ -1484,23 +1488,46 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	return true, nil
 }
 
+// statusMoveOfRead is the current status as the workflow names it, where it names the move that set
+// that status and the record has not seen that move. It is nil where the read does not say who set
+// the status.
+func statusMoveOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) *dispatch.WorkflowStatus {
+	if snapshot.People == nil {
+		return nil
+	}
+	status := snapshot.People.Status
+	source := status.Changed
+	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
+		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
+		return nil
+	}
+	return &status
+}
+
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
 // status, a current fact (R53), when it names a move this record has not seen; the stop keeps that
 // actor, as the delivered event's stop would. Otherwise the read does not say who made the move, and
 // the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
 // weaken a person's or the controller's stop (R35, R36).
 func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
-	if snapshot.People == nil {
-		return record.StopActorDispatch
-	}
-	status := snapshot.People.Status
-	source := status.Changed
-	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
-		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
+	status := statusMoveOfRead(snapshot, local)
+	if status == nil {
 		return record.StopActorDispatch
 	}
 	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController
-	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
+	return record.StopActorOf(status.Changed.Actor.Kind, status.Changed.Actor.ID, controller)
+}
+
+// managingParentParkOfRead reports whether a read shows the park Dispatch verified for the issue's
+// managing parent (R35): a move to backlog that this record has not seen, which the workflow names
+// with the status_role managing_parent, by a session that is not the daemon's own. The decoder takes
+// the same facts from the stored event (intake.DispatchIssue.ManagingParentPark). Where the read does
+// not name that park, the stop marks the issue, as stopActorOfRead keeps an unnamed stop.
+func managingParentParkOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	status := statusMoveOfRead(snapshot, local)
+	return status != nil && snapshot.Status == "backlog" && status.WriterRole != nil &&
+		*status.WriterRole == intake.ManagingParentStatusRole && status.Changed.Actor.Kind == "session" &&
+		status.Changed.Actor.ID != dispatch.DaemonSession(snapshot.Issue)
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error

@@ -893,9 +893,49 @@ func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.Work
 	}
 	project, _, _ := strings.Cut(key, "-")
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: project, Revision: issue.seq, Open: issue.status != record.DoneStatus,
-		Status: issue.status, Labeled: issue.labeled}
+		Status: issue.status, Labeled: issue.labeled, People: &dispatch.WorkflowPeople{Status: b.statusLocked(key)}}
 	if issue.taskParent {
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: "default/child"}
 	}
 	return snapshot, nil
+}
+
+// statusLocked names key's current status as Dispatch's workflow does (envoy workflowstore
+// workflowStatusOf): the newest stored event that set a status, with its actor and status_role, where
+// it set the status key stands at now. A status the board was seeded with names no event.
+func (b *gcBoard) statusLocked(key string) dispatch.WorkflowStatus {
+	issue := b.issues[key]
+	status := dispatch.WorkflowStatus{Value: issue.status, IssueRevision: issue.seq}
+	var newest int64
+	for at, raw := range b.events {
+		if at.issue != key {
+			continue
+		}
+		var event struct {
+			ID        int64          `json:"id"`
+			Seq       int64          `json:"seq"`
+			Type      string         `json:"type"`
+			CreatedAt time.Time      `json:"created_at"`
+			Actor     dispatch.Actor `json:"actor"`
+			Payload   struct {
+				Status     string   `json:"status"`
+				Changed    []string `json:"changed"`
+				StatusRole *string  `json:"status_role"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			panic(err)
+		}
+		sets := event.Type == "issue.created" || event.Type == "issue.closed" || event.Type == "issue.reopened" ||
+			event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status")
+		if !sets || event.Seq <= newest {
+			continue
+		}
+		newest, status.Changed, status.WriterRole = event.Seq, nil, nil
+		if event.Payload.Status == issue.status {
+			status.Changed = &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: event.Seq, At: event.CreatedAt, Actor: event.Actor}
+			status.WriterRole = event.Payload.StatusRole
+		}
+	}
+	return status
 }
