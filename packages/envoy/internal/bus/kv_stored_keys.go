@@ -30,7 +30,7 @@ type subjectsPage struct {
 // HeldEntries reads live values in stored-key order. It reads a key from the
 // stream leader if the watch missed it or saw its deletion after the listing.
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
-	ctx, cancel := kv.owner.withinBucketRead(ctx)
+	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
 	state, err := kv.ReadStreamState(ctx)
 	eventline.APIError("KeyValue.HeldEntries", "STREAM.INFO", err)

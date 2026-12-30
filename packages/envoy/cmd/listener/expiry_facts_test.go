@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -354,6 +355,51 @@ func TestALossJudgementEndsWithItsTermAndTheNextHolderAsksAgain(t *testing.T) {
 	}
 	if named := next.reported(t, rig.sessionID, lossKey(notice.key)); !slices.Equal(named, []session.ExpiryKey{lost.Key()}) {
 		t.Fatalf("the next holder's notice names %+v, want the loss at %d", named, lost.Sequence)
+	}
+}
+
+func TestANoticeThatReplacesARefusedOneIsToldUnderItsConsumer(t *testing.T) {
+	t.Parallel()
+	const refused, allowed = "dispatch-41", "dispatch-42"
+	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	rig := recipientExpiryRigAsking(t, access, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return bus.DispatchSessionAccessAnswer{Allowed: request.Named == nil || request.Named.EventID != refused, Settled: true}, nil
+	})
+	awaitReceivingReports(t, access)
+	streamID := rig.streamID(t)
+	lost := func(eventID string) session.ExpiryCandidate {
+		data := alteredEvent(t, routed(t, issueEvent("INFRA", "plan.recorded", map[string]string{"issue": "INFRA-1"}), infraEvent, ""), func(item *contracts.Envelope) {
+			item.EventID = eventID
+		})
+		return rig.relays.expiryCandidate(rig.sessionID, streamID, bus.StoredMessage{
+			Sequence: rig.storeRaw(t, infraEvent, data), Subject: infraEvent, Data: data, Time: time.Now(),
+		})
+	}
+	withdrawn, due := lost(refused), lost(allowed)
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry.Lost = []session.ExpiryCandidate{withdrawn, due}
+		record.Expiry.Reports = []session.ExpiryReport{{Key: session.ExpiryReportKey(1), Losses: []session.ExpiryKey{withdrawn.Key()}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC)
+	rig.relays.framesMu.Lock()
+	rig.relays.records[&relayRecord{sessionID: rig.sessionID, expiry: relayExpiry{
+		streamID: streamID, progress: session.StartExpiryProgress(bus.SessionPosition{StreamID: streamID, Created: began}, time.Time{}, nil),
+	}}] = struct{}{}
+	rig.relays.framesMu.Unlock()
+
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, streamID, nil, nil)
+	if err != nil || notice == nil {
+		t.Fatalf("the loss that the session may hear of gave the notice %+v, error %v", notice, err)
+	}
+	expiry := rig.readExpiry(t, rig.sessionID)
+	if len(expiry.Reports) != 1 || !slices.Equal(expiry.Reports[0].Losses, []session.ExpiryKey{due.Key()}) {
+		t.Fatalf("the record holds the reports %+v, want only one of the loss at %d", expiry.Reports, due.Sequence)
+	}
+	if !expiry.ToldUnder.Equal(began) {
+		t.Fatalf("the record says that the session was told under the consumer made at %s, want the one made at %s", expiry.ToldUnder, began)
 	}
 }
 

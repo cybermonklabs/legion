@@ -136,11 +136,15 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			expiry.Reconcile(m.writtenExpiry(*read))
 		}
 		permits := m.judgeExpiredRecipients(ctx, sessionID, expiry)
+		reports := len(expiry.Reports)
 		if framed {
 			answered = m.frontAnswered(sessionID, *ask.gone)
 			expiry.ReportFront(permits, *ask.gone, answered)
 		}
 		report, fresh := expiry.Report(permits, session.ExpiryReportKey(revision))
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil && len(expiry.Reports) > reports {
+			expiry.ToldUnder = relay.Began()
+		}
 		if report == nil {
 			return nil
 		}

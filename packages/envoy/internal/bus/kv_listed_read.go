@@ -11,7 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 )
 
@@ -63,10 +62,7 @@ func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {
 }
 
 func (kv KeyValue) boundedRead(ctx context.Context) (context.Context, context.CancelFunc) {
-	if _, ok := ctx.Deadline(); ok {
-		return ctx, func() {}
-	}
-	return clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
+	return kv.owner.withinBucketRead(ctx)
 }
 
 // NextFromLeader reads the first message under keys at or after revision, a deletion included, from the
