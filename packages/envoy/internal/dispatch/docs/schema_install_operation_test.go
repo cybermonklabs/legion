@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -15,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -462,7 +463,7 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 		`, id, moved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, false, text.Origins{})
+		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, false)
 	}); err != nil {
 		t.Fatalf("an approval move an install overtook answered %v, want it taken", err)
 	}
