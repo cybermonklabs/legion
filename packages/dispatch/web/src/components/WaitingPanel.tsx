@@ -101,11 +101,13 @@ export function WaitingPanel({
       anchorRef.current?.focus();
       close.current();
     };
+    document.addEventListener("pointerdown", moveOn, true);
     document.addEventListener("click", moveOn, true);
     document.addEventListener("focusin", moveOn, true);
     document.addEventListener("input", moveOn, true);
     window.addEventListener("keydown", cancelOnEscape, true);
     return () => {
+      document.removeEventListener("pointerdown", moveOn, true);
       document.removeEventListener("click", moveOn, true);
       document.removeEventListener("focusin", moveOn, true);
       document.removeEventListener("input", moveOn, true);
