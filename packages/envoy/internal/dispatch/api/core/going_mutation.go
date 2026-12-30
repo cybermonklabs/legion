@@ -74,7 +74,7 @@ func (m *GoingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
-func (s *Server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
+func (s *Server) GoingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
 	m := GoingMutation(ctx)
 	if m == nil {
 		return nil

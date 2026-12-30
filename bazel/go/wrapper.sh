@@ -147,6 +147,11 @@ if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
+case " ${GORACE:-} " in
+  *[[:space:],:]atexit_sleep_ms=*) ;;
+  *) export GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0" ;;
+esac
+
 case_error() { echo "wrapper.sh: case cap: $*" >&2; exit 2; }
 target=${LEGION_CASE_CAP_TARGET:-}
 caps=${LEGION_CASE_CAPS:-}
@@ -213,6 +218,7 @@ status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
 log=$outputs/inner.log
 tee_status=0
 (
+  trap : TERM
   status=0
   run_inner "$@" || status=$?
   printf '%s\n' "$status" > "$status_file"

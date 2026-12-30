@@ -1,0 +1,3 @@
+v1 v2 AGENT_NO_ANSWER 409, v1 AGENT_NO_ANSWER 409	409	application/json	{}	{"code":"AGENT_NO_ANSWER","error":"m"}
+v2 problem v2 AGENT_NO_ANSWER 409, v1 AGENT_NO_ANSWER 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer","title":"Conflict","status":409,"detail":"m","code":"AGENT_NO_ANSWER","error":"m"}
+v2 v2 AGENT_NO_ANSWER 409, v1 AGENT_NO_ANSWER 409	409	application/json	{}	{"code":"AGENT_NO_ANSWER","error":"m"}
