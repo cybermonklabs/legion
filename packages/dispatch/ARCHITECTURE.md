@@ -122,7 +122,7 @@ Each concern goes through one module (paths under `web/src/`):
 ## Page design
 
 - Give each screen one primary element and place the surrounding controls after it.
-  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.

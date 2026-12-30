@@ -55,6 +55,7 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
+  DocumentForm,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
@@ -458,7 +459,7 @@ function ArtifactRow({
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img
             alt={`${artifact.name} version ${latestVersion.number}`}
-            className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
+            className={`h-10 w-10 shrink-0 rounded-md border object-cover ${borderDefault}`}
             loading="lazy"
             src={artifactVersionUrl(artifact.id, latestVersion.number)}
           />
@@ -564,7 +565,6 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
     documents: orderedArtifacts,
-    opener,
     owner: { issue: issueKey ?? "" },
     refusal,
   });
@@ -610,7 +610,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         }}
       />
       {}
-      {newDocument.form}
+      <DocumentForm {...newDocument.form} opener={opener} />
       <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
       {refusal === undefined ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>
