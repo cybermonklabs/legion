@@ -225,7 +225,7 @@ func (p *copyPathPlan) replaced(names []string) []int {
 }
 
 func (p *copyPathPlan) replace(private map[string]copyPathHeld, keeps func(path, image string) bool) error {
-	paths := slices.DeleteFunc(slices.Sorted(maps.Keys(private)), func(path string) bool { return p.shown[path] })
+	paths := slices.DeleteFunc(slices.Sorted(maps.Keys(private)), func(path string) bool { return p.shown[path] || p.literals[path] })
 	names := map[string]bool{}
 	for _, path := range paths {
 		parts := strings.Split(path, "/")
