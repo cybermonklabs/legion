@@ -1,6 +1,8 @@
 package docs
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -225,6 +227,42 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
+const itemCountAttempts = 3
+
+var errEditsOutranItemCount = errors.New("an edit landed after each count of the document's items, before the server's own write")
+
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, write func(*crdt.Transaction) error, origin any) error {
+	log := doc.OpenUpdateLogWithoutBase()
+	defer log.Close()
+	for range itemCountAttempts {
+		log.Drain()
+		items := 0
+		if _, err := doc.Speculate(doc.ClientID(), nil, write, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
+			return err
+		}
+		if items > s.roomItemLimit {
+			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
+				ErrDocumentTooLarge, items, s.roomItemLimit)
+		}
+		if s.afterSettleItemsCounted != nil {
+			s.afterSettleItemsCounted()
+		}
+		edited := false
+		if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
+			}
+			if edited = log.Pending() > 0; edited {
+				return nil
+			}
+			return write(transaction)
+		}, origin); err != nil || !edited {
+			return err
+		}
+	}
+	return errEditsOutranItemCount
+}
+
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {
@@ -234,7 +272,7 @@ func refuseUndecodable(fork *crdt.Doc) error {
 		return nil
 	}
 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
+	if err := decodeStoredState(newDocumentCopy(), state); err != nil {
 		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
 			ErrDocumentTooLarge, maxUpdateItems)
 	}

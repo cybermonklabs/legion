@@ -137,6 +137,14 @@ type issueStatePreparation struct {
 	checks   map[string]issueStateCheck
 }
 
+func (preparation *issueStatePreparation) lockDeploys(ctx context.Context, tx pgx.Tx) error {
+	reads := make([]*core.CloseCheckRead, 0, len(preparation.checks))
+	for _, check := range preparation.checks {
+		reads = append(reads, check.read)
+	}
+	return core.LockCloseReads(ctx, tx, reads...)
+}
+
 type issueStateDiscovery struct {
 	projections map[string]*core.IssueStateVerification
 	keys        []string
@@ -224,6 +232,11 @@ func (run *issueStateRun) attempt(
 		return core.StatusChangeAnswer{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if !run.change.DryRun {
+		if err := preparation.lockDeploys(ctx, tx); err != nil {
+			return core.StatusChangeAnswer{}, nil, err
+		}
+	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	planned, discovery, err := run.plan(ctx, documentCtx, tx, ledger, preparation)

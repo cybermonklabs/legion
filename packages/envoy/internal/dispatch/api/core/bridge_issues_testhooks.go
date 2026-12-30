@@ -44,6 +44,37 @@ var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
 
+// CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
+type CloseDeploySampleForTest struct {
+	Held, Implicit bool
+	Deploys        []model.Deploy
+}
+
+func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
+	read, held := reads[repo]
+	return CloseDeploySampleForTest{Held: held, Implicit: read.implicit, Deploys: read.before}
+}
+
+func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+// CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
+// sample that is not implicit names the program of each of its deploys.
+func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
+	deploys := make(closeDeployReads, len(samples))
+	for repo, sample := range samples {
+		read := closeDeployRead{implicit: sample.Implicit, before: sample.Deploys}
+		if !sample.Implicit {
+			for _, deploy := range sample.Deploys {
+				read.programs = append(read.programs, deploy.Program)
+			}
+		}
+		deploys[repo] = read
+	}
+	return &CloseCheckRead{comparisons: closeCheckComparisons{deploys: deploys}}
+}
+
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
 type ComponentsScanForTest = ComponentsScan
@@ -531,3 +562,11 @@ var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 var V2PersonScopeForTest = V2PersonScope
 
 var WriteIssueComponentsForTest = writeIssueComponents
+
+func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
+	return read.readsExactBranches()
+}
