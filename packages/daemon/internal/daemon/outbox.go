@@ -3708,15 +3708,22 @@ func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue reco
 	if held.Tree != issue.Tree {
 		return false, nil
 	}
-	recovering := held.State == supervise.StateFailed
-	if !recovering && held.LastStartRow > row && childArchitectRetryOwesProcess(held, held.LastStartRow, issue.Generation) {
-		queued, err := store.ReadOnly(ctx, r.pool, "read the child architect's newer retry", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return queuedChildArchitectRetry(ctx, tx, r.records, issue, held)
-		})
-		if err != nil {
-			return true, err
+	var queued func(context.Context, pgx.Tx) (bool, error)
+	switch {
+	case held.State == supervise.StateFailed:
+		queued = func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return queuedFailedChildArchitectRetry(ctx, tx, r.records, issue, held)
 		}
-		recovering = queued
+	case held.LastStartRow > row && childArchitectRetryOwesProcess(held, held.LastStartRow, issue.Generation):
+		queued = func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return queuedChildArchitectRetry(ctx, tx, r.records, issue, held)
+		}
+	default:
+		return false, nil
+	}
+	recovering, err := store.ReadOnly(ctx, r.pool, "read the child architect's queued retry", queued)
+	if err != nil {
+		return true, err
 	}
 	if !recovering {
 		return false, nil

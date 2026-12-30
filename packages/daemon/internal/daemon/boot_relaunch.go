@@ -164,6 +164,16 @@ func queuedChildArchitectRetry(ctx context.Context, tx pgx.Tx, records record.St
 	}), nil
 }
 
+func queuedFailedChildArchitectRetry(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, c supervise.Claim) (bool, error) {
+	run, err := records.RoleRun(ctx, tx, c.Token, issue, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(run.Queued, func(q record.QueuedSupervise) bool {
+		return q.Request.Tree == c.Tree && q.Request.RetryFailedLaunch != nil && *q.Request.RetryFailedLaunch == c.Generation
+	}), nil
+}
+
 func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine) (bool, error) {
 	st := s.supervisor.store
 	if st == nil {

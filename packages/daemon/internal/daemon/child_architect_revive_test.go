@@ -104,6 +104,44 @@ func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
 	wantChildArchitectResume(rig, before, calls)
 }
 
+func TestAChildArchitectThatFailsAsItsTreeBeginsToLingerIsRetriedWhenTheTreeRunsAgain(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+		return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
+	}
+	machine := admitChildForArchitectRetry(rig)
+	generation := readIssue(t, rig.pool, doorChild).Generation
+
+	closeRigRoot(rig, doorRoot, "root", "U")
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	failed := machine.Claim()
+	due := clock.Now().Add(time.Hour)
+	rig.drain()
+	if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 0 {
+		t.Fatalf("the failure in the lingering tree queued the architect starts %+v, want none while the tree lingers", starts)
+	}
+	if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation {
+		t.Fatalf("the child's architect while its tree lingers = %+v, want its failed launch %d", got, failed.Generation)
+	}
+
+	reopenTheRoot(rig)
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild).Generation; got != generation {
+		t.Fatalf("reopening the root changed the child's generation to %d, want it kept at %d", got, generation)
+	}
+	starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].request.RetryFailedLaunch == nil || *starts[0].request.RetryFailedLaunch != failed.Generation {
+		t.Fatalf("the reopened tree queued the architect starts %+v, want one retry of the failed launch %d", starts, failed.Generation)
+	}
+	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
+	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	wantChildArchitectResume(rig, before, calls)
+}
+
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 	t.Parallel()
 	rig := newTaskNativeChildArchitectRig(t)

@@ -734,3 +734,45 @@ func TestAFailedChildArchitectHasOneRetryAcrossEarlierStarts(t *testing.T) {
 		})
 	}
 }
+
+func TestAStartThatCarriesWorkRelaunchesAFailedChildArchitectThatHasNoRetryQueued(t *testing.T) {
+	t.Parallel()
+	root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+	child := root
+	child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
+	rig := newTodoMoveRig(t, root, child).onTheStore()
+	outboxTreeStore(t, rig.pool, child.Key)
+	clock := &heldClock{at: time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)}
+	rig.runner.now, rig.sup.deps.Clock = clock.Now, clock
+	rig.sup.deps.Limits.LaunchFailures = 2
+	firstRefusal := clock.Now().Add(-2 * time.Hour)
+	failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
+		Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,
+		Failure: "the launcher refused the process", FailureCause: supervise.CauseLaunchRefused, FailedAt: firstRefusal.Add(time.Minute),
+		Budgets: supervise.Budgets{LaunchFailures: 2}, LaunchFailureTimes: []time.Time{firstRefusal, firstRefusal.Add(time.Minute)}}
+	machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const task = "Your wait ended. Read the ask and continue the work."
+	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, child.Key,
+		record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: child.Generation, Task: task}, clock.Now()))
+	if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+		t.Fatal("the child's lifecycle lane did not drain")
+	}
+
+	got := machine.Claim()
+	if got.State != supervise.StateLaunching || got.Generation != failed.Generation+1 || got.Locator == nil || got.Budgets != (supervise.Budgets{}) {
+		t.Fatalf("the failed architect after the start = %+v, want a process in generation %d with fresh budgets", got, failed.Generation+1)
+	}
+	if launches := launchesSince(rig.rt, failed.Token, 0); len(launches) != 1 {
+		t.Fatalf("the start launched the architect %+v, want one launch", launches)
+	}
+	if got.Pending == nil || got.Pending.Task != task {
+		t.Fatalf("the relaunched architect holds %+v, want the start's work", got.Pending)
+	}
+	if left := startRowsOf(t, rig.pool, child.Key); len(left) != 0 {
+		t.Fatalf("start rows after the relaunch = %v, want none", left)
+	}
+}
