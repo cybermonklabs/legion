@@ -706,8 +706,11 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			switch deletedDocumentAnswers[route] {
 			case answer410:
 				apitest.RequireDeletedAnswer(t, what, response)
-				row := testserver.TableRoute(t, route)
-				contracts[row.Version].Hold(t, row, response)
+				if row := testserver.TableRoute(t, route); row.Version == core.ApiV2ForTest {
+					contracts[row.Version].Hold(t, row, response)
+				} else {
+					contracts[row.Version].HoldStatusOrDefault(t, row, response)
+				}
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {

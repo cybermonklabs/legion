@@ -14,9 +14,11 @@ func (route ApiRoute) RichRefusals(shape RouteShape) []StatusBody {
 	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument())
 }
 
-// AnswersDeletedDocument is whether the route refuses a deleted document, whose refusal has a body of its own.
+// AnswersDeletedDocument is whether the route declares that it refuses a deleted document, whose refusal has a
+// body of its own. Most /api/v1 routes give that refusal and do not declare it, so the /api/v1 document would
+// name the body on a few of them only.
 func (route ApiRoute) AnswersDeletedDocument() bool {
-	return slices.Contains(route.Refusals, DocumentDeletedRefusal)
+	return route.Version == ApiV2 && slices.Contains(route.Refusals, DocumentDeletedRefusal)
 }
 
 func WithLayerRefusals(refusals []StatusBody, decoded, ambiguousID, deletedDocument bool) []StatusBody {
