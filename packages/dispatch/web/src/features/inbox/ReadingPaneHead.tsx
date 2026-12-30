@@ -86,6 +86,7 @@ export function ApprovalLines({
       >
         {lines.map((line, index) => {
           const step = gateStepLabel(line.step);
+          const inTheList = step === undefined && index === at && listSaysStates;
           const approval =
             step === undefined &&
             line.artifact_id === waitingLead &&
@@ -102,7 +103,7 @@ export function ApprovalLines({
               {step === undefined ? null : (
                 <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
               )}
-              {index === at && listSaysStates ? null : approval === "reading" ? (
+              {inTheList ? null : approval === "reading" ? (
                 <span
                   aria-hidden="true"
                   className={`${approvalPillClassName(AWAITING.state)} invisible`}

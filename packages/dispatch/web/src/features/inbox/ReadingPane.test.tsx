@@ -1541,31 +1541,59 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
   }
 });
 
-test("the line of a request that still waits for its second document reads Awaiting approval, and reads Approved once that document is approved", async () => {
+test("a line with no step shows no state of its own for a request of two documents: the list beside it says which one waits, and says both are approved once the second is", async () => {
   const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
   const { client, view } = renderPane({
     ask: withSpecGate(twoDocumentApproval()),
     seed: seedWaitingVerification,
   });
+  const expectListOnItsLine = () => {
+    expect<HTMLElement | null>(requestDocumentsHost()).toBe(approvalLine(""));
+    expect(
+      screen.getByTestId("inbox-pane").querySelector("[data-inbox-approval-state]"),
+      "the line repeats a state the list says"
+    ).toBeNull();
+  };
   try {
     await settledApprovalCard();
-    const state = () => approvalLine("")?.querySelector("[data-inbox-approval-state]");
     await waitFor(() =>
       expect(requestDocumentLines()).toEqual([
         "spec.md v4 · Approved",
         "verification.md v2 · Awaiting approval",
       ])
     );
-    expect(state()).toHaveTextContent("Awaiting approval");
-    expect(state()).toHaveAttribute("data-inbox-approval-state", "awaiting");
+    expectListOnItsLine();
 
     act(() => seedApprovedPair(client));
 
-    await waitFor(() => expect(state()).toHaveTextContent("Approved v4"));
-    expect(state()).toHaveAttribute("data-inbox-approval-state", "approved");
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Approved",
+      ])
+    );
+    expectListOnItsLine();
   } finally {
     view.unmount();
     reviews.mockRestore();
+  }
+});
+
+test("a line with no step reads Awaiting approval, with no list beside it, when the lead of a request of two documents cannot be read", async () => {
+  const quiet = quietConsoleError();
+  getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
+  const { view } = renderPane({ ask: withSpecGate(twoDocumentApproval()) });
+  try {
+    await screen.findByRole("link", { name: "spec.md, version 4" });
+    expect(
+      within(screen.getByTestId("inbox-pane")).queryByRole("list", {
+        name: "Documents of this request",
+      })
+    ).toBeNull();
+    expect(approvalLine("")).toHaveTextContent("Awaiting approval");
+  } finally {
+    view.unmount();
+    quiet.mockRestore();
   }
 });
 
