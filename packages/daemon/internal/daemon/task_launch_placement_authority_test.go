@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -72,6 +74,10 @@ func (custodyPlacementSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (
 	spec, err := (outboxSpecs{}).SpawnSpec(ctx, c)
 	if launch, found := taskLaunchFrom(ctx); found {
 		spec.ReviewHead = launch.Placement.Revision
+		if launch.Placement.Repository != "" {
+			repository, parseErr := ghrepo.Parse("the test placement's repository", launch.Placement.Repository)
+			spec.Repository, err = repository, errors.Join(err, parseErr)
+		}
 	}
 	return spec, err
 }

@@ -35,6 +35,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
 	"GET /api/v2/request-keys/{key}/received": {Target: "/api/v2/request-keys/drive-upload/received",
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
+	"GET /api/v2/me/invocations/{id}": {Target: "/api/v2/me/invocations/drive-invocation",
+		Statement: apitest.StatementOf(`\bfrom\s+request_invocations\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {Target: "/api/v1/projects/$project/artifacts",
 		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {
@@ -81,6 +83,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/settings/new-issue":           {Target: "/api/v1/settings/new-issue", Statement: apitest.StatementOf(`\bfrom\s+new_issue_settings\b`)},
 	"GET /api/v1/settings/delivery":            {Target: "/api/v1/settings/delivery", Statement: apitest.StatementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {Target: "/api/v1/projects/$project/legion/daemon", Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
+	"GET /api/v1/projects/{key}/legion/fence": {Target: "/api/v1/projects/$project/legion/fence",
+		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/legion/board": {Target: "/api/v1/projects/$project/legion/board", Statement: apitest.StatementOf(`\bfrom\s+legion_reads\b`),
 		Volatile: []apitest.VolatileMember{
 			{Path: "computed_at", Reason: apitest.ReadTime},
@@ -310,6 +314,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/signins":                  {Target: "/api/v1/signins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {Target: "/api/v1/credentials/capabilities", FromMemory: apitest.NoBroker},
 	"GET /api/v1/artifacts/_test/rooms":    {Target: "/api/v1/artifacts/_test/rooms", FromMemory: apitest.TestHookRead},
+	"GET /api/v1/artifacts/_test/room-faults": {Target: "/api/v1/artifacts/_test/room-faults",
+		FromMemory: apitest.TestHookRead},
 	"GET /api/v1/artifacts/_test/schema-rechecks": {Target: "/api/v1/artifacts/_test/schema-rechecks",
 		FromMemory: apitest.TestHookRead, Status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {Target: "/api/v1/artifacts/$spec/_test/ask-attributes",
@@ -325,6 +331,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/socket-pauses/before-token?wait=100ms",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/write-pauses/after-read?wait=100ms",
+		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/compaction-pauses/after-fold?wait=100ms",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {Target: "/api/v1/messages/_test/queued", FromMemory: apitest.TestHookRead},
 	"GET /api/v1/github/_test/authority": {

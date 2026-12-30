@@ -29,6 +29,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/procgroup",
@@ -183,6 +184,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
+    shards = 3,
     deps = [
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
@@ -204,7 +206,7 @@ go_test(
             anchored(cases),
         ] + (["-test.parallel=2"] if is_reader else []),
         data = (["leanreader/Reader.lean"] if is_reader else []) + LEAN_FIXTURE_DATA,
-        tags = ["x86_64"],
+        tags = ["x86_64"] + (["cpu:2"] if is_reader else []),
         target_compatible_with = [
             "@platforms//cpu:x86_64",
             "@platforms//os:linux",
