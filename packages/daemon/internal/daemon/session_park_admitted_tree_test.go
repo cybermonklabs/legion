@@ -115,7 +115,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 }
 
 type admittedParkOptions struct {
-	dispatchEnv  []string
+	dispatchEnv  func(project string) []string
 	afterProject func(t *testing.T, board *scratchDispatch, project string)
 	tokenBroker  bool
 }
@@ -149,7 +149,11 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			if err := execfile.Write(wrapper, []byte(script), 0o755); err != nil {
 				t.Fatalf("write the legion wrapper that records each role process's pid: %v", err)
 			}
-			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: append([]string{"ENVOY_URL=" + r.listener.url}, options.dispatchEnv...)})
+			env := []string{"ENVOY_URL=" + r.listener.url}
+			if options.dispatchEnv != nil {
+				env = append(env, options.dispatchEnv(r.cfg.Project)...)
+			}
+			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: env})
 			r.cfg.DispatchURL = p.board.base
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
 				t.Fatalf("write the scratch Dispatch bearer: %v", err)
