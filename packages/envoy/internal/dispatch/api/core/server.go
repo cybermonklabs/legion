@@ -1751,7 +1751,11 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	tx, err := pool.BeginInTurn(ctx, opening)
+	if err != nil {
+		return nil, err
+	}
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
