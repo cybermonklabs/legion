@@ -184,15 +184,19 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	env := stepEnvironment(t, db)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
 	releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
+	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('SLSH', 'Slash', 'alice@d.example')`)
+	migrateSQL(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SLSH-1', 'SLSH', 1, 'Write the spec for Dispatch/Legion/Envoy', '{"kind":"user","id":"alice"}', 'U')`)
 	timed := timeDDLCommands(t, db)
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p)
 	started := `msg="` + announcerStartLine + `"`
 	const made = `msg="dispatch: made the delivery rank cutover: one board order across projects"`
-	p.WaitForOutput(t, started, made)
+	requeued := `msg="` + slashRequeueLine + `" rows=1`
+	p.WaitForOutput(t, started, made, requeued)
 	out := p.Output.String()
 	gate := strings.Index(out, gateOpenedLine)
-	for _, line := range []string{started, made} {
+	for _, line := range []string{started, made, requeued} {
 		if at := strings.Index(out, line); gate < 0 || at < gate {
 			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
 		}
