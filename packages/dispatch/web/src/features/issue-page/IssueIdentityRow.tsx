@@ -25,7 +25,7 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-3 md:gap-y-1">
+    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-3 md:gap-y-1 [&>[data-details]]:ml-auto">
       <PaletteScope name="page">
         <ShellNavigationButton variant="secondary-small" />
         <ShellSearchButton variant="secondary-small" />
@@ -65,7 +65,6 @@ export function IssueIdentityRow({
         />
       </div>
       <IssueActionsMenu actions={actions} />
-      <span className="flex-1" />
       {details === undefined ? null : (
         <PageButton
           aria-expanded={details.open}

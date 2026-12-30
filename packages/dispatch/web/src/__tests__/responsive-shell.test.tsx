@@ -262,10 +262,15 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     const search = await screen.findByRole("button", { name: "Search and actions" });
     expect(search.getAttribute("aria-expanded")).toBe("false");
     expect(search.getAttribute("title")).toBeNull();
-    expect(search.className).toContain("touch-floor:before:min-h-11");
+    const navigation = screen.getByRole("button", { name: "Open navigation" });
+    expect(search.className, "the look of Search beside Open navigation").toBe(
+      navigation.className
+    );
     const row = search.parentElement;
     expect(row?.className).toContain("flex-wrap");
     expect(row?.className).not.toContain("flex-nowrap");
+    expect(row?.className).toContain("[&>[data-details]]:ml-auto");
+    expect(row?.querySelector(":scope > .flex-1")).toBeNull();
     expect(row?.className).toContain("gap-y-3");
     const crumb = [...(row?.querySelectorAll("span") ?? [])].find(
       (one) => one.textContent === "CORE"
