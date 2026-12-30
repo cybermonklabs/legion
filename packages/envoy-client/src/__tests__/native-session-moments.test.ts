@@ -184,16 +184,20 @@ describe("rule 4: the service has confirmed 7, its records go back to 0, and the
     const [older, newer] = rig.calls("mail").slice(-2);
     if (older === undefined || newer === undefined) throw new Error("no second try");
     answerTo(rig, newer, { result: page([], 7n) });
-    comes(rig, copy(6));
-    const before = places(rig).length;
+    comes(ack(rig), copy(6));
+    const sent = places(rig).length;
+    const since = () =>
+      places(rig)
+        .slice(sent)
+        .filter((place) => place !== undefined);
     answerTo(rig, older, { result: shown() });
+    rig.advance(rig.now + 4_000);
+    expect(since()).toEqual([]);
     expect(messages(rig)).toEqual(["m5", "m7"]);
     rig.answer("mail", shown());
-    rig
-      .word("m5", "handled")
-      .word("m7", "handled")
-      .advance(rig.now + 60_000);
-    expect(new Set(places(rig).slice(before))).toEqual(new Set([5n]));
+    rig.word("m5", "handled").word("m7", "handled");
+    rig.advance(rig.now + 60_000);
+    expect(new Set(since())).toEqual(new Set([5n]));
     ack(rig.word("m6", "handled")).advance(rig.now + 60_000);
     expect(places(rig).at(-1)).toBe(7n);
   });
