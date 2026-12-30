@@ -769,7 +769,7 @@ func TestNoLossCICases(t *testing.T) {
 	}
 	shipped := window
 	t.Cleanup(func() {
-		cfg.Duplicates = shipped
+		cfg.Duplicates = time.Second
 		if _, err := store.JS.UpdateStream(&cfg); err != nil {
 			t.Errorf("give the CI stream %s its duplicate window of %s again, so a later case of this process can provision it: %v", testnatsstream.CIStream, shipped, err)
 		}
