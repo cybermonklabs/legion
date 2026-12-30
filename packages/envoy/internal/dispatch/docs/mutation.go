@@ -1807,7 +1807,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := working(); err != nil {
 					return err
 				}
-				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); err != nil {
+				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -1892,7 +1892,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		if err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 		}
-		rendered = renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}
+		rendered = renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, runs: rendered.runs}
 	}
 	outcome.Written = batch.readBack(rendered.tree, rendered.markdown, rendered.offsets)
 	return outcome, written, rendered, nil
@@ -1906,8 +1906,9 @@ func splicedRendering(previous func() (*pmdoc.RenderedDocument, error), after *p
 	blocksOf := func(tree *pmdoc.Node) func(int) (*pmdoc.Node, error) {
 		return func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }
 	}
-	markdown, offsets, layout, spliced := before.Layout.Splice(before.Markdown, before.Offsets, before.RunsTo(after), blocksOf(after), blocksOf(before.Tree))
-	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout}, spliced
+	runs := before.RunsTo(after)
+	markdown, offsets, layout, spliced := before.Layout.Splice(before.Markdown, before.Offsets, runs, blocksOf(after), blocksOf(before.Tree))
+	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, runs: runs}, spliced
 }
 
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
@@ -1941,7 +1942,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			}
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); updateErr != nil {
+				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2469,6 +2470,7 @@ type renderedTree struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
+	runs     []pmdoc.BlockRun
 	head     *int64
 }
 
