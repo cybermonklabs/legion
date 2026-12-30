@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/stores"
@@ -852,7 +851,7 @@ func TestStreamsCensusKeepsAnEarlierListenersDurable(t *testing.T) {
 func TestTheCensusDeclaresEveryDurableTheGrantsName(t *testing.T) {
 	t.Parallel()
 	members := map[string]string{
-		consumernames.ListenerDurablePrefix:  bus.ListenerDurable("hub"),
+		bus.ListenerDurable(""):              bus.ListenerDurable("hub"),
 		natsgrant.ProofFrontierDurablePrefix: natsgrant.ProofFrontierDurablePrefix + "EXAMPLE",
 	}
 	shapes := streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub"}})

@@ -901,7 +901,7 @@ func main() {
 
 	mux.Handle("/metrics", met.Handler())
 
-	var startingClient atomic.Pointer[bus.Client]
+	var startingClient atomic.Pointer[startingListener]
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
@@ -946,7 +946,7 @@ func main() {
 	}
 
 	client := connectListener(cfg, edge, instance, logger, start)
-	startingClient.Store(client)
+	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
 	openSpentProofBucket(starting, client, logger, grantName(edge), brokerTokenAuth, cfg.NATSReplicas, len(trustedProxies) > 0)
 	consumer := bus.ListenerDurable(cfg.MachineID)

@@ -29,8 +29,8 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -tags testhooks -timeout 20m ./...
-go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet -tags testhooks ./...
 go vet ./...
@@ -63,8 +63,8 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites.
 A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.
-For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
-A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
+For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 GitHub's `ci` job runs the affected `small` Bazel tests, on a pull request and on each of the merge bot's staging pushes, and the deployment runs the full suite, with the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.

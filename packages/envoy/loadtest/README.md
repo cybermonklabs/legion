@@ -604,7 +604,7 @@ The CI webhook rig has [its own README](cievents/README.md).
 From `packages/envoy`:
 
 ```bash
-go test -tags testhooks ./loadtest/...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks ./loadtest/...
 bash loadtest/stack.test.sh
 bash loadtest/cluster/cluster.test.sh <part>
 bash loadtest/vm/vm.test.sh <part>

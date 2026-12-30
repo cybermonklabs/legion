@@ -32,10 +32,11 @@ if [ "${#packages[@]}" -eq 0 ]; then
 	echo "race-unit.sh: go list ./... kept no package once EXCLUDE ($EXCLUDE) was taken out" >&2
 	exit 1
 fi
+mapfile -t stamp < <(../scripts/nats-server-stamp.sh)
 if [ "$1" = compile ]; then
-	exec go test "${flags[@]}" -race "${packages[@]}" "${HOLD[@]}"
+	exec go test "${stamp[@]}" "${flags[@]}" -race "${packages[@]}" "${HOLD[@]}"
 fi
-go_test=(go test "${flags[@]}" -race "${packages[@]}")
+go_test=(go test "${stamp[@]}" "${flags[@]}" -race "${packages[@]}")
 
 if [ -n "${RUNNER_TEMP:-}" ]; then
 	mkdir -p "$RUNNER_TEMP/go-test-events"

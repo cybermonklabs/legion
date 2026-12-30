@@ -57,7 +57,6 @@ go_test(
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/cievidence",
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
