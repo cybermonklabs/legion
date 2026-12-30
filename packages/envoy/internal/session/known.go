@@ -181,7 +181,7 @@ type knownSessionsOpts struct {
 	touches    KnownSessionTouches
 	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
-	bucketWrap func(bus.KeyValue) bus.KeyValue
+	bucketWrap bus.KeyValueWrap
 	repairs    func(error)
 }
 
@@ -223,10 +223,6 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 	return func(o *knownSessionsOpts) { o.counters = counters }
 }
 
-func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
-}
-
 func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.repairs = report }
 }
@@ -262,7 +258,7 @@ type KnownSessions struct {
 	touches          KnownSessionTouches
 	openings         func(nats.JetStreamContext) nats.JetStreamContext
 	counters         KnownSessionCounters
-	bucketWrap       func(bus.KeyValue) bus.KeyValue
+	bucketWrap       bus.KeyValueWrap
 	repairs          func(error)
 
 	mu                sync.RWMutex
