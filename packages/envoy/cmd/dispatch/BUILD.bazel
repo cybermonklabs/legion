@@ -678,6 +678,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
             "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+            "TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue",
         ],
         rule = dict(
             name = "dispatch_blocked_log_pipe_test",
