@@ -80,7 +80,7 @@ The final judge uses the rules-reader credential for the rule read-back, and a s
 | `fresh_base` | A target-base change invalidates the old verdict at the same head. The reader can take the head again only with a new base observation. |
 | `codeowner` | At zero generic approvals, GitHub refuses the owned head without owner approval and merges the same head once its owner approves. An unowned head merges without approval. Two null review decisions are not proof of owner-filtered holders or slots. |
 | `queue` | Two candidates meet the independent inputs. An old failed window check recovers. A terminal enqueue adds the only free entry without displacing existing entries. Not applicable on the profile `legion`, which records it so with its reason. |
-| `two_member` | One passing staging covers two squash units. The second bears a new base observation after the first merge. Each commit has its expected parent and the last tree equals the tested tree. |
+| `two_member` | One passing staging covers two squash units. The candidate reads the second again after the first merge. Each commit has its expected parent and the last tree equals the tested tree. |
 | `stack` | Every layer is read at its real target. GitHub's terminal async response and the first-parent chain confirm the stack; a request accepted for scheduling is not a terminal result. |
 | Route delivery | For every route, record a real commit-status delivery and an applicable rule change from GitHub, and the matching candidate source and delivery identifier. |
 
@@ -94,6 +94,8 @@ An earlier GitHub bracket read may be named by `before_capture`.
 For zero-approval controls set `codeowner` in the candidate manifest to the actual owner's GitHub login.
 The rules snapshots have labels `rules_before_capture` and `rules_restored_capture` in the index.
 For the stale and refreshed base phases, retain `observation`, the label of the raw candidate observation from `pull_request_window_facts.github_readiness`.
+Dispatch keeps an observation only of a pull request that a review, a merger or a landing staging waits for.
+Capture the refreshed phase once the observation names the new base, which can take until the next readiness sweep.
 For the stale-base control, keep the window admission free and both GitHub reads mergeable so the group reports `fact_not_read` for its head/base state, not a second independent reason to deny it.
 For a staged case, set `staging.capture` to the final journal capture.
 Set `staging.run.id` to the GitHub run ID; the probe reads that run's first-attempt workflow path, ref, actors and result from GitHub.
@@ -101,7 +103,8 @@ Only a staging push of `.github/workflows/ci.yaml` can pass.
 Capture each staged member before the bot posts its success.
 For an ordinary two-member group, capture both members open at the staging base; the bot need not pause between squashes.
 In `staging.rereads`, map each later pull request number to the database observation that the candidate read after the previous squash and before this merge.
-That observation must name the repository, pull request, exact head and target ref, and the previous merge commit as its base.
+That observation must name the repository, pull request, exact head and target ref, and as its base the previous merge commit or an earlier commit of the target branch.
+Its base is the commit that GitHub's last answer about a conflict was given for, and an ordinary push does not end that answer.
 The judge reads that published check by ID after landing and compares its completion time to GitHub's merge time and the candidate's confirmed landing time.
 For the protected operation, `operation_capture` selects the capture that carries the GitHub request and response.
 For the async stack use `request_capture` and `terminal_capture` in the stack arm.
@@ -126,7 +129,7 @@ Edit the required approval count of a branch ruleset that explicitly includes th
 Record those actual events through every authorized serving route; a window decision-journal entry is not a receipt for either kind.
 Capture the Dispatch group, staging and merge journal from `/api/v2/merge-bot/{groups,staging,journal}` and the window decision from `/api/v2/merge-window/decisions`, with the same `repo` and UTC `day` on each read.
 The window decision does not return its target base.
-Bracket it with matching GitHub reads of both the exact head and current target ref, and retain the candidate observation for the second merge's refreshed base.
+Bracket it with matching GitHub reads of both the exact head and current target ref, and retain the candidate observation that it read before the second merge.
 Compare the repository's effective rules and intended GitHub App IDs, not just the names of the check runs.
 
 An incomplete arm, permission error, missing delivery, or a response that does not identify a terminal outcome is unknown and exits nonzero.

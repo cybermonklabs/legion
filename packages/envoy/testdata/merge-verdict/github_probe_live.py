@@ -108,6 +108,9 @@ class Live:
         self.need(r['status'] == 200, f'GET {path}: GitHub HTTP {r["status"]}, request {r["request_id"]}')
         return r
 
+    def pushed_from(self, base, tip):
+        return base == tip or self.get(f'{self.repo_path}/compare/{base}...{tip}')['body']['status'] == 'ahead'
+
     def repository(self):
         r = self.get(self.repo_path)['body']
         self.need(r['id'] == self.c['repository_id'] and r['full_name'] == self.repo and not r['archived'],
@@ -536,13 +539,15 @@ class Live:
                       and row['main_before'] == base_before and layer['commit'] == member['commit']['sha'],
                       'journal cannot bind publication and protected request to the tested head and base')
             if previous is not None and not stack:
-                obs = self.load(s['rereads'][str(member['number'])])
-                self.need(obs['repo'] == self.repo and obs['number'] == member['number']
-                          and obs['base'] == base_before and obs['head'] == member['head']
-                          and obs['base_ref'] == member['target']
-                          and previous['merged_at'] <= unix(obs['read_at']) <= member['commit']['merged_at'],
-                          'missing exact candidate reread after the previous squash and before this merge')
+                self.reread(self.load(s['rereads'][str(member['number'])]), member, previous)
             previous = member['commit']
+
+    def reread(self, obs, member, previous):
+        self.need(obs['repo'] == self.repo and obs['number'] == member['number'] and obs['head'] == member['head']
+                  and obs['base_ref'] == member['target']
+                  and previous['merged_at'] <= unix(obs['read_at']) <= member['commit']['merged_at']
+                  and OID.fullmatch(obs['base']) and self.pushed_from(obs['base'], previous['sha']),
+                  'missing exact candidate reread after the previous squash and before this merge')
 
     def codeowner(self, a):
         before, after, unowned = (a[k] for k in ('owned_before', 'owned_after', 'unowned'))
@@ -613,7 +618,8 @@ class Live:
         fence = instant(row['github_readiness_invalidated_at'])
         self.need(row['repo'] == self.repo and type(row['number']) is int and row['number'] > 0
                   and before['head'] == after['head'] == consumed['head']
-                  and OID.fullmatch(after['head']) and before['base'] == after['base'] and OID.fullmatch(after['base'])
+                  and OID.fullmatch(after['head']) and OID.fullmatch(before['base']) and OID.fullmatch(after['base'])
+                  and self.pushed_from(before['base'], after['base'])
                   and 'refs/heads/' + after['base_ref'] == consumed['ref'] == 'refs/heads/' + before['base_ref']
                   and instant(before['read_at']) < fence < instant(after['read_at'])
                   and instant(github['delivered_at']) <= instant(applied['applied_at']) <= fence,
