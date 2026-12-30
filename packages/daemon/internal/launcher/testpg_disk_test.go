@@ -689,7 +689,7 @@ func requireUserNamespaces(t *testing.T) {
 		}
 	})
 	if userNamespaces.refusal != "" {
-		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): %s",
+		skipOutsideCI(t, "a process in a mount namespace of its own needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): %s",
 			userNamespaces.refusal)
 	}
 }

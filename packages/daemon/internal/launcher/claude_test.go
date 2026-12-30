@@ -1402,15 +1402,21 @@ func TestUnderAClaimTheSourceListOfAConversationThatAnEarlierGenerationSavedStil
 
 func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(t *testing.T) {
 	t.Parallel()
-	saved := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
-	for _, tc := range []struct{ name, local, unsaved, want string }{
-		{"no list", "", "", saved},
-		{"a list without its last entry", keeperOrderSourceLine(1), "", saved},
-		{"no list beside words that were not saved", "", "{\"n\":2}\n", saved + string(ompsessions.KeeperIncompleteSources(claudeSession))},
+	const unsaved = "{\"n\":2}\n"
+	known, saved := keeperOrderSourceLine(1), keeperOrderSourceLine(1)+keeperOrderSourceLine(2)
+	marked := saved + string(ompsessions.KeeperIncompleteSources(claudeSession))
+	foreign := known + `{"session":"session-9","comp`
+	for _, tc := range []struct{ name, saved, local, unsaved, disk, want string }{
+		{"no list", saved, "", "", saved, saved},
+		{"a list without its last entry", saved, known, "", saved, saved},
+		{"a list whose last entry was cut", saved, saved[:len(saved)-9], "", saved, saved},
+		{"a list that ends in a cut entry of another list", saved, foreign, "", foreign, marked},
+		{"no list beside words that were not saved", saved, "", unsaved, "", marked},
+		{"a marked list without its last entries beside words that were not saved", marked, known, unsaved, known, marked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRunKeeperRig(t)
-			first := r.keptEarlier("role-h", saved)
+			first := r.keptEarlier("role-h", tc.saved)
 			list := ompsessions.KeeperSourcesPath(first)
 			if err := os.Remove(list); err != nil {
 				t.Fatal(err)
@@ -1422,6 +1428,9 @@ func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(
 			k := r.claimedKeeper("", "role-h", 2)
 			r.opens(k)(claudeSession)
 			r.save(k)
+			if got, err := os.ReadFile(list); string(got) != tc.disk || err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("once the next generation turned to the conversation the disk holds the list %q (%v), want %q", got, err, tc.disk)
+			}
 			r.wantList(first, tc.want, "once the next generation turned to the conversation")
 		})
 	}
