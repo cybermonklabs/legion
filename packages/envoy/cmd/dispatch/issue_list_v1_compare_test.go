@@ -795,7 +795,7 @@ func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer strin
 		}
 	})
 	pair.head.waitHealthy(t)
-	options.Binary = baseServer
+	options.Binary, options.EarlierBuild = baseServer, baseServer == os.Getenv(v1CompareBaseServerEnv)
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
 	t.Cleanup(func() {
 		if t.Failed() {

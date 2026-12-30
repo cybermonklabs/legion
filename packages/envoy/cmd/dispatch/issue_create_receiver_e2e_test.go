@@ -208,7 +208,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
+		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, EarlierBuild: binary == base, Env: settings, Without: omit})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {

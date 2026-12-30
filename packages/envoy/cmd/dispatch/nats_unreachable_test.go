@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -336,80 +338,6 @@ func (p *dispatchProcess) linesOf(output string) []dispatchlog.Line {
 	return dispatchlog.ServerLines(output)
 }
 
-func (p *dispatchProcess) logLines(parts ...string) []string {
-	var matched []string
-	for line := range strings.Lines(p.Output.String()) {
-		if holdsAll(line, parts...) {
-			matched = append(matched, strings.TrimRight(line, "\n"))
-		}
-	}
-	return matched
-}
-
-func holdsAll(line string, parts ...string) bool {
-	for _, part := range parts {
-		if !strings.Contains(line, part) {
-			return false
-		}
-	}
-	return true
-}
-
-func (p *dispatchProcess) logged(parts ...string) bool {
-	return len(p.logLines(parts...)) > 0
-}
-
-func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
-	t.Helper()
-	lines := p.logLines(parts...)
-	if len(lines) == 0 {
-		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
-	}
-	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		t.Fatalf("read the time of %q: %v", lines[0], err)
-	}
-	return at
-}
-
-func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts ...string) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for !p.logged(parts...) {
-		select {
-		case <-p.Exited:
-			if p.logged(parts...) {
-				return
-			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
-		if p.logged(parts...) {
-			return nil, true
-		}
-		select {
-		case <-p.Exited:
-			if p.logged(parts...) {
-				return nil, true
-			}
-			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
-		default:
-		}
-		return p.Output, false
-	})
-}
-
 func (p *dispatchProcess) linesMatching(want lineWant) []dispatchlog.Line {
 	var matched []dispatchlog.Line
 	for _, line := range p.serverLines() {
@@ -418,6 +346,40 @@ func (p *dispatchProcess) linesMatching(want lineWant) []dispatchlog.Line {
 		}
 	}
 	return matched
+}
+
+func TestAnAbsenceCheckCatchesItsLineOnceTheServerWritesIt(t *testing.T) {
+	t.Parallel()
+	const port = 1234
+	for _, row := range []struct {
+		message string
+		want    lineWant
+	}{
+		{"dispatch: connect the outbox's reply path", outboxDialFailedLine},
+		{"dispatch: listening", logLine(listeningMessage)},
+		{"dispatch: listening", (&dispatchProcess{port: port}).listeningWant()},
+		{"dispatch: readiness gate opened", gateOpenedLine},
+		{"dispatch: connection budget", connectionBudgetLine},
+		{"dispatch: no connection budget is set", noConnectionBudgetLine},
+		{"dispatch: the keyword fill took its hold; this process fills the keyword table", keywordFillTookLine},
+		{"dispatch: another process holds the keyword fill's hold; standing by", keywordFillStandbyLine},
+		{"dispatch: BM25 count fill began", bm25CountsFillBeganLine},
+		{"dispatch embedqueue: search coverage reported", searchCoverageLine},
+	} {
+		t.Run(row.want.String(), func(t *testing.T) {
+			t.Parallel()
+			p := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: port}
+			logger := slog.New(logging.NewCloudHandler(p.Output))
+			logger.Info("dispatch: another line", "addr", p.address())
+			if p.loggedLine(row.want) {
+				t.Fatalf("the check refuses a process that logged no line of %s:\n%s", row.want, p.Output.String())
+			}
+			logger.Info(row.message, "addr", p.address())
+			if !p.loggedLine(row.want) {
+				t.Fatalf("the check accepts a process that logged a line of %s:\n%s", row.want, p.Output.String())
+			}
+		})
+	}
 }
 
 func rawLines(lines []dispatchlog.Line) string {

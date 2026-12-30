@@ -48,7 +48,7 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	defer database.Close(ctx)
 
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
+		Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{
 			"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountToken,

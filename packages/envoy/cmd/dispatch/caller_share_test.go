@@ -68,15 +68,16 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 	}
 }
 
-func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
+func TestChargedOnLinesSumsTheRequestLinesOfTheCloudForm(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
 		name    string
 		handler func(io.Writer) slog.Handler
+		read    bool
 	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"Cloud", logging.NewCloudHandler},
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
+		{"Cloud", logging.NewCloudHandler, true},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,10 +155,13 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 			}
 			output.WriteString(strings.TrimSuffix(render(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
 			p := process(t, output.String())
-			if got := len(p.linesMatching(logLine(accesslog.Message))); got != 6 {
-				t.Errorf("read %d completed request lines, want 6", got)
+			completed, want := 0, map[string]int64{}
+			if form.read {
+				completed, want = 6, map[string]int64{"person": 18, "session": 13, "address": 59}
 			}
-			want := map[string]int64{"person": 18, "session": 13, "address": 59}
+			if got := len(p.linesMatching(logLine(accesslog.Message))); got != completed {
+				t.Errorf("read %d completed request lines, want %d", got, completed)
+			}
 			if got, err := chargedOnLines(p.serverLines()); err != nil || !maps.Equal(got, want) {
 				t.Errorf("chargedOnLines = %v, %v; want %v", got, err, want)
 			}
@@ -186,7 +190,14 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 							attrs = append(attrs, attr)
 						}
 						line := render(t, accesslog.Message, attrs...)
-						got, err := chargedOnLines(process(t, line).serverLines())
+						lines := process(t, line).serverLines()
+						if !form.read {
+							if len(lines) != 0 {
+								t.Errorf("read %q as a line of the server", line)
+							}
+							return
+						}
+						got, err := chargedOnLines(lines)
 						if err == nil {
 							t.Errorf("chargedOnLines = %v, %v; want a refusal for %s in %q", got, err, field, line)
 						}

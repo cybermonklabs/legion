@@ -66,7 +66,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	older := baseBuild(t)
 
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: older, SigningKey: censusSigningKey,
+		Binary: older, EarlierBuild: true, SigningKey: censusSigningKey,
 		Env: map[string]string{"ENVOY_URL": censusListener(t)},
 	})
 	before.waitHealthy(t)
@@ -1110,7 +1110,7 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *dispatchProcess, seeded seededRows) {
 	t.Helper()
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: older, SigningKey: censusSigningKey,
+		Binary: older, EarlierBuild: true, SigningKey: censusSigningKey,
 	})
 	before.waitHealthy(t)
 	reads := []struct {
