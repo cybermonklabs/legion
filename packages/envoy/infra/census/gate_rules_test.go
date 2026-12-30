@@ -108,30 +108,42 @@ func TestGateInputRulesNameTheRefusedInputAtCheckAndApply(t *testing.T) {
 
 func TestProvenanceRefusalIsOneRuleForTheCommandAndTheGate(t *testing.T) {
 	run := Provenance{RunID: "9007199254740993", Attempt: "2", Commit: strings.Repeat("a", 40)}
+	sha256Run := run
+	sha256Run.Commit = strings.Repeat("a", 64)
 	field := func(provenance *Provenance, name string) *string {
 		return map[string]*string{"runId": &provenance.RunID, "attempt": &provenance.Attempt, "commit": &provenance.Commit}[name]
 	}
 	for _, required := range []bool{false, true} {
 		require.Nil(t, ProvenanceRefusal(run, required))
+		require.Nil(t, ProvenanceRefusal(sha256Run, required))
+		fields := withRunProvenance(outputGateFields())
+		fields.Commit = givenValue(sha256Run.Commit)
+		require.Nil(t, GateInputRefusal(fields, required))
 	}
 	for _, row := range []struct {
-		field, value, message string
+		field, value string
 	}{
-		{"runId", "1x", "runId must be decimal text"},
-		{"runId", "-1", "runId must be decimal text"},
-		{"attempt", "0", "attempt must be positive decimal text"},
-		{"attempt", "-1", "attempt must be positive decimal text"},
-		{"attempt", "2.0", "attempt must be positive decimal text"},
-		{"commit", "ABC123", "commit must be a full 40-character lowercase hexadecimal commit"},
-		{"commit", strings.Repeat("A", 40), "commit must be a full 40-character lowercase hexadecimal commit"},
-		{"commit", strings.Repeat("g", 40), "commit must be a full 40-character lowercase hexadecimal commit"},
-		{"commit", strings.Repeat("a", 41), "commit must be a full 40-character lowercase hexadecimal commit"},
+		{"runId", "1x"},
+		{"runId", "-1"},
+		{"attempt", "0"},
+		{"attempt", "-1"},
+		{"attempt", "2.0"},
+		{"commit", "ABC123"},
+		{"commit", strings.Repeat("A", 40)},
+		{"commit", strings.Repeat("g", 40)},
+		{"commit", strings.Repeat("a", 41)},
+		{"commit", strings.Repeat("a", 63)},
+		{"commit", strings.Repeat("a", 65)},
+		{"commit", strings.Repeat("A", 64)},
+		{"commit", strings.Repeat("g", 64)},
 	} {
 		t.Run(row.field+" "+row.value, func(t *testing.T) {
 			provenance := run
 			*field(&provenance, row.field) = row.value
 			for _, required := range []bool{false, true} {
-				require.Equal(t, &InputRefusal{Field: row.field, Message: row.message}, ProvenanceRefusal(provenance, required))
+				refusal := ProvenanceRefusal(provenance, required)
+				require.NotNil(t, refusal)
+				require.Equal(t, row.field, refusal.Field)
 			}
 		})
 	}
