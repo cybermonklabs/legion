@@ -3,7 +3,7 @@
 | Kind of issue | Invoke |
 | --- | --- |
 | Dispatch web app or document editor change | `skill://ce-dogfood` |
-| Launch, pod or daemon run change | Use `skill://legion-fast-feedback`. Run the live proof that exercises the change yourself. |
+| Launch, pod or daemon run change | Use `skill://legion-fast-feedback`. Run the live proof that exercises the change yourself. `scripts/e2e/README.md` lists the proofs. |
 | Failed check | `skill://systematic-debugging` |
 
 - **Go test evidence.** Add `-count=1` to each Go test you run for evidence. Keep the shared `GOCACHE` the pod sets.
