@@ -1,0 +1,248 @@
+diff -ruN a/packages/envoy/internal/cipher/logindb/logindb.go b/packages/envoy/internal/cipher/logindb/logindb.go
+--- a/packages/envoy/internal/cipher/logindb/logindb.go	2026-12-30 21:24:38.380313400 +0000
++++ b/packages/envoy/internal/cipher/logindb/logindb.go	2026-12-30 21:24:38.389313392 +0000
+@@ -123,6 +123,8 @@
+ 	config := d.Pool.Config()
+ 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
+ 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
++	// A login finds each row by a key. A plan kept while a table was nearly empty would read all of it at each login once it is full.
++	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
+ 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
+ 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
+ 	}
+diff -ruN a/packages/envoy/internal/cipher/logindb/rows.go b/packages/envoy/internal/cipher/logindb/rows.go
+--- a/packages/envoy/internal/cipher/logindb/rows.go	2026-12-30 21:24:42.575309585 +0000
++++ b/packages/envoy/internal/cipher/logindb/rows.go	2026-12-30 21:24:42.576309584 +0000
+@@ -5,6 +5,7 @@
+ 	"crypto/rand"
+ 	"encoding/hex"
+ 
++	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+ )
+ 
+@@ -19,9 +20,16 @@
+ 
+ // DeleteInBatches runs statement, which deletes at most $1 rows, until none is left for it, and at most
+ // 10,000 rows.
++//
++// The statement has to pick those rows in a "with ... as materialized", which runs once. PostgreSQL may run a
++// limited subquery once for each row of the table, which takes seconds, and one that skips locked rows picks
++// others each time, so that more than $1 go.
++//
++// No connection keeps the plan: one that was made while the table held a single row takes seconds for each
++// round once the table is full.
+ func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string) error {
+ 	for range 10 {
+-		tag, err := pool.Exec(ctx, statement, deleteBatch)
++		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeExec, deleteBatch)
+ 		if err != nil || tag.RowsAffected() < deleteBatch {
+ 			return err
+ 		}
+diff -ruN a/packages/envoy/internal/cipher/oauthstore/store.go b/packages/envoy/internal/cipher/oauthstore/store.go
+--- a/packages/envoy/internal/cipher/oauthstore/store.go	2026-12-30 21:24:45.905306557 +0000
++++ b/packages/envoy/internal/cipher/oauthstore/store.go	2026-12-30 21:24:45.905306557 +0000
+@@ -46,54 +46,61 @@
+ var sweepMaxBatches = 10
+ 
+ // sweepStatements lists the per-table expiry deletes that Sweep runs before its separate
+-// refresh-token pass. Each selects its batch by primary key through 0016's, 0018's, 0021's, 0042's
+-// or 0070's *_expires index, 0046's approve_grants_expires or 0052's result_grants_expires, on the
+-// predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole. The
+-// outer delete repeats the expiry predicate so PostgreSQL tests the updated row's expiry if another
+-// transaction renews it while the delete waits for the row lock.
++// refresh-token pass.
+ var sweepStatements = []struct{ what, sql string }{
+-	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
+-		where expires_at < now() - interval '1 hour' order by expires_at limit $1)
+-		and expires_at < now() - interval '1 hour'`},
+-	{"DPoP proofs", `delete from oauth_dpop_proofs where (jti, htu) in (select jti, htu from oauth_dpop_proofs
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"DPoP nonces", `delete from oauth_dpop_nonces where nonce in (select nonce from oauth_dpop_nonces
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"access tokens", `delete from oauth_access_tokens where signature in (select signature from oauth_access_tokens
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"narrowed access tokens", `delete from oauth_narrowed_access_tokens where signature in (select signature from oauth_narrowed_access_tokens
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"session bindings", `delete from oauth_session_bindings where session in (select session from oauth_session_bindings
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"pane session registrations", `delete from oauth_pane_sessions where (machine, session) in (select machine, session from oauth_pane_sessions
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"result grants", `delete from result_grants where id in (select id from result_grants
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
+-	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
+-		where expires_at <= now() order by expires_at limit $1)
+-		and expires_at <= now()`},
++	{"device codes", sweepDelete("oauth_device_codes", "expires_at < now() - interval '1 hour'", "signature")},
++	{"DPoP proofs", sweepDelete("oauth_dpop_proofs", "expires_at <= now()", "jti", "htu")},
++	{"DPoP nonces", sweepDelete("oauth_dpop_nonces", "expires_at <= now()", "nonce")},
++	{"access tokens", sweepDelete("oauth_access_tokens", "expires_at <= now()", "signature")},
++	{"narrowed access tokens", sweepDelete("oauth_narrowed_access_tokens", "expires_at <= now()", "signature")},
++	{"session bindings", sweepDelete("oauth_session_bindings", "expires_at <= now()", "session")},
++	{"exchanged JWT ids", sweepDelete("oauth_exchange_jtis", "expires_at <= now()", "jti")},
++	{"pod session registrations", sweepDelete("oauth_pod_sessions", "expires_at <= now()", "pod_uid", "session")},
++	{"pane session registrations", sweepDelete("oauth_pane_sessions", "expires_at <= now()", "machine", "session")},
++	{"result grants", sweepDelete("result_grants", "expires_at <= now()", "id")},
++	{"approve grants", sweepDelete("approve_grants", "expires_at <= now()", "id")},
++}
++
++// sweepDelete is the delete of one batch of a table's spent rows, oldest first, by the table's primary key.
++// The batch is materialized, so it is chosen once and not again for each row of the table.
++// A row that a request or another broker's sweep holds is left out: this sweep does not wait for it, and a later one deletes it.
++// The lock tests a row that changed meanwhile once more, so a row that was renewed stays.
++func sweepDelete(table, spent string, key ...string) string {
++	same := make([]string, len(key))
++	for i, column := range key {
++		same[i] = "t." + column + " = spent." + column
++	}
++	return `with spent as materialized (select ` + strings.Join(key, ", ") + ` from ` + table + `
++		where ` + spent + ` order by expires_at limit $1 for update skip locked)
++		delete from ` + table + ` t using spent where ` + strings.Join(same, " and ")
+ }
+ 
+ const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
+ 	where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) order by expires_at, signature limit $1`
+ 
+-const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature = any($1)
++const sweepRefreshDelete = `with spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any($1)
+ 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
+ 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
+-		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())`
++		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
++	for update of t skip locked)
++	delete from oauth_refresh_tokens t using spent where t.signature = spent.signature`
++
++// sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
++// A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
++const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', true)`
++
++// deleteSpent sends the setting and the delete together, in one transaction and one trip to the database.
++func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, error) {
++	var both pgx.Batch
++	var deleted int64
++	both.Queue(sweepPlans)
++	both.Queue(sql, batch).Exec(func(tag pgconn.CommandTag) error {
++		deleted = tag.RowsAffected()
++		return nil
++	})
++	err := s.db(ctx).SendBatch(ctx, &both).Close()
++	return deleted, err
++}
+ 
+ type sweepCursor struct {
+ 	expiresAt pgtype.Timestamptz
+@@ -101,14 +108,13 @@
+ }
+ 
+ func (s *Store) Sweep(ctx context.Context) error {
+-	db := s.db(ctx)
+ 	for _, q := range sweepStatements {
+ 		for range sweepMaxBatches {
+-			tag, err := db.Exec(ctx, q.sql, sweepBatch)
++			deleted, err := s.deleteSpent(ctx, q.sql, sweepBatch)
+ 			if err != nil {
+ 				return fmt.Errorf("sweep %s: %w", q.what, err)
+ 			}
+-			if tag.RowsAffected() < int64(sweepBatch) {
++			if deleted < int64(sweepBatch) {
+ 				break
+ 			}
+ 		}
+@@ -116,7 +122,7 @@
+ 	s.sweepMu.Lock()
+ 	defer s.sweepMu.Unlock()
+ 	for range sweepMaxBatches {
+-		rows, err := db.Query(ctx, sweepRefreshCandidates, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature)
++		rows, err := s.db(ctx).Query(ctx, sweepRefreshCandidates, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature)
+ 		if err != nil {
+ 			return fmt.Errorf("sweep refresh tokens: %w", err)
+ 		}
+@@ -133,7 +139,7 @@
+ 			return fmt.Errorf("sweep refresh tokens: %w", err)
+ 		}
+ 		if len(signatures) > 0 {
+-			if _, err := db.Exec(ctx, sweepRefreshDelete, signatures); err != nil {
++			if _, err := s.deleteSpent(ctx, sweepRefreshDelete, signatures); err != nil {
+ 				return fmt.Errorf("sweep refresh tokens: %w", err)
+ 			}
+ 		}
+@@ -181,6 +187,7 @@
+ 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+ 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+ 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
++	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+ }
+ 
+ type txKey struct{}
+diff -ruN a/packages/envoy/internal/cipher/sessionlist/sessionlist.go b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go	2026-12-30 21:24:51.926301081 +0000
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go	2026-12-30 21:24:51.953301056 +0000
+@@ -209,11 +209,13 @@
+ 	return differs, nil
+ }
+ 
+-// Sweep deletes the lists that are over, the oldest first and at most 10,000. It asks for their end
+-// once more at the delete: a login can renew its list while the delete waits for the row.
++// Sweep deletes the lists that are over, the oldest first and at most 10,000. It leaves a row that a login
++// has locked to a later sweep: that login can be renewing its list, and a sweep that waits for one row
++// while it has others locked could hold up a batch of logins.
+ func (s Store) Sweep(ctx context.Context) error {
+-	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table()+` where session in (select session from `+s.table()+`
+-		where ends_at <= clock_timestamp() order by ends_at limit $1) and ends_at <= clock_timestamp()`)
++	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select session from `+s.table()+`
++		where ends_at <= clock_timestamp() order by ends_at limit $1 for update skip locked)
++		delete from `+s.table()+` held using over where held.session = over.session`)
+ 	if err != nil {
+ 		return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
+ 	}
+diff -ruN a/packages/envoy/internal/cipher/sessionpath/store.go b/packages/envoy/internal/cipher/sessionpath/store.go
+--- a/packages/envoy/internal/cipher/sessionpath/store.go	2026-12-30 21:24:57.654295872 +0000
++++ b/packages/envoy/internal/cipher/sessionpath/store.go	2026-12-30 21:24:57.667295860 +0000
+@@ -147,12 +147,14 @@
+ 
+ func (n rowAndNewestChange) place() *int64 { return &n.newest.place }
+ 
++// selectRowAndNewestChange looks up each replaced session by its name: a plan that was kept for a join while the table was small reads every path.
+ func (s Store) selectRowAndNewestChange() string {
+ 	return `with access as (` + people.SelectReading(s.Schema, "$4") + `)
+ 		select p.session is not null, ` + pathColumns + `,
+ 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
+-			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
+-				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
++			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
++				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
++					and ` + countsAtTheStart + ` limit 1) stored
+ 				order by replaced.place limit 1) end, access.*
+ 		from (select $1::text as session) asked
+ 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
+@@ -470,11 +472,13 @@
+ 	return l.Judge(state)
+ }
+ 
+-// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
+-// their age once more at the delete: a connection can renew its path while the delete waits for the row.
++// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It leaves a row
++// that another transaction has locked to a later sweep: a connection can be renewing its path, and a sweep
++// that waits for one row while it has others locked could hold up a batch of logins.
+ func (s Store) Sweep(ctx context.Context) error {
+-	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
+-		where not `+counts+` order by p.used_at limit $1) and not `+counts)
++	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select p.session from `+s.table("session_paths")+` p
++		where not `+counts+` order by p.used_at limit $1 for update skip locked)
++		delete from `+s.table("session_paths")+` kept using over where kept.session = over.session`)
+ 	if err != nil {
+ 		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
+ 	}
