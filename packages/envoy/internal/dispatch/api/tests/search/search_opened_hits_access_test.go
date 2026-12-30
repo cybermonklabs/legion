@@ -528,7 +528,8 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	built, fenced, leaky := searchOriginControls(t)
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Trees: true, Viewer: apitest.EveryProjectViewer})
 	arguments := append(core.SearchQueryArgumentsForTest(t.Context(), parameters)[core.SearchSeenParamForTest:], seenAsk)
-	bob := store.WithViewer(recorded, store.Viewer{Sees: []string{"SEEN"}, Person: "bob", Open: true})
+	judged, lookupStatements := storetest.WithOwnRequestStatements(t.Context())
+	bob := store.WithViewer(judged, store.Viewer{Sees: []string{"SEEN"}, Person: "bob", Open: true})
 	lookups := map[string]string{"as the search builds it": built, "fenced": fenced, "leaky": leaky}
 	origins := map[string]string{}
 	for name, statement := range lookups {
@@ -550,35 +551,37 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 
+	var server string
+	if err := database.Pool.QueryRow(t.Context(), `select current_setting('server_version')`).Scan(&server); err != nil {
+		t.Fatal(err)
+	}
+	onAsks := func(faults []storetest.IndexFault, sql string) []storetest.IndexFault {
+		return slices.DeleteFunc(slices.Clone(faults), func(fault storetest.IndexFault) bool { return fault.SQL != sql || fault.Table != "asks" })
+	}
+	faults := lookupStatements.LostIndexes(t)
+	if lost := onAsks(faults, leaky); !slices.ContainsFunc(lost, func(fault storetest.IndexFault) bool {
+		return fault.Refused == nil && !fault.Check && !fault.Closed && (fault.Whole || slices.Contains(fault.Without, "id"))
+	}) {
+		t.Errorf("control: the check finds %v on asks in the leaky origin lookup, want a lost index (PostgreSQL %s)", lost, server)
+	}
+	if lost := onAsks(faults, fenced); len(lost) != 0 {
+		t.Errorf("control: the check finds a lost index on asks in the fenced origin lookup (PostgreSQL %s): %v", server, lost)
+	}
+	if lost := onAsks(faults, built); len(lost) != 0 {
+		t.Errorf("the origin lookup as the search builds it loses an index on asks (PostgreSQL %s): %v", server, lost)
+	}
+
 	var searches []string
 	for _, text := range sent.Texts() {
-		if strings.Contains(text, "origin_hit") && !slices.Contains([]string{built, fenced, leaky}, text) {
+		if strings.Contains(text, "origin_hit") {
 			searches = append(searches, text)
 		}
 	}
 	if len(searches) == 0 {
 		t.Fatalf("bob's search sent no statement with the snippet origins as %s, so there is none to judge: %d statements", store.RequestRole, len(sent.Texts()))
 	}
-	faults := sent.LostIndexes(t)
-	var server string
-	if err := database.Pool.QueryRow(t.Context(), `select current_setting('server_version')`).Scan(&server); err != nil {
-		t.Fatal(err)
-	}
-	onAsks := func(sql string) []storetest.IndexFault {
-		return slices.DeleteFunc(slices.Clone(faults), func(fault storetest.IndexFault) bool { return fault.SQL != sql || fault.Table != "asks" })
-	}
-	if lost := onAsks(leaky); !slices.ContainsFunc(lost, func(fault storetest.IndexFault) bool {
-		return fault.Refused == nil && !fault.Check && !fault.Closed && (fault.Whole || slices.Contains(fault.Without, "id"))
-	}) {
-		t.Errorf("control: the check finds %v on asks in the leaky origin lookup, want a lost index (PostgreSQL %s)", lost, server)
-	}
-	if lost := onAsks(fenced); len(lost) != 0 {
-		t.Errorf("control: the check finds a lost index on asks in the fenced origin lookup (PostgreSQL %s): %v", server, lost)
-	}
-	if lost := onAsks(built); len(lost) != 0 {
-		t.Errorf("the origin lookup as the search builds it loses an index on asks (PostgreSQL %s): %v", server, lost)
-	}
+	whole := sent.LostIndexes(t)
 	for _, search := range searches {
-		t.Logf("bob's search, with the wording check of asks at a cut, finds on asks (PostgreSQL %s): %v", server, onAsks(search))
+		t.Logf("bob's search, with the wording check of asks at a cut, finds on asks (PostgreSQL %s): %v", server, onAsks(whole, search))
 	}
 }
