@@ -1,3 +1,4 @@
+import { FIRST_CHECK_PREFIX } from "@legion/contracts";
 import type { NodeOperation, NodeOperationsWritten } from "@legion/contracts/dispatch-api-v2";
 import { flagName } from "../dispatch-command";
 import { DispatchServiceError } from "../dispatch-http";
@@ -14,6 +15,8 @@ import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 
 type Kind = "requirement" | "check";
+
+const NEW_REQUIREMENT = "op:1";
 
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const ITEM_ADDRESS = new RegExp(
@@ -75,7 +78,33 @@ function fieldsOf(args: ToolArguments): Record<string, string> | undefined {
   return fields.length === 0 ? undefined : Object.fromEntries(fields);
 }
 
-function addressProblems(args: ToolArguments, kind: Kind): string[] {
+interface Naming {
+  readonly flag: (field: string) => string;
+  readonly firstCheck: boolean;
+}
+
+const OWN_FLAGS: Naming = { flag: (field) => `--${flagName(field)}`, firstCheck: false };
+const FIRST_CHECK_FLAGS: Naming = {
+  flag: (field) => `--${flagName(FIRST_CHECK_PREFIX + field)}`,
+  firstCheck: true,
+};
+
+function splitFirstCheck(args: ToolArguments): {
+  readonly requirement: ToolArguments;
+  readonly check?: ToolArguments;
+} {
+  const requirement: Record<string, unknown> = {};
+  const check: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(args)) {
+    if (!name.startsWith(FIRST_CHECK_PREFIX)) requirement[name] = value;
+    else if (value !== undefined) check[name.slice(FIRST_CHECK_PREFIX.length)] = value;
+  }
+  return Object.keys(check).length === 0
+    ? { requirement }
+    : { requirement, check: { ...check, issue: args.issue, serves: [NEW_REQUIREMENT] } };
+}
+
+function addressProblems(args: ToolArguments, kind: Kind, naming: Naming): string[] {
   const problems: string[] = [];
   const node = optionalString(args, "node");
   if (node !== undefined && storedAddress(node, [kind]) === undefined) {
@@ -86,6 +115,7 @@ function addressProblems(args: ToolArguments, kind: Kind): string[] {
     problems.push(`--under must be one of ${SOURCES[kind]}, got ${JSON.stringify(under)}`);
   }
   for (const served of optionalStringArray(args, "serves") ?? []) {
+    if (naming.firstCheck && served === NEW_REQUIREMENT) continue;
     if (storedAddress(served, ["requirement"]) === undefined) {
       problems.push(`--serves must be a dispatch://requirement/<uuid>, got ${JSON.stringify(served)}`);
     }
@@ -94,7 +124,21 @@ function addressProblems(args: ToolArguments, kind: Kind): string[] {
 }
 
 export function conversationNodeProblems(args: ToolArguments, kind: Kind): string[] {
-  const problems = addressProblems(args, kind);
+  if (kind === "check") return nodeProblems(args, kind, OWN_FLAGS);
+  const { requirement, check } = splitFirstCheck(args);
+  const problems = nodeProblems(requirement, kind, OWN_FLAGS);
+  if (check === undefined) return problems;
+  if (optionalString(args, "node") !== undefined) {
+    return [
+      ...problems,
+      `the ${FIRST_CHECK_FLAGS.flag("")}<flag> flags propose the first check of a new requirement and take no --node: write a check of a requirement that exists with dispatch check --serves <its address>`,
+    ];
+  }
+  return [...problems, ...nodeProblems(check, "check", FIRST_CHECK_FLAGS)];
+}
+
+function nodeProblems(args: ToolArguments, kind: Kind, naming: Naming): string[] {
+  const problems = addressProblems(args, kind, naming);
   if (problems.length > 0) return problems;
   const node = optionalString(args, "node");
   const under = optionalString(args, "under");
@@ -115,7 +159,9 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
     if (optionalBoolean(args, "delete") !== undefined || optionalString(args, "revision")) {
       problems.push("--delete and --revision go with --node");
     }
-    if (optionalString(args, "text") === undefined) problems.push("--text is required to create");
+    if (optionalString(args, "text") === undefined) {
+      problems.push(`${naming.flag("text")} is required to create`);
+    }
     if (kind === "requirement" && under === undefined) {
       problems.push("--under is required to create: name the source the requirement stands under");
     }
@@ -126,7 +172,7 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
     const control = optionalString(args, "negative_control");
     if (kind === "check" && when === "before_merge" && control === undefined) {
       problems.push(
-        "--negative-control is required for a before_merge check: name the change that must make the check fail"
+        `${naming.flag("negative_control")} is required for a before_merge check: name the change that must make the check fail`
       );
     }
     return problems;
@@ -144,6 +190,15 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
 }
 
 export function conversationOperations(args: ToolArguments, kind: Kind): NodeOperation[] {
+  if (kind === "check") return nodeOperations(args, kind);
+  const { requirement, check } = splitFirstCheck(args);
+  return [
+    ...nodeOperations(requirement, kind),
+    ...(check === undefined ? [] : nodeOperations(check, "check")),
+  ];
+}
+
+function nodeOperations(args: ToolArguments, kind: Kind): NodeOperation[] {
   const node = optionalString(args, "node");
   const underArg = optionalString(args, "under");
   const under = underArg === undefined ? undefined : sourceAddress(underArg, kind);
@@ -210,18 +265,29 @@ async function writeConversationNode(
         : undefined;
     throw refusalWithCode(error, step ?? "");
   }
-  const node = written.nodes.at(-1);
+  const nodes = [...new Map(written.nodes.map((node) => [node.address, node])).values()];
+  const [node, check] = nodes;
   if (node === undefined) throw new Error(`Dispatch answered no ${kind} for the write`);
   return withWriteRecipients(
     {
-      text: [node.address, stateLine(node.state, issueKey), `Revision: ${node.revision}`].join(
-        "\n"
-      ),
+      text: nodes
+        .flatMap((each) => [
+          each.address,
+          stateLine(each.state, issueKey),
+          `Revision: ${each.revision}`,
+        ])
+        .join("\n"),
       details: {
         issue: issueKey,
         node: node.address,
         state: node.state,
         revision: node.revision,
+        ...defined(
+          "check",
+          check === undefined
+            ? undefined
+            : { node: check.address, state: check.state, revision: check.revision }
+        ),
       },
     },
     written

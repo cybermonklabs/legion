@@ -1327,6 +1327,86 @@ function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .optional();
 }
 
+function checkArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string, E> {
+  return {
+    text: z
+      .string({ min: 1 })
+      .describe("What the check does and what it shows. Required to create.")
+      .optional(),
+    negative_control: z
+      .string({ min: 1 })
+      .describe("The change to the code or data that must make the check fail.")
+      .optional(),
+    when: z
+      .enum(CHECK_WHENS)
+      .describe("When the check must pass; before_merge when absent.")
+      .optional(),
+    surface: z.enum(CHECK_SURFACES).describe("Where the check looks.").optional(),
+    run: z.string({ min: 1 }).describe("The command or steps that run the check.").optional(),
+    ci_check: z
+      .string({ min: 1 })
+      .describe("The CI job whose result proves the check.")
+      .optional(),
+    ci_repo: z
+      .string({ min: 1 })
+      .describe("The owner/repo whose pull requests the check applies to.")
+      .optional(),
+    branches: z
+      .string({ min: 1 })
+      .describe("The branches whose pull requests the check applies to.")
+      .optional(),
+    subject: z
+      .enum(CHECK_SUBJECTS)
+      .describe("What the check looks at: the code, or the live deploy for production and graph.")
+      .optional(),
+    procedure: z
+      .enum(CHECK_PROCEDURES)
+      .describe("What decides the check: a program runs a test; a query or an agent decides one with no test.")
+      .optional(),
+    program: z
+      .string({ min: 1 })
+      .describe(
+        "For a production or graph check: the program, as dispatch deploy names it, whose live deploy the check reads."
+      )
+      .optional(),
+    runner: z.string({ min: 1 }).describe("The test runner, such as go or bun.").optional(),
+    selector: z.string({ min: 1 }).describe("The test the runner runs.").optional(),
+    job: z.string({ min: 1 }).describe("The CI job that runs the test.").optional(),
+    time_limit: z
+      .string({ min: 1 })
+      .describe(
+        "How long a result of the check counts, as a Go duration such as 720h. With none, a result does not expire."
+      )
+      .optional(),
+    statement: z
+      .string({ min: 1 })
+      .describe(
+        "Only for a check in a change request of The Spec: the statement field that request gives the check. Leave it unset otherwise."
+      )
+      .optional(),
+    base: z
+      .string({ min: 1 })
+      .describe(
+        "Only for a check in a change request of The Spec: the version of The Spec the change was written against. Leave it unset otherwise."
+      )
+      .optional(),
+    removes: z
+      .boolean()
+      .describe(
+        "Only for a check in a change request of The Spec: the removes field that request gives the check. Leave it unset otherwise."
+      )
+      .optional(),
+  };
+}
+
+export const FIRST_CHECK_PREFIX = "check_";
+
+function firstCheckArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string, E> {
+  return Object.fromEntries(
+    Object.entries(checkArguments(z)).map(([name, schema]) => [FIRST_CHECK_PREFIX + name, schema])
+  );
+}
+
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
@@ -3785,6 +3865,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       `--under names that source on this issue: ${CONVERSATION_SOURCES}. ` +
       "Dispatch refuses any other parent with 400 NODE_NEEDS_SOURCE: ask the person first with dispatch ask, then write the requirement under the answer. " +
       "With --node dispatch://requirement/<uuid>, change its --text, move it --under another source, or --delete it. " +
+      "With --check-text and the other --check-<flag> flags, each a flag of dispatch check, propose its first check in the same write; a refused check writes no requirement. " +
       CONVERSATION_NODE_ANSWER,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -3807,6 +3888,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
           "With --node: delete the requirement. A session deletes only a proposal it wrote that a person never accepted; for any other requirement Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."
         )
         .optional(),
+      ...firstCheckArguments(z),
     }),
     strict: true,
   },
@@ -3839,73 +3921,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string({ min: 1 })
         .describe("The source address the check stands under, when not the first requirement it serves.")
         .optional(),
-      text: z
-        .string({ min: 1 })
-        .describe("What the check does and what it shows. Required to create.")
-        .optional(),
-      negative_control: z
-        .string({ min: 1 })
-        .describe("The change to the code or data that must make the check fail.")
-        .optional(),
-      when: z
-        .enum(CHECK_WHENS)
-        .describe("When the check must pass; before_merge when absent.")
-        .optional(),
-      surface: z.enum(CHECK_SURFACES).describe("Where the check looks.").optional(),
-      run: z.string({ min: 1 }).describe("The command or steps that run the check.").optional(),
-      ci_check: z
-        .string({ min: 1 })
-        .describe("The CI job whose result proves the check.")
-        .optional(),
-      ci_repo: z
-        .string({ min: 1 })
-        .describe("The owner/repo whose pull requests the check applies to.")
-        .optional(),
-      branches: z
-        .string({ min: 1 })
-        .describe("The branches whose pull requests the check applies to.")
-        .optional(),
-      subject: z
-        .enum(CHECK_SUBJECTS)
-        .describe("What the check looks at: the code, or the live deploy for production and graph.")
-        .optional(),
-      procedure: z
-        .enum(CHECK_PROCEDURES)
-        .describe("What decides the check: a program runs a test; a query or an agent decides one with no test.")
-        .optional(),
-      program: z
-        .string({ min: 1 })
-        .describe(
-          "For a production or graph check: the program, as dispatch deploy names it, whose live deploy the check reads."
-        )
-        .optional(),
-      runner: z.string({ min: 1 }).describe("The test runner, such as go or bun.").optional(),
-      selector: z.string({ min: 1 }).describe("The test the runner runs.").optional(),
-      job: z.string({ min: 1 }).describe("The CI job that runs the test.").optional(),
-      time_limit: z
-        .string({ min: 1 })
-        .describe(
-          "How long a result of the check counts, as a Go duration such as 720h. With none, a result does not expire."
-        )
-        .optional(),
-      statement: z
-        .string({ min: 1 })
-        .describe(
-          "Only for a check in a change request of The Spec: the statement field that request gives the check. Leave it unset otherwise."
-        )
-        .optional(),
-      base: z
-        .string({ min: 1 })
-        .describe(
-          "Only for a check in a change request of The Spec: the version of The Spec the change was written against. Leave it unset otherwise."
-        )
-        .optional(),
-      removes: z
-        .boolean()
-        .describe(
-          "Only for a check in a change request of The Spec: the removes field that request gives the check. Leave it unset otherwise."
-        )
-        .optional(),
+      ...checkArguments(z),
       node: z
         .string({ min: 1 })
         .describe("The dispatch://check/<uuid> to change or delete.")

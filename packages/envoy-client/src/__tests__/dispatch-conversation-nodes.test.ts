@@ -236,3 +236,93 @@ test("the command refuses a call it can judge before it sends anything", async (
     expect(run.output, argv.join(" ")).toContain(problem);
   }
 });
+
+const withCheck = [
+  "requirement",
+  "--issue",
+  "DSP-1",
+  "--under",
+  ask,
+  "--text",
+  "A reload keeps every saved row.",
+  "--check-text",
+  "Reload the page and count the rows.",
+  "--check-run",
+  "bun test reload",
+  "--check-surface",
+  "browser",
+  "--check-negative-control",
+  "Drop the last row on save: the count must fail.",
+] as const;
+
+test("dispatch requirement proposes its first check in the same write and prints both nodes", async () => {
+  const run = await cli(withCheck, written([first, "proposed", "41"], [check, "proposed", "7"]));
+  expect(run.code, run.output).toBe(0);
+  expect(run.sent.map(({ method, path }) => `${method} ${path}`)).toEqual([`POST ${route}`]);
+  expect(run.ops).toEqual([
+    [
+      { op: "create", kind: "requirement", text: "A reload keeps every saved row.", under: ask },
+      {
+        op: "create",
+        kind: "check",
+        text: "Reload the page and count the rows.",
+        serves: ["op:1"],
+        fields: {
+          run: "bun test reload",
+          surface: "browser",
+          negative_control: "Drop the last row on save: the count must fail.",
+        },
+      },
+    ],
+  ]);
+  const waits =
+    "State: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.";
+  expect(run.output).toBe(`${first}\n${waits}\nRevision: 41\n${check}\n${waits}\nRevision: 7\n`);
+});
+
+test("a check the command or Dispatch refuses writes no requirement", async () => {
+  const withoutControl = withCheck.slice(0, -2);
+  const judged = await cli(withoutControl, written());
+  expect(judged.code, judged.output).toBe(2);
+  expect(judged.sent).toEqual([]);
+  expect(judged.output).toContain("--check-negative-control is required for a before_merge check");
+  const edit = await cli(
+    [
+      "requirement",
+      "--issue",
+      "DSP-1",
+      "--node",
+      first,
+      "--text",
+      "Keep.",
+      "--check-text",
+      "Count.",
+    ],
+    written()
+  );
+  expect(edit.code, edit.output).toBe(2);
+  expect(edit.sent).toEqual([]);
+  expect(edit.output).toContain(
+    "the --check-<flag> flags propose the first check of a new requirement"
+  );
+  const refused = await cli(withCheck, {
+    status: 400,
+    body: { code: "NODE_OPERATION_INPUT", error: "op 2 (create): the check is refused" },
+  });
+  expect(refused.code, refused.output).not.toBe(0);
+  expect(refused.ops).toEqual([
+    [expect.objectContaining({ kind: "requirement" }), expect.objectContaining({ kind: "check" })],
+  ]);
+  expect(refused.output).not.toContain("dispatch://requirement/");
+});
+
+test("--dry-run shows the requirement and its first check and sends nothing", async () => {
+  const run = await cli([...withCheck, "--dry-run"], written());
+  expect(run.code, run.output).toBe(0);
+  expect(run.sent).toEqual([]);
+  expect(run.output).toContain('"text": "A reload keeps every saved row."');
+  expect(run.output).toContain('"check_text": "Reload the page and count the rows."');
+  expect(run.output).toContain(
+    '"check_negative_control": "Drop the last row on save: the count must fail."'
+  );
+});

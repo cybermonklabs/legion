@@ -3510,7 +3510,7 @@
       "text": [
         "dispatch requirement was not called: 1 problem",
         "- --under is required to create: name the source the requirement stands under",
-        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
     },
@@ -3528,7 +3528,7 @@
       "text": [
         "dispatch requirement was not called: 1 problem",
         "- --delete takes no edit: drop --text",
-        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
     },
@@ -3545,7 +3545,7 @@
       "text": [
         "dispatch requirement was not called: 1 problem",
         "- --node must be a dispatch://requirement/<uuid>, got \"dispatch://check/01234567-0000-4000-8000-000000000002\"",
-        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
     },
@@ -3561,7 +3561,7 @@
       "text": [
         "dispatch requirement was not called: 1 problem",
         "- --node needs an edit (--text, --under or a field) or --delete",
-        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
     },
@@ -3579,7 +3579,7 @@
       "text": [
         "dispatch requirement was not called: 1 problem",
         "- --delete and --revision go with --node",
-        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
     },
@@ -3596,7 +3596,7 @@
       "text": [
         "dispatch requirement was not called: 1 problem",
         "- --under must be one of dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id> or dispatch://constraint/<uuid>, got \"dispatch://DSP-1/spec#b-r1\"",
-        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
     },

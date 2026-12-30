@@ -117,5 +117,37 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(unproven.stderr + unproven.stdout).toContain("DELETE_NOT_PERMITTED");
       expect(unproven.stderr + unproven.stdout).toContain("ask a person to reject this one");
     }, 120_000);
+
+    test("proposes a requirement and its first check in one write", async () => {
+      const issue = await createIssue(PROJECT, "Write a requirement with its check");
+      const comment = await asPerson<{ id: string }>(
+        "POST",
+        `/api/v1/issues/${issue.key}/comments`,
+        { body: "The rows keep the order they were saved in." }
+      );
+
+      const both = await runAs(SESSION, "requirement", [
+        "--issue",
+        issue.key,
+        "--under",
+        `dispatch://${issue.key}/comment/${comment.id}`,
+        "--text",
+        "A reload keeps the order of the rows.",
+        "--check-text",
+        "Reload the page and compare the order of the rows.",
+        "--check-negative-control",
+        "Save the rows in reverse: the comparison must fail.",
+      ]);
+      expect(both.code, both.stderr + both.stdout).toBe(0);
+      const [requirement = "", , , check = ""] = both.stdout.trimEnd().split("\n");
+      expect(requirement).toMatch(/^dispatch:\/\/requirement\/[0-9a-f-]{36}$/);
+      expect(check).toMatch(/^dispatch:\/\/check\/[0-9a-f-]{36}$/);
+
+      const tree = await asPerson<{
+        nodes: { kind: string; id: string; serves?: string[] }[];
+      }>("GET", `/api/v2/issues/${issue.key}/tree?view=conversation`);
+      const written = tree.nodes.find((node) => `dispatch://check/${node.id}` === check);
+      expect(written?.serves).toEqual([requirement]);
+    }, 120_000);
   }
 );
