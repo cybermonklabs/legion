@@ -218,7 +218,7 @@ func TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished(t *testing.T) {
 	}
 }
 
-func TestTheSweepPicksItsRowsOnceByThePlanOfAnEmptyTable(t *testing.T) {
+func TestTheSweepPicksItsRowsOnceByThePlanOfATableWithOneRow(t *testing.T) {
 	t.Parallel()
 	s := fixture(t)
 	config := s.Pool.Config()
@@ -229,6 +229,8 @@ func TestTheSweepPicksItsRowsOnceByThePlanOfAnEmptyTable(t *testing.T) {
 	t.Cleanup(pool.Close)
 	s.Pool = pool
 	exec(t, s, `alter table nats_cuts set (autovacuum_enabled = false)`)
+	exec(t, s, `insert into nats_cuts (kind, record, cause, found_at, finished_at) values ('path', 'example-kept', 'a test', clock_timestamp(), clock_timestamp())`)
+	exec(t, s, `analyze nats_cuts`)
 	rowsRead := func() int64 {
 		t.Helper()
 		exec(t, s, `select pg_stat_force_next_flush()`)
@@ -236,12 +238,12 @@ func TestTheSweepPicksItsRowsOnceByThePlanOfAnEmptyTable(t *testing.T) {
 	}
 
 	require.NoError(t, s.Sweep(t.Context()))
-	const over = 5000
+	const over = 2000
 	exec(t, s, `insert into nats_cuts (kind, record, cause, found_at, finished_at)
 		select 'path', 'example-' || n, 'a test', clock_timestamp() - interval '2 days', clock_timestamp() - interval '2 days' from generate_series(1, $1::int) n`, over)
 	before := rowsRead()
 	require.NoError(t, s.Sweep(t.Context()))
-	require.Zero(t, value[int](t, s, `select count(*) from nats_cuts`))
+	require.Equal(t, []string{"example-kept"}, value[[]string](t, s, `select array_agg(record) from nats_cuts`))
 	require.Less(t, rowsRead()-before, int64(20*over), "the sweep picks its rows again for each row of the table")
 }
 
