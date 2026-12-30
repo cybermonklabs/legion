@@ -212,6 +212,7 @@ interface Literal {
   line: number;
   joined?: boolean;
   afterSubstitution?: boolean;
+  afterRouteStart?: boolean;
   attribute?: boolean;
   classes?: boolean;
   owner?: string;
@@ -250,7 +251,7 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
   const aliases = new Map<string, string>();
   const route = (node: ts.Expression) =>
     routeName(node) ?? (ts.isIdentifier(node) ? aliases.get(node.text) : undefined);
-  const origin = /^(?:h|[a-z][a-z\d+.-]*:\/\/[^/\s?#]*)?$/;
+  const origin = /^(?:h*|(?:[a-z][a-z\d+.-]*:)?\/\/[^/\s?#]*|[\w.-]+:(?:\d+|h)h*)$/;
   const leadingRoute = (node: ts.Expression): string | undefined => {
     if (ts.isParenthesizedExpression(node)) return leadingRoute(node.expression);
     if (ts.isNewExpression(node) && node.expression.getText(file) === "URL" && node.arguments?.[0])
@@ -282,12 +283,25 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
   };
   collectAliases(file);
   const strings: FileStrings = { literals: [], built: [] };
+  const afterRouteStart = (node: ts.Node) => {
+    const span = node.parent;
+    if (!(ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) || !ts.isTemplateSpan(span))
+      return false;
+    const template = span.parent;
+    let before = template.head.text;
+    for (const earlier of template.templateSpans) {
+      if (earlier === span) break;
+      before += `h${earlier.literal.text}`;
+    }
+    return origin.test(before);
+  };
   const push = (node: ts.Node, text: string, place: Place, joined = false) =>
     strings.literals.push({
       text,
       line: lineOf(node),
       joined,
       afterSubstitution: ts.isTemplateMiddle(node) || ts.isTemplateTail(node),
+      afterRouteStart: afterRouteStart(node),
       ...place,
     });
   const comparisons = new Set([
@@ -556,9 +570,10 @@ function findingsOf(path: string, { literals, built }: FileStrings): string[] {
       findings.push(
         `${path}:${literal.line} ${JSON.stringify(literal.text)} writes out a served path`
       );
-    const rest = literal.afterSubstitution
-      ? undefined
-      : suffixes.find(({ starts }) => starts.test(literal.text));
+    const rest =
+      literal.afterSubstitution && !literal.afterRouteStart
+        ? undefined
+        : suffixes.find(({ starts }) => starts.test(literal.text));
     if (rest)
       findings.push(
         `${path}:${literal.line} ${JSON.stringify(literal.text)} writes the rest of ${rest.name} after ${rest.after}`
@@ -756,17 +771,21 @@ test("a path built from a route's path and a suffix is found", () => {
     "const k = port + suffix;",
   ].join("\n");
   // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
-  expect(names(copiesIn("built.ts", built))).toEqual([
-    "apiRoutes.guide",
-    "apiRoutes.changeEffect",
-    "apiRoutes.changeEffect",
-    "apiRoutes.overviewCheckin",
-    "apiRoutes.timeline",
-    "apiRoutes.timeline",
-    "apiRoutes.ask",
-    "apiRoutes.overview",
-    "apiRoutes.changeEffect",
-    "apiRoutes.pulls",
+  expect(copiesIn("built.ts", built)).toEqual([
+    'built.ts:1 "/merge?" writes the rest of apiRoutes.changeEffectMerge after apiRoutes.changeEffect',
+    'built.ts:3 "/cases" writes the rest of apiRoutes.changeEffectCases after apiRoutes.changeEffect',
+    'built.ts:6 "http://localhost/api/" copies apiRoutes.guide',
+    'built.ts:11 "/checkin" writes the rest of apiRoutes.overviewCheckin after apiRoutes.overview',
+    'built.ts:13 "/cases" writes the rest of apiRoutes.changeEffectCases after apiRoutes.changeEffect',
+    "built.ts:1 builds a path from apiRoutes.changeEffect",
+    "built.ts:3 builds a path from apiRoutes.changeEffect",
+    "built.ts:4 builds a path from apiRoutes.overviewCheckin",
+    "built.ts:5 builds a path from apiRoutes.timeline",
+    "built.ts:7 builds a path from apiRoutes.timeline",
+    "built.ts:9 builds a path from apiRoutes.ask",
+    "built.ts:11 builds a path from apiRoutes.overview",
+    "built.ts:13 builds a path from apiRoutes.changeEffect",
+    "built.ts:15 builds a path from apiRoutes.pulls",
   ]);
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row is source text that writes a template.
   const whole = "const f = `http://localhost${apiRoutes.timeline}?${query}`;";
@@ -791,7 +810,6 @@ test("a string that starts with the rest of a route after another route is found
   ]);
   // biome-ignore-start lint/suspicious/noTemplateCurlyInString: each row is source text that writes a template.
   const quiet = [
-    "const status = `/proc/${pid}/status`;",
     'const detail = await get(apiRoutes.timelineRoles, "DEMO-9");',
     "const url = `${detail}${time}`;",
     "const response = await fetch(apiRoutes.pullsDetail);",
@@ -800,6 +818,72 @@ test("a string that starts with the rest of a route after another route is found
   ].join("\n");
   // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
   expect(copiesIn("quiet.test.ts", quiet)).toEqual([]);
+});
+
+test("a template's text after a substitution that starts with the rest of a route is found, whatever the substitution holds", () => {
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: each row is source text that writes a template.
+  const helper = [
+    'import { apiRoutes } from "../../shared/routes";',
+    "function routePrefix() { return apiRoutes.overviewCheckin; }",
+    "const prefix = routePrefix();",
+    "export const read = () => `${prefix}/page`;",
+  ].join("\n");
+  const reassigned = [
+    'import { apiRoutes } from "../../shared/routes";',
+    'let prefix = "";',
+    "prefix = apiRoutes.overviewCheckin;",
+    "export const read = () => `${prefix}/page`;",
+  ].join("\n");
+  const forms = [
+    "const a = `${work ? apiRoutes.overviewWork : apiRoutes.overviewCheckin}/page`;",
+    "const build = (p: string) => `${p}/page?${query}`;",
+    "build(apiRoutes.overviewCheckin);",
+    "const { overviewCheckin: base } = apiRoutes;",
+    "const b = `${base}/page`;",
+    'import { apiRoutes as routes } from "../shared/routes";',
+    "const c = `${routes.overviewCheckin}/page`;",
+    'const d = `${apiRoutes["overviewCheckin"]}/page`;',
+    "const held = { base: apiRoutes.overviewCheckin };",
+    "const e = `${held.base}/page`;",
+    "const f = `${routeOf()}/page`;",
+    "const g = `http://localhost:${port}${prefix}/page`;",
+    "const h = `${origin}${prefix}/page`;",
+    "const i = `localhost:${port}${prefix}/page`;",
+    "const j = `//${host}${prefix}/page`;",
+  ].join("\n");
+  const quiet = [
+    "const notes = `${dir}/notes.md`;",
+    "const pages = `${dir}/pages/${name}`;",
+    "const statuses = `${dir}/statuses`;",
+    "const subpage = `${dir}/subpage`;",
+    "const named = `${name}-page`;",
+    "const status = `/proc/${pid}/status`;",
+    "const branch = `demo-${number}/work`;",
+  ].join("\n");
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
+  const plus = [
+    "const held = { base: apiRoutes.overviewCheckin };",
+    'const g = held.base + "/page";',
+  ].join("\n");
+  const { overviewCheckin, overviewCheckinPage } = markers.apiRoutes;
+  const page = overviewCheckinPage.slice(overviewCheckin.length);
+  const rest = (where: string, text = page) =>
+    `${where} ${JSON.stringify(text)} writes the rest of apiRoutes.overviewCheckinPage after apiRoutes.overviewCheckin`;
+  expect({
+    helper: copiesIn("web/src/helper.ts", helper),
+    reassigned: copiesIn("web/src/reassigned.ts", reassigned),
+    forms: copiesIn("forms.test.ts", forms),
+    plus: copiesIn("plus.test.ts", plus),
+    quiet: copiesIn("quiet.test.ts", quiet),
+  }).toEqual({
+    helper: [rest("web/src/helper.ts:4")],
+    reassigned: [rest("web/src/reassigned.ts:4")],
+    forms: [1, 2, 5, 7, 8, 10, 11, 12, 13, 14, 15].map((line) =>
+      rest(`forms.test.ts:${line}`, line === 2 ? `${page}?` : page)
+    ),
+    plus: [rest("plus.test.ts:2")],
+    quiet: [],
+  });
 });
 
 test("a file yields at least as many strings as its parse holds, and a file without one may yield none", () => {
