@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -37,12 +38,12 @@ const editRoute = "POST /api/v1/artifacts/{id}/edits"
 
 func newEditTestServer(t *testing.T, database *store.Store, deferBlocks int) http.Handler {
 	t.Helper()
-	handler, stop := newStoppableEditTestServer(t, database, deferBlocks)
+	handler, stop := newStoppableEditTestServer(t, database, deferBlocks, docs.DefaultSettle)
 	t.Cleanup(stop)
 	return handler
 }
 
-func newStoppableEditTestServer(t *testing.T, database *store.Store, deferBlocks int) (http.Handler, func()) {
+func newStoppableEditTestServer(t *testing.T, database *store.Store, deferBlocks int, settle time.Duration) (http.Handler, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
@@ -52,7 +53,7 @@ func newStoppableEditTestServer(t *testing.T, database *store.Store, deferBlocks
 		cancel()
 		t.Fatal(err)
 	}
-	docSvc := docs.New(docs.Deps{Store: database, Events: broker, Identity: ident, DeferBlockIndexBlocks: deferBlocks})
+	docSvc := docs.New(docs.Deps{Store: database, Events: broker, Identity: ident, Settle: settle, DeferBlockIndexBlocks: deferBlocks})
 	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{Store: database, Identity: ident, Docs: docSvc, Events: broker, AgentTokens: tokens})
 	if err != nil {
 		cancel()

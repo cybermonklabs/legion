@@ -36,10 +36,13 @@ type contentCopy struct {
 	stop    func()
 }
 
+// writeContentCopy's server settles no document before it stops. A settle that comes due between two
+// replayed writes gives a document one more version, which names the document that first asked the same
+// question, and the tests would count that version as the replay's.
 func writeContentCopy(t *testing.T) contentCopy {
 	t.Helper()
 	database := storetest.Open(t)
-	handler, stop := newStoppableEditTestServer(t, database, 0)
+	handler, stop := newStoppableEditTestServer(t, database, 0, time.Hour)
 	t.Cleanup(stop)
 	c := contentCopy{targetCopy: targetCopy{handler: handler, database: database}, written: map[int]string{}, stop: stop}
 	c.server = httptest.NewServer(c.handler)
