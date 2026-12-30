@@ -128,7 +128,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 }
 
 var heldStreams = []string{
-	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
+	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
@@ -162,8 +162,8 @@ func TestOperatorHeldInEveryStreamIsTheHeldGrant(t *testing.T) {
 }
 
 // OperatorHeldIn of one stream holds that stream's entries and the shared ones, and no entry that
-// names another stream: the barrier stream's create and delete sit only with the barrier stream,
-// and the mailbox barrier only with the mailbox stream. Of no stream it is the shared list alone.
+// names another stream: the barrier stream's create and delete sit only with the notification
+// stream, and the mailbox barrier only with the mailbox stream. Of no stream it is the shared list alone.
 func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 	t.Parallel()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
@@ -184,7 +184,7 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 				"OperatorHeldIn(%s) holds %q, which names %q", stream, entry, named)
 		}
 		barrierRows := slices.Contains(got.Publish, "$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER") || slices.Contains(got.Publish, "$JS.API.STREAM.DELETE.ENVOY_HOLD_BARRIER")
-		require.Equal(t, stream == "ENVOY_HOLD_BARRIER", barrierRows, "OperatorHeldIn(%s) and the barrier stream's rows", stream)
+		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", barrierRows, "OperatorHeldIn(%s) and the barrier stream's rows", stream)
 		require.Equal(t, stream == "ENVOY_MAILBOXES", slices.Contains(got.Publish, mailboxBarrier), "OperatorHeldIn(%s) and the mailbox barrier", stream)
 		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", slices.Contains(got.Publish, holdBarrier) && slices.Contains(got.Publish, agentInputCut),
 			"OperatorHeldIn(%s) and the notification barrier and cut", stream)
@@ -213,7 +213,7 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_roles.*":             "KV_envoy_roles",
 		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",
-		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_HOLD_BARRIER",
+		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.mailbox.hold.barrier":          "ENVOY_MAILBOXES",
 		"notifications.envoy.agentinput.cut":                "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.hold.barrier":                  "ENVOY_NOTIFICATIONS",
@@ -509,4 +509,72 @@ func TestSubjectsOverlapIsTheServersRelation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func literal(entry string) string {
+	tokens := strings.Split(entry, ".")
+	for i, token := range tokens {
+		switch token {
+		case "*":
+			tokens[i] = "x"
+		case ">":
+			tokens[i] = "x.y"
+		}
+	}
+	return strings.Join(tokens, ".")
+}
+
+// No grant this package builds but the held operator's copies or replaces a whole store: neither the
+// operator's released or prepared grant, nor a phase outside the three, nor any other grant of the
+// table publishes a store's snapshot, its restore or its delete, judged by nats-server's matcher on
+// a subject each of them matches.
+func TestAWholeStoreIsCopiedInAHoldAlone(t *testing.T) {
+	t.Parallel()
+	grants := grantTable(t)
+	grants["Operator(paused)"] = natsgrant.Operator("paused")
+	for _, store := range []string{
+		"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
+		"KV_envoy_role_leases", "KV_envoy_context_records", "KV_envoy_session_marks", "ENVOY_CI_EVENTS",
+	} {
+		t.Run(store, func(t *testing.T) {
+			t.Parallel()
+			for name, grant := range grants {
+				if heldOperator(name) {
+					continue
+				}
+				for _, row := range []string{
+					"$JS.API.STREAM.SNAPSHOT." + store, "$JS.SNAPSHOT.ACK." + store + ".>",
+					"$JS.API.STREAM.RESTORE." + store, "$JS.SNAPSHOT.RESTORE." + store + ".*", "$JS.API.STREAM.DELETE." + store,
+				} {
+					require.False(t, serverPublishes(grant, literal(row)), "%s publishes %s's %q", name, store, row)
+				}
+			}
+		})
+	}
+}
+
+// The held operator alone puts the role-lease key accounts.moved, and only under a hold: the held
+// grant holds it as an entry of its own and publishes it, and no other key of the bucket; the
+// operator user of the account that holds the role-lease bucket holds it, and no other store
+// account's; and no other phase and no other grant of the table publishes it.
+func TestTheAccountsMovedPublishIsHeldOnly(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, accountsMoved, bus.RoleLeaseAccountsMovedKey)
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	require.Contains(t, held.Publish, accountsMoved)
+	require.True(t, serverPublishes(held, accountsMoved), "Operator(held) does not publish %s: deny %q", accountsMoved, held.PublishDeny)
+	for _, other := range []string{"$KV.envoy_role_leases.dropped.rebuilt.g1", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.r1"} {
+		require.False(t, serverPublishes(held, other), "Operator(held) publishes %s", other)
+	}
+	require.True(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"KV_envoy_role_leases"}), accountsMoved), "the role-lease bucket's account")
+	require.False(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"ENVOY_NOTIFICATIONS"}), accountsMoved), "the notification stream's account")
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
+		require.False(t, serverPublishes(natsgrant.Operator(phase), accountsMoved), "Operator(%s) publishes %s", phase, accountsMoved)
+	}
+	for name, grant := range grantTable(t) {
+		if heldOperator(name) {
+			continue
+		}
+		require.False(t, serverPublishes(grant, accountsMoved), "%s publishes %s", name, accountsMoved)
+	}
 }

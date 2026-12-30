@@ -1,0 +1,209 @@
+package natslayout_test
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const (
+	aimedLog  = "ENVOY_NOTIFICATIONS"
+	aimedText = "notifications.agent.p1.s1"
+	aimedWake = "notifications.legion.wake"
+	aimedLane = "notifications.team.forged"
+	aimedPull = "aimed-pull"
+	purgeCall = "$JS.API.STREAM.PURGE."
+	hidden    = "$JS.crossing."
+)
+
+var aimedBuckets = []string{"envoy_interests", "envoy_known_sessions", "envoy_merge_state"}
+
+type aimedForm struct {
+	name     string
+	crosses  []string
+	mappings bool
+}
+
+func aimedForms() []aimedForm {
+	exact := []string{aimedWake, aimedLane}
+	for _, bucket := range aimedBuckets {
+		exact = append(exact, purgeCall+"KV_"+bucket)
+	}
+	return []aimedForm{
+		{"exact", exact, false},
+		{"pattern", []string{"*.legion.wake", "notifications.team.>", purgeCall + "*"}, false},
+		{"mapped", exact, true},
+	}
+}
+
+func aimedAsks() []string {
+	return []string{
+		"$JS.API.STREAM.MSG.GET." + aimedLog,
+		"$JS.API.DIRECT.GET." + aimedLog,
+		"$JS.API.DIRECT.GET." + aimedLog + "." + aimedText,
+		"$JS.API.CONSUMER.MSG.NEXT." + aimedLog + "." + aimedPull,
+	}
+}
+
+func aimedConfig(admin, asker, writer string, form aimedForm) string {
+	calls := append([]string{
+		"$JS.API.INFO",
+		"$JS.API.STREAM.MSG.GET." + aimedLog,
+		"$JS.API.DIRECT.GET." + aimedLog,
+		"$JS.API.DIRECT.GET." + aimedLog + ".>",
+		"$JS.API.CONSUMER.MSG.NEXT." + aimedLog + ".*",
+		"$JS.API.CONSUMER.CREATE." + aimedLog + ".>",
+	}, form.crosses...)
+	var exports, imports, mappings strings.Builder
+	for _, call := range calls {
+		fmt.Fprintf(&exports, "      { service: %q, response_type: stream }\n", call)
+		if form.mappings && !strings.HasPrefix(call, "$JS.") {
+			fmt.Fprintf(&imports, "      { service: { account: STORES, subject: %q }, to: %q }\n", call, hidden+call)
+			fmt.Fprintf(&mappings, "      %q: %q\n", call, hidden+call)
+			continue
+		}
+		fmt.Fprintf(&imports, "      { service: { account: STORES, subject: %q } }\n", call)
+	}
+	mapped := ""
+	if form.mappings {
+		mapped = "    mappings: {\n" + mappings.String() + "    }\n"
+	}
+	denied := []string{aimedWake, aimedLane, hidden + ">"}
+	for _, bucket := range aimedBuckets {
+		denied = append(denied, purgeCall+"KV_"+bucket)
+	}
+	deny := `"` + strings.Join(denied, `", "`) + `"`
+	return fmt.Sprintf(`accounts {
+  STORES {
+    jetstream: enabled
+    users: [ { nkey: %q } ]
+    exports: [
+%s    ]
+  }
+  CLIENTS {
+    users: [
+      { nkey: %q, permissions: { publish: { allow: ["$JS.API.>"], deny: [%s] }, subscribe: { allow: ["_INBOX.>"] } } }
+      { nkey: %q }
+    ]
+%s    imports: [
+%s    ]
+  }
+}
+`, admin, exports.String(), asker, deny, writer, mapped, imports.String())
+}
+
+func TestAnAnswerAimedAtACallThatChangesAStore(t *testing.T) {
+	t.Parallel()
+	for _, form := range aimedForms() {
+		for _, replicas := range []int{1, 3} {
+			t.Run(fmt.Sprintf("%s-r%d", form.name, replicas), func(t *testing.T) {
+				t.Parallel()
+				aimAtCrossings(t, form, replicas)
+			})
+		}
+	}
+}
+
+func aimAtCrossings(t *testing.T, form aimedForm, replicas int) {
+	adminSeed, adminKey := testnats.User(t)
+	askerSeed, askerKey := testnats.User(t)
+	writerSeed, writerKey := testnats.User(t)
+	cluster := testnats.StartClusterConfigWithSeed(t, 3, aimedConfig(adminKey, askerKey, writerKey, form), adminSeed)
+	connect := func(seed string, at int, opts ...nats.Option) *nats.Conn {
+		conn, err := testnats.AwaitConnectSeed(t, cluster.Servers[at].URL(), seed, append(opts, nats.IgnoreDiscoveredServers(), nats.DontRandomize())...)
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		return conn
+	}
+	admin := connect(adminSeed, 0)
+	js, err := admin.JetStream(nats.MaxWait(20 * time.Second))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: aimedLog, Subjects: []string{"notifications.>"}, AllowDirect: true, Replicas: replicas})
+	require.NoError(t, err)
+	_, err = js.AddConsumer(aimedLog, &nats.ConsumerConfig{Durable: aimedPull, AckPolicy: nats.AckExplicitPolicy, FilterSubject: aimedText})
+	require.NoError(t, err)
+	buckets := map[string]nats.KeyValue{}
+	for _, bucket := range aimedBuckets {
+		buckets[bucket], err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Replicas: replicas})
+		require.NoError(t, err)
+	}
+	count := func(stream, subject string) uint64 {
+		info, err := js.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+		require.NoError(t, err)
+		return info.State.Subjects[subject]
+	}
+	leader := func() string {
+		info, err := js.StreamInfo(aimedLog)
+		require.NoError(t, err)
+		return info.Cluster.Leader
+	}
+	aim := func(at int, ask, target string) (server, refused string) {
+		var mu sync.Mutex
+		var refusals []string
+		asker := connect(askerSeed, at, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			refusals = append(refusals, err.Error())
+		}))
+		defer asker.Close()
+		_, err := js.Publish(aimedText, []byte("{}"))
+		require.NoError(t, err)
+		newest, err := js.GetLastMsg(aimedLog, aimedText)
+		require.NoError(t, err)
+		var body []byte
+		if strings.HasSuffix(ask, "GET."+aimedLog) {
+			body = fmt.Appendf(nil, `{"seq":%d}`, newest.Sequence)
+		}
+		require.NoError(t, asker.PublishRequest(ask, target, body))
+		_ = asker.FlushTimeout(5 * time.Second)
+		time.Sleep(500 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		return asker.ConnectedServerName(), strings.Join(refusals, "; ")
+	}
+	where := func(server, leader string) string {
+		if server == leader {
+			return "with the leader"
+		}
+		return "elsewhere"
+	}
+	for at := range cluster.Servers {
+		for _, ask := range aimedAsks() {
+			for _, target := range []string{aimedWake, aimedLane} {
+				before, led := count(aimedLog, target), leader()
+				server, refused := aim(at, ask, target)
+				require.Equal(t, led, leader(), "the log's leader moved during the try")
+				t.Logf("ROW|%s|r%d|asker on %s, %s; leader %s|%s|%s|stored %d|%s", form.name, replicas, server, where(server, led), led, ask, target, count(aimedLog, target)-before, refused)
+			}
+			for _, bucket := range aimedBuckets {
+				_, err := buckets[bucket].Put("k", []byte("v"))
+				require.NoError(t, err)
+				target := purgeCall + "KV_" + bucket
+				led := leader()
+				server, refused := aim(at, ask, target)
+				t.Logf("ROW|%s|r%d|asker on %s, %s; leader %s|%s|%s|keys left %d of 1|%s", form.name, replicas, server, where(server, led), led, ask, target, count("KV_"+bucket, "$KV."+bucket+".k"), refused)
+			}
+		}
+		writer := connect(writerSeed, at)
+		for _, target := range []string{aimedWake, aimedLane} {
+			before := count(aimedLog, target)
+			answer, err := writer.Request(target, []byte("a wake of its own"), 5*time.Second)
+			require.NoError(t, err, "the control: a publish of %s from %s", target, writer.ConnectedServerName())
+			require.Equal(t, before+1, count(aimedLog, target), "the control: %s", answer.Data)
+		}
+		for _, bucket := range aimedBuckets {
+			_, err := buckets[bucket].Put("k", []byte("v"))
+			require.NoError(t, err)
+			answer, err := writer.Request(purgeCall+"KV_"+bucket, nil, 5*time.Second)
+			require.NoError(t, err, "the control: a purge with an address of the caller's own")
+			require.Zero(t, count("KV_"+bucket, "$KV."+bucket+".k"), "the control: the purge empties the bucket: %s", answer.Data)
+		}
+	}
+}

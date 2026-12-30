@@ -28,13 +28,16 @@ type Rule string
 
 // The rules. Each refusal names one.
 const (
-	RuleUserInGlobal           Rule = "user-in-global"
-	RuleNotificationsAccount   Rule = "notifications-account"
 	RuleStaticUserAccount      Rule = "static-user-account"
 	RuleSystemAccount          Rule = "system-account"
 	RulePlacementAccount       Rule = "placement-account"
 	RuleStoreOccupant          Rule = "store-occupant"
 	RuleStorePlaced            Rule = "store-placed"
+	RuleOneStore               Rule = "one-store"
+	RuleExactCrossing          Rule = "exact-crossing"
+	RuleServiceAlias           Rule = "service-alias"
+	RuleStreamCrossing         Rule = "stream-crossing"
+	RuleRightWithoutCrossing   Rule = "right-without-crossing"
 	RuleOperatorImport         Rule = "operator-import"
 	RuleClosedCrossing         Rule = "closed-crossing"
 	RuleLegionLane             Rule = "legion-lane"
@@ -63,7 +66,9 @@ const (
 	RuleFlowControlExport      Rule = "flow-control-export"
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
-	RuleCatchupLiveExport      Rule = "catchup-live-export"
+	RuleAnswerWritesStore      Rule = "answer-writes-store"
+	RuleLiveCrossing           Rule = "live-crossing"
+	RuleSessionServerCall      Rule = "session-server-call"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
 	RuleReaderReset            Rule = "reader-reset"
 	RuleClosedListCaptured     Rule = "closed-list-captured"
@@ -129,6 +134,9 @@ type reviewedRows struct {
 	routeExclusions []string
 	residual        []reviewed.ResidualException
 	placements      []reviewed.Placement
+	stores          map[string]string
+	streams         []reviewed.StreamCrossing
+	sessionServices []string
 }
 
 func readReviewed(step natslayout.Step) *reviewedRows {
@@ -139,6 +147,9 @@ func readReviewed(step natslayout.Step) *reviewedRows {
 		routeExclusions: reviewed.RouteExclusions(),
 		residual:        reviewed.ResidualExceptions(),
 		placements:      reviewed.Placements(string(step)),
+		stores:          reviewed.Stores(string(step)),
+		streams:         reviewed.StreamCrossings(),
+		sessionServices: reviewed.SessionServices(),
 	}
 }
 
@@ -436,13 +447,19 @@ func transformTokenize(subject string) string {
 
 func occupantName(o natslayout.Occupant) string { return o.Kind + "/" + o.User }
 
-func placeOf(l natslayout.Layout, o natslayout.Occupant) string {
+func (j *judge) places(o natslayout.Occupant) []string {
+	callout := j.l.CalloutAccount
 	for _, want := range []natslayout.Occupant{o, {Kind: o.Kind}} {
-		if i := slices.IndexFunc(l.Placements, func(p natslayout.Placement) bool { return p.Occupant == want }); i >= 0 {
-			return l.Placements[i].Account
+		i := slices.IndexFunc(j.l.Placements, func(p natslayout.Placement) bool { return p.Occupant == want })
+		switch {
+		case i < 0:
+		case j.l.Placements[i].Always || j.l.Placements[i].Account == callout:
+			return []string{j.l.Placements[i].Account}
+		default:
+			return []string{j.l.Placements[i].Account, callout}
 		}
 	}
-	return l.CalloutAccount
+	return []string{callout}
 }
 
 func (j *judge) judged() Grants {
@@ -478,7 +495,9 @@ func (j *judge) occupants() []occupant {
 		}
 		seen[o] = true
 		grant, ok := judged[o]
-		out = append(out, occupant{Occupant: o, account: placeOf(j.l, o), grant: grant, hasGrant: ok})
+		for _, account := range j.places(o) {
+			out = append(out, occupant{Occupant: o, account: account, grant: grant, hasGrant: ok})
+		}
 	}
 	for _, p := range j.l.Placements {
 		add(p.Occupant)
@@ -586,4 +605,8 @@ func publishes(grant natsgrant.Permissions, pattern string) bool {
 		}
 	}
 	return false
+}
+
+func subscribes(grant natsgrant.Permissions, pattern string) bool {
+	return publishes(natsgrant.Permissions{Publish: grant.Subscribe, PublishDeny: grant.SubscribeDeny}, pattern)
 }

@@ -65,6 +65,9 @@ func heldEntryStream(entry string) string {
 	if at >= len(tokens) || tokens[at] == "*" || tokens[at] == ">" {
 		return ""
 	}
+	if tokens[at] == HoldBarrierStream {
+		return bus.Stream
+	}
 	return tokens[at]
 }
 
@@ -72,8 +75,8 @@ func heldEntryStream(entry string) string {
 // the streams the account stores: each entry that names one of streams (heldEntryStream), and each
 // entry that names no stream (operatorHeldShared), in Operator(held)'s order. Given every stream
 // Operator(held) names, it is Operator(held). An entry that names a stream of another account is
-// never in it, so the barrier stream's create and delete sit only with the account that stores
-// that stream. It keeps Operator(held)'s denies and applies the role-lease rule with its held-row
+// never in it. The barrier stream is no declared store, since a hold makes it and deletes it: its
+// create and delete sit with the account of the notification stream. It keeps Operator(held)'s denies and applies the role-lease rule with its held-row
 // exception for every key itself (withRoleLeaseKeyDeny), as operatorGrant does under a hold.
 func OperatorHeldIn(streams []string) Permissions {
 	held := Operator(OperatorPhaseHeld)
@@ -86,45 +89,4 @@ func OperatorHeldIn(streams []string) Permissions {
 		return stream == "" || !slices.Contains(streams, stream)
 	})
 	return withRoleLeaseKeyDeny(WithFlowControlDeny(held), RoleLeaseKeys())
-}
-
-// MoveSourceRows are the rows the held operator's user needs in the account a layout step's move
-// takes store, a stream by its name, out of: the store's snapshot, and the acknowledgements of the
-// chunks the snapshot sends, which nats-server sends to a deliver subject its requester chooses
-// (jetstream_api.go, jsStreamSnapshotRequest). No delete is among them, since a move only reads the
-// stores it leaves; Operator(held)'s STREAM.DELETE.*, a row of the writer hold, admits one there.
-func MoveSourceRows(store string) []string {
-	return []string{
-		jsAPI + "STREAM.SNAPSHOT." + store,
-		"$JS.SNAPSHOT.ACK." + store + ".>",
-	}
-}
-
-// MoveDestinationRows are the rows the held operator's user needs in the account a layout step's
-// move brings store into: the store's restore, the chunks the restore takes, and the store's
-// delete, for a restore that must start again.
-func MoveDestinationRows(store string) []string {
-	return []string{
-		jsAPI + "STREAM.RESTORE." + store,
-		"$JS.SNAPSHOT.RESTORE." + store + ".*",
-		jsAPI + "STREAM.DELETE." + store,
-	}
-}
-
-// GlobalSourceMoveRows are the source rows (MoveSourceRows) of stores, the stores a step moves
-// out of the global account, each once, less every entry Operator(held) already holds: the
-// additions the operator's user service, which sits in the global account with no step, holds
-// under a hold beside Operator(held), since no declared account holds that account's side of the
-// move.
-func GlobalSourceMoveRows(stores []string) []string {
-	held := operatorHeld()
-	var rows []string
-	for _, store := range stores {
-		for _, row := range MoveSourceRows(store) {
-			if !slices.Contains(held, row) && !slices.Contains(rows, row) {
-				rows = append(rows, row)
-			}
-		}
-	}
-	return rows
 }
