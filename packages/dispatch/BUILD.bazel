@@ -247,6 +247,15 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],

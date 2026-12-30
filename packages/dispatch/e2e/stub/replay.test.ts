@@ -1,0 +1,645 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { chromium } from "@playwright/test";
+
+import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
+import {
+  type Har,
+  type HarEntry,
+  type HarHeader,
+  READS_ROUTE,
+  REPLAYED_ROUTES,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
+  readsBatchedAnotherWay,
+  recordable,
+  recordedWrite,
+} from "./recording";
+import { recordingsDirectory, recordingsUnder } from "./recordings";
+import {
+  BUILD_POLL,
+  buildPoll,
+  FETCHED_ROUTES,
+  type Fulfilment,
+  fetchFulfilment,
+  type Replayed,
+  replayedAnswer,
+} from "./replay";
+
+interface PlaywrightLookup {
+  readonly action: string;
+  readonly body?: Buffer;
+  readonly headers?: readonly HarHeader[];
+  readonly message?: string;
+  readonly redirectURL?: string;
+  readonly status?: number;
+}
+
+interface PlaywrightLocalUtils {
+  harClose(params: { harId: string }): Promise<void>;
+  harLookup(params: LookedUp & { harId: string }): Promise<PlaywrightLookup>;
+  harOpen(params: { file: string }): Promise<{ error?: string; harId?: string }>;
+}
+
+function field(holder: unknown, name: string): unknown {
+  return holder !== null && typeof holder === "object" ? Reflect.get(holder, name) : undefined;
+}
+
+function playwrightLocalUtils(): PlaywrightLocalUtils {
+  const connection = field(field(chromium, "_playwright"), "_connection");
+  const localUtils = field(connection, "localUtils");
+  const held: unknown = typeof localUtils === "function" ? localUtils.call(connection) : undefined;
+  for (const method of ["harOpen", "harLookup", "harClose"]) {
+    if (typeof field(held, method) !== "function") {
+      throw new Error(
+        `@playwright/test's chromium._playwright._connection.localUtils() has no ${method}, ` +
+          "so this test cannot ask Playwright's own routeFromHAR lookup: find where this " +
+          "Playwright version keeps harOpen, harLookup and harClose."
+      );
+    }
+  }
+  const utils = held as PlaywrightLocalUtils;
+  return utils;
+}
+
+function playwrightUrlMatches(): (url: string, match: unknown) => boolean {
+  const playwright = createRequire(createRequire(import.meta.url).resolve("@playwright/test"));
+  const core: unknown = createRequire(playwright.resolve("playwright/package.json"))(
+    "playwright-core/lib/coreBundle"
+  );
+  const iso = field(core, "iso");
+  const urlMatches = field(iso, "urlMatches");
+  if (typeof urlMatches !== "function") {
+    throw new Error("playwright-core/lib/coreBundle has no iso.urlMatches to match a route by");
+  }
+  return (url, match) => Boolean(urlMatches.call(iso, undefined, url, match));
+}
+
+const localUtils = playwrightLocalUtils();
+
+const urlMatches = playwrightUrlMatches();
+
+async function openInPlaywright(file: string): Promise<string> {
+  const opened = await localUtils.harOpen({ file });
+  if (opened.harId === undefined)
+    throw new Error(`Playwright could not open ${file}: ${opened.error}`);
+  return opened.harId;
+}
+
+const ENTRY = "/assets/index-replayed.js";
+
+type Outcome =
+  | { readonly kind: "continue" | "hang" | "network" | "refuse" }
+  | { readonly kind: "fulfil"; readonly fulfilment: Fulfilment }
+  | { readonly kind: "redirect"; readonly url: string };
+
+class TodaysRoute {
+  outcome: Outcome | undefined;
+  abort() {
+    this.outcome = { kind: "refuse" };
+  }
+  continue() {
+    this.outcome = { kind: "continue" };
+  }
+  fallback() {}
+  fulfill(fulfilment: Fulfilment) {
+    this.outcome = { fulfilment, kind: "fulfil" };
+  }
+  hang() {
+    this.outcome = { kind: "hang" };
+  }
+  redirect(url: string) {
+    this.outcome = { kind: "redirect", url };
+  }
+}
+
+function todaysAnswer(har: Har, request: LookedUp, recorded: PlaywrightLookup): Outcome {
+  const { method, url } = request;
+  const routes: { handle: (route: TodaysRoute) => void; match: unknown }[] = [];
+  const route = (match: unknown, handle: (route: TodaysRoute) => void) =>
+    routes.unshift({ handle, match });
+  const fulfil = (routed: TodaysRoute, { body, headers, status }: ReplayedAnswer) =>
+    routed.fulfill({
+      body,
+      headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
+      status,
+    });
+  route(REPLAYED_ROUTES, (routed) => {
+    if (!recordable(method, url)) return routed.continue();
+    const alone = readAloneFromItsBatch(har, method, url);
+    if (alone !== undefined) return fulfil(routed, alone);
+    return routed.abort();
+  });
+  route(REPLAYED_ROUTES, (routed) => {
+    if (recorded.action === "redirect") return routed.redirect(recorded.redirectURL ?? "");
+    if (recorded.action === "fulfill") {
+      if (recorded.status === -1) return routed.hang();
+      const transformedHeaders = (recorded.headers ?? []).reduce<Record<string, string>>(
+        (headersMap, { name, value }) => {
+          if (name.toLowerCase() !== "set-cookie") headersMap[name] = value;
+          else if (!headersMap["set-cookie"]) headersMap["set-cookie"] = value;
+          else headersMap["set-cookie"] += `\n${value}`;
+          return headersMap;
+        },
+        {}
+      );
+      return routed.fulfill({
+        body: recorded.body ?? Buffer.alloc(0),
+        headers: transformedHeaders,
+        status: recorded.status,
+      });
+    }
+    return routed.fallback();
+  });
+  route("**/api/v1/dashboard/builds", (routed) =>
+    routed.fulfill({
+      body: JSON.stringify({ live: [ENTRY], serving: ENTRY }),
+      contentType: "application/json",
+    })
+  );
+  route(
+    (asked: URL) => asked.pathname === READS_ROUTE,
+    (routed) => {
+      const answer = readsBatchedAnotherWay(har, method, url);
+      return answer === undefined ? routed.fallback() : fulfil(routed, answer);
+    }
+  );
+  route(REPLAYED_ROUTES, (routed) => {
+    if (method === "GET" || method === "POST" || !recordable(method, url)) {
+      return routed.fallback();
+    }
+    const answer = recordedWrite(har, method, url, request.postData ?? null);
+    if (answer === undefined) return routed.abort();
+    return routed.fulfill({
+      body: answer.body,
+      headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
+      status: answer.status,
+    });
+  });
+  for (const { handle, match } of routes) {
+    if (!urlMatches(url, match)) continue;
+    const routed = new TodaysRoute();
+    handle(routed);
+    if (routed.outcome !== undefined) return routed.outcome;
+  }
+  return { kind: "network" };
+}
+
+function outcomeOf(answer: Replayed): Outcome {
+  switch (answer.kind) {
+    case "build-poll":
+      return { fulfilment: buildPoll(ENTRY), kind: "fulfil" };
+    case "fulfil":
+      return { fulfilment: answer.fulfilment, kind: "fulfil" };
+    case "redirect":
+      return { kind: "redirect", url: answer.url };
+    default:
+      return { kind: answer.kind };
+  }
+}
+
+function portedAnswer(har: Har, request: LookedUp): Outcome {
+  if (!REPLAYED_ROUTES.test(request.url)) return { kind: "network" };
+  return outcomeOf(replayedAnswer(har, request));
+}
+
+function shapeOfOutcome(outcome: Outcome): unknown {
+  if (outcome.kind !== "fulfil") return outcome;
+  const { body, contentType, headers, status } = outcome.fulfilment;
+  return {
+    body: Buffer.from(body).toString("base64"),
+    contentType,
+    headers: Object.entries(headers ?? {}),
+    kind: "fulfil",
+    status,
+  };
+}
+
+function shapeOfLookup(found: HarLookup | PlaywrightLookup): unknown {
+  switch (found.action) {
+    case "fulfill":
+      return {
+        action: found.action,
+        body: Buffer.from(found.body ?? Buffer.alloc(0)).toString("base64"),
+        headers: (found.headers ?? []).map(({ name, value }) => ({ name, value })),
+        status: found.status,
+      };
+    case "redirect":
+      return { action: found.action, redirectURL: found.redirectURL };
+    case "error":
+      return { action: found.action, message: found.message };
+    default:
+      return { action: found.action };
+  }
+}
+
+function named(request: LookedUp): string {
+  const headers = request.headers.map(({ name, value }) => `${name}: ${value}`).join("; ");
+  const body = request.postData === undefined ? "no body" : `body ${request.postData.toString()}`;
+  const navigation = request.isNavigationRequest ? ", a navigation" : "";
+  return `${request.method} ${request.url} (${body}${navigation}; headers ${headers})`;
+}
+
+function bodyOf(entry: HarEntry): Buffer | undefined {
+  const { postData } = entry.request;
+  if (postData === undefined) return undefined;
+  return Buffer.from(postData.text ?? "", postData.encoding === "base64" ? "base64" : "utf-8");
+}
+
+function readsAt(origin: string, reads: readonly string[]): string {
+  return `${origin}${READS_ROUTE}?${new URLSearchParams(reads.map((read) => ["read", read]))}`;
+}
+
+function requestsTo(har: Har): LookedUp[] {
+  const requests: LookedUp[] = [];
+  for (const entry of har.log.entries) {
+    const recorded: LookedUp = {
+      headers: entry.request.headers,
+      isNavigationRequest: false,
+      method: entry.request.method,
+      postData: bodyOf(entry),
+      url: entry.request.url,
+    };
+    const address = new URL(recorded.url);
+    address.searchParams.append("unrecorded", "1");
+    requests.push(
+      recorded,
+      { ...recorded, isNavigationRequest: true },
+      { ...recorded, headers: [] },
+      { ...recorded, postData: undefined },
+      { ...recorded, postData: Buffer.from("a body no recording holds") },
+      { ...recorded, url: address.href },
+      { ...recorded, method: recorded.method === "GET" ? "PUT" : "GET" },
+      { ...recorded, method: "DELETE" }
+    );
+    const asked = new URL(recorded.url);
+    if (asked.pathname !== READS_ROUTE) continue;
+    const reads = asked.searchParams.getAll("read");
+    for (const read of reads) requests.push({ ...recorded, url: `${asked.origin}${read}` });
+    requests.push(
+      { ...recorded, url: readsAt(asked.origin, [...reads].reverse()) },
+      { ...recorded, url: readsAt(asked.origin, reads.slice(1)) },
+      { ...recorded, url: readsAt(asked.origin, [...reads, ...reads.slice(0, 1)]) }
+    );
+  }
+  for (const origin of new Set(har.log.entries.map(({ request }) => new URL(request.url).origin))) {
+    const plain = { headers: [], isNavigationRequest: false, postData: undefined };
+    requests.push(
+      { ...plain, method: "GET", url: `${origin}/api/v1/dashboard/builds` },
+      { ...plain, method: "POST", url: `${origin}/api/v1/dashboard/builds` },
+      { ...plain, method: "GET", url: `${origin}/api/v1/dashboard/builds?since=1` },
+      { ...plain, method: "POST", url: `${origin}/api/v2/unrecorded` },
+      { ...plain, method: "GET", url: `${origin}/api/v3/unrecorded` },
+      { ...plain, method: "GET", url: `${origin}/auth/login` },
+      { ...plain, method: "GET", url: `${origin}/assets/index.js` }
+    );
+  }
+  return requests;
+}
+
+const tally = new Map<string, number>();
+
+function count(kind: string): void {
+  tally.set(kind, (tally.get(kind) ?? 0) + 1);
+}
+
+async function expectTheSameAnswers(file: string, har: Har): Promise<void> {
+  const harId = await openInPlaywright(file);
+  try {
+    for (const request of requestsTo(har)) {
+      const recorded = await localUtils.harLookup({ harId, ...request });
+      expect(shapeOfLookup(harLookup(har, request)), named(request)).toEqual(
+        shapeOfLookup(recorded)
+      );
+      const todays = todaysAnswer(har, request, recorded);
+      expect(shapeOfOutcome(portedAnswer(har, request)), named(request)).toEqual(
+        shapeOfOutcome(todays)
+      );
+      count("request");
+      count(`outcome ${todays.kind}`);
+      count(`lookup ${recorded.action}`);
+      const { method, url } = request;
+      const candidates = har.log.entries.filter(
+        (entry) => entry.request.url === url && entry.request.method === method
+      );
+      if (candidates.length > 1) count("several recorded answers to choose among");
+      if (method === "POST" && request.postData !== undefined && candidates.length > 0) {
+        count("a POST body compared");
+      }
+      if (new URL(url).pathname === READS_ROUTE && readsBatchedAnotherWay(har, method, url)) {
+        count("reads batched another way");
+      }
+      if (recorded.action === "noentry" && readAloneFromItsBatch(har, method, url)) {
+        count("a read alone from its batch");
+      }
+      if (
+        method !== "GET" &&
+        method !== "POST" &&
+        recordable(method, url) &&
+        recordedWrite(har, method, url, request.postData ?? null)
+      ) {
+        count("a recorded write");
+      }
+      if (BUILD_POLL.test(url) && REPLAYED_ROUTES.test(url)) count("the build poll");
+    }
+  } finally {
+    await localUtils.harClose({ harId });
+  }
+}
+
+const header = (name: string, value: string): HarHeader => ({ name, value });
+
+function made(
+  method: string,
+  path: string,
+  status: number,
+  options: {
+    readonly body?: string;
+    readonly encoding?: string;
+    readonly requestHeaders?: HarHeader[];
+    readonly responseHeaders?: HarHeader[];
+    readonly sent?: string;
+  } = {}
+): HarEntry {
+  const url = path.startsWith("http") ? path : `http://dispatch.stub/api/v1${path}`;
+  return {
+    request: {
+      headers: options.requestHeaders ?? [],
+      method,
+      url,
+      ...(options.sent === undefined ? {} : { postData: { text: options.sent } }),
+    },
+    response: {
+      content: {
+        size: -1,
+        text: options.body ?? `${method} ${path}`,
+        ...(options.encoding === undefined ? {} : { encoding: options.encoding }),
+      },
+      headers: options.responseHeaders ?? [header("Content-Type", "text/plain")],
+      status,
+    },
+  };
+}
+
+const at = (path: string) => `http://dispatch.stub/api/v1${path}`;
+const moved = (location: string) => ({ responseHeaders: [header("Location", location)] });
+const multipart = (boundary: string) => [
+  header("Content-Type", `multipart/form-data; boundary=${boundary}`),
+];
+
+const crafted: Har = {
+  log: {
+    entries: [
+      made("GET", "/r/301", 301, moved("/api/v1/r/target")),
+      made("GET", "/r/target", 200),
+      made("POST", "/r/302", 302, { ...moved("after-post"), sent: "p" }),
+      made("GET", "/r/after-post", 200),
+      made("PUT", "/r/303", 303, moved("/api/v1/r/after-put")),
+      made("GET", "/r/after-put", 200),
+      made("POST", "/r/307", 307, { ...moved("/api/v1/r/kept-post"), sent: "p" }),
+      made("POST", "/r/kept-post", 200, { sent: "p" }),
+      made("GET", "/r/308", 308, moved("http://elsewhere.test/api/v1/r/far")),
+      made("GET", "http://elsewhere.test/api/v1/r/far", 200),
+      made("GET", "/r/cycle-a", 302, moved("/api/v1/r/cycle-b")),
+      made("GET", "/r/cycle-b", 302, moved("/api/v1/r/cycle-a")),
+      made("GET", "/r/no-location", 302),
+      made("GET", "/h/tie", 200, { body: "x is 1", requestHeaders: [header("x", "1")] }),
+      made("GET", "/h/tie", 200, { body: "x is 2", requestHeaders: [header("x", "2")] }),
+      made("GET", "/h/most", 200, { body: "a", requestHeaders: [header("a", "1")] }),
+      made("GET", "/h/most", 200, {
+        body: "a and b",
+        requestHeaders: [header("A", "1"), header("b", "2")],
+      }),
+      made("GET", "/h/most", 200, { body: "b", requestHeaders: [header("b", "2")] }),
+      made("POST", "/p/body", 200, { body: "one", sent: "one" }),
+      made("POST", "/p/body", 200, { body: "two", sent: "two" }),
+      made("POST", "/p/form", 200, {
+        requestHeaders: multipart("AAA"),
+        sent: "--AAA\r\nfield\r\n--AAA--",
+      }),
+      made("POST", "/p/any", 200),
+      made("GET", "/b/bytes", 200, {
+        body: Buffer.from([0, 255, 16]).toString("base64"),
+        encoding: "base64",
+      }),
+      made("GET", "/c/cookies", 200, {
+        responseHeaders: [
+          header("Set-Cookie", "a=1"),
+          header("set-cookie", "b=2"),
+          header("Content-Type", "text/plain"),
+          header("content-type", "text/html"),
+        ],
+      }),
+      made("GET", "/s/unanswered", -1),
+    ],
+    version: "1.2",
+  },
+};
+
+const craftedRequests: LookedUp[] = [
+  ...crafted.log.entries.flatMap((entry): LookedUp[] => {
+    const request: LookedUp = {
+      headers: entry.request.headers,
+      isNavigationRequest: false,
+      method: entry.request.method,
+      postData: bodyOf(entry),
+      url: entry.request.url,
+    };
+    return [request, { ...request, isNavigationRequest: true }, { ...request, headers: [] }];
+  }),
+  ...[
+    { headers: [header("x", "2")], path: "/h/tie" },
+    { headers: [header("X", "1")], path: "/h/tie" },
+    { headers: [header("x", "1"), header("x", "2")], path: "/h/tie" },
+    { headers: [header("a", "1"), header("b", "2")], path: "/h/most" },
+    { headers: [header("B", "2")], path: "/h/most" },
+    { headers: [header("b", "2"), header("a", "9")], path: "/h/most" },
+  ].map(({ headers, path }) => ({
+    headers,
+    isNavigationRequest: false,
+    method: "GET",
+    postData: undefined,
+    url: at(path),
+  })),
+  ...["one", "two", "three", ""].map((sent) => ({
+    headers: [],
+    isNavigationRequest: false,
+    method: "POST",
+    postData: Buffer.from(sent),
+    url: at("/p/body"),
+  })),
+  ...[
+    { boundary: "BBB", sent: "--BBB\r\nfield\r\n--BBB--" },
+    { boundary: "BBB", sent: "--BBB\r\nother\r\n--BBB--" },
+  ].flatMap(({ boundary, sent }) => [
+    {
+      headers: multipart(boundary),
+      isNavigationRequest: false,
+      method: "POST",
+      postData: Buffer.from(sent),
+      url: at("/p/form"),
+    },
+    {
+      headers: [],
+      isNavigationRequest: false,
+      method: "POST",
+      postData: Buffer.from(sent),
+      url: at("/p/form"),
+    },
+  ]),
+  {
+    headers: [],
+    isNavigationRequest: false,
+    method: "POST",
+    postData: Buffer.from("whatever"),
+    url: at("/p/any"),
+  },
+  {
+    headers: [],
+    isNavigationRequest: true,
+    method: "POST",
+    postData: Buffer.from("p"),
+    url: at("/r/302"),
+  },
+];
+
+describe("the replay answers what Playwright's routeFromHAR answered, from every recording", () => {
+  const recordings = recordingsDirectory();
+  const files = recordingsUnder(recordings);
+  const directories = temporaryDirectories("replay-lookup");
+
+  test("there is at least one recording to compare", () => {
+    expect(files.length).toBeGreaterThan(0);
+  });
+
+  test("every recording holds each body inline, which the replay reads", () => {
+    for (const file of files) {
+      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+      for (const { request, response } of har.log.entries) {
+        expect(field(request.postData, "_file"), file).toBeUndefined();
+        expect(field(response.content, "_file"), file).toBeUndefined();
+      }
+    }
+  });
+
+  for (const file of files) {
+    test(file, async () => {
+      const path = join(recordings, file);
+      await expectTheSameAnswers(path, JSON.parse(readFileSync(path, "utf8")) as Har);
+    });
+  }
+
+  test("the comparisons above met every answer the replay gives", () => {
+    for (const kind of [
+      "request",
+      "lookup fulfill",
+      "lookup noentry",
+      "outcome fulfil",
+      "outcome refuse",
+      "outcome continue",
+      "outcome network",
+      "several recorded answers to choose among",
+      "a POST body compared",
+      "reads batched another way",
+      "a read alone from its batch",
+      "a recorded write",
+      "the build poll",
+    ]) {
+      expect(tally.get(kind) ?? 0, kind).toBeGreaterThan(0);
+    }
+    tally.clear();
+  });
+
+  test("redirects, a cycle, ties, POST bodies, bytes and cookies get Playwright's answers", async () => {
+    const craftedFile = join(directories(), "crafted.har");
+    writeFileSync(craftedFile, JSON.stringify(crafted));
+    await expectTheSameAnswers(craftedFile, crafted);
+    expect(craftedRequests.length).toBeGreaterThan(0);
+    const harId = await openInPlaywright(craftedFile);
+    try {
+      for (const request of craftedRequests) {
+        const recorded = await localUtils.harLookup({ harId, ...request });
+        expect(shapeOfLookup(harLookup(crafted, request)), named(request)).toEqual(
+          shapeOfLookup(recorded)
+        );
+        const todays = todaysAnswer(crafted, request, recorded);
+        expect(shapeOfOutcome(portedAnswer(crafted, request)), named(request)).toEqual(
+          shapeOfOutcome(todays)
+        );
+        count(`lookup ${recorded.action}`);
+        count(`outcome ${todays.kind}`);
+      }
+    } finally {
+      await localUtils.harClose({ harId });
+    }
+    for (const kind of ["lookup redirect", "lookup error", "outcome hang", "outcome redirect"]) {
+      expect(tally.get(kind) ?? 0, kind).toBeGreaterThan(0);
+    }
+  });
+
+  test("the fetched routes are the replayed routes", () => {
+    const pattern = (glob: string) =>
+      new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
+    for (const url of [
+      at("/issues"),
+      "http://dispatch.stub/api/v2/projects/INFRA/issues",
+      "http://dispatch.stub/api/github/rest/repos/acme/web",
+      "http://dispatch.stub/auth/whoami",
+      "http://dispatch.stub/auth/whoami?fresh=1",
+      "http://dispatch.stub/api/v3/issues",
+      "http://dispatch.stub/auth/login",
+      "http://dispatch.stub/assets/api/v1/index.js",
+      "http://dispatch.stub/apiv1/issues",
+    ]) {
+      expect(
+        FETCHED_ROUTES.some((glob) => pattern(glob).test(url)),
+        url
+      ).toBe(REPLAYED_ROUTES.test(url));
+    }
+  });
+
+  test("a fulfilment reaches Chromium as Playwright's route.fulfill sends it", () => {
+    const asked = { headers: [header("Origin", "http://other.test")], url: at("/c") };
+    expect(
+      fetchFulfilment(
+        { body: "é", headers: { "Set-Cookie": "a=1\nb=2", "X-Kept": "1" }, status: 201 },
+        asked
+      )
+    ).toEqual({
+      body: Buffer.from("é").toString("base64"),
+      responseCode: 201,
+      responseHeaders: [
+        { name: "set-cookie", value: "a=1" },
+        { name: "set-cookie", value: "b=2" },
+        { name: "x-kept", value: "1" },
+        { name: "content-length", value: "2" },
+        { name: "access-control-allow-origin", value: "http://other.test" },
+        { name: "access-control-allow-credentials", value: "true" },
+        { name: "vary", value: "Origin" },
+      ],
+      responsePhrase: "Created",
+    });
+    expect(
+      fetchFulfilment(buildPoll(ENTRY), {
+        headers: [header("Origin", "http://dispatch.stub")],
+        url: at("/dashboard/builds"),
+      })
+    ).toEqual({
+      body: Buffer.from(JSON.stringify({ live: [ENTRY], serving: ENTRY })).toString("base64"),
+      responseCode: 200,
+      responseHeaders: [
+        { name: "content-type", value: "application/json" },
+        {
+          name: "content-length",
+          value: String(JSON.stringify({ live: [ENTRY], serving: ENTRY }).length),
+        },
+      ],
+      responsePhrase: "OK",
+    });
+    expect(fetchFulfilment({ body: "", status: 418 }, asked).responsePhrase).toBe("I'm a teapot");
+    expect(fetchFulfilment({ body: "", status: 509 }, asked).responsePhrase).toBe("Unknown");
+  });
+});
