@@ -438,13 +438,12 @@ func markHeadNotStored(err error) error {
 // held moved nothing — none of the three appends anything.
 //
 // The row's triggers also write rows an issue's own write touches under its owner lock, so a
-// write that moves the issue, and every write that drops a second spelling, takes all its issues'
-// owners before any head or dependent row lock, with a broker or without one. Otherwise the head
-// write could hold the owed link read while the issue write held the owner lock, each waiting for
-// the other. A write that keeps the issue takes none, which holds only while nothing after it in
-// its transaction takes one. Every writer of a row's issue takes the pull request's advisory
-// lock, so the row's reread rejects only an issue changed outside that protocol, whose owner this
-// write did not lock.
+// write that moves the issue takes the owners of both issues before any head or dependent row
+// lock, with a broker or without one. Otherwise the head write could hold the owed link read while
+// the issue write held the owner lock, each waiting for the other. A write that keeps the issue
+// takes none, which holds only while nothing after it in its transaction takes one. Every writer
+// of a row's issue takes the pull request's advisory lock, so the row's reread rejects only an
+// issue changed outside that protocol, whose owner this write did not lock.
 //
 // An event, a refresh or a results read-through also supplies the attribution inputs it read. After
 // taking the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
