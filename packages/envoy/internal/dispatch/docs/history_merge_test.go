@@ -21,7 +21,7 @@ const (
 
 func TestAMergedStateReadsAsTheOldOne(t *testing.T) {
 	t.Parallel()
-	state, readBack, misread, err := fold(memoryUpdates(context.Background(), rewrittenRows(t)), maxUpdateItems)
+	state, readBack, misread, err := fold(context.Background(), memoryUpdates(context.Background(), rewrittenRows(t)), maxUpdateItems)
 	if err != nil || misread != nil {
 		t.Fatalf("fold the rewritten document: %v, misread %v", err, misread)
 	}
@@ -59,7 +59,7 @@ func TestACompactionKeepsUpdatesThatWait(t *testing.T) {
 	artifactID := createDocument(t, database, "waits")
 	stored, missing := waitingHistory(t)
 	appendUpdates(t, versioned, artifactID, stored...)
-	want, readBack, misread, err := fold(memoryUpdates(context.Background(), stored), maxUpdateItems)
+	want, readBack, misread, err := fold(context.Background(), memoryUpdates(context.Background(), stored), maxUpdateItems)
 	if err != nil || misread != nil {
 		t.Fatalf("fold the stored rows: %v, misread %v", err, misread)
 	}
