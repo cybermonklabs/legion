@@ -156,8 +156,8 @@ type RowSecurityParent struct {
 // through a view or through a trigger. Where no policy judges such a relation, its rows hold keys and states and no words
 // of an item. One that holds words of an item needs ClosedLater as well.
 //
-// ClosedLater says which request still uses a relation that no request may use in the end, so that nothing closes it
-// yet. Row security cannot be turned on while RequestRole has a right on it.
+// ClosedLater says why a relation stands open to requests that no request may use in the end, or whose rows a policy has to
+// judge. Row security cannot be turned on while RequestRole has a right on it and no policy judges its rows.
 //
 // Owes says that any row is an unfinished repair of stored keys.
 //
