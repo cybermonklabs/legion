@@ -508,6 +508,6 @@ func (m *ownMail) finish(forGood bool, until time.Time) {
 	})
 }
 
-func (m *ownMail) endList(share time.Duration) {
-	m.post(func() { m.core.list.letsEnd(m.now(), endPause(share)) })
+func (m *ownMail) endList(pause time.Duration) {
+	m.post(func() { m.core.list.letsEnd(m.now(), pause) })
 }

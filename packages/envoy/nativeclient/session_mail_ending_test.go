@@ -351,7 +351,7 @@ func TestSessionMail_FO18_EachEndGoesAgainUntilItIsAnswered(t *testing.T) {
 		"an answer is lost":             {loseAnswer: true},
 		"try again after half a minute": {answer: tryAgain(30 * time.Second)},
 	} {
-		for _, bound := range []time.Duration{time.Minute, time.Second} {
+		for _, bound := range []time.Duration{time.Minute, 3 * time.Second, time.Second} {
 			playsMail(t, fmt.Sprint(name, ", within ", bound), func(t *testing.T, r *mailRig) {
 				r.signedIn(topicOne)
 				tries := map[string][]time.Time{}
@@ -376,8 +376,9 @@ func TestSessionMail_FO18_EachEndGoesAgainUntilItIsAnswered(t *testing.T) {
 					if len(tries[verb]) != 2 {
 						t.Fatalf("the end by %s went at %v, want two tries", verb, tries[verb])
 					}
-					if d := tries[verb][1].Sub(tries[verb][0]); d < 250*time.Millisecond || d > time.Second {
-						t.Errorf("the end by %s goes again after %s, want 250 milliseconds to a second", verb, d)
+					most := min(time.Second, max(250*time.Millisecond, bound/4))
+					if d := tries[verb][1].Sub(tries[verb][0]); d < 250*time.Millisecond || d > most {
+						t.Errorf("the end by %s goes again after %s, want 250 milliseconds to %s", verb, d, most)
 					}
 				}
 				if left := r.svc.state(); left.list != nil || len(left.presence) != 0 {
@@ -437,15 +438,20 @@ func TestSessionMail_AnEndAfterAStopNeedsAnotherStart(t *testing.T) {
 		}
 	})
 	playsMail(t, "the stop still runs", func(t *testing.T, r *mailRig) {
+		r.host.answersWith(nil)
 		r.signedIn(topicOne)
 		r.svc.stores("one")
 		after(time.Second)
 		stop := r.ends(context.Background(), false)
 		after(time.Second)
+		if len(stop.over) != 0 {
+			t.Fatal("the stop is over before the end comes, want the two side by side")
+		}
 		ended := make(chan error, 1)
 		go func() { ended <- r.End(context.Background()) }()
 		after(time.Second)
 		r.host.nth(1).answer(nativeclient.Handled)
+		after(time.Second)
 		stop.lasts()
 		if err := <-ended; !errors.Is(err, nativeclient.ErrNoEnd) || r.svc.state().list == nil {
 			t.Errorf("the end beside the stop says %v, and the list is %+v, want that it is not taken and the list as it was", err, r.svc.state().list)

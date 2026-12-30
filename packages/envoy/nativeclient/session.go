@@ -609,7 +609,7 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 		s.within(ctx, wait, s.allDone)
 	}
 	if s.mail == nil {
-		s.farewell(ctx, farewell)
+		s.farewell(ctx, farewell, endPause(2*farewell))
 		return
 	}
 	s.within(ctx, until.Sub(s.clock.Now()), s.mail.ready)
@@ -617,10 +617,11 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 		farewell = by.Sub(s.clock.Now())
 	}
 	until = s.clock.Now().Add(farewell)
+	pause := endPause(farewell)
 	if forGood {
-		s.mail.endList(farewell)
+		s.mail.endList(pause)
 	}
-	s.farewell(ctx, farewell)
+	s.farewell(ctx, farewell, pause)
 	if forGood {
 		s.within(ctx, until.Sub(s.clock.Now()), s.mail.over)
 	}

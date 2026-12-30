@@ -359,11 +359,11 @@ type goodbye struct {
 
 const endPauseLeast = 250 * time.Millisecond
 
-func endPause(share time.Duration) time.Duration {
-	return min(endPauseMost, max(endPauseLeast, share/2))
+func endPause(left time.Duration) time.Duration {
+	return min(endPauseMost, max(endPauseLeast, left/4))
 }
 
-func (s *Session) farewell(ctx context.Context, d time.Duration) {
+func (s *Session) farewell(ctx context.Context, d, pause time.Duration) {
 	var tries sync.WaitGroup
 	defer tries.Wait()
 	bound, cancel := s.clock.WithTimeout(ctx, d)
@@ -384,7 +384,7 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 		if l != nil {
 			l.sayGoodbye(bound, &tries, answers)
 		}
-		next := s.clock.NewTimer(endPause(d))
+		next := s.clock.NewTimer(pause)
 		over := hearsGoodbye(bound, answers, next.C())
 		next.Stop()
 		if over {
