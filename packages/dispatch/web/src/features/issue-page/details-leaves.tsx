@@ -115,7 +115,7 @@ function ShowMore({
           count={{
             marks: authorText,
             unit: CONTROL_LABELS.show_more_left,
-            value: left,
+            value: `${left}`,
           }}
           onClick={onMore}
           variant="link"

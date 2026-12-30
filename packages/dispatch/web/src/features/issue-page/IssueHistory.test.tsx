@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -74,7 +74,7 @@ import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
@@ -1464,13 +1464,17 @@ test("Show more is held while the page its press asked for is read, then takes a
   }
 });
 
-test("Show more is held while the page a press would ask for is read for the address's turn, and until then draws the entries it holds", async () => {
+test("Show more pressed while the history reads that page for the address's turn draws the entries it held once the page is in", async () => {
   const firstPage = pageOf(3 * PAGE_SIZE, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
   const older = Promise.withResolvers<DispatchEvent[]>();
+  const oldest = Promise.withResolvers<DispatchEvent[]>();
   const { olderReads, restore: restoreReads } = stubHistoryReads(
-    async (_key, options) => (options?.before === undefined ? [...firstPage] : older.promise),
-    { messages: [agentMessage("m-old", 250)] }
+    async (_key, options) => {
+      if (options?.before === undefined) return [...firstPage];
+      return options.before > 400 ? older.promise : oldest.promise;
+    },
+    { messages: [agentMessage("m-old", 5000)] }
   );
   let unmount: (() => void) | undefined;
 
@@ -1478,36 +1482,29 @@ test("Show more is held while the page a press would ask for is read for the add
     unmount = drawHistory("m-old").unmount;
     const more = await screen.findByRole("button", { name: SHOW_MORE });
     await waitFor(() => expect(olderReads()).toBe(1));
-    expect(
-      more.getAttribute("aria-disabled"),
-      "Show more is held while it has entries to draw"
-    ).toBeNull();
     await userEvent.click(more);
     expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+    expect(more.textContent, "Show more hides its count before it is pressed").toBe(
+      showMoreName(`${PAGE_SIZE}+`)
+    );
+    expect(more.getAttribute("aria-disabled"), "Show more takes no press").toBeNull();
 
-    expect(
-      more.getAttribute("aria-disabled"),
-      "Show more is not held while the page a press would ask for is read"
-    ).toBe("true");
-    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
     await userEvent.click(more);
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
     expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
 
     await act(async () => older.resolve([...secondPage]));
     await waitFor(() =>
-      expect(document.querySelector('[data-history-item="m-old"]')).not.toBeNull()
+      expect(drawnEntries(), "the press drew nothing once the page was in").toHaveLength(
+        3 * PAGE_SIZE
+      )
     );
-    expect(more.getAttribute("aria-disabled"), "Show more stayed held once the page landed").toBe(
-      null
-    );
-    const drawn = drawnEntries().length;
-    await userEvent.click(more);
-    expect(drawnEntries(), "Show more took no press once the page had landed").toHaveLength(
-      drawn + PAGE_SIZE
-    );
-    expect(olderReads()).toBe(1);
+    expect(drawnEntries().at(-1)?.getAttribute("data-event-seq")).toBe("541");
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held").toBeNull();
   } finally {
     older.resolve([]);
+    oldest.resolve([]);
     unmount?.();
     restoreReads();
   }
@@ -4386,3 +4383,215 @@ describe("an address lands as its table says", () => {
     }
   });
 });
+
+interface HistoryPart {
+  readonly entry: string;
+  readonly key: readonly unknown[];
+  readonly list: "listComments" | "listIssueAsks" | "listIssueMessages";
+  readonly own: () => unknown[];
+  readonly unread: string;
+  readonly what: string;
+}
+
+const HISTORY_PARTS: HistoryPart[] = [
+  {
+    entry: "thread:c-own",
+    key: ["comments", KEY],
+    list: "listComments",
+    own: () => [
+      {
+        ...commentDeliveryFields(),
+        anchor: null,
+        ask_id: null,
+        author: { id: "planner", kind: "session" },
+        body: "An agent's comment.",
+        created_at: new Date(Date.now() - 5_000).toISOString(),
+        edited_at: null,
+        id: "c-own",
+        issue_key: KEY,
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+        turn: null,
+      } satisfies Comment,
+    ],
+    unread: STATE_LINES.comments_unreadable,
+    what: "comments",
+  },
+  {
+    entry: "thread:m-own",
+    key: ["issue-messages", KEY],
+    list: "listIssueMessages",
+    own: () => [agentMessage("m-own", 5)],
+    unread: STATE_LINES.messages_unreadable,
+    what: "messages",
+  },
+  {
+    entry: "event:3",
+    key: ["asks", KEY],
+    list: "listIssueAsks",
+    own: () => [{ block_id: null, id: "approval-own", kind: "approval" }],
+    unread: STATE_LINES.asks_unreadable,
+    what: "questions",
+  },
+];
+
+const FOLLOWED_APPROVAL = {
+  ...claim(3),
+  payload: { ask_id: "approval-own", subscriber: { id: "bob", kind: "user" } },
+  type: "ask.follower_added",
+} as unknown as DispatchEvent;
+
+const notRefreshed = (what: string) =>
+  `Could not refresh the ${what}. Showing what was last loaded.`;
+
+function drawHistoryPart({ key, list, own }: HistoryPart) {
+  const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
+  const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
+  let drawn: ReturnType<typeof drawHistory> | undefined;
+  return {
+    draw: async () => {
+      drawn = drawHistory(undefined);
+      const { queryClient } = drawn;
+      const history = within(await screen.findByTestId("issue-history"));
+      return {
+        history,
+        queryClient,
+        refresh: () => act(() => queryClient.invalidateQueries({ queryKey: key })),
+        retry: () => history.getByRole("button", { name: CONTROL_LABELS.retry }),
+      };
+    },
+    end: () => {
+      drawn?.unmount();
+      restore();
+    },
+    fails: () => read.mockRejectedValue(new Error("the read is down")),
+    read,
+    succeeds: () => read.mockImplementation(async () => own()),
+  };
+}
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what did not read says so with a Retry, and says nothing once the Retry reads them",
+  async (part) => {
+    const user = userEvent.setup();
+    const { draw, end, fails, succeeds } = drawHistoryPart(part);
+    fails();
+    try {
+      const { history, retry } = await draw();
+      expect((await history.findByText(part.unread)).getAttribute("role")).toBe("alert");
+      expect(history.getAllByRole("alert")).toHaveLength(1);
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+
+      succeeds();
+      await user.click(retry());
+      await waitFor(() => expect(history.queryByText(part.unread)).toBeNull());
+      expect(drawnIds()).toContain(part.entry);
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what were read once and then could not be refreshed keeps their entry and says so, until a Retry reads them",
+  async (part) => {
+    const user = userEvent.setup();
+    const { draw, end, fails, read, succeeds } = drawHistoryPart(part);
+    const words = notRefreshed(part.what);
+    succeeds();
+    try {
+      const { history, refresh, retry } = await draw();
+      await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      expect(history.queryByRole("alert")).toBeNull();
+
+      fails();
+      await refresh();
+      expect((await history.findByText(words)).getAttribute("role")).toBe("alert");
+      expect(history.getAllByRole("alert")).toHaveLength(1);
+      expect(drawnIds()).toContain(part.entry);
+
+      const answer = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(answer.promise);
+      const reads = read.mock.calls.length;
+      await user.click(retry());
+      await waitFor(() => expect(retry().getAttribute("aria-disabled")).toBe("true"));
+      await user.click(retry());
+      expect(read.mock.calls.length).toBe(reads + 1);
+      expect(history.getByText(words)).toBeDefined();
+      await act(async () => answer.resolve(part.own()));
+      await waitFor(() => expect(history.queryByText(words)).toBeNull());
+      expect(drawnIds()).toContain(part.entry);
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what could not be refreshed still says so after the feed writes into them",
+  async (part) => {
+    const { draw, end, fails, succeeds } = drawHistoryPart(part);
+    const words = notRefreshed(part.what);
+    succeeds();
+    try {
+      const { history, queryClient, refresh, retry } = await draw();
+      await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      fails();
+      await refresh();
+      await history.findByText(words);
+
+      act(() => queryClient.setQueryData(part.key, part.own()));
+      expect(queryClient.getQueryState(part.key)?.status).toBe("success");
+      expect(history.getByText(words)).toBeDefined();
+
+      succeeds();
+      await userEvent.click(retry());
+      await waitFor(() => expect(history.queryByText(words)).toBeNull());
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(
+  HISTORY_PARTS.flatMap((part) => [
+    { ...part, before: "first read", words: part.unread },
+    { ...part, before: "refresh", words: notRefreshed(part.what) },
+  ])
+)(
+  "a Retry of the $what pressed without a connection after a failed $before hands the focus to History once they read",
+  async ({ before, words, ...part }) => {
+    const { draw, end, fails, succeeds } = drawHistoryPart(part);
+    if (before === "refresh") succeeds();
+    else fails();
+    try {
+      const { history, queryClient, refresh, retry } = await draw();
+      if (before === "refresh") {
+        await waitFor(() => expect(drawnIds()).toContain(part.entry));
+        fails();
+        await refresh();
+      }
+      await history.findByText(words);
+
+      succeeds();
+      act(() => onlineManager.setOnline(false));
+      const pressed = retry();
+      act(() => pressed.focus());
+      await userEvent.keyboard("{Enter}");
+      expect(queryClient.getQueryState(part.key)?.fetchStatus).toBe("paused");
+      expect(document.activeElement).toBe(pressed);
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(history.queryByText(words)).toBeNull());
+      expect(document.activeElement).toBe(
+        history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
+    } finally {
+      onlineManager.setOnline(true);
+      end();
+    }
+  }
+);

@@ -1,29 +1,24 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
+import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageFailedText } from "../../theme/classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { HELP_LINES, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { PageField } from "./PageField";
+import { HELP_LINES, pageChrome, pressLine } from "./page-structure";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-  cancel: `${pageQuietText} not-refused:hover:text-page-muted`,
   failure: pageFailedText,
-  save: `${pageLineBorder} ${pagePaperBg} ${pageMutedText} not-refused:hover:text-page-ink refused:text-page-quiet`,
 } as const;
 
 export type IssueField = "parent" | "route";
+
+type Refusal = ComponentProps<typeof Button>["refused"];
 
 export function IssueFieldForms({
   field,
@@ -38,66 +33,72 @@ export function IssueFieldForms({
   onClose: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  if (field === "route") {
-    return (
-      <RouteForm
-        drafts={writes.drafts}
-        isClosed={isClosed}
-        onClose={onClose}
-        saving={writes.updateIssue.isPending}
-      />
-    );
-  }
-  if (field === "parent") {
-    return (
-      <ParentForm
-        drafts={writes.drafts}
-        isClosed={isClosed}
-        issue={issue}
-        onClose={onClose}
-        saving={writes.updateIssue.isPending}
-      />
-    );
-  }
-  return null;
+  if (field === null) return null;
+  const { isPending, variables } = writes.updateIssue;
+  const saving = isPending && variables?.input[field] !== undefined;
+  const form = {
+    closedId: isClosed ? "issue-editor-closed" : undefined,
+    drafts: writes.drafts,
+    onClose,
+    refusal: isPending && !saving ? STATE_LINES.other_change_saving : undefined,
+    saving,
+  };
+  return field === "route" ? <RouteForm {...form} /> : <ParentForm {...form} issue={issue} />;
+}
+
+export function formBox(helpId: string, closedId: string | undefined) {
+  return {
+    describedBy: closedId === undefined ? helpId : `${helpId} ${closedId}`,
+    ...heldField(closedId !== undefined),
+  };
 }
 
 export function FormActions({
   cancel,
+  closedId,
+  refusal,
   saveLabel,
   saving,
   waiting = false,
 }: {
   cancel: () => void;
+  closedId?: string;
+  refusal?: Refusal;
   saveLabel: string;
   saving: boolean;
   waiting?: boolean;
 }): ReactNode {
+  const closed = closedId === undefined ? undefined : { id: closedId, words: STATE_LINES.closed };
   return (
-    <>
-      <button
-        aria-disabled={saving || undefined}
-        className={`min-h-11 rounded border px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.save} ${focusVisibleRing}`}
-        onClick={(event) => {
-          if (saving) event.preventDefault();
-        }}
-        type="submit"
-        {...pageChrome}
-      >
-        {saveLabel}
-      </button>
-      <button
-        aria-disabled={waiting || undefined}
-        className={`min-h-11 rounded px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.cancel} ${focusVisibleRing}`}
-        onClick={() => {
-          if (!waiting) cancel();
-        }}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.cancel}
-      </button>
-    </>
+    <PaletteScope name="page">
+      <span className={`${CONTROL_WRAP} ${pressLine}`}>
+        <Button
+          pending={saving}
+          refused={closed ?? refusal}
+          type="submit"
+          variant="secondary"
+          wrap
+          {...pageChrome}
+        >
+          {saveLabel}
+        </Button>
+        <Button
+          onClick={cancel}
+          pending={waiting}
+          refused={waiting ? ANSWER_LINES.saving_field : undefined}
+          variant="ghost"
+          wrap
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.cancel}
+        </Button>
+        {closed === undefined ? null : (
+          <span className="sr-only" id={closed.id} {...pageChrome}>
+            {closed.words}
+          </span>
+        )}
+      </span>
+    </PaletteScope>
   );
 }
 
@@ -131,14 +132,16 @@ function EditorForm({
 }
 
 function RouteForm({
+  closedId,
   drafts,
-  isClosed,
   onClose,
+  refusal,
   saving,
 }: {
+  closedId: string | undefined;
   drafts: IssueDrafts;
-  isClosed: boolean;
   onClose: () => void;
+  refusal: Refusal;
   saving: boolean;
 }): ReactNode {
   const input = useRef<HTMLInputElement>(null);
@@ -157,24 +160,26 @@ function RouteForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
-        {PROPERTY_LABELS.route}
-      </label>
-      <input
-        aria-describedby="issue-route-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
-        id="issue-route"
+      <PageField
+        {...formBox("issue-route-help", closedId)}
+        label={PROPERTY_LABELS.route}
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
+        tabIndex={closedId === undefined ? undefined : -1}
         value={drafts.route}
       />
       <FormActions
         cancel={cancel}
+        closedId={closedId}
+        refusal={
+          refusal ??
+          (drafts.routeIsValid
+            ? undefined
+            : { id: "issue-route-help", words: HELP_LINES.route_shape })
+        }
         saveLabel={CONTROL_LABELS.save_route}
-        saving={isClosed || !drafts.routeIsValid || saving}
+        saving={saving}
       />
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${ON_PAGE.failure}`}
@@ -188,16 +193,18 @@ function RouteForm({
 }
 
 function ParentForm({
+  closedId,
   drafts,
-  isClosed,
   issue,
   onClose,
+  refusal,
   saving,
 }: {
+  closedId: string | undefined;
   drafts: IssueDrafts;
-  isClosed: boolean;
   issue: IssueDetails;
   onClose: () => void;
+  refusal: Refusal;
   saving: boolean;
 }): ReactNode {
   const input = useRef<HTMLInputElement>(null);
@@ -216,24 +223,21 @@ function ParentForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
-        {PROPERTY_LABELS.parent}
-      </label>
-      <input
-        aria-describedby="issue-parent-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
-        id="issue-parent"
+      <PageField
+        {...formBox("issue-parent-help", closedId)}
+        label={PROPERTY_LABELS.parent}
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
+        tabIndex={closedId === undefined ? undefined : -1}
         value={drafts.parent}
       />
       <FormActions
         cancel={cancel}
+        closedId={closedId}
+        refusal={refusal}
         saveLabel={CONTROL_LABELS.save_parent}
-        saving={isClosed || saving}
+        saving={saving}
       />
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {issue.project} or another project; leave empty to clear the parent.
