@@ -84,8 +84,6 @@ exports_files(
     ],
 )
 
-# Each event type's recorded payloads, which the test of a writer holds the stored payload to
-# (payloadcases).
 filegroup(
     name = "event_payload_recordings",
     srcs = glob(["testdata/event_payloads/*.json"]),

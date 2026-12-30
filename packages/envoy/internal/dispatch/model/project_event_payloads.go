@@ -24,6 +24,3 @@ var ProjectControllerChanged = declareEventPayload[ProjectControllerEventPayload
 
 // AccessGroupChanged binds access_group.changed writers and readers to its payload type.
 var AccessGroupChanged = declareEventPayload[AccessGroupEventPayload]("access_group.changed")
-
-// PriorityUpdated binds priority.updated writers and readers to its payload type.
-var PriorityUpdated = declareEventPayload[PriorityEventPayload]("priority.updated")
