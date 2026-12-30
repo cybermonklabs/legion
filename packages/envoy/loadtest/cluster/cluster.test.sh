@@ -201,6 +201,8 @@ marked_processes_gone() {
     ((++pending))
     printf '%s\n' "$pid"
     if [ "$action" = term ]; then
+      [ -z "${told[$pid]:-}" ] || continue
+      told[$pid]=1
       kill -TERM "$pid" 2>/dev/null || true
     elif [ "$action" = kill ]; then
       cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
@@ -224,8 +226,9 @@ cleanup() {
     kill -TERM -- "$pid" 2>/dev/null || true
   done < <(own_steps)
   local mark=$CLUSTER_TEST_MARK scan=$tmp/cleanup-processes check_pid=$BASHPID
+  local -A told=()
   if ! marked_processes_gone term >/dev/null; then
-    local action=wait now=${EPOCHREALTIME/[.,]/} deadline
+    local action=term now=${EPOCHREALTIME/[.,]/} deadline
     deadline=$((10#$now + cleanup_term_seconds * 1000000))
     until marked_processes_gone "$action" >/dev/null; do
       now=${EPOCHREALTIME/[.,]/}
@@ -4041,8 +4044,8 @@ write_typing_bundle() {
 readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals prepare-seed-refusals replay-mix-schedule-refusals long-histories "
 check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
-  marked_processes_gone term >/dev/null || true
-  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone wait
+  local -A told=()
+  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone term
   [ ! -s "$long_arguments" ] || fail "part $label: a program was given an argument over $argument_limit bytes, near the $((128 * 1024)) that the kernel takes; pass it by a file or standard input"
   if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
     fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
@@ -5193,6 +5196,20 @@ pass "the sampler stops once no heartbeat of its run is alive, with the kubectl 
     all_gone "$race_hb"
 )
 pass "stop_daemon stops the daemon that its one read of the pidfile names, writes nothing and exits 0 when the daemon's pidfile goes right after that read"
+
+(
+  late_dir=$tmp/late-child
+  mkdir -p "$late_dir"
+  printf 1 >"$late_dir/kubectl-count"
+  (
+    set +m
+    CLUSTER_TEST_MARK=late-child setsid bash -c 'trap "\"\$0\" 60; exit 0" TERM; : >"$1"; while :; do "$0" 0.05; done' \
+      "$real_sleep" "$late_dir/ready" </dev/null >/dev/null 2>&1 &
+  )
+  wait_for "the stand-in daemon to be ready for its TERM" test -e "$late_dir/ready"
+  check_part_end late-child late-child "$late_dir" >"$late_dir/out"
+) || fail "a part's end does not stop a daemon that waits for a child which it started once the TERM was sent"
+pass "a part's end stops a daemon that waits for a child which it started once the TERM was sent"
 
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6940Gi
