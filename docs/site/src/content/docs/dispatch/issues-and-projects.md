@@ -499,8 +499,8 @@ stop working at once.
   recorded merge or a descendant on its base or the default branch. After a verified landing,
   the original merges and their descendants on the recorded bases of the landing's proven
   sources can still read current. The exact recorded merge can also stay current when its base
-  has been deleted, including after a squash. A check's verdict still requires the default-branch
-  landing.
+  has been deleted, including after a squash. An after-merge pass still needs the issue's work
+  to land on the default branch.
   Each result carries the whole commit, the reading its role recorded, where the commit stands,
   and whether the check's words moved after the result was recorded. Adding, changing or
   removing only the check's `branches` does not move its words.

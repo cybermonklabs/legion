@@ -121,7 +121,7 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 			continue
 		}
 		branch := base.branch
-		membership := c.onRecordedBranch(ctx, repo, branch, commit)
+		membership := c.onRecordedBranch(ctx, repo, branch, commit, selection.branch)
 		if membership != delivery.BranchCarries && selection.merge.state == mergeAbsent {
 			fallback := c.onBranch(ctx, repo, selection.branch, commit)
 			if fallback == delivery.BranchCarries || membership == delivery.BranchDoesNotCarry {
@@ -145,7 +145,7 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 	return answer
 }
 
-func (c *ComparisonReader) onRecordedBranch(ctx context.Context, repo, branch, commit string) delivery.BranchAnswer {
+func (c *ComparisonReader) onRecordedBranch(ctx context.Context, repo, branch, commit, defaultBranch string) delivery.BranchAnswer {
 	answer := c.onBranch(ctx, repo, branch, commit)
 	if answer != delivery.BranchCarries || !c.commits[[3]string{repo, branch, commit}].stored.ReusedMembership() {
 		return answer
@@ -155,7 +155,7 @@ func (c *ComparisonReader) onRecordedBranch(ctx context.Context, repo, branch, c
 		return presence
 	}
 	presence := delivery.BranchUnknown
-	if exists, err := delivery.RepositoryHasBranch(ctx, c.server.Deps.ResultsGitHubForAPI(), repo, branch); err == nil {
+	if exists, err := delivery.RepositoryHasBranch(ctx, c.server.Deps.ResultsGitHubForAPI(), repo, branch, defaultBranch); err == nil {
 		presence = delivery.BranchDoesNotCarry
 		if exists {
 			presence = delivery.BranchCarries

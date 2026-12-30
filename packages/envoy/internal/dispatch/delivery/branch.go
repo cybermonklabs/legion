@@ -274,7 +274,7 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != "" && held.branch != branch {
-				if _, readErr := readRepository(ctx, client, repoFull); readErr == nil {
+				if exists, refErr := RepositoryHasBranch(ctx, client, repoFull, branch, held.branch); refErr == nil && !exists {
 					return branchRead{answer: BranchDoesNotCarry}
 				}
 			}
@@ -449,15 +449,15 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 	return client.Repository(ctx, token, owner, repo)
 }
 
-// RepositoryHasBranch checks the exact branch in a repository already known to be readable.
-func RepositoryHasBranch(ctx context.Context, client *githubapp.Client, repoFull, branch string) (bool, error) {
+// RepositoryHasBranch checks an exact ref and confirms visibility before treating a 404 as absence.
+func RepositoryHasBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, defaultBranch string) (bool, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return false, err
 	}
 	_, err = client.Branch(ctx, token, owner, repo, branch)
-	if errors.Is(err, githubapp.ErrNoBranch) {
-		_, err = client.Repository(ctx, token, owner, repo)
+	if errors.Is(err, githubapp.ErrBranchRefNotFound) && defaultBranch != "" && defaultBranch != branch {
+		_, err = client.Branch(ctx, token, owner, repo, defaultBranch)
 		return false, err
 	}
 	return err == nil, err
