@@ -149,6 +149,7 @@ go_test(
         "issue_summary_test.go",
         "issue_title_test.go",
         "issue_tree_branch_test.go",
+        "issue_tree_conversation_test.go",
         "issue_tree_cursor_compat_test.go",
         "issue_tree_history_fields_test.go",
         "issue_tree_plan_test.go",

@@ -148,6 +148,9 @@ go_test(
     shards = 8,  # keep
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/eval",
