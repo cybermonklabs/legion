@@ -547,9 +547,10 @@ func checkPauseWakeAfterOrdinaryAdmissionFailure(t *testing.T, stepLeaves bool) 
 		admit: true, failed: make(chan claim.Token, 1),
 		refusal: &pgconn.PgError{Code: "23514", Message: "the preceding claim write was refused"},
 	}
-	w := newParkedPauseWakeWithStore(t, func(_ *pauseRig, sup *supervisor) {
+	w := newParkedPauseWakeWithStore(t, func(r *pauseRig, sup *supervisor) {
 		fault.Store, sup.deps.Store = sup.deps.Store, fault
 		if stepLeaves {
+			sup.deps.Log = r.pauses.log
 			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, step supervise.Delivery) (bool, error) {
 				return step.Phase != phase.Implementing || stepStands.Load(), nil
 			}
