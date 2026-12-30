@@ -335,6 +335,7 @@ func (c *client) picture(ctx context.Context, at place, answer *historyPage) err
 type view struct {
 	source    *Source
 	sessionID string
+	sending   sync.Mutex
 
 	mu      sync.Mutex
 	pages   map[int]func(agentstream.Frame)
@@ -479,7 +480,7 @@ func (v *view) start(ctx context.Context) error {
 }
 
 func (v *view) waitForLoss(c *client) {
-	<-c.conn.Delivered()
+	<-c.conn.Drained()
 	v.send()
 	v.source.mu.Lock()
 	if v.source.views[v.sessionID] == v {
@@ -515,6 +516,8 @@ func (v *view) take(l line) {
 }
 
 func (v *view) send() {
+	v.sending.Lock()
+	defer v.sending.Unlock()
 	v.mu.Lock()
 	v.timer = nil
 	if v.closed {

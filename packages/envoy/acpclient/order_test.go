@@ -80,8 +80,8 @@ func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 	}
 	<-h.inFirst
 	select {
-	case <-c.Delivered():
-		t.Error("Delivered closed while the handler was in the first of two notifications")
+	case <-c.Drained():
+		t.Error("Drained closed while the handler was in the first of two notifications")
 	default:
 	}
 	close(h.release)
@@ -94,9 +94,9 @@ func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 		}
 	}
 	select {
-	case <-c.Delivered():
+	case <-c.Drained():
 	case <-time.After(wait):
-		t.Fatalf("Delivered did not close within %s of the last notification", wait)
+		t.Fatalf("Drained did not close within %s of the last notification", wait)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
