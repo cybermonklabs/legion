@@ -1509,6 +1509,34 @@ test("a long title keeps its lines and its place while it is edited @webkit", as
   }
 });
 
+test("text of two lines pasted into the middle of a title becomes one line with the caret after it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "prefix suffix" });
+  const context = await asUser(browser, "alice", {
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: "Edit title" }).click();
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    await expect(editor).toBeFocused();
+    await editor.evaluate((box: HTMLTextAreaElement) => box.setSelectionRange(7, 7));
+    await page.evaluate(() => navigator.clipboard.writeText("A\n  B"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(editor).toHaveValue("prefix A   Bsuffix");
+    await page.keyboard.type("X");
+    await expect(editor, "the caret leaves the pasted text").toHaveValue("prefix A   BXsuffix");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ title: "prefix A   BXsuffix" });
+  } finally {
+    await context.close();
+  }
+});
+
 test("issue header reassigns through the Assignee picker; a personal token's issues go to its owner", async ({
   browser,
 }, testInfo) => {
