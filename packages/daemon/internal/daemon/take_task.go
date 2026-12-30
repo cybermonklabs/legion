@@ -172,7 +172,8 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		read, err := ghbranch.Read(ctx, githubrest.Client{Token: token, API: githubrest.RepositoryAPI(w.githubAPI, served)}, served)
 		if err != nil {
 			var answer *githubrest.Answer
-			if errors.As(err, &answer) && answer.Status == http.StatusForbidden && !answer.RateLimited {
+			if errors.As(err, &answer) && !answer.RateLimited &&
+				(answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
 				return fmt.Errorf("%w: the launch credential was denied access to %s", api.ErrTaskTakeRefused, repo)
 			}
 			return err

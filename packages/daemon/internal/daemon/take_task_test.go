@@ -180,9 +180,11 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	sourceStatus.Store(0)
 	githubStatus.Store(http.StatusForbidden)
 	call(http.StatusConflict)
+	githubStatus.Store(http.StatusNotFound)
+	call(http.StatusConflict)
 	githubStatus.Store(http.StatusServiceUnavailable)
 	call(http.StatusServiceUnavailable)
-	if githubReads.Load() != 2 || takes.Load() != 0 || slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
+	if githubReads.Load() != 3 || takes.Load() != 0 || slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 		return call.Method == "Spawn" || call.Method == "Resume"
 	}) {
 		t.Fatalf("negative controls: GitHub reads=%d, Dispatch take writes=%d, process calls=%v", githubReads.Load(), takes.Load(), rt.Calls())

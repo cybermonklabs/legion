@@ -1,0 +1,3 @@
+kind: Fixed
+body: >-
+  Taking an original task reports an access refusal when GitHub hides the source repository from the launch credential.
