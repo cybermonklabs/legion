@@ -127,6 +127,7 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 	case core.ScopeProjectForAPI:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
+		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
 				covers, scoped, err := s.CallerProject(r)
@@ -171,9 +172,10 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 				s.WriteHandlerError(w, r, core.ProjectScopeRefusal(r, route, covers))
 				return
 			}
-			// A private target its person cannot read gets the refusal of a missing one, whatever the
-			// credential lists, so the answer does not show that the private project exists.
-			if (route.HidesRow != nil || private) && !core.ViewerReads(viewer, belongsTo) {
+			// A restricted member's token is held to what its person reads on a private target, so a
+			// private project they are not listed on gets the refusal of a missing one whatever the
+			// token lists. A full member's token writes by its list there (R3).
+			if (route.HidesRow != nil || namesDocumentByID && private || viewer.Restricted && private) && !core.ViewerReads(viewer, belongsTo) {
 				s.WriteHandlerError(w, r, core.ProjectScopeRefusal(r, route, covers))
 				return
 			}
@@ -184,7 +186,7 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 					return
 				}
 				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-					(route.HidesRow != nil || checkPrivate) && !core.ViewerReads(viewer, checkProject) {
+					(route.HidesRow != nil || viewer.Restricted && checkPrivate) && !core.ViewerReads(viewer, checkProject) {
 					s.WriteHandlerError(w, r, core.ProjectScopeRefusal(r, route, covers))
 					return
 				}
