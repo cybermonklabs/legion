@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -340,8 +341,10 @@ func TestTheRecordCountsOnAcrossTheRestartOfTheServerThatBothReplicasAreOn(t *te
 	h.store.AwaitBucket(t, native.PresenceBucket)
 	var next presence.ServiceRecord
 	testwait.Until(t, "the record of a replica that is back", func() (error, bool) {
+		ctx, cancel := context.WithTimeout(testnats.Context(t), storeTimeout)
+		defer cancel()
 		var err error
-		if next, err = presence.ReadServiceRecord(testnats.Context(t), h.js); err == nil && next.Revision > first.Revision {
+		if next, err = presence.ReadServiceRecord(ctx, h.js); err == nil && next.Revision > first.Revision {
 			return nil, true
 		}
 		letPass(t, recordAgain, replicas...)
