@@ -304,11 +304,7 @@ test("the Inbox card's narrow header holds its layout, whoever's turn it is and 
     const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
     const what = "the Inbox card, answered, while the answer changes";
-    await cardHoldsNarrow(card, issue.key, what, ["urgency", "priority"]);
-    await expect(
-      card.locator("[data-ask-card-head] [data-ask-head-priority]"),
-      `${what}: Done's head draws the answers row's issue facts, which hold no priority`
-    ).toHaveCount(0);
+    await cardHoldsNarrow(card, issue.key, what, ["urgency"]);
     const live = card
       .locator("[data-ask-byline] [data-byline-name]")
       .getByRole("link", { exact: true, name: planner.title });

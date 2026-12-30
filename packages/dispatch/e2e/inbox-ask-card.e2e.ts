@@ -1,6 +1,7 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -16,7 +17,7 @@ import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason } from "./head-note";
-import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
+import { DONE, dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -365,6 +366,49 @@ test("an approval's request, conversation and Approve stay where they are drawn 
   for (const part of parts) landed.push((await boxOf(part, `${part}`)).top);
   expect(landed).toEqual(drawn);
 });
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one answered question seeded, its Done card read while its issue read is held, then once it lands.
+  test(`at ${width} px an answered item in Done draws its question only once its issue read lands, with the issue's priority and status in its head, and the question stays there${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    await answerAsk(id, { expected_edited_at: null, selected: [OPTIONS[0].label], text: null });
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${key}`,
+      async (route) => {
+        await held;
+        await route.continue();
+      }
+    );
+    await page.setViewportSize({ height: 900, width });
+    const askRead = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `/api/v1/asks/${id}`
+    );
+    await page.goto(DONE);
+    await selectRow(page, id);
+    await askRead;
+    await twoFrames(page);
+    const reading = width >= 1024 ? inboxPane(page) : readingView(page);
+    const question = reading.locator("[data-ask-record]").getByText(QUESTION);
+    await expect(
+      reading.getByRole("status", { name: "Loading the ask" }),
+      "the skeleton while the issue read is out"
+    ).toBeVisible();
+    await expect(question, "the question while the issue read is out").toHaveCount(0);
+    release();
+    const head = reading.locator(`[data-answer-card="${id}"] [data-ask-card-head]`).first();
+    const drawn = await boxOf(question, "the question as it is first drawn");
+    await expect(head.locator("[data-ask-head-priority]"), "the head's priority").toBeVisible();
+    await expect(head.locator("[data-status-glyph]"), "the head's issue status").toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await page.waitForTimeout(1000);
+    const landed = await boxOf(question, "the question once the page is idle");
+    expect(landed.top, "the question stays where it was first drawn").toBe(drawn.top);
+    expect(landed.left, "the question stays where it was first drawn").toBe(drawn.left);
+  });
+}
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one approval request with two replies seeded, then read at one width.

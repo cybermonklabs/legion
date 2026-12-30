@@ -2,7 +2,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
-import { askThreadQuery } from "../../api/queries";
+import { askThreadQuery, issueQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -55,7 +55,6 @@ function answeredHead(answered: AnsweredAsk, mark: DoneMark | undefined): AskCar
     },
     issue: { ...newest.owner.issue, elementTiming: "inbox-content" },
     mark: mark === undefined ? undefined : { kind: "thread", ...mark },
-    readsIssue: false,
   };
 }
 
@@ -71,8 +70,12 @@ function DoneAskCard({
   const pane = usePaneScroll();
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
+  const issueKey = answered.entries[0].owner.issue?.key;
+  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
-  if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
+  if (thread.isPending || (issueKey !== undefined && !issue.isFetched)) {
+    return <LoadingSkeleton label={WORDS.loadingAsk} />;
+  }
   if (thread.isError) {
     return (
       <p className={`text-sm ${dangerText}`}>
