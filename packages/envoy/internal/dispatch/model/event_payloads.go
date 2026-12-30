@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 )
 
@@ -127,6 +128,16 @@ func StoredPayloadMembers(payload any) map[string]json.RawMessage {
 		return nil
 	}
 	return fields
+}
+
+// SortedMembers is a stored JSON value with the members of each object in the order of their names, as
+// encoding/json writes a map, and each number as it is stored.
+func SortedMembers(stored []byte) (json.RawMessage, error) {
+	sorted := jsontext.Value(stored).Clone()
+	if err := sorted.Format(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true), jsontext.ReorderRawObjects(true)); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(sorted), nil
 }
 
 type storedEventPayload struct {

@@ -113,7 +113,11 @@ func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][
 
 func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([]byte, error) {
 	members := map[string]json.RawMessage{}
-	if err := json.Unmarshal(payload, &members); err != nil {
+	sorted, err := model.SortedMembers(payload)
+	if err == nil {
+		err = json.Unmarshal(sorted, &members)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode %s payload: %w", eventType, err)
 	}
 	marked := map[string]any{}

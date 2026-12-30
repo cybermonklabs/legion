@@ -568,7 +568,11 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, co
 	if err := json.Unmarshal(actor, &event.Actor); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event actor: %w", err)
 	}
-	event.Payload = json.RawMessage(payload)
+	sorted, err := model.SortedMembers(payload)
+	if err != nil {
+		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
+	}
+	event.Payload = sorted
 	return event, nil
 }
 
