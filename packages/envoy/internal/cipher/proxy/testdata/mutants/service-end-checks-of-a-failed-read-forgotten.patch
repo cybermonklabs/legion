@@ -1,0 +1,14 @@
+# service-end-checks-of-a-failed-read-forgotten: the release checks that passed before a value could not be read count as not made
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallLosesContactByItsGrantsChecksAndNotByItsValue/a_policy_that_moved_and_a_value_that_cannot_be_read_after_the_checks
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -746,7 +746,7 @@
+ 	}
+ 	if err != nil {
+ 		var after *requests.ChecksPassedError
+-		if errors.As(err, &after) {
++		if false && errors.As(err, &after) {
+ 			held.passed(after.Version)
+ 		}
+ 		return nil, err

@@ -171,9 +171,10 @@ func (m *Machine) mintedValues(ctx context.Context, kind *MintedKind, id string)
 	if err != nil {
 		return nil, "", err
 	}
+	version := m.PolicyVersion()
 	token, err := m.MintedTokens.MintGrantToken(ctx, grant, m.MintedKey)
 	if err != nil {
-		return nil, "", err
+		return nil, "", &ChecksPassedError{Version: version, Err: err}
 	}
-	return map[string]AirlockSecret{kind.Name: {Slots: map[string]string{SlotValue: token}}}, m.PolicyVersion(), nil
+	return map[string]AirlockSecret{kind.Name: {Slots: map[string]string{SlotValue: token}}}, version, nil
 }
