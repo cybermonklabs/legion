@@ -49,7 +49,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { TYPEFACE } from "./issue-page-typeface";
-import { openInboxDrawer } from "./pick-writes";
+import { inboxRead, openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -2323,7 +2323,7 @@ async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] 
   }));
 }
 
-const INBOX_READS = /\/api\/v1\/(inbox|me\/replies)(\?|$)/;
+const INBOX_READS = (url: URL): boolean => inboxRead(url) || url.pathname === "/api/v1/me/replies";
 
 async function sendFromFoot(
   page: Page,

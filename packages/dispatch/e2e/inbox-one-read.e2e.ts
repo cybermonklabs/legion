@@ -342,7 +342,7 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
       expect(page.url()).toContain(`item=${seeded.question}`);
     }
     const card = page.getByTestId(`ask-${seeded.question}`);
-    await expect(card.getByText("Which rollout flag?")).toBeVisible();
+    await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
     await expectLoadSettled(traffic);
     expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
