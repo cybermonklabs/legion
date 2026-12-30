@@ -192,7 +192,7 @@ func keepBehindKeptCopies(ctx context.Context, deps Deps, events []*batchEvent) 
 		looks.Go(func() {
 			ahead, passed := order.look(ctx, deps.KeptLanes, role, sends[0].forward.holder)
 			for _, send := range sends {
-				if ahead || passed && send.event.mayBeSent {
+				if (ahead || passed && send.event.mayBeSent) && deps.KeptLanes == nil {
 					send.forward.keptFor = role
 				}
 			}
