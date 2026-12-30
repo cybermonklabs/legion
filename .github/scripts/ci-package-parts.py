@@ -44,7 +44,7 @@ def plan(packages):
         if ('' in packages and PROGRAMS + '/listener' in packages or
                 PROGRAMS + '/cipherd' in packages and touches('packages/daemon')):
             return ['tools', 'other']
-        return []
+        return ['tools', 'other'] if {PROGRAMS + '/listener', CLIENT, BUS} <= packages else []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])

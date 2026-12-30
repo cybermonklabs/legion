@@ -1323,8 +1323,8 @@ func (w *keptRoleWalk) forward(ctx context.Context, stored bus.StoredMessage, ju
 	switch known := duplicate || claim.forwardUnconfirmed(); {
 	case errors.Is(forwarded, errLateFrameKeyConflict):
 		return w.end(ctx, stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed()))
-	case originCopyTooLarge(forwarded):
-		return w.end(ctx, stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, known))
+	case copyTooLarge(forwarded):
+		return w.end(ctx, stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, known, slog.String("error", forwarded.Error())))
 	case forwarded != nil:
 		w.result.unconfirmed = known || mayHaveStored(forwarded)
 		w.result.end = roleKeepDrainFailed
@@ -1602,7 +1602,7 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 	return verdict
 }
 
-func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, attrs ...slog.Attr) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, forwarded)
 	return keptCopyVerdict{
@@ -1612,7 +1612,7 @@ func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored
 		report: func() {
 			untold.count(*cfg)
 			reportOriginCopyTooLarge(*cfg, slog.LevelError, originCopyDrain, stored.Keep.Origin, stored.Sequence, item,
-				append([]slog.Attr{slog.String("role", role)}, untold.attrs()...)...)
+				slices.Concat([]slog.Attr{slog.String("role", role)}, attrs, untold.attrs())...)
 		},
 	}
 }
