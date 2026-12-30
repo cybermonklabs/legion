@@ -213,7 +213,7 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s, except for an idle session after a node or network loss.
   A server lost with the dead pod's node can leave a request of the take-over unanswered.
-  So each read of the durable through `readListenerDurable` (the take-over's preparation, the bind, the probe, the settle hold's reads, the claim after a move and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
+  So each read of the durable through `readListenerDurable` (among them the take-over's preparation, the bind and the bind's claim, the reconnect check, the probe, the settle hold's reads, the hand-back read and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
   The bound is the caller's deadline, or 10 s (`bus.RequestTimeout`) where the caller sets none, and a repeat due after it is not sent.
   One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
   An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.

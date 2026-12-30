@@ -142,8 +142,8 @@ func TestADurableReadEndsAtItsFirstErrorAnswer(t *testing.T) {
 			if !errors.Is(err, answer) || info != nil {
 				t.Fatalf("the read whose first request was answered %v returned (%+v, %v), want that error", answer, info, err)
 			}
-			if sent := sends.Load(); sent != 1 || took >= durableReadRepeatsAfter[0] {
-				t.Fatalf("the read answered %v sent %d requests and returned after %s, want 1 request and a return before the first repeat at %s", answer, sent, took, durableReadRepeatsAfter[0])
+			if sent := sends.Load(); sent != 1 || took >= 500*time.Millisecond {
+				t.Fatalf("the read answered %v sent %d requests and returned after %s, want 1 request and a return within 500ms", answer, sent, took)
 			}
 		})
 	}
