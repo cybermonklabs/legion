@@ -29,6 +29,7 @@ use incremental::views;
 use incremental::{Error, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
@@ -120,6 +121,51 @@ struct Shared {
     steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
+    /// What this looked at itself while the project is a guess ([`Guess`]), and what it found.
+    looked: Option<Mutex<Vec<Looked>>>,
+}
+
+/// A look of the plug-in at the disk that no comparison of the project covers.
+enum Looked {
+    /// Whether the source of a module is there that a library takes for its own.
+    Has(String, bool),
+    /// See [`opens::answer`].
+    Opens(PathBuf, Answer),
+}
+
+/// What a run took for so that began with the project as an earlier run kept it ([`Project::kept`]).
+pub struct Guess(Arc<Shared>);
+
+impl Guess {
+    /// Why it does not hold for the project as Lake loaded it now, with the graph of [`Graph::find`] after that. `None` where it
+    /// holds: then each answer that the plug-in gave until now is the one that it gives with that project.
+    ///
+    /// What rests on the project (the units, what each asks, `inputs`, whether it may be kept) is covered by the answer of
+    /// `lakeside` and by the graph, which has the text of each source. `toolchain` rests on the files of the toolchain, and
+    /// `native` on what the C compiler and the linker are, both as this process saw them on the disk. The engine looks at the
+    /// records below a module itself, since they are outputs of the units that it kept.
+    pub fn is_wrong(&self, project: &Project, graph: &Graph) -> Option<String> {
+        if self.0.project.said() != project.said() {
+            return Some("Lake loads another project".to_owned());
+        }
+        if !self.0.graph.is_same(graph) {
+            return Some("a source was written, or imports something else".to_owned());
+        }
+        let changed = |path: &Path| format!("{} was written", path.display());
+        if let Some(path) = self.0.project.toolchain_files.found_another() {
+            return Some(changed(path));
+        }
+        if let Some(path) = native::found_another() {
+            return Some(changed(&path));
+        }
+        let looked = self.0.looked.as_ref().map(locked)?;
+        looked.iter().find_map(|looked| match looked {
+            Looked::Has(module, has) => {
+                (project.has(module) != *has).then(|| format!("the source of {module} came or went"))
+            }
+            Looked::Opens(path, then) => (opens::answer(path) != *then).then(|| changed(path)),
+        })
+    }
 }
 
 /// Answers about a module that rest on nothing but the project as it was loaded, so they stay the same for this run.
@@ -573,6 +619,7 @@ impl Lake {
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
         let unbound_of = Unbound::of(steps.len());
+        let looked = project.is_kept().then(Mutex::default);
         let shared = Arc::new(Shared {
             project,
             graph,
@@ -584,6 +631,7 @@ impl Lake {
             steady: OnceLock::new(),
             heads,
             compiler,
+            looked,
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
@@ -655,7 +703,23 @@ impl Lake {
 
     /// Whether the project has this unit: a module, or a step that makes native code for one.
     pub fn has(&self, unit: &str) -> bool {
-        self.shared.step_of.contains_key(unit) || self.shared.project.has(unit)
+        if self.shared.step_of.contains_key(unit) || self.shared.project.module(unit).is_some() {
+            return true;
+        }
+        let has = self.shared.project.has(unit);
+        self.looked(|| Looked::Has(unit.to_owned(), has));
+        has
+    }
+
+    /// What this takes for so, where its project is one that an earlier run kept.
+    pub fn guess(&self) -> Guess {
+        Guess(self.shared.clone())
+    }
+
+    fn looked(&self, what: impl FnOnce() -> Looked) {
+        if let Some(looked) = &self.shared.looked {
+            locked(looked).push(what());
+        }
     }
 
     /// See [`Project::wait_for_lakeside`].
@@ -711,7 +775,10 @@ impl Lake {
                 answer(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
             }
             Question::Own(kind, path) if kind == opens::OPENS => {
-                resting(opens::answer(&shared.project.root.join(path)), opens::rests_on(path))
+                let at = shared.project.root.join(path);
+                let answer = opens::answer(&at);
+                self.looked(|| Looked::Opens(at, answer.clone()));
+                resting(answer, opens::rests_on(path))
             }
             _ => Given::Answer(Answer::Unknown),
         }

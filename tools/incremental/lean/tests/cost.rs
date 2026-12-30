@@ -189,6 +189,13 @@ impl Project {
 
     /// Builds it with these variables beside the short list.
     fn run_with(&self, more: &[(&str, &str)]) -> (BTreeMap<String, String>, Cost, String) {
+        let (is_good, ran, cost, said) = self.try_with(more);
+        assert!(is_good, "{said}");
+        (ran, cost, said)
+    }
+
+    /// The same where the build can fail, and first whether it did not.
+    fn try_with(&self, more: &[(&str, &str)]) -> (bool, BTreeMap<String, String>, Cost, String) {
         let _ = fs::remove_file(self.0.join("log"));
         let mut command = Command::new(self.0.join("toolchain/counted"));
         command.arg(self.0.join("io")).arg(env!("CARGO_BIN_EXE_leanplug"));
@@ -207,14 +214,13 @@ impl Project {
         command.env("LAKESIDE", self.0.join("toolchain/lakeside"));
         command.envs(more.iter().copied());
         let run = command.output().unwrap();
-        let said = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
-        assert!(run.status.success(), "{said:?}");
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
         let io = fs::read_to_string(self.0.join("io")).unwrap();
         let count = |name: &str| io.lines().find_map(|line| line.strip_prefix(name)?.trim().parse().ok()).unwrap();
         let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
         let ran: BTreeMap<_, _> = log.lines().filter_map(|line| line.split_once(' ')).map(owned).collect();
         assert_eq!(ran.len(), log.lines().count(), "each compiles once: {log}");
-        (ran, Cost { read: count("rchar:"), written: count("wchar:") }, said[1].clone())
+        (run.status.success(), ran, Cost { read: count("rchar:"), written: count("wchar:") }, said)
     }
 }
 
@@ -437,4 +443,147 @@ fn the_tools_are_read_once_however_many_steps_and_compiles_there_are() {
     assert!(tools > 0 && asked_of_many > 5 * asked, "there are not many more steps, so this test could not fail");
     assert_eq!(tools_of_many, tools, "tools read with 20 native modules and with 2");
     assert_eq!(asked_by_many, asked, "steps asked by 16 compiles and by 4");
+}
+
+/// What a run says of the guess with which it began.
+struct Ahead {
+    ran: BTreeMap<String, String>,
+    /// Whether it began with the project as the run before kept it, and whether that was another one.
+    began: bool,
+    started_over: bool,
+    /// Whether it asked what Lake loads only once nothing was left to decide, before Lake said it.
+    is_ahead: bool,
+}
+
+/// What `leanplug` leaves in the store and in the build directory: each file with its text.
+fn left(project: &Project) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(dir: &std::path::Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() { walk(&path, into) } else { _ = into.insert(path.clone(), fs::read(&path).unwrap()) }
+        }
+    }
+    let mut all = BTreeMap::new();
+    walk(&project.0.join("store"), &mut all);
+    walk(&project.0.join("root/.lake"), &mut all);
+    all
+}
+
+/// Longer than a run of these small projects takes to decide.
+const SLOW: u64 = 1500;
+
+impl Project {
+    /// Builds it while Lake takes long to load it, and does this meanwhile.
+    fn run_ahead(&self, loading: &Value) -> Ahead {
+        // What was written right before a look can change again and nothing would show it, so a run starts over there.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut loading = loading.clone();
+        loading["ms"] = json!(SLOW);
+        let (ran, _, said) = self.run_with(&[("INCREMENTAL_PROFILE", "1"), ("LOADING", &loading.to_string())]);
+        let profile: Value = said.lines().find_map(|line| serde_json::from_str(line).ok()).unwrap();
+        let count = |name: &str| profile["profile"]["counts"][name].as_u64().unwrap_or(0) == 1;
+        let events = profile["profile"]["events"].as_array().unwrap();
+        let place = |what: &str| events.iter().position(|event| event[1] == what);
+        let is_ahead = place("the gate is asked").is_some_and(|asked| Some(asked) < place("the project is loaded"));
+        Ahead {
+            ran,
+            began: count("runs_that_began_with_a_guess"),
+            started_over: count("runs_that_started_over"),
+            is_ahead,
+        }
+    }
+
+    /// Forgets what the last run kept for the next one, which then waits for Lake as a first one does.
+    fn forget(&self) {
+        fs::remove_file(self.0.join("store/cache/kept")).unwrap();
+    }
+}
+
+/// Two projects that are the same and were built once. One run begins with what the last one kept, and the other one waits for
+/// Lake: after this edit, and with what Lake does while it loads the project, both compile the same.
+fn both(name: &str, edit: impl Fn(&Project), loading: impl Fn(&Project) -> Value) -> Ahead {
+    let [ahead, behind] = ["ahead", "behind"].map(|which| {
+        let project = Project::new(&format!("{name}-{which}"), "-- one\n", 4);
+        project.run();
+        edit(&project);
+        project
+    });
+    behind.forget();
+    let (of_ahead, of_behind) = (ahead.run_ahead(&loading(&ahead)), behind.run_ahead(&loading(&behind)));
+    assert!(of_ahead.began && !of_behind.began, "only one of them had something to begin with");
+    assert_eq!(of_ahead.ran, of_behind.ran);
+    let again = ahead.run_ahead(&json!({}));
+    assert_eq!(
+        (again.ran.len(), again.began, again.started_over),
+        (0, true, false),
+        "all is made, and kept for the next run"
+    );
+    of_ahead
+}
+
+fn nothing(_: &Project) -> Value {
+    json!({})
+}
+
+/// While Lake loads the project, a run decides all that it can with the project as the last run kept it, and asks only then
+/// whether that is still the one.
+#[test]
+fn a_run_decides_while_the_project_is_loaded() {
+    let same = both("same", |_| (), nothing);
+    assert_eq!((same.is_ahead, same.started_over, same.ran.len()), (true, false, 0));
+    let one = both("one", |project| project.write("Use.M3", "import Fast\nimport Use.M2\n-- two\n"), nothing);
+    assert_eq!((one.is_ahead, one.started_over, names(&one.ran)), (true, false, vec!["Use.M3"]));
+}
+
+/// What the last run kept is only a guess: where the project is another one now, the run does what one without it does.
+#[test]
+fn a_run_that_began_with_another_project_starts_over() {
+    let of = |count: usize| (0..count).map(|at| format!("Use.M{at}")).collect::<Vec<_>>();
+    let imports = both("imports", |project| project.write("Use.M3", "import Fast\n-- two\n"), nothing);
+    assert_eq!((imports.started_over, names(&imports.ran)), (true, vec!["Use.M3"]));
+    // Lean read this text before, in another module, so what it imports is known.
+    let known = both("known", |project| project.write("Use.M3", "import Fast\n"), nothing);
+    assert_eq!((known.started_over, names(&known.ran)), (false, vec!["Use.M3"]));
+    let new = |project: &Project| {
+        project.write("Use.M4", "import Fast\n");
+        fs::write(project.0.join("root/project.json"), project.json(&of(5), &[]).to_string()).unwrap();
+    };
+    let new = both("new", new, nothing);
+    assert_eq!((new.started_over, names(&new.ran)), (true, vec!["Use.M4"]));
+    let option = |project: &Project| {
+        let mut json = project.json(&of(4), &[]);
+        json["libs"][1]["lean_args"] = json!(["-DmaxRecDepth=1000"]);
+        json["libs"][1]["identity"] = json!({"package": "p", "lean_args": ["-DmaxRecDepth=1000"]});
+        fs::write(project.0.join("root/project.json"), json.to_string()).unwrap();
+    };
+    let option = both("option", option, nothing);
+    assert_eq!((option.started_over, option.ran.len()), (true, 4), "each module of that library compiles again");
+}
+
+/// A lakefile can write a source while Lake loads the project, and then the run saw the old one.
+#[test]
+fn a_source_that_is_written_while_the_project_is_loaded_is_seen() {
+    let loading =
+        |project: &Project| json!({"write": [project.source("Use.M3"), "import Fast\nimport Use.M2\n-- two\n"]});
+    let written = both("written", |_| (), loading);
+    assert_eq!((written.is_ahead, written.started_over, names(&written.ran)), (true, true, vec!["Use.M3"]));
+}
+
+/// Where Lake can not load the project, the run did nothing that stays, although it had decided what has to compile.
+#[test]
+fn a_run_whose_project_can_not_be_loaded_leaves_all_as_it_was() {
+    let project = Project::new("fails", "-- one\n", 4);
+    project.run();
+    project.write("Use.M3", "import Fast\nimport Use.M2\n-- two\n");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let before = left(&project);
+    let loading = json!({"ms": SLOW, "fails": true}).to_string();
+    let (is_good, ran, _, said) = project.try_with(&[("LOADING", &loading)]);
+    assert_eq!((is_good, ran.len()), (false, 0), "{said}");
+    assert!(said.contains("lakeside ended before it answered"), "{said}");
+    let after = left(&project);
+    let others: Vec<_> =
+        before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).collect();
+    assert!(others.is_empty(), "{others:?}");
+    assert_eq!(names(&project.run().0), ["Use.M3"], "the next one does it");
 }

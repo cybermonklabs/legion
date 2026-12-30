@@ -8,6 +8,7 @@ pub mod dec;
 mod digests;
 pub mod graph;
 pub mod heads;
+pub mod kept;
 pub mod keys;
 pub mod lists;
 pub mod native;

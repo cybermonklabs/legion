@@ -49,5 +49,9 @@ libc = "0.2"
 unsafe_code = "allow"
 missing_docs = "deny"
 
+# Without this the tests spend most of their time on digests of the programs that stand in for a compiler.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 debug = "line-tables-only"

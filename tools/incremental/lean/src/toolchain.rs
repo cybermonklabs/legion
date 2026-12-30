@@ -92,6 +92,13 @@ impl Files {
         }
         self.written.get().map(PathBuf::as_path)
     }
+
+    /// A file that has another stamp now than the one that this has of it. It looks at all of them, on several threads, and
+    /// says nothing of the run: [`Files::written`] does that.
+    pub fn found_another(&self) -> Option<&Path> {
+        let is_other = side_by_side(self.of.len(), |at| stamp_of(&self.of[at].0).unwrap_or(GONE) != self.of[at].1);
+        is_other.iter().position(|is_other| *is_other).map(|at| self.of[at].0.as_path())
+    }
 }
 
 /// The stamp of a file that is not there.

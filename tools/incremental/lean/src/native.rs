@@ -722,6 +722,16 @@ pub fn looks_at_tools() -> u64 {
     cc::looks()
 }
 
+/// A file or directory that is not as it was when this process read it to say what a C compiler or a linker is.
+pub fn found_another() -> Option<PathBuf> {
+    cc::found_another()
+}
+
+/// Forgets what this process found of the C compiler and the linker, for a run that begins once more.
+pub fn forget() {
+    cc::forget();
+}
+
 /// Why the records of the steps that ended can not be kept, where that is so: a program of a C compiler or linker, or a
 /// library that it loads, is not the one whose bytes this process read for the identities ([`cc::replaced`]).
 pub fn replaced() -> Option<String> {

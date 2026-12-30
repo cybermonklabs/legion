@@ -37,11 +37,27 @@ fn imports(source: &str) -> Vec<&str> {
     source.lines().filter_map(|line| line.strip_prefix("import ")).collect()
 }
 
+/// What Lake does while it loads the project, where `LOADING` says so: it takes `ms` milliseconds, then a lakefile writes the
+/// file `write[0]` with the text `write[1]`, or the load `fails`.
+fn load() {
+    let Ok(loading) = std::env::var("LOADING") else { return };
+    let loading: Value = serde_json::from_str(&loading).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(loading["ms"].as_u64().unwrap_or(0)));
+    if let Some(write) = loading["write"].as_array() {
+        fs::write(write[0].as_str().unwrap(), write[1].as_str().unwrap()).unwrap();
+    }
+    if loading["fails"] == true {
+        eprintln!("the lakefile has a fault");
+        std::process::exit(1);
+    }
+}
+
 /// Says of the project what stands in `project.json`, and of a source what it imports.
 fn lakeside() {
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let Some(sources) = request.get("headers") else {
+            load();
             println!("{}", fs::read_to_string("project.json").unwrap().trim());
             continue;
         };

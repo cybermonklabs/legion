@@ -9,6 +9,7 @@
 //! Where a program or a file can not be told, there is no identity: the step runs each time and says why.
 
 use super::Tools;
+use crate::graph::side_by_side;
 use crate::project::hex;
 use crate::toolchain::{Stamp, stamp_of};
 use sha2::{Digest, Sha256};
@@ -64,6 +65,31 @@ fn stamp(file: &Path) {
 pub(super) fn replaced() -> Option<PathBuf> {
     let stamps = STAMPS.lock().unwrap_or_else(PoisonError::into_inner);
     stamps.iter().find(|(file, then)| stamp_of(file) != *then).map(|(file, _)| file.clone())
+}
+
+/// The stamp of each file and directory outside the project of which an identity holds what is there, as it was before that
+/// was read.
+static READ: LazyLock<Mutex<HashMap<PathBuf, Option<Stamp>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn reads(path: &Path) {
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    read.entry(path.to_path_buf()).or_insert_with(|| stamp_of(path));
+}
+
+/// A file or directory that is not as it was when this process read it for an identity.
+pub(super) fn found_another() -> Option<PathBuf> {
+    let read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    let read: Vec<_> = read.iter().collect();
+    let is_other = side_by_side(read.len(), |at| stamp_of(read[at].0) != *read[at].1);
+    is_other.iter().position(|is_other| *is_other).map(|at| read[at].0.clone()).or_else(replaced)
+}
+
+/// Forgets all that this process found, for a run that begins once more.
+pub(super) fn forget() {
+    MEMO.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    IS_CODE.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    STAMPS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    READ.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -135,6 +161,7 @@ fn text(output: &Output) -> String {
 fn file_hash(file: &Path) -> Res<String> {
     let file = real(file);
     memo(format!("file {}", file.display()), || {
+        reads(&file);
         let mut from =
             std::fs::File::open(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))?;
         let (mut hash, mut chunk) = (Sha256::new(), vec![0u8; 1 << 20]);
@@ -209,9 +236,11 @@ fn tree_hash(dir: &Path) -> Res<String> {
     let dir = real(dir);
     memo(format!("tree {}", dir.display()), || {
         if !dir.is_dir() {
+            reads(&dir);
             return Ok(format!("no directory {}", dir.display()));
         }
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Res<()> {
+            reads(dir);
             let entries =
                 std::fs::read_dir(dir).map_err(|error| format!("failed to list '{}': {error}", dir.display()))?;
             for entry in entries.flatten() {
@@ -588,7 +617,11 @@ fn link_inputs_hash(argv: &[String], sysroot: &Path, input: &Path, cwd: &Path) -
     for file in files.iter().filter(|file| outside(file)) {
         text.push_str(&format!("{}\t{}\n", file.display(), link_input_hash(file)?));
     }
-    for dir in dirs.iter().filter(|dir| outside(dir) && dir.is_dir()) {
+    for dir in dirs.iter().filter(|dir| outside(dir)) {
+        reads(dir);
+        if !dir.is_dir() {
+            continue;
+        }
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
