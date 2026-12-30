@@ -454,6 +454,11 @@ impl Spans {
         }
     }
 
+    /// No process of the work is left.
+    pub fn is_over(&mut self) {
+        self.heard.is_over();
+    }
+
     /// The first process of the work is there.
     pub fn begins(&mut self, first: i32) {
         self.first = first;
