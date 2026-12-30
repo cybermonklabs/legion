@@ -2,10 +2,15 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { pageHeaderControl } from "../../theme/classes";
-import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
+import {
+  linkHoverText,
+  pageInkText,
+  pageQuietText,
+  pressClearanceAnyWidth,
+} from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { ShellNavigationButton } from "../shell/shell-navigation";
+import { PageShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { PageButton } from "./PageButton";
@@ -25,8 +30,11 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-      <ShellNavigationButton className={pageHeaderControl} />
+    <div
+      // biome-ignore lint/plugin: 10 px is the issue header's own room between its controls, which the properties row under it shares
+      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 ${pressClearanceAnyWidth}`}
+    >
+      <PageShellNavigationButton className={pageHeaderControl} />
       <div
         className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
       >

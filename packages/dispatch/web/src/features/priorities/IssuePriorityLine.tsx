@@ -11,7 +11,14 @@ import { dsGhostControl, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
-import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  pressClearance,
+  pressClearanceAcross,
+} from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -209,7 +216,7 @@ export function IssuePriorityLine({
       // biome-ignore lint/a11y/useSemanticElements: the chips are links and a picker's trigger, which no form's fieldset holds; the group names them for a screen reader, since no word on the row does.
       <div
         aria-label="Advances"
-        className="flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3"
+        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 ${pressClearance} ${pressClearanceAcross}`}
         data-testid="issue-advances"
         role="group"
       >

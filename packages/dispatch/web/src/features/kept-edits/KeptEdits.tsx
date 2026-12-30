@@ -17,6 +17,8 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
+  pressClearanceAbove,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -168,7 +170,9 @@ function KeptEditEntry({
           {refusal}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2 pr-1 xl:any-pointer-coarse:gap-y-4">
+      <div
+        className={`flex flex-wrap items-center justify-end gap-2 pr-1 ${pressClearance} ${pressClearanceAbove}`}
+      >
         {insertsText ? (
           <>
             <p
