@@ -1,0 +1,15 @@
+# service-end-answer-renews: the lost-contact limit counts from the answer of a read and not from its start
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallThatLostContactEndsByItsOwnLastGoodReading/from_the_start_of_the_last_read_and_not_from_its_answer
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -518,7 +518,7 @@
+ 			continue
+ 		}
+ 		if reading.live {
+-			depends.good = reading.at
++			depends.good = now
+ 		}
+ 		checks = append(checks, check{call, call.info, call.chosen, call.presented.reading(), call.handled.reading()})
+ 	}
