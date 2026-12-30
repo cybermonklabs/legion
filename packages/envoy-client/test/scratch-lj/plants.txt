@@ -1,0 +1,24 @@
+
+host leaves t in the saved list
+host keeps the marked follow
+newer list with t is silent
+older list is saved with t
+t is gone elsewhere while the notice waits
+second loss elsewhere is silent
+second removal is silent
+ended follows are not named
+answered wishes are not named
+removal comes as restored too
+restored topic is silent
+old heartbeat counts
+heartbeat before the save counts
+host is asked before the saves
+failed end of the mark is not told
+mark end on its way is unknown
+rights start no list
+refusal of a wish is left out while the same waits
+host keeps the saved list when its follows are gone
+a followed topic is struck from its own answer's list
+the word saved never goes
+the word is dropped after a changed that names it
+the same waiting refusal is told twice

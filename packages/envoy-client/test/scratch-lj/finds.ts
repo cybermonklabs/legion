@@ -1,0 +1,2 @@
+const { playOrder } = await import(`${Bun.argv[2]}/test/native/list-order-search`);
+for (const line of (await Bun.file(Bun.argv[3]!).text()).trim().split("\n")) { const [seed, text] = line.split(" | "); const order = text!.split(" > "); const { faults, order: played } = playOrder(order); console.log(`${seed} (${order.length}${played.length === order.length ? "" : `, ${played.length} happened`}): ${faults[0] ?? "clean"}`); }
