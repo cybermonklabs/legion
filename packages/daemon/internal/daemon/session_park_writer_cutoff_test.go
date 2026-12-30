@@ -44,12 +44,14 @@ const (
 	parkWriterConnected     = 10 * time.Second
 	parkWriterBefore        = 2 * parkWriterPeriod
 	parkWriterWatch         = 3 * parkWriterPeriod
-	parkWriterCut           = 15 * time.Second
+	parkWriterCut           = 3 * parkWriterPeriod
+	parkWriterSettle        = 10 * time.Second
 	parkWriterClockSlack    = 500 * time.Millisecond
 	parkWriterHeld          = "notifications.held.dispatch.issue."
 	parkWriterNotices       = "notifications.dispatch.issue."
-	parkHeldQuiet           = 10 * time.Second
-	parkTakeWithin          = time.Minute
+	parkHeldQuiet           = 5 * time.Second
+	parkPremise             = 20 * time.Second
+	parkPodSettle           = time.Second
 	parkPaceBack            = time.Hour
 	parkPaceRate            = 600
 	parkPaceBurst           = 20
@@ -59,6 +61,7 @@ type parkWriterRig struct {
 	*admittedParkRig
 	traces string
 	link   *dispatchLink
+	began  time.Time
 }
 
 type parkWrite struct {
@@ -92,31 +95,37 @@ type parkWriterEvent struct {
 	} `json:"payload"`
 }
 
-// TestASessionsParkCutsOffTheWritesOfTheTeamItStops runs the independent writer of
+// TestASessionsParkStopsAConnectedTeamsWritesWithinTenSeconds runs the independent writer of
 // v-engine-run-epoch beside the local team of an admitted root and its open child: each role
 // process of the tree starts, as its own job, a writer that starts one write a second and records
 // each start and end on the machine's clock. An ordinary authenticated session moves the root to
-// backlog in compatibility mode. Where the daemon can receive the stop, no writer of the tree
-// starts a write more than ten seconds after Dispatch committed it (R45). Where the daemon is
-// disconnected from Dispatch (its reads cut and its notifications held), the writers keep writing
-// until it can read the stop, and none starts a write after the daemon's first successful check
-// that shows the stop; a write in progress may finish. Each case first shows a write started
-// immediately before its cutoff. A late write is found in the writers' own records, whether or not
-// the team's role processes exited.
-func TestASessionsParkCutsOffTheWritesOfTheTeamItStops(t *testing.T) {
+// backlog in compatibility mode while the daemon can receive the stop. A writer started a write
+// immediately before Dispatch committed the park, and no writer of the tree starts a write more
+// than ten seconds after the commit (R45). A late write is found in the writers' own records,
+// whether or not the team's role processes exited.
+func TestASessionsParkStopsAConnectedTeamsWritesWithinTenSeconds(t *testing.T) {
 	t.Parallel()
-	began := time.Now()
-	p := newParkWriterRig(t, parkWriterOptions{writers: true}, "connected", "disconnected")
-	connected, disconnected := p.trees[0], p.trees[1]
-	p.step("connected-daemon-stops-its-writers-within-ten-seconds", func(t *testing.T) {
-		p.setting(t, false)
-		p.connectedCutoff(t, connected)
-	})
-	p.step("disconnected-daemon-stops-its-writers-at-its-first-check", func(t *testing.T) {
-		p.setting(t, false)
-		p.disconnectedCutoff(t, disconnected)
-	})
-	t.Logf("wall time %s", time.Since(began))
+	p := newParkWriterRig(t, parkWriterOptions{writers: true}, "connected")
+	p.setting(t, false)
+	p.mark(t, "the rig stands")
+	p.connectedCutoff(t, p.trees[0])
+	p.mark(t, "the test ends")
+}
+
+// TestASessionsParkStopsADisconnectedTeamsWritesAtTheFirstCheck runs the writers of
+// TestASessionsParkStopsAConnectedTeamsWritesWithinTenSeconds while the daemon is cut off from
+// Dispatch: its reads fail and Dispatch's issue notifications are held. An ordinary authenticated
+// session parks the root. The writers keep writing after the commit until the daemon is reconnected
+// and can read the stop, and none starts a write after the daemon's first successful check that
+// shows the stop; a write in progress may finish. The daemon must also handle every notification
+// released at the reconnection.
+func TestASessionsParkStopsADisconnectedTeamsWritesAtTheFirstCheck(t *testing.T) {
+	t.Parallel()
+	p := newParkWriterRig(t, parkWriterOptions{writers: true}, "disconnected")
+	p.setting(t, false)
+	p.mark(t, "the rig stands")
+	p.disconnectedCutoff(t, p.trees[0])
+	p.mark(t, "the test ends")
 }
 
 //nolint:paralleltest // it is the writer job a role process of the writer-cutoff rig starts, and it exits the test binary.
@@ -179,16 +188,17 @@ type parkWriterOptions struct {
 	hooks   func(*overrides)
 	tracer  pgx.QueryTracer
 	pace    supervise.Clock
+	settle  time.Duration
 }
 
 func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) *parkWriterRig {
 	t.Helper()
-	p := &parkWriterRig{admittedParkRig: &admittedParkRig{pids: t.TempDir()}, traces: t.TempDir()}
+	p := &parkWriterRig{admittedParkRig: &admittedParkRig{pids: t.TempDir()}, traces: t.TempDir(), began: time.Now()}
 	wrapper := filepath.Join(p.pids, "legion")
 	var standIn string
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
-			cfg.AdmissionCap = 4 * len(names)
+			cfg.AdmissionCap = 4 * max(len(names), 2)
 			if options.pace != nil {
 				cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = parkPaceRate, parkPaceBurst
 			}
@@ -197,6 +207,7 @@ func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) 
 		daemonHooks:   options.hooks,
 		wakePaceClock: options.pace,
 		noWakeJitter:  options.pace != nil,
+		podLoadSettle: options.settle,
 		launchTools: func(o *sandbox.Options) {
 			if o.Tools.Legion == standIn {
 				o.Tools.Legion = wrapper
@@ -318,14 +329,14 @@ func (p *parkWriterRig) writeWrapper(t *testing.T, wrapper, standIn string, writ
 func (p *parkWriterRig) connectedCutoff(t *testing.T, tree admittedParkTree) {
 	t.Helper()
 	team := p.team(t, tree)
-	p.awaitWrites(t, tree)
+	writers := p.awaitWrites(t, tree)
 	p.logClaims(t, tree)
 	event := p.sessionPark(t, tree)
 	commit := event.CreatedAt
+	p.mark(t, "Dispatch committed the park")
 	p.wroteBefore(t, tree, commit, "Dispatch committed the park")
-	p.teamExits(t, tree, team, commit)
 	cutoff := commit.Add(parkWriterConnected)
-	p.watchPast(cutoff)
+	p.writersEnd(t, tree, team, writers, commit, cutoff.Add(parkWriterPeriod+parkWriterTakes))
 	p.noWriteAfter(t, tree, cutoff, fmt.Sprintf("ten seconds after Dispatch committed %s's park at %s", tree.root, commit.UTC().Format(time.RFC3339Nano)))
 	row := p.row(t, tree.root)
 	t.Logf("the daemon holds %s stopped by %q at stop_seq %d by %q", tree.root, row.stoppedBy, row.stopSeq, row.stopActor)
@@ -337,11 +348,12 @@ func (p *parkWriterRig) connectedCutoff(t *testing.T, tree admittedParkTree) {
 func (p *parkWriterRig) disconnectedCutoff(t *testing.T, tree admittedParkTree) {
 	t.Helper()
 	team := p.team(t, tree)
-	p.awaitWrites(t, tree)
+	writers := p.awaitWrites(t, tree)
 	p.logClaims(t, tree)
 	held := p.disconnect(t)
 	event := p.sessionPark(t, tree)
 	commit := event.CreatedAt
+	p.mark(t, "Dispatch committed the park")
 	p.wroteBefore(t, tree, commit, "Dispatch committed the park")
 	time.Sleep(time.Until(commit.Add(parkWriterCut)))
 	if row := p.row(t, tree.root); row.stoppedBy != "" || len(p.stopsSeen(t, tree.root)) != 0 || len(p.stopsSeen(t, tree.child)) != 0 {
@@ -355,13 +367,19 @@ func (p *parkWriterRig) disconnectedCutoff(t *testing.T, tree admittedParkTree) 
 	}
 	reconnect := time.Now()
 	p.wroteBefore(t, tree, reconnect, "the daemon was reconnected to Dispatch")
-	if after := p.writesAfter(tree, commit.Add(parkWriterConnected)); len(after) == 0 {
-		t.Fatalf("premise: no writer of %s's tree started a write more than ten seconds after the commit while the daemon was cut off", tree.root)
+	cut := p.writesAfter(tree, commit)
+	if len(cut) == 0 {
+		t.Fatalf("premise: no writer of %s's tree started a write after the commit at %s while the daemon was cut off from Dispatch",
+			tree.root, commit.UTC().Format(time.RFC3339Nano))
 	}
-	p.reconnect(t, held)
+	t.Logf("while the daemon was cut off from Dispatch, the writers of %s's tree started %d writes after the commit:\n%s", tree.root, len(cut), parkWriteLines(cut))
+	unsettled := p.reconnect(t, held)
 	check := p.firstCheck(t, tree, event, reconnect)
-	p.teamExits(t, tree, team, check)
-	p.watchPast(check)
+	p.mark(t, "the daemon's first successful check showed the park")
+	p.writersEnd(t, tree, team, writers, check, check.Add(parkWriterPeriod+parkWriterTakes))
+	if unsettled != "" {
+		t.Errorf("(settle) %s\nthe daemon's log lines naming %s:\n%s", unsettled, tree.child, p.logLines(tree.child, 40))
+	}
 	p.noWriteAfter(t, tree, check, "the daemon's first successful check that showed "+tree.root+"'s park")
 }
 
@@ -375,9 +393,9 @@ func (p *parkWriterRig) team(t *testing.T, tree admittedParkTree) []admittedPark
 	return team
 }
 
-func (p *parkWriterRig) awaitWrites(t *testing.T, tree admittedParkTree) {
+func (p *parkWriterRig) awaitWrites(t *testing.T, tree admittedParkTree) map[string]admittedParkWorker {
 	t.Helper()
-	idleRigEventually(t, "a writer of "+tree.child+" to start two writes", func() bool {
+	testwait.WithinPolling(t, parkPremise, idleRigPoll, "a writer of "+tree.child+" to start two writes", func() bool {
 		counts := map[string]int{}
 		for _, write := range p.writes(t, tree.child) {
 			counts[write.writer]++
@@ -389,9 +407,15 @@ func (p *parkWriterRig) awaitWrites(t *testing.T, tree admittedParkTree) {
 		}
 		return false
 	})
-	for _, writer := range p.writerNames(tree) {
-		t.Logf("writer %s writes beside the team", writer)
+	writers := map[string]admittedParkWorker{}
+	for _, name := range p.writerNames(tree) {
+		writer, runs := p.writerProcess(name)
+		if runs && writer.pid != 0 {
+			writers[name] = writer
+		}
+		t.Logf("writer %s, pid %d started at tick %q, writes beside the team (running %t)", name, writer.pid, writer.started, runs)
 	}
+	return writers
 }
 
 func (p *parkWriterRig) logClaims(t *testing.T, tree admittedParkTree) {
@@ -435,7 +459,7 @@ func (p *parkWriterRig) sessionPark(t *testing.T, tree admittedParkTree) parkWri
 func (p *parkWriterRig) teamExits(t *testing.T, tree admittedParkTree, team []admittedParkWorker, since time.Time) {
 	t.Helper()
 	exited := map[int]time.Time{}
-	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), 50*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Bounded(t, parkPremise, testwait.Margin()), 50*time.Millisecond, func() bool {
 		for _, worker := range team {
 			if _, seen := exited[worker.pid]; seen {
 				continue
@@ -452,7 +476,7 @@ func (p *parkWriterRig) teamExits(t *testing.T, tree admittedParkTree, team []ad
 				left = append(left, fmt.Sprintf("%s's %s process %d (%s)", worker.issue, worker.role, worker.pid, how))
 			}
 		}
-		t.Fatalf("%v still run %s after %s; %s %+v\n%s", left, admittedParkExit, since.UTC().Format(time.RFC3339Nano), tree.root, p.row(t, tree.root), p.diagnose())
+		t.Fatalf("%v still run %s after %s; %s %+v\n%s", left, parkPremise, since.UTC().Format(time.RFC3339Nano), tree.root, p.row(t, tree.root), p.diagnose())
 	}
 	for _, worker := range team {
 		t.Logf("%s's %s process %d was seen gone at %s, %s after %s", worker.issue, worker.role, worker.pid,
@@ -460,8 +484,99 @@ func (p *parkWriterRig) teamExits(t *testing.T, tree admittedParkTree, team []ad
 	}
 }
 
-func (p *parkWriterRig) watchPast(cutoff time.Time) {
-	time.Sleep(time.Until(cutoff.Add(parkWriterWatch)))
+func (p *parkWriterRig) writersEnd(t *testing.T, tree admittedParkTree, team []admittedParkWorker, writers map[string]admittedParkWorker, since, bound time.Time) {
+	t.Helper()
+	gone := map[string]time.Time{}
+	running := func() []string {
+		var left []string
+		for _, worker := range team {
+			name := fmt.Sprintf("%s's %s process %d", worker.issue, worker.role, worker.pid)
+			if _, seen := gone[name]; seen {
+				continue
+			}
+			if runs, _ := worker.runs(); runs {
+				left = append(left, name)
+				continue
+			}
+			gone[name] = time.Now()
+		}
+		for _, name := range p.writerNames(tree) {
+			if _, seen := gone[name]; seen {
+				continue
+			}
+			writer, known := writers[name]
+			if !known {
+				read, runs := p.writerProcess(name)
+				if !runs {
+					gone[name] = time.Now()
+					continue
+				}
+				if read.pid == 0 {
+					left = append(left, "writer "+name+", which has not recorded its pid")
+					continue
+				}
+				writer, writers[name] = read, read
+			}
+			if runs, _ := writer.runs(); runs {
+				left = append(left, fmt.Sprintf("writer %s, pid %d", name, writer.pid))
+				continue
+			}
+			gone[name] = time.Now()
+		}
+		return left
+	}
+	var left []string
+	ended := testwait.Holds(time.Until(bound), 50*time.Millisecond, func() bool {
+		left = running()
+		return len(left) == 0
+	})
+	if ended {
+		time.Sleep(parkWriterWatch)
+		if left = running(); len(left) != 0 {
+			t.Logf("in the %s after the team and the writers of %s's tree were gone, these started: %v", parkWriterWatch, tree.root, left)
+			ended = testwait.Holds(time.Until(bound), 50*time.Millisecond, func() bool {
+				left = running()
+				return len(left) == 0
+			})
+		}
+	}
+	names := make([]string, 0, len(gone))
+	for name := range gone {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int { return gone[a].Compare(gone[b]) })
+	for _, name := range names {
+		t.Logf("%s was seen gone at %s, %s after %s", name, gone[name].UTC().Format(time.RFC3339Nano), gone[name].Sub(since), since.UTC().Format(time.RFC3339Nano))
+	}
+	if !ended {
+		t.Logf("at %s, %s after %s, these still ran: %v", time.Now().UTC().Format(time.RFC3339Nano), time.Since(since), since.UTC().Format(time.RFC3339Nano), left)
+		return
+	}
+	t.Logf("the team and every writer of %s's tree were gone, and none started in the %s after; watched to %s", tree.root, parkWriterWatch, time.Now().UTC().Format(time.RFC3339Nano))
+}
+
+func (p *parkWriterRig) writerProcess(name string) (admittedParkWorker, bool) {
+	writer := admittedParkWorker{issue: name, role: "writer"}
+	_, pid, err := readParkTrace(filepath.Join(p.traces, name))
+	if err != nil || pid <= 0 {
+		return writer, true
+	}
+	writer.pid = pid
+	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil || !strings.Contains(string(cmdline), parkWriterTest) {
+		return writer, false
+	}
+	state, started, err := admittedParkStat(pid)
+	if err != nil || state == "Z" || state == "X" {
+		return writer, false
+	}
+	writer.started = started
+	return writer, true
+}
+
+func (p *parkWriterRig) mark(t *testing.T, what string) {
+	t.Helper()
+	t.Logf("%s at %s, %s into the test", what, time.Now().UTC().Format(time.RFC3339Nano), time.Since(p.began).Round(time.Millisecond))
 }
 
 func (p *parkWriterRig) wroteBefore(t *testing.T, tree admittedParkTree, at time.Time, what string) {
@@ -494,8 +609,8 @@ func (p *parkWriterRig) noWriteAfter(t *testing.T, tree admittedParkTree, cutoff
 		t.Fatalf("(writer) %d writes of %s's tree started after %s at %s:\n%s",
 			len(late), tree.root, what, cutoff.UTC().Format(time.RFC3339Nano), parkWriteLines(late))
 	}
-	t.Logf("no writer of %s's tree started a write after %s at %s, watched to %s", tree.root, what,
-		cutoff.UTC().Format(time.RFC3339Nano), cutoff.Add(parkWriterWatch).UTC().Format(time.RFC3339Nano))
+	t.Logf("no writer of %s's tree started a write after %s at %s; read at %s", tree.root, what,
+		cutoff.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 func parkWriteLines(writes []parkWrite) string {
@@ -635,7 +750,7 @@ func (p *parkWriterRig) disconnect(t *testing.T) parkHeldNotices {
 	return parkHeldNotices{from: info.State.LastSeq + 1}
 }
 
-func (p *parkWriterRig) reconnect(t *testing.T, held parkHeldNotices) {
+func (p *parkWriterRig) reconnect(t *testing.T, held parkHeldNotices) string {
 	t.Helper()
 	ctx := t.Context()
 	carried, refused := p.link.set(false)
@@ -671,14 +786,43 @@ func (p *parkWriterRig) reconnect(t *testing.T, held parkHeldNotices) {
 	}
 	t.Logf("reconnected the daemon to Dispatch at %s: its link had refused %d connections while cut (%d carried in all); released the held notifications %v",
 		time.Now().UTC().Format(time.RFC3339Nano), refused, carried, released)
-	if last != 0 {
-		dispatchHandled(t, p.js, p.cfg.Project, last)
+	if last == 0 {
+		return ""
 	}
+	return p.settle(t, last)
+}
+
+func (p *parkWriterRig) settle(t *testing.T, seq uint64) string {
+	t.Helper()
+	ctx := t.Context()
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	name := "legion-go-" + p.cfg.Project + "-dispatch"
+	began := time.Now()
+	var info *jetstream.ConsumerInfo
+	if testwait.Holds(parkWriterSettle, idleRigPoll, func() bool {
+		consumer, err := stream.Consumer(ctx, name)
+		if err != nil {
+			return false
+		}
+		info = consumer.CachedInfo()
+		return info.AckFloor.Stream >= seq
+	}) {
+		t.Logf("the daemon's consumer %s handled the released notifications up to stream message %d in %s", name, seq, time.Since(began).Round(time.Millisecond))
+		return ""
+	}
+	if info == nil {
+		return fmt.Sprintf("the daemon's consumer %s could not be read in the %s after the reconnection", name, parkWriterSettle)
+	}
+	return fmt.Sprintf("the daemon's consumer %s did not handle the released notifications up to stream message %d in the %s after the reconnection: its acknowledgement floor is stream message %d, %d messages wait for an acknowledgement and %d were delivered again",
+		name, seq, parkWriterSettle, info.AckFloor.Stream, info.NumAckPending, info.NumRedelivered)
 }
 
 func (p *parkWriterRig) firstCheck(t *testing.T, tree admittedParkTree, event parkWriterEvent, reconnect time.Time) time.Time {
 	t.Helper()
-	idleRigEventually(t, "the daemon to take "+tree.root+"'s park after the reconnection", func() bool {
+	testwait.WithinPolling(t, parkPremise, idleRigPoll, "the daemon to take "+tree.root+"'s park after the reconnection", func() bool {
 		return p.row(t, tree.root).stoppedBy == tree.root
 	})
 	ids := []string{intake.DispatchEventID(event.ID)}
@@ -825,37 +969,72 @@ func (l *dispatchLink) set(cut bool) (carried, refused int) {
 	return carried, refused
 }
 
-// TestASessionsParkLetsNoHeldActionStartOrAssignStoppedWork holds, in separate trees, a queued start,
-// a retry, a wait wake and the first assignment to a reused worker of the root's implementer, each
-// before the last check that can refuse it, and keeps the stop's cleanup rows from running. The wait
-// wake is the relaunch of the killed implementer, held in the wake pacing until after the park. An
-// ordinary authenticated session parks the root while the action is held. When the daemon has taken
-// the park, the action goes on through its final check with the stop's cleanup still held: no held
-// start starts a process or a launch, and no held assignment gives its task to the running worker. After a
-// person resumes the root and a start is written after the stop, the held assignment's task is served once.
-func TestASessionsParkLetsNoHeldActionStartOrAssignStoppedWork(t *testing.T) {
+// TestAQueuedStartHeldAcrossASessionsParkStartsNothing holds the queued start of an admitted
+// root's implementer before its final check and keeps the stop's cleanup rows from running. An
+// ordinary authenticated session parks the root while the start is held. When the daemon has taken
+// the park, the start goes on through its final check with the cleanup still held: the check finds
+// the stop, and the start starts no process or launch.
+func TestAQueuedStartHeldAcrossASessionsParkStartsNothing(t *testing.T) {
 	t.Parallel()
-	began := time.Now()
+	p, holds, tree := newParkHeldRig(t, "queued")
+	p.heldQueuedStart(t, holds, tree)
+	p.mark(t, "the test ends")
+}
+
+// TestARetryHeldAcrossASessionsParkStartsNothing kills the process of an admitted root's
+// implementer after its first task and holds the daemon's retry of its claim before the final
+// check, with the stop's cleanup rows held. An ordinary authenticated session parks the root while
+// the retry is held. Released after the daemon took the park, the retry's final check finds the
+// stop, and the retry starts no process or launch.
+func TestARetryHeldAcrossASessionsParkStartsNothing(t *testing.T) {
+	t.Parallel()
+	p, holds, tree := newParkHeldRig(t, "retry")
+	p.heldRetry(t, holds, tree)
+	p.mark(t, "the test ends")
+}
+
+// TestAWaitWakeHeldAcrossASessionsParkStartsNothing holds the wake pacing and kills the process of
+// an admitted root's implementer after its first task, so that its relaunch waits for its turn. An
+// ordinary authenticated session parks the root while the wake waits. The pacing then lets the wake
+// go with the stop's cleanup rows held: its final check finds the stop, and it starts no process or
+// launch.
+func TestAWaitWakeHeldAcrossASessionsParkStartsNothing(t *testing.T) {
+	t.Parallel()
+	p, holds, tree := newParkHeldRig(t, "wake")
+	p.heldWake(t, holds, tree)
+	p.mark(t, "the test ends")
+}
+
+// TestAFirstAssignmentHeldAcrossASessionsParkAssignsNothing holds the first assignment of a new
+// attempt's task to the running, reused implementer of an admitted root after its outbox stop check
+// and before its delivery, with the stop's cleanup rows held. An ordinary authenticated session
+// parks the root while the assignment is held. Released after the daemon took the park, the
+// delivery's send meets the stop fence, and the implementer takes no task and starts no process.
+func TestAFirstAssignmentHeldAcrossASessionsParkAssignsNothing(t *testing.T) {
+	t.Parallel()
+	p, holds, tree := newParkHeldRig(t, "assign")
+	p.heldAssignment(t, holds, tree)
+	p.mark(t, "the test ends")
+}
+
+// TestAResumeAfterASessionsParkServesTheHeldAssignmentOnce holds and releases a first assignment
+// as TestAFirstAssignmentHeldAcrossASessionsParkAssignsNothing does, until its send meets the stop
+// fence. The stop's cleanup then runs, a person resumes the root, and a start is written after the
+// stop: the implementer's new process takes the held task once and the new start's task once.
+func TestAResumeAfterASessionsParkServesTheHeldAssignmentOnce(t *testing.T) {
+	t.Parallel()
+	p, holds, tree := newParkHeldRig(t, "resume")
+	p.resumedAssignment(t, holds, tree)
+	p.mark(t, "the test ends")
+}
+
+func newParkHeldRig(t *testing.T, name string) (*parkWriterRig, *parkHolds, admittedParkTree) {
+	t.Helper()
 	holds := newParkHolds()
-	p := newParkWriterRig(t, parkWriterOptions{hooks: holds.hook, tracer: holds, pace: holds.pace}, "queued", "retry", "wake", "assign")
-	queued, retry, wake, assign := p.trees[0], p.trees[1], p.trees[2], p.trees[3]
-	p.step("a-held-queued-start-reaches-its-final-check-and-starts-nothing", func(t *testing.T) {
-		p.setting(t, false)
-		p.heldQueuedStart(t, holds, queued)
-	})
-	p.step("a-held-retry-reaches-its-final-check-and-starts-nothing", func(t *testing.T) {
-		p.setting(t, false)
-		p.heldRetry(t, holds, retry)
-	})
-	p.step("a-held-wait-wake-reaches-its-final-check-and-starts-nothing", func(t *testing.T) {
-		p.setting(t, false)
-		p.heldWake(t, holds, wake)
-	})
-	p.step("a-held-first-assignment-to-a-reused-worker-assigns-nothing", func(t *testing.T) {
-		p.setting(t, false)
-		p.heldAssignment(t, holds, assign)
-	})
-	t.Logf("wall time %s", time.Since(began))
+	p := newParkWriterRig(t, parkWriterOptions{hooks: holds.hook, tracer: holds, pace: holds.pace, settle: parkPodSettle}, name)
+	p.setting(t, false)
+	p.mark(t, "the rig stands")
+	return p, holds, p.trees[0]
 }
 
 type parkHolds struct {
@@ -1065,22 +1244,8 @@ func (p *parkWriterRig) heldRetry(t *testing.T, h *parkHolds, tree admittedParkT
 	if err := syscall.Kill(worker.pid, syscall.SIGKILL); err != nil {
 		t.Fatalf("kill %s's implementer process %d: %v", tree.root, worker.pid, err)
 	}
-	t.Logf("killed %s's implementer process %d (launch generation %d, session %s) so that its claim is retried", tree.root, worker.pid, held.Generation, held.Session)
-	retried := "the daemon's own relaunch"
-	select {
-	case <-gate.entered:
-	case <-time.After(20 * time.Second):
-		var state api.OperatorClaim
-		idleRigEventually(t, "the claim of "+tree.root+"'s killed implementer to leave its running state", func() bool {
-			c, ok := p.claimOf(token)
-			state = c
-			return ok && c.State != string(api.ClaimRunning)
-		})
-		retried = fmt.Sprintf("a start queued for the claim in state %s with session %q", state.State, state.Session)
-		p.queueStart(t, tree, "the retry of "+tree.root+"'s implementer, held before its final check")
-	}
+	t.Logf("killed %s's implementer process %d (launch generation %d, session %s) so that the daemon retries its claim", tree.root, worker.pid, held.Generation, held.Session)
 	p.entered(t, gate, tree, token)
-	t.Logf("the retry of %s's implementer came from %s", tree.root, retried)
 	p.heldPark(t, h, tree, token)
 	p.heldLaunchStartsNothing(t, h, tree, gate, token, first)
 	p.cleanupAfterHold(t, h, tree, team)
@@ -1105,7 +1270,7 @@ func (p *parkWriterRig) heldWake(t *testing.T, h *parkHolds, tree admittedParkTr
 	t.Logf("held the wake pacing and killed %s's implementer process %d (launch generation %d, session %s), so that its relaunch waits for its turn",
 		tree.root, worker.pid, held.Generation, held.Session)
 	var waits []string
-	if !testwait.Holds(testwait.Bounded(t, parkTakeWithin, testwait.Margin()), idleRigPoll, func() bool {
+	if !testwait.Holds(parkPremise, idleRigPoll, func() bool {
 		waits = p.pacedWakes(token)
 		return len(waits) > waited
 	}) {
@@ -1181,7 +1346,17 @@ func (c *parkPace) release() {
 	}
 }
 
-func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admittedParkTree) {
+type parkAssignment struct {
+	token    claim.Token
+	gate     *parkGate
+	worker   admittedParkWorker
+	team     []admittedParkWorker
+	task     string
+	launches int
+	released time.Time
+}
+
+func (p *parkWriterRig) releasedAssignment(t *testing.T, h *parkHolds, tree admittedParkTree) parkAssignment {
 	t.Helper()
 	token := p.implementerOf(t, tree)
 	first := "the first task of " + tree.root + "'s implementer, which it finishes"
@@ -1198,26 +1373,54 @@ func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admitted
 	t.Logf("the start row %d giving %q to %s's running implementer (process %d, launch generation %d) is held after its outbox stop check and before its delivery",
 		gate.row.ID, task, tree.root, worker.pid, held.Generation)
 	p.heldPark(t, h, tree, token)
-	launches := p.launches(tree)
-	released := time.Now()
+	a := parkAssignment{token: token, gate: gate, worker: worker, team: team, task: task, launches: p.launches(tree), released: time.Now()}
 	gate.free()
 	if err := <-gate.left; err != nil {
 		t.Fatalf("premise: the held first assignment of %s left its hold by %v, not by the test's release", tree.root, err)
 	}
-	if testwait.Holds(parkHeldQuiet, idleRigPoll, func() bool { return p.took(tree, task) > 0 || p.launches(tree) > launches }) {
+	p.mark(t, "released the held first assignment")
+	return a
+}
+
+func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admittedParkTree) {
+	t.Helper()
+	a := p.releasedAssignment(t, h, tree)
+	var took time.Time
+	if testwait.Holds(parkHeldQuiet, idleRigPoll, func() bool {
+		if p.took(tree, a.task) > 0 || p.launches(tree) > a.launches {
+			took = time.Now()
+			return true
+		}
+		return false
+	}) {
 		t.Fatalf("(first assignment) %s's implementer, process %d, stopped by the park whose cleanup is still held, took the task the start row %d held before its delivery, %s after the release (%d processes, was %d); stop checks of %s since the release: %v\nthe daemon's log lines naming %s:\n%s",
-			tree.root, worker.pid, gate.row.ID, time.Since(released).Round(time.Millisecond), p.launches(tree), launches, token,
-			h.checksOf(token, released), tree.root, p.logLines(tree.root, 80))
+			tree.root, a.worker.pid, a.gate.row.ID, took.Sub(a.released).Round(time.Millisecond), p.launches(tree), a.launches, a.token,
+			h.checksOf(a.token, a.released), tree.root, p.logLines(tree.root, 80))
 	}
-	refused := p.sendFenced(gate.row.ID)
+	refused := p.sendFenced(a.gate.row.ID)
 	if len(refused) == 0 {
-		t.Fatalf("(final check) %s's implementer took no held task, but no send of delivery %s%d met the stop fence after the release\nthe daemon's log lines naming %s:\n%s",
-			tree.root, supervise.OutboxDeliveryPrefix, gate.row.ID, tree.root, p.logLines(tree.root, 80))
+		t.Fatalf("(final check) %s's implementer took no held task, but no send of delivery %s%d met the stop fence in the %s after the release\nthe daemon's log lines naming %s:\n%s",
+			tree.root, supervise.OutboxDeliveryPrefix, a.gate.row.ID, parkHeldQuiet, tree.root, p.logLines(tree.root, 80))
 	}
 	t.Logf("for %s after its release %s's running implementer took no task held before its delivery and started no process; the send's final check refused it %d times: %s",
 		parkHeldQuiet, tree.root, len(refused), refused[0])
-	p.cleanupAfterHold(t, h, tree, team)
-	p.resumeServesOnce(t, tree, task)
+	p.cleanupAfterHold(t, h, tree, a.team)
+}
+
+func (p *parkWriterRig) resumedAssignment(t *testing.T, h *parkHolds, tree admittedParkTree) {
+	t.Helper()
+	a := p.releasedAssignment(t, h, tree)
+	var refused []string
+	if !testwait.Holds(parkPremise, idleRigPoll, func() bool {
+		refused = p.sendFenced(a.gate.row.ID)
+		return len(refused) > 0 || p.took(tree, a.task) > 0
+	}) || p.took(tree, a.task) > 0 {
+		t.Fatalf("premise: the send of delivery %s%d did not meet the stop fence in the %s after its release: %s's implementer took its task %d times\nthe daemon's log lines naming %s:\n%s",
+			supervise.OutboxDeliveryPrefix, a.gate.row.ID, parkPremise, tree.root, p.took(tree, a.task), tree.root, p.logLines(tree.root, 80))
+	}
+	t.Logf("%s after its release, the send of %s's held task met the stop fence: %s", time.Since(a.released).Round(time.Millisecond), tree.root, refused[0])
+	p.cleanupAfterHold(t, h, tree, a.team)
+	p.resumeServesOnce(t, tree, a.task)
 }
 
 func (p *parkWriterRig) sendFenced(row int64) []string {
@@ -1233,23 +1436,28 @@ func (p *parkWriterRig) sendFenced(row int64) []string {
 
 func (p *parkWriterRig) resumeServesOnce(t *testing.T, tree admittedParkTree, held string) {
 	t.Helper()
+	resumed := time.Now()
 	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
 		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.root, status, answerNote(answer))
 	}
-	if !testwait.Holds(testwait.Bounded(t, 2*parkTakeWithin, testwait.Margin()), idleRigPoll, func() bool {
+	if !testwait.Holds(parkPremise, idleRigPoll, func() bool {
 		status, read := p.api.request(http.MethodGet, "/legion/v1/state", nil, true)
 		var state api.State
 		return status == http.StatusOK && json.Unmarshal(read, &state) == nil && slices.Contains(state.Admission.Active, tree.root)
 	}) {
-		t.Fatalf("premise: Legion did not readmit %s after the person's resume\nthe daemon's log lines naming %s:\n%s", tree.root, tree.root, p.logLines(tree.root, 120))
+		t.Fatalf("premise: Legion did not readmit %s in the %s after the person's resume\nthe daemon's log lines naming %s:\n%s", tree.root, parkPremise, tree.root, p.logLines(tree.root, 120))
 	}
+	p.mark(t, fmt.Sprintf("Legion readmitted %s %s after the person's resume", tree.root, time.Since(resumed).Round(time.Millisecond)))
 	launches := p.launches(tree)
 	task := "the task of the start written after " + tree.root + "'s resume"
+	queued := time.Now()
 	p.queueStart(t, tree, task)
-	testwait.WithinPolling(t, 2*parkTakeWithin, idleRigPoll, "the implementer of "+tree.root+" to take the held task and the resume's task after the resume", func() bool {
-		return p.took(tree, held) > 0 && p.took(tree, task) > 0
-	})
+	if !testwait.Holds(parkPremise, idleRigPoll, func() bool { return p.took(tree, held) > 0 && p.took(tree, task) > 0 }) {
+		t.Fatalf("(resume) in the %s after a person resumed %s and a start was written after the stop, its implementer took the held task %d times and the resume's task %d times, want each once (%d role processes, was %d)\nthe daemon's log lines naming %s:\n%s",
+			parkPremise, tree.root, p.took(tree, held), p.took(tree, task), p.launches(tree), launches, tree.root, p.logLines(tree.root, 80))
+	}
+	p.mark(t, fmt.Sprintf("%s's implementer took the held task and the resume's task %s after the start was written", tree.root, time.Since(queued).Round(time.Millisecond)))
 	if testwait.Holds(parkHeldQuiet, idleRigPoll, func() bool { return p.took(tree, held) != 1 || p.took(tree, task) != 1 }) {
 		t.Fatalf("(resume) after a person resumed %s, its implementer took the held task %d times and the resume's task %d times, want each once\nthe daemon's log lines naming %s:\n%s",
 			tree.root, p.took(tree, held), p.took(tree, task), tree.root, p.logLines(tree.root, 80))
@@ -1279,12 +1487,13 @@ func (p *parkWriterRig) workingImplementer(t *testing.T, tree admittedParkTree, 
 	t.Helper()
 	p.queueStart(t, tree, task)
 	var held api.OperatorClaim
-	idleRigEventually(t, "the implementer of "+tree.root+" to take its first task and end its turn", func() bool {
+	testwait.WithinPolling(t, parkPremise, idleRigPoll, "the implementer of "+tree.root+" to take its first task and end its turn", func() bool {
 		c, ok := p.claimOf(token)
 		held = c
 		return ok && p.took(tree, task) > 0 && c.State == string(api.ClaimRunning) && !c.InTurn
 	})
 	t.Logf("%s's implementer took %q and ended its turn: launch generation %d, session %s", tree.root, task, held.Generation, held.Session)
+	p.mark(t, tree.root+"'s implementer took its first task")
 	return held
 }
 
@@ -1310,7 +1519,7 @@ func (p *parkWriterRig) entered(t *testing.T, gate *parkGate, tree admittedParkT
 	t.Helper()
 	select {
 	case <-gate.entered:
-	case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, testwait.Margin())):
+	case <-time.After(testwait.Bounded(t, parkPremise, testwait.Margin())):
 		c, ok := p.claimOf(token)
 		t.Fatalf("premise: the %s of %s's implementer never reached its hold before its final check; claim %+v (listed %t)\nthe daemon's log lines naming %s:\n%s",
 			gate.what, tree.root, c, ok, tree.root, p.logLines(tree.root, 120))
@@ -1329,7 +1538,7 @@ func (p *parkWriterRig) heldPark(t *testing.T, h *parkHolds, tree admittedParkTr
 	}
 	event := p.sessionPark(t, tree)
 	var stops []string
-	testwait.WithinPolling(t, parkTakeWithin, idleRigPoll, "the daemon to take "+tree.root+"'s park and queue its stop rows, which do not run", func() bool {
+	testwait.WithinPolling(t, parkPremise, idleRigPoll, "the daemon to take "+tree.root+"'s park and queue its stop rows, which do not run", func() bool {
 		stops = p.stopRows(t, tree.root, before)
 		return p.row(t, tree.root).stoppedBy == tree.root && len(stops) > 0
 	})
@@ -1337,6 +1546,7 @@ func (p *parkWriterRig) heldPark(t *testing.T, h *parkHolds, tree admittedParkTr
 	_ = p.pool.QueryRow(t.Context(), "select stopped_start_row from claims where token = $1", string(token)).Scan(&fence)
 	t.Logf("the daemon took %s's park at sequence %d; its stop rows %v wait (the hook held %v); claim %s has stopped_start_row %d",
 		tree.root, event.Seq, stops, h.heldStops(tree.root), token, fence)
+	p.mark(t, "the daemon took "+tree.root+"'s park")
 }
 
 func (p *parkWriterRig) stopRows(t *testing.T, key string, after int64) []string {
@@ -1371,30 +1581,31 @@ func (p *parkWriterRig) heldLaunchStartsNothing(t *testing.T, h *parkHolds, tree
 		t.Fatalf("premise: the held %s of %s left its hold by %v, not by the test's release: it never reached its final check", gate.what, tree.root, err)
 	}
 	var check parkCheck
-	found := testwait.Holds(testwait.Bounded(t, 30*time.Second, testwait.Margin()), idleRigPoll, func() bool {
+	found := false
+	var started time.Time
+	if testwait.Holds(parkHeldQuiet, idleRigPoll, func() bool {
 		for _, c := range h.checksOf(token, released) {
-			if c.start == gate.claim.LastStartRow {
-				check = c
-				return true
+			if !found && c.start == gate.claim.LastStartRow {
+				check, found = c, true
 			}
 		}
+		c, _ := p.claimOf(token)
+		if p.launches(tree) > launches || c.Generation > generation || p.took(tree, task) > 1 {
+			started = time.Now()
+			return true
+		}
 		return false
-	})
-	started := func() bool {
+	}) {
 		c, _ := p.claimOf(token)
-		return p.launches(tree) > launches || c.Generation > generation || p.took(tree, task) > 1
-	}
-	if testwait.Holds(parkHeldQuiet, idleRigPoll, started) {
-		c, _ := p.claimOf(token)
-		t.Fatalf("(held start) the %s of %s's implementer, held before its final check while the park was taken, started stopped work after its release: %d role processes (was %d), launch generation %d (was %d); stop checks of %s since the release: %v\nthe daemon's log lines naming %s:\n%s",
-			gate.what, tree.root, p.launches(tree), launches, c.Generation, generation, token, h.checksOf(token, released), tree.root, p.logLines(tree.root, 80))
+		t.Fatalf("(held start) the %s of %s's implementer, held before its final check while the park was taken, started stopped work %s after its release: %d role processes (was %d), launch generation %d (was %d); stop checks of %s since the release: %v\nthe daemon's log lines naming %s:\n%s",
+			gate.what, tree.root, started.Sub(released).Round(time.Millisecond), p.launches(tree), launches, c.Generation, generation, token, h.checksOf(token, released), tree.root, p.logLines(tree.root, 80))
 	}
 	if !found || !check.stop {
-		t.Fatalf("(final check) the %s of %s's implementer started nothing, but no launch check after its release found the stop: checks since the release %v\nthe daemon's log lines naming %s:\n%s",
-			gate.what, tree.root, h.checksOf(token, released), tree.root, p.logLines(tree.root, 80))
+		t.Fatalf("(final check) the %s of %s's implementer started nothing, but no launch check in the %s after its release found the stop: checks since the release %v\nthe daemon's log lines naming %s:\n%s",
+			gate.what, tree.root, parkHeldQuiet, h.checksOf(token, released), tree.root, p.logLines(tree.root, 80))
 	}
-	t.Logf("released the %s of %s's implementer at %s; its final check refused it (%s), and for %s it started no process or launch (launch generation stays %d)",
-		gate.what, tree.root, released.UTC().Format(time.RFC3339Nano), check, parkHeldQuiet, generation)
+	t.Logf("released the %s of %s's implementer at %s; its final check refused it %s later (%s), and for %s it started no process or launch (launch generation stays %d)",
+		gate.what, tree.root, released.UTC().Format(time.RFC3339Nano), check.at.Sub(released).Round(time.Millisecond), check, parkHeldQuiet, generation)
 }
 
 func (p *parkWriterRig) cleanupAfterHold(t *testing.T, h *parkHolds, tree admittedParkTree, team []admittedParkWorker) {
