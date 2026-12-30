@@ -229,7 +229,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 }
 
 // Membership reads email's membership; found is false for a person who never signed in. The
-// confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
+// confirmation's age is the database's: clock_timestamp() minus confirmed_at, both on its clock, so no server
 // process's clock takes part and every process judges a confirmation alike. A refresh token that
 // does not open (sealed under no key of the signing key set, for another person, or stored in plain
 // text) is no refresh token: the read answers none, so the person signs in again, and logs that
@@ -245,14 +245,13 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	var sealed *string
 	var age *time.Duration
 	membership := auth.PersonMembership{}
-	err := q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
 	}
-	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
 		return membership, true, nil
 	}
@@ -266,8 +265,9 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 }
 
 // ConfirmJudged records a refresh that confirmed email's membership at the database's now(), with
-// the refresh token to use next, only while its row still holds the sign-in judged was read from
-// (judgedStands), and answers whether it did. What replaced that sign-in while the issuer answered
+// the refresh token to use next, only while its row, which it locks, still holds the refresh token
+// and the Google account of judged, and answers whether it did. It opens the stored token to compare
+// it, since two seals of one token differ. What replaced that sign-in while the issuer answered
 // stands: a newer sign-in, another process's confirmation or a sign-out.
 func (s *PgPeopleStore) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
@@ -365,10 +365,6 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 
 var _ auth.PeopleStore = (*PgPeopleStore)(nil)
 
-// judgedStands locks email's row in tx and reports whether it still holds the refresh token and the
-// Google account of judged, so no sign-in lands between the comparison and what tx then writes. It
-// opens the stored value to compare it, since two seals of one token differ. judged's token opened
-// when it was read, so a stored value that does not open was written since.
 func (s *PgPeopleStore) judgedStands(ctx context.Context, tx pgx.Tx, email string, judged auth.PersonMembership) (bool, error) {
 	var stored, subject string
 	err := tx.QueryRow(ctx, `select coalesce(refresh_token, ''), coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored, &subject)
@@ -383,8 +379,9 @@ func (s *PgPeopleStore) judgedStands(ctx context.Context, tx pgx.Tx, email strin
 }
 
 // EndJudged ends email's sign-in, under a group or a domain, only while its row still holds the
-// sign-in judged was read from (judgedStands), and answers whether it did. It advances the session
-// generation (revokeSessionsSQL) and forgets the refresh token and confirmation in one transaction.
+// sign-in judged was read from, compared as ConfirmJudged compares it, and answers whether it did.
+// It advances the session generation (revokeSessionsSQL) and forgets the refresh token and
+// confirmation in one transaction.
 func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

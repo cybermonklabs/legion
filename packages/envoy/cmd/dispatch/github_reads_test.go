@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -60,7 +61,6 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	marker := " … (cut from " + strconv.Itoa(len(text)) + " bytes)"
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "100ms"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: gitHubReadsSigningKey, Env: env,
@@ -132,7 +132,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	}})
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -157,9 +156,9 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	lines := testwait.Until(t, "Dispatch to log the architecture read of its source as JSON", func() ([]string, bool) {
-		lines := process.logLines(`"msg":"dispatch architecture: read a source"`, `"repo":"acme/arch"`)
-		return lines, slices.ContainsFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })
+	lines := testwait.Until(t, "Dispatch to log the architecture read of its source as JSON", func() ([]dispatchlog.Line, bool) {
+		lines := process.linesMatching(logLine("dispatch architecture: read a source", "repo", "acme/arch"))
+		return lines, slices.ContainsFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })
 	})
 	// GitHub answers every request 503, so the read records a failure on the source's row: stored is
 	// true, and answered is false, since GitHub gave the read no answer.
@@ -169,9 +168,9 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		Stored   bool   `json:"stored"`
 		Answered *bool  `json:"answered"`
 	}
-	first := lines[slices.IndexFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })]
-	if json.Unmarshal([]byte(first), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
-		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", lines)
+	first := lines[slices.IndexFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })]
+	if json.Unmarshal([]byte(first.Raw), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
+		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", rawLines(lines))
 	}
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
@@ -187,11 +186,13 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 }
 
 type healthzAnswer struct {
-	status int
-	body   string
-	OK     bool            `json:"ok"`
-	GitHub json.RawMessage `json:"github"`
-	reads  map[string]gitHubReadAnswer
+	status      int
+	body        string
+	OK          bool            `json:"ok"`
+	Commit      *string         `json:"commit"`
+	FleetCommit *string         `json:"fleet_commit"`
+	GitHub      json.RawMessage `json:"github"`
+	reads       map[string]gitHubReadAnswer
 }
 
 type gitHubReadAnswer struct {

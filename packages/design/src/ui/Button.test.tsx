@@ -43,8 +43,8 @@ test.each([
         ...colour,
         "text-sm",
         "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
+        "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+        "any-pointer-coarse:before:min-w-[min(44px,2.75rem)]",
         "not-aria-disabled:hover:underline",
         "aria-disabled:opacity-60",
       ])
@@ -103,6 +103,83 @@ test("a refused button keeps its label and Tab stop, says why, and a press does 
   fireEvent.click(button);
   expect(press).not.toHaveBeenCalled();
 });
+
+for (const [state, held] of [
+  ["busy", { pending: true }],
+  ["refused", { refused: "Another change is being saved" }],
+] as const) {
+  test(`a press on a ${state} submit button asks for a missing value, and sends nothing`, () => {
+    const sent = mock(() => {});
+    const asked = mock(() => {});
+    render(
+      <form onSubmit={sent}>
+        <input aria-label="Repository" onInvalid={asked} required />
+        <Button {...held} type="submit">
+          Add source
+        </Button>
+        <Button {...held}>Cancel</Button>
+      </form>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(asked).not.toHaveBeenCalled();
+    const submit = screen.getByRole("button", { name: /^Add source/ });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "acme/infra" } });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(sent).not.toHaveBeenCalled();
+  });
+}
+
+test("a press on a held submit button asks for nothing in a form that validates its own values", () => {
+  const sent = mock(() => {});
+  const asked = mock(() => {});
+  render(
+    <form noValidate onSubmit={sent}>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button pending type="submit">
+        Add source
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+  expect(asked).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+test("a press on a held submit button that asks for no check of its form asks for nothing", () => {
+  const asked = mock(() => {});
+  render(
+    <form>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button formNoValidate pending type="submit">
+        Save as draft
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Save as draft/ }));
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test.each(["noValidate", "hasAttribute", "reportValidity"])(
+  "a press on a held submit button asks for a missing value in a form with a field named %s",
+  (name) => {
+    const asked = mock(() => {});
+    render(
+      <form>
+        <input aria-label="Repository" name={name} onInvalid={asked} required />
+        <Button pending type="submit">
+          Add source
+        </Button>
+      </form>
+    );
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Repository" });
+    Object.defineProperty(field.form, name, { value: field });
+    fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+    expect(asked).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(

@@ -201,10 +201,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 	}
 	mapRepo := refs.RepoKey(source.Repo)
-	defaultBranch, authority, importErr := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
-	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
-	}
+	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
 	orphaned := false
 	if !authority && defaultBranch != "" {
 		imported, err := i.sourceImports(ctx, mapRepo, defaultBranch)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,34 +75,6 @@ func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
 		t.Fatalf("the concurrent writes left %+v, want an unprotected event and one correction for %s", found, head.Repo)
 	}
 	t.Logf("the refresh waited behind the mixed-case head and appended one protected correction")
-}
-
-func TestRepositoryBranchRefreshCorrectsTwoLegacySpellingsOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	broker := events.NewBroker()
-	issue := seedHeadIssue(t, ctx, pool, 91)
-	head := attributedHeadRow(191, &issue, sourceBranch)
-	head.State, head.MergeCommitSHA = "merged", finalizedMerge
-	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-		t.Fatal(err)
-	}
-	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
-		t.Fatalf("the initial merge left %+v, want one unprotected event", found)
-	}
-	tag, err := pool.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source)
-		select 'Acme/Widgets', number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source
-		from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("add the second spelling of the attributed head: %v, %v", tag, err)
-	}
-	if err := recordRepositoryBranch(ctx, pool, broker, head.Repo, "main", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
-		t.Fatalf("the refresh left %+v, want one correction for the pull request stored twice", found)
-	}
 }
 
 func TestRepositoryBranchRefreshSkipsFreshReadsAndRetriesStaleOnes(t *testing.T) {
@@ -185,6 +158,152 @@ func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
 				t.Fatalf("after retry expiry: branch=%q, reads=%d, err=%v, want main after exactly two reads", branch, reads.Load(), err)
 			}
 		})
+	}
+}
+
+func refuseCommitsThatWrite(ctx context.Context, written string, refuse func() error) context.Context {
+	return store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var writes bool
+		if err := tx.QueryRow(ctx, `select exists (`+written+`)`).Scan(&writes); err != nil || !writes {
+			return err
+		}
+		return refuse()
+	})
+}
+
+func TestARepositoryWhoseWriteFailsLeavesTheNextPassToTheOthers(t *testing.T) {
+	t.Parallel()
+	const failing, following = "acme/a-failing", "acme/b-following"
+	for what, written := range map[string]string{
+		"its branch":    `select from repository_default_branches where repo = '` + failing + `' and xmin = pg_current_xact_id()::xid`,
+		"its GitHub id": `select from project_repository_ids where repo = '` + failing + `'`,
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedProjectRepository(t, ctx, pool, "FAIL", "A repository whose write fails", failing)
+			seedProjectRepository(t, ctx, pool, "NEXT", "The repository after it", following)
+			fake := newFakeGitHub(t)
+			reads := map[string]*atomic.Int32{failing: {}, following: {}}
+			for repo, count := range reads {
+				fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+					count.Add(1)
+					fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":%d}`, repo, testRepositoryID(repo))
+				})
+			}
+			refusal := errors.New("refuse the failing repository's write")
+			refused := refuseCommitsThatWrite(ctx, written, func() error { return refusal })
+			client, broker := fake.newTestClient(), events.NewBroker()
+			if err := RefreshRepositoryBranches(refused, pool, broker, client); !errors.Is(err, refusal) {
+				t.Fatalf("the pass answered %v, want the refused write", err)
+			}
+			if err := RefreshRepositoryBranches(refused, pool, broker, client); err != nil {
+				t.Fatalf("the next pass answered %v, want none: the failed repository waits for its retry", err)
+			}
+			if first, second := reads[failing].Load(), reads[following].Load(); first != 1 || second != 1 {
+				t.Errorf("two passes read %s %d times and %s %d times, want each once", failing, first, following, second)
+			}
+			if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries set retry_at = now() - interval '1 minute'`); err != nil {
+				t.Fatal(err)
+			}
+			if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+				t.Fatal(err)
+			}
+			var branches, ids, waiting int
+			if err := pool.QueryRow(ctx, `select (select count(*) from repository_default_branches where default_branch = 'main'),
+				(select count(*) from project_repository_ids where repository_id is not null),
+				(select count(*) from repository_default_branch_read_retries)`).Scan(&branches, &ids, &waiting); err != nil {
+				t.Fatal(err)
+			}
+			if branches != 2 || ids != 2 || waiting != 0 {
+				t.Errorf("after the retry %d repositories hold their branch, %d their id and %d wait, want 2, 2 and 0", branches, ids, waiting)
+			}
+		})
+	}
+}
+
+func TestFailingRepositoriesLeaveATurnToTheRepositoriesAfterThem(t *testing.T) {
+	t.Parallel()
+	const good = "acme/z-good"
+	for name, tc := range map[string]struct {
+		perPass          int
+		endsInsideAWrite bool
+	}{
+		"a pass has time for two":                   {perPass: 2},
+		"each failing write uses up its whole pass": {perPass: 1, endsInsideAWrite: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			var read []string
+			var endPass context.CancelFunc
+			repositories := []string{"acme/a-failing-1", "acme/a-failing-2", "acme/a-failing-3", "acme/a-failing-4", "acme/a-failing-5", good}
+			for i, repo := range repositories {
+				seedProjectRepository(t, ctx, pool, fmt.Sprintf("REPO%c", 'A'+i), "A repository", repo)
+				fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+					if len(read) == tc.perPass {
+						endPass()
+						return
+					}
+					read = append(read, repo)
+					fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+				})
+			}
+			refused := refuseCommitsThatWrite(ctx, `select from repository_default_branches where repo like 'acme/a-failing-%'`, func() error {
+				if tc.endsInsideAWrite {
+					endPass()
+				}
+				return errors.New("refuse a failing repository's branch")
+			})
+			client, broker := fake.newTestClient(), events.NewBroker()
+			var passes [][]string
+			for range repositories {
+				var pass context.Context
+				pass, endPass = context.WithCancel(refused)
+				read = nil
+				_ = refreshRepositoryBranchesIn(refused, pass, pool, broker, client, "")
+				endPass()
+				passes = append(passes, read)
+				if slices.Contains(read, good) {
+					var branch string
+					if err := pool.QueryRow(ctx, `select default_branch from repository_default_branches where repo = $1`, good).Scan(&branch); err != nil || branch != "main" {
+						t.Errorf("the good repository holds the branch %q, %v, want main", branch, err)
+					}
+					return
+				}
+				if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries set retry_at = retry_at - $1::interval`, repositoryBranchRetryAfter+time.Minute); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Errorf("no pass read %s, although each repository could fail once before it: %v", good, passes)
+		})
+	}
+}
+
+func TestAServerWithoutItsLeaseStoresNoWaitOfARepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const lease, repo = "repository-branches-test", "acme/widgets"
+	fence, err := duty.AdvanceGeneration(ctx, pool, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, end := duty.WithFence(ctx, fence)
+	defer end()
+	first, second := time.Now().Add(time.Minute).Truncate(time.Microsecond), time.Now().Add(time.Hour)
+	if err := delayRepositoryRead(held, pool, repo, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := duty.AdvanceGeneration(ctx, pool, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := delayRepositoryRead(held, pool, repo, second); !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("a server that lost its lease stored a wait: %v, want fenced", err)
+	}
+	var until time.Time
+	if err := pool.QueryRow(ctx, `select retry_at from repository_default_branch_read_retries where repo = $1`, repo).Scan(&until); err != nil || !until.Equal(first) {
+		t.Errorf("the repository waits until %s, %v, want %s", until, err, first)
 	}
 }
 

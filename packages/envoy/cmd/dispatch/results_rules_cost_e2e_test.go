@@ -287,7 +287,6 @@ func (b *costBuild) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImport, func() {
 		b.server.importFrom(t, costProject)
-		awaitSavedRulesImport(t, b.server.database, costProject, rulesRepo, costCommitBefore)
 		b.server.sync(t, costProject, costCommitBefore)
 	})
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
@@ -414,7 +413,7 @@ func (b *costBuild) restart(t *testing.T) {
 		}
 		read := slices.Contains(calls, costRateReading[0]) && slices.Contains(calls, costRateReading[1])
 		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReading, call) })
-		marked := s.process.logged("dispatch architecture: marked each source no answer of GitHub reached for a day")
+		marked := s.process.loggedLine(logLine("dispatch architecture: marked each source no answer of GitHub reached for a day"))
 		return strings.Join(calls, ", "), read && (marked || imported)
 	})
 }

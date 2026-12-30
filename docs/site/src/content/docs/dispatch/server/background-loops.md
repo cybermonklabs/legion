@@ -17,8 +17,10 @@ It does not announce its rate counters either, so the GitHub rate reading keeps 
 A failed rate reading in a counter's last minute schedules no further reading for that reset, because retries could keep asking GitHub until the reset.
 Every server with the App's private key, but one that runs `rooms` alone, takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
-The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
+The delivery reconcile and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
+A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
+That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
@@ -37,6 +39,9 @@ The deploy fan-out also scans on a timer, because a pass that failed, or a deplo
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
+A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
+The passes try such a document again ten minutes after its last try, and each try logs one warning.
+They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
@@ -131,8 +136,15 @@ After each take-over, the intake marks the check states of every issue with an o
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
-A take-over that finds no durable and no recorded start begins at the end of the stream, so that the intake does not replay the history that the stream retains.
-Events published while no durable existed are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
+A take-over that finds no durable begins at that position, so that the intake handles the events published since.
+The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
+While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
+A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+A recorded position beyond the end reported by the take-over's one stream-info read falls back to that read's first retained message, even when the read trails the stream's current state.
+That fallback can replay every event the stream still retains.
+When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.
@@ -148,11 +160,13 @@ The warning `dispatch delivery: a row names another repository that is no parent
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
 The reconcile checks such a row again only after a write changes it.
 
-A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
-So the architecture import still reads a source again once `syncCover` has passed since its last sync, if that sync succeeded.
-While an intake holds the durable, the import leaves a source whose notes were refused until a push marks it or a person syncs it.
-Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
-The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
+Each architecture worker marks sources on startup and hourly using the database clock.
+It marks enabled sources that have never answered, were saved in Settings, or last answered at least 24 hours ago.
+Pushes, GitHub App access changes and Refresh can mark a source sooner.
+Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed.
+Saving an idle source leaves it for the next mark or Refresh.
+A worker claims only owed reads, and a failed import keeps its mark with a retry time.
+If repository metadata cannot establish the default branch, the worker can still import the architecture notes and keeps the stored CI checks map.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
 After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.

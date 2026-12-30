@@ -3,6 +3,7 @@ package architecture
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -391,6 +392,116 @@ func TestAMarkDuringAReadIsReadAgainAfterIt(t *testing.T) {
 		t.Fatalf("after the reads the source holds %s; want %s, the head of the second push", got, commitTwo)
 	}
 	requireNothingOwed(t, database, "the read after the second push")
+}
+
+func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{
+		commitOne:   validFiles(),
+		commitTwo:   infraFiles(),
+		commitThree: {"queue.md": "---\ntitle: Queue\n---\nThe new queue.\n"},
+	})
+	reader, other, database, heads := countedProcesses(t, branch)
+	if _, err := reader.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("Refresh at A: %v", err)
+	}
+	waitForPushWorkers(t, reader)
+
+	branch.moveHead(commitTwo)
+	branch.holdBlobs(commitTwo)
+	if err := reader.Pushed(ctx, archRepo, "main", nil); err != nil {
+		t.Fatalf("mark the push of B: %v", err)
+	}
+	branch.waitHeld(t)
+	claimState := func() (claim string, saves, marks int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(read_claim, ''), settings_saves, read_marks
+			from architecture_sources where project_key = 'CORE' and repo = $1
+		`, archRepo).Scan(&claim, &saves, &marks); err != nil {
+			t.Fatalf("read the held claim: %v", err)
+		}
+		return
+	}
+	claim, saves, marks := claimState()
+	if claim == "" || heads.heads.Load() != 2 {
+		t.Fatalf("B is held with claim %q and %d total head reads, want its claim and two reads", claim, heads.heads.Load())
+	}
+	branch.moveHead(commitThree)
+	saveArchitectureSourceAsOldReplica(t, database)
+	afterClaim, afterSaves, afterMarks := claimState()
+	other.Wake()
+	waitForPushWorkers(t, other)
+	if got := heads.heads.Load(); got != 2 {
+		t.Errorf("while B held its claim there were %d head reads in total, want two", got)
+	}
+	branch.releaseHeld()
+	waitForPushWorkers(t, reader)
+
+	if got, want := projectEvents(t, database), []string{"architecture.synced " + commitOne, "architecture.synced " + commitThree}; !slices.Equal(got, want) {
+		t.Errorf("architecture events = %v, want %v; B must never project after the old save", got, want)
+	}
+	if got := lastCommitOf(t, database, archRepo); got != commitThree {
+		t.Errorf("the only follow-up must store C: got %q, want %q", got, commitThree)
+	}
+	if got := heads.heads.Load(); got != 3 {
+		t.Errorf("total head reads = %d, want three (A, B, C)", got)
+	}
+	if afterClaim != claim || afterSaves != saves+1 || afterMarks != marks+1 {
+		t.Errorf("old save changed claim %q to %q, generation by %d and marks by %d; want the same claim, one save and one mark",
+			claim, afterClaim, afterSaves-saves, afterMarks-marks)
+	}
+	requireNothingOwed(t, database, "the import after the old Settings save")
+}
+
+func TestTheNormalMarkPicksUpAnIdleOldSettingsSave(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	reader, _, database, heads := countedProcesses(t, branch)
+	startReads(t, reader)
+	if got := lastCommitOf(t, database, archRepo); got != commitOne {
+		t.Fatalf("the first scheduled import stored %q, want %q", got, commitOne)
+	}
+
+	branch.moveHead(commitTwo)
+	saveArchitectureSourceAsOldReplica(t, database)
+	drainOwed(t, reader)
+	if got := heads.heads.Load(); got != 1 {
+		t.Fatalf("a claim-only pass read the head after an idle old Settings save: %d total reads, want one", got)
+	}
+	requireNothingOwed(t, database, "the idle old Settings save before the scheduled mark")
+
+	startReads(t, reader)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Errorf("the scheduled mark after Settings stored %q, want %q", got, commitTwo)
+	}
+	if got := heads.heads.Load(); got != 2 {
+		t.Errorf("total head reads after the scheduled mark = %d, want two", got)
+	}
+	requireNothingOwed(t, database, "the scheduled import after the idle Settings save")
+}
+
+func saveArchitectureSourceAsOldReplica(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	saved, err := ScanSource(database.Pool.QueryRow(ctx, `
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+		values ($1, $2, $3, true, $4, $5)
+		on conflict (project_key, repo) do update set
+			branch = excluded.branch,
+			enabled = true,
+			installation_id = excluded.installation_id,
+			created_by = excluded.created_by,
+			last_sync_at = null,
+			last_commit = null,
+			last_tree_sha = null,
+			last_error = null
+		returning `+SourceColumns,
+		"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`))
+	if err != nil || saved.LastCommit != nil || saved.Branch != "main" {
+		t.Fatalf("the old Settings upsert returned %+v, %v; want main with cleared last commit", saved, err)
+	}
 }
 
 // A person's sync whose read stored nothing, since its claim lapsed and a worker took the source and

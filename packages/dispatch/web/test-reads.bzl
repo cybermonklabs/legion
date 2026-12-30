@@ -28,7 +28,6 @@ WEB_READS = WEB_WIDE_READS | {
         _PMDOC + "task-form-near.json",
         _PMDOC + "task-form-paste.json",
     ],
-    "web/src/__tests__/setup.ts": _STYLES,
     "web/src/api/results-reads.property.test.ts": ["web/src/api/results-reads-masks.txt"],
     "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
@@ -47,16 +46,15 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
-    "web/src/fonts/inter/subset-script.ts": ["web/src/fonts/inter/subset.sh"],
-    "web/src/fonts/inter/subset.test.ts": _STYLES,
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
-    "web/src/theme/color-tokens.test.ts": _STYLES,
-    "web/src/theme/page-palette.test.ts": _STYLES + [
+    "web/src/theme/page-palette-fixture.ts": _STYLES,
+    "web/src/theme/page-palette.test.ts": [
         "../design/src/theme.css",
         "../design/src/ui/",
     ],
+    "web/src/theme/read-app-styles.ts": ["../design/src/theme.css", "web/src/styles.css"],
     "web/src/theme/theme-colours.test.ts": _STYLES + [
         "web/src/features/issue-page/IssueActionsMenu.tsx",
         "web/src/features/issue-page/IssueHeader.tsx",
@@ -70,8 +68,9 @@ WEB_READS = WEB_WIDE_READS | {
 # Broad tests supply the scan roots themselves. The design checks' shared path-taking utilities
 # get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
 # test). The test-fixture modules below read only the host or temporary paths made for the test,
-# the palette test lists the design package's controls, and the typography test reads only the
-# stylesheets of the installed tailwindcss package.
+# the palette test lists the design package's controls, the typography test reads only the
+# installed tailwindcss package's stylesheets, and the app-styles reader finds the design theme
+# through the design package's exports.
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
@@ -83,5 +82,6 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
     "web/src/theme/page-palette.test.ts",
+    "web/src/theme/read-app-styles.ts",
     "web/src/theme/typography.test.ts",
 ]

@@ -366,7 +366,6 @@ func (a SuggestionMarkAttrs) equalMark(other CoreMarkAttrs) bool {
 type attrDecl struct {
 	name          string
 	editorDefault any
-	hasDefault    bool
 	omit          bool
 	liveNone      any
 }
@@ -435,7 +434,7 @@ func coreWidths(v any) ([]float64, bool) {
 }
 
 func def(name string, value any, omit bool) attrDecl {
-	return attrDecl{name: name, editorDefault: value, hasDefault: true, omit: omit}
+	return attrDecl{name: name, editorDefault: value, omit: omit}
 }
 
 func (d attrDecl) live(none string) attrDecl {

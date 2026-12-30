@@ -8,8 +8,8 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -147,7 +147,7 @@ func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID strin
 		if errors.Is(err, pgx.ErrNoRows) {
 			return LegacySourceView{}, fmt.Errorf("document %s has no version %d: %w", artifact, number, err)
 		}
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+		if store.ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
 			return LegacySourceView{}, fmt.Errorf("read version %d of document %s: %w: %w", number, artifact, versions.ErrCorruptVersion, err)
 		}
 		return LegacySourceView{}, fmt.Errorf("read version %d of document %s: %w", number, artifact, err)
@@ -155,7 +155,7 @@ func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID strin
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
 	}
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	if err := pmdoc.AdmitDeclared(declared, *markdown); err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
 	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
