@@ -58,6 +58,11 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 
 func newStoppedPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
+	return newStoppedPGDiskRigWithRolesDir(t, "roles")
+}
+
+func newStoppedPGDiskRigWithRolesDir(t *testing.T, rolesDir string) *pgDiskRig {
+	t.Helper()
 	link := filepath.Join(t.TempDir(), testPGProgram)
 	if err := os.Symlink(pgDiskScript(t), link); err != nil {
 		t.Fatal(err)
@@ -67,9 +72,9 @@ func newStoppedPGDiskRig(t *testing.T) *pgDiskRig {
 	if err != nil {
 		t.Fatalf("id -un: %v", err)
 	}
-	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, "sockets", ".s.PGSQL.65535.lock"))
+	root := testtmp.Dir(t, filepath.Join(rolesDir, TestPGDirName, "sockets", ".s.PGSQL.65535.lock"))
 	r := &pgDiskRig{
-		cfg:       Config{RolesDir: filepath.Join(root, "roles"), TestPostgres: true, TestPostgresDisk: true},
+		cfg:       Config{RolesDir: filepath.Join(root, rolesDir), TestPostgres: true, TestPostgresDisk: true},
 		superuser: strings.TrimSpace(string(superuser)),
 		bin:       pgDiskServerBin(t),
 		link:      link,
@@ -641,7 +646,7 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 	r.assertReset(t)
 }
 
-func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
+func TestPGDiskAResetWaitsForNoForeignHolderOfADifferentInode(t *testing.T) {
 	t.Parallel()
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
@@ -650,12 +655,12 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	defer release()
 	r.check(pgDiskUnder)
 	if log := r.log.String(); strings.Contains(log, "still runs in") {
-		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
+		t.Errorf("the reset waited for a foreign process on a different directory inode:\n%s", log)
 	}
 	r.assertReset(t)
 }
 
-func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) {
+func TestPGDiskAResetSendsNoStopToAForeignHolderOfADifferentInode(t *testing.T) {
 	t.Parallel()
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
@@ -687,10 +692,10 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 	}
 	r.check(pgDiskUnder)
 	if state, err := pgDiskProcessState(pid); err != nil || state == "Z" {
-		t.Errorf("the process of another mount namespace that %s named is no longer running after the reset (state %q, %v): the reset stopped it\n%s", pidFile, state, err, r.log)
+		t.Errorf("the foreign process on a different directory inode that %s named is no longer running after the reset (state %q, %v): the reset stopped it\n%s", pidFile, state, err, r.log)
 	}
 	if log := r.log.String(); strings.Contains(log, "neither a fast nor an immediate stop") || strings.Contains(log, "still runs in") {
-		t.Errorf("the reset sent its stop to, or waited for, the process of another mount namespace %s named:\n%s", pidFile, log)
+		t.Errorf("the reset sent its stop to, or waited for, the foreign process on a different directory inode that %s named:\n%s", pidFile, log)
 	}
 	if line := r.assertReset(t); !strings.Contains(line, "read no databases") {
 		t.Errorf("the reset line %q, of a server that was killed, does not say it read no databases", line)
@@ -740,6 +745,21 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 		release()
 		t.Fatalf("the process in a mount namespace of its own never read as working in %s from a namespace other than the test's %s: it read %s; its output: %s", data, own, read, holderLog)
 	}
+	cluster, err := os.Stat(data)
+	if err != nil {
+		release()
+		t.Fatal(err)
+	}
+	cwd, err := os.Stat(proc + "/cwd")
+	if err != nil {
+		release()
+		t.Fatal(err)
+	}
+	if os.SameFile(cluster, cwd) {
+		release()
+		t.Fatalf("the tmpfs mounted over %s has the same inode as the cluster", data)
+	}
+	t.Logf("foreign holder pid=%d has a different directory inode at %q", holder.Process.Pid, data)
 	return holder.Process.Pid, release
 }
 
