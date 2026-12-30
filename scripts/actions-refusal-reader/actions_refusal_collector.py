@@ -29,6 +29,11 @@ HOURLY_REQUEST_CAP = None
 ROLLOVER_HOLD = 'GitHub log request deferred at the UTC hour boundary'
 HOURLY_CAP_HOLD = None
 PROJECTION_ALLOWANCE = dt.timedelta(minutes=45)
+# A projection behind the hour end lacks the hour's last jobs. In watch mode the final pass is read again until the
+# projection catches up, for at most six hours after the hour.
+PROJECTION_BEHIND = 'has no receipt through the hour end'
+PROJECTION_RECHECK = dt.timedelta(minutes=10)
+PROJECTION_WAIT = dt.timedelta(hours=6)
 SIGNED_DOWNLOADS = 4
 APP_NAMES = {15368: 'GitHub Actions'}
 HEADERS = {'resource': 'x-ratelimit-resource', 'used': 'x-ratelimit-used', 'limit': 'x-ratelimit-limit',
@@ -725,6 +730,11 @@ def capture(end, stored=None):
     result['identifiable_job_log_coverage_percent'] = (
         round(100 * result['logs_read'] / result['jobs_with_log'], 2) if result['jobs_with_log'] else 'UNKNOWN')
     summarize_refusals(result)
+    # Reports this code writes while the projection is behind carry the wait's end; a restart resumes only those.
+    if any(reason.endswith(PROJECTION_BEHIND) for reason in result['unknown_reasons']):
+        result['projection_wait_until_utc'] = base.iso(end + PROJECTION_WAIT)
+    else:
+        result.pop('projection_wait_until_utc', None)
     return result
 
 
@@ -878,6 +888,11 @@ def resume_deferred(before, recipient, prefix):
         finish_slot(slot, recipient, prefix)
 
 
+def projection_behind(result):
+    until = result.get('projection_wait_until_utc')
+    return bool(until) and clock_utc() + PROJECTION_RECHECK <= dt.datetime.fromisoformat(until)
+
+
 def run_hour(end, refresh=False):
     slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
     path = slot / 'actions-report.json'
@@ -885,7 +900,8 @@ def run_hour(end, refresh=False):
     due = end + PROJECTION_ALLOWANCE
     projection_read_started = (previous or {}).get('actions_job_tokens', {}).get('projection_read_started_at_utc')
     if (previous and previous['phase'] == 'final' and not refresh and projection_read_started
-            and dt.datetime.fromisoformat(projection_read_started) >= due):
+            and dt.datetime.fromisoformat(projection_read_started) >= due
+            and not projection_behind(previous['actions_job_tokens'])):
         return slot
     if clock_utc() < due and (previous is None or refresh):
         slot, result = store_hour(end, 'initial')
@@ -895,6 +911,12 @@ def run_hour(end, refresh=False):
     time.sleep(max(0, (due - clock_utc()).total_seconds()))
     slot, result = store_hour(end, 'final')
     print_result(end, result)
+    while not refresh and projection_behind(result):
+        print(f'{base.iso(end)} workflow-job projection is behind the hour end; reading again in '
+              f'{int(PROJECTION_RECHECK.total_seconds() // 60)} minutes', flush=True)
+        time.sleep(PROJECTION_RECHECK.total_seconds())
+        slot, result = store_hour(end, 'final')
+        print_result(end, result)
     return slot
 
 
