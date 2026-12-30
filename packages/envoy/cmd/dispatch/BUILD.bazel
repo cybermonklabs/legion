@@ -20,8 +20,12 @@ workspace_sources(name = "tree")
 # gazelle:build_tags odatrace
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude version_size_test.go
+# gazelle:exclude versions_repack_check_test.go
+# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
@@ -145,6 +149,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asof",
@@ -165,6 +170,7 @@ go_library(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -813,6 +819,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -834,6 +842,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -874,6 +883,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
@@ -905,6 +915,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
@@ -1119,6 +1130,7 @@ go_tagged_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
+    local_tag = True,
     shard_count = 4,
     shared_inner = True,
     tag = "memory",
@@ -1206,6 +1218,7 @@ go_tagged_test(
         "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
+    local_tag = True,
     shard_count = 16,
     tag = "multiprocess",
 )
@@ -1435,6 +1448,7 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
+        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1533,7 +1547,10 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 # keep

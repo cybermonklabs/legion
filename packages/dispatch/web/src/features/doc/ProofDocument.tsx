@@ -398,7 +398,8 @@ export function ProofDocument({
     artifact,
     surface === "page",
     undefined,
-    setQuoteRefusal
+    setQuoteRefusal,
+    editorRef
   );
   const quoteVersion = useDocumentQuoteReply(
     artifact,
@@ -673,14 +674,11 @@ export function ProofDocument({
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (
-        !showsLive.current ||
-        !blockLink.startsWith("#b-") ||
-        blockLink === followedHashRef.current
-      ) {
+      if (!showsLive.current || blockLink === followedHashRef.current) {
         return;
       }
       followedHashRef.current = blockLink;
+      if (!blockLink.startsWith("#b-")) return;
       const linkedBlockId = decodeBlockId(blockLink.slice(3));
       if (linkedBlockId === undefined) {
         return;
@@ -708,6 +706,7 @@ export function ProofDocument({
   );
   useEffect(() => {
     if (!page || version !== undefined) {
+      followedHashRef.current = undefined;
       return;
     }
     const follow = () => {
@@ -718,6 +717,8 @@ export function ProofDocument({
     };
     if (routedHash !== "") {
       follow();
+    } else {
+      followedHashRef.current = undefined;
     }
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);

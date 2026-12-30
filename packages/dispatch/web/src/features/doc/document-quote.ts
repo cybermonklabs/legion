@@ -1,9 +1,5 @@
-import {
-  blockQuoteRange,
-  documentQuoteRange,
-  quoteSourceSnapshot,
-} from "@legion/proof-editor/display";
-import { useCallback, useRef } from "react";
+import { blockQuoteRange, documentQuoteRange } from "@legion/proof-editor/display";
+import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
@@ -25,13 +21,14 @@ export function useDocumentQuoteReply(
   artifact: Artifact | undefined,
   page: boolean,
   version: number | undefined,
-  refuse: (message: string | undefined) => void
+  refuse: (message: string | undefined) => void,
+  liveEditor?: RefObject<EditorHandle | undefined>
 ): DocumentQuoteReply {
   const navigate = useNavigate();
   const [choice] = useIssuePageChoice();
   const margin = useMargin();
-  const current = useRef({ artifact, choice, margin, navigate, page, refuse, version });
-  current.current = { artifact, choice, margin, navigate, page, refuse, version };
+  const current = useRef({ artifact, choice, liveEditor, margin, navigate, page, refuse, version });
+  current.current = { artifact, choice, liveEditor, margin, navigate, page, refuse, version };
   return useCallback((view, selection) => {
     const { artifact, choice, margin, navigate, page, refuse, version } = current.current;
     if (artifact === undefined) return;
@@ -70,7 +67,8 @@ export function useDocumentQuoteReply(
     } else if (route.kind === "document") {
       let sourceSnapshot: { snapshot: string; quote: string } | undefined;
       if (range === undefined && version === undefined) {
-        const snapshot = quoteSourceSnapshot(view.state);
+        const editor = current.current.liveEditor?.current;
+        const snapshot = editor?.view === view ? editor.quoteSourceSnapshot() : undefined;
         if (snapshot === undefined) {
           refuse("Wait for the live document to load, then select the text again to quote it.");
           return;

@@ -68,7 +68,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
@@ -79,6 +79,7 @@ import {
   creatableDomParser,
   type HostBlockRenderer,
 } from "./block-schema";
+import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
@@ -383,6 +384,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  quoteSourceSnapshot(): string | undefined;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -626,6 +628,7 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
+    .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
@@ -899,6 +902,14 @@ async function theConstruction(
         if (id !== null) return id;
       }
       return null;
+    },
+    quoteSourceSnapshot() {
+      const sync: { doc: Y.Doc; snapshot?: unknown; prevSnapshot?: unknown } | undefined =
+        ySyncPluginKey.getState(view.state);
+      if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return undefined;
+      let bytes = "";
+      for (const byte of Y.encodeSnapshot(Y.snapshot(sync.doc))) bytes += String.fromCharCode(byte);
+      return btoa(bytes);
     },
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);

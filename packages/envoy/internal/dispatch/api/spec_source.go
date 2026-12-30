@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
@@ -36,46 +37,46 @@ func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
 func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	var input putSpecSourceInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	branch := strings.TrimSpace(input.Branch)
 	if branch == "" {
-		writeError(w, r, apicode.SourceInput, "branch is required")
+		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if _, err := s.checkSourceAccess(r.Context(), owner, name, branch); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actorJSON, err := encodeJSON(actor)
+	actorJSON, err := core.EncodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -85,48 +86,48 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		on conflict (project_key, repo) do update set branch = excluded.branch, enabled = true, updated_at = now()
 		returning `+specSourceColumns, key, repo, branch, actorJSON))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
+	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
 		"settings.spec_source.updated", actor, map[string]any{"source": source, "deleted": false},
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
-	WriteJSON(w, http.StatusOK, source)
+	s.Publish(r.Context(), event)
+	core.WriteJSON(w, http.StatusOK, source)
 }
 
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(r.Context(), `select `+specSourceColumns+` from spec_sources where project_key = $1 order by repo`, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (specsource.SpecSource, error) { return scanSpecSource(row) })
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(sources) == 0 {
 		if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	WriteJSON(w, http.StatusOK, sources)
+	core.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
@@ -137,13 +138,13 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -151,24 +152,24 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		delete from spec_sources where project_key = $1 and repo = $2
 		returning `+specSourceColumns, key, repo))
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, apicode.SourceNotFound, "no spec source from "+repo+" configured for "+key)
+		core.WriteError(w, r, apicode.SourceNotFound, "no spec source from "+repo+" configured for "+key)
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
+	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
 		"settings.spec_source.updated", actor, map[string]any{"source": source, "deleted": true},
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.Publish(r.Context(), event)
 	w.WriteHeader(http.StatusNoContent)
 }

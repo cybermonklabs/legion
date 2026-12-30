@@ -461,7 +461,10 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
-        if (request.quoteBlocks !== undefined) quoteInto(sendKey, request.quoteBlocks);
+        if (request.quoteBlocks !== undefined) {
+          setBlockFilterId(undefined);
+          quoteInto(sendKey, request.quoteBlocks);
+        }
         show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
