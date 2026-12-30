@@ -136,6 +136,7 @@ go_test(
         "closure_test.go",
         "counted_kinds_author_only_test.go",
         "decision_nodes_test.go",
+        "decision_writer_test.go",
         "decisions_document_test.go",
         "derived_test.go",
         "document_windows_owed_test.go",
