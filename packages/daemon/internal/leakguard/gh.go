@@ -302,7 +302,7 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 
 func (g *Guard) ghGuard(ctx context.Context, check sharedRun, req GhRequest, kept ghKept) ([]byte, error) {
 	argv := modeArgv(check.path, "gh-guard", req.Args...)
-	status, printed, err := g.run(ctx, child{argv: argv, env: check.env(), started: g.opts.OnPossibleGitHubRequest})
+	status, printed, err := g.run(ctx, child{argv: argv, env: check.env()})
 	if err != nil {
 		return nil, sharedNotRun(WhatGhCall, err, kept.callers(printed))
 	}

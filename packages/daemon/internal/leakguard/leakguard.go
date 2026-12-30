@@ -22,21 +22,20 @@ const (
 )
 
 type Options struct {
-	Check                   string
-	Visibility              func(ctx context.Context, slug string) (Visibility, error)
-	GhRead                  func(slug string, environ []string) (GhReadChild, error)
-	Clock                   Clock
-	OnVisibility            func(VisibilitySource)
-	OnStep                  func(Step)
-	OnTLSTimeout            func(host string, event tlstimeout.Event)
-	Env                     []string
-	Curl                    string
-	LsRemoteOrigin          string
-	OnCurl                  func(path string, response CurlResponse)
-	OnPossibleGitHubRequest func()
-	Stderr                  io.Writer
-	RoleState               string
-	PrivateCopyBase         string
+	Check           string
+	Visibility      func(ctx context.Context, slug string) (Visibility, error)
+	GhRead          func(slug string, environ []string) (GhReadChild, error)
+	Clock           Clock
+	OnVisibility    func(VisibilitySource)
+	OnStep          func(Step)
+	OnTLSTimeout    func(host string, event tlstimeout.Event)
+	Env             []string
+	Curl            string
+	LsRemoteOrigin  string
+	OnCurl          func(path string, response CurlResponse)
+	Stderr          io.Writer
+	RoleState       string
+	PrivateCopyBase string
 	// FreshVisibility asks Visibility at every check and keeps no answer. Set it where Visibility
 	// returns answers that have already aged, since a kept answer counts from when it is kept.
 	FreshVisibility bool
@@ -187,12 +186,6 @@ func (g *Guard) scanThrough(ctx context.Context, what, slug string) (bool, error
 		}
 	}
 	return visibility == Public, nil
-}
-
-func (g *Guard) possibleGitHubRequest() {
-	if g.opts.OnPossibleGitHubRequest != nil {
-		g.opts.OnPossibleGitHubRequest()
-	}
 }
 
 func value(env []string, key string) string {

@@ -168,8 +168,9 @@
   `tq sql "SELECT job_id, name, status, conclusion FROM events.ci_jobs_public WHERE run_id = <run id> AND run_attempt = <attempt> ORDER BY action_rank DESC LIMIT 1 BY job_id"` lists an attempt's jobs, and `events.ci_runs_public` holds the attempt's own status and conclusion.
   When `POD_UID` and `LEGION_ISSUE` both have values, read a completed job's log with `legion ci-file job-log "$owner/$repo" "$job_id"` and an artifact ZIP with `legion ci-file artifact-zip "$owner/$repo" "$artifact_id"`.
   Both commands write the file bytes to standard output.
-  For repositories with no observed rename, the commands reuse a successful copy, including when several callers request the file at once.
-  Either name in a repository rename observed by the command uses the ordinary GitHub download for the rest of the pod.
+  Both spellings in a repository rename have their own copy and claim.
+  Repeat a read with the same spelling to reuse its download or join a caller already downloading it.
+  If the command reports a GitHub budget hold, follow **GitHub App budget** above before retrying.
   On a failed download or wait, report the file UNKNOWN with the reason from the command.
   Otherwise read each completed job's log and each artifact from GitHub at most once into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`).
   Read the copy if it exists.

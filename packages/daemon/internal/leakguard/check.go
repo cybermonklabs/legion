@@ -312,7 +312,6 @@ type child struct {
 	stderr  io.Writer
 	stdout  io.Writer
 	output  func(stderr io.Writer) (io.Writer, func(status int))
-	started func()
 }
 
 func program(base []string, name string) string {
@@ -354,9 +353,6 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	started := time.Now()
 	err := cmd.Start()
 	if err == nil {
-		if c.started != nil {
-			c.started()
-		}
 		left := joined(ctx, cmd.Process.Pid)
 		err = cmd.Wait()
 		left()

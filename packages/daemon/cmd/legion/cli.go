@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
@@ -60,18 +63,32 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		passThrough("git", "the commit half of a pod's git and the git first on a tmux pane's PATH: adds a git commit's Omp-Session and Legion-Role trailers and runs the real git (a git wrapper runs it, never a person)", runGit, stdout, own),
 		passThrough("jj", "the jj first on a tmux pane's PATH and the push half of a pod's jj: sets the author of a commit a push sends from its Legion-Role trailer, where its rules let it (docs/deployment.md), then runs the real jj (a jj wrapper runs it, never a person)", runJJ, stdout, own),
 		passThrough("gh", "the gh first on a pane's or pod's PATH: runs the real gh with the gh directory of the owner the command names (a pane runs it, never a person)", runGh, stdout, own),
-		passThrough("ci-file", "copy a completed job log or artifact ZIP to standard output, reusing the pod's saved copy for repositories with no observed rename", func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+		passThrough("ci-file", "copy a completed job log or artifact ZIP to standard output, keeping one download per requested repository spelling in the issue pod", func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if os.Getenv("POD_UID") == "" || os.Getenv("LEGION_ISSUE") == "" {
 				fmt.Fprintln(stderr, "legion ci-file requires an issue pod")
 				return 2
 			}
 			root := filepath.Join(os.TempDir(), "gh-"+strconv.Itoa(os.Getuid()))
 			return readCIFile(ctx, root, args, stdout, stderr, func(ctx context.Context, args []string, stdout, stderr io.Writer) ciFileResult {
-				policy := ghCallPolicy{checkOwner: func(owner string) error {
-					return checkCIFileBudget(root, owner, stderr)
-				}}
-				status := runGhWithPolicy(ctx, args, stdout, stderr, &policy)
-				return ciFileResult{status: status, mayHaveSent: policy.mayHaveSent}
+				var result ciFileResult
+				var redirected atomic.Bool
+				policy := ghCallPolicy{
+					checkOwner: func(owner string) error {
+						err := checkCIFileBudget(root, owner, stderr)
+						if errors.Is(err, errCIFileBudgetHold) {
+							result.budgetHold = err
+						}
+						return err
+					},
+					response: func(request *http.Request, response *http.Response) {
+						if ciFileRepositoryRedirect(request, response) {
+							redirected.Store(true)
+						}
+					},
+				}
+				result.status = runGhWithPolicy(ctx, args, stdout, stderr, &policy)
+				result.repositoryRedirect = redirected.Load()
+				return result
 			})
 		}, stdout, own),
 		newLeakCheckCommand(own),

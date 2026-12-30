@@ -1,5 +1,5 @@
 kind: Added
-body: 'Use legion ci-file in an issue pod to read a completed job log or artifact ZIP. Repeated reads reuse the downloaded file for repositories with no observed rename.'
+body: 'Use legion ci-file in an issue pod to read a completed job log or artifact ZIP. Repeat reads of the same repository spelling reuse the recorded download.'
 time: 2026-12-30T08:54:11Z
 custom:
     Issue: INFRA-3663

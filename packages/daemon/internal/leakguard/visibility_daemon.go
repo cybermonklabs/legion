@@ -48,7 +48,6 @@ func (g *Guard) daemonVisibility(ctx context.Context, slug string) (Visibility, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	g.possibleGitHubRequest()
 	response, err := client.Do(req)
 	if err != nil {
 		return "", false

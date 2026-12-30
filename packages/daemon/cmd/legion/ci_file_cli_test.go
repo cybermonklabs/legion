@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -76,7 +77,7 @@ func TestCIFileCommandReusesCompleteDownload(t *testing.T) {
 		t.Fatalf("first ci-file download sent %v, direct download sent %v", calls, main)
 	}
 	holdBudget()
-	if got, err := copyFile("Acme/Widgets"); err != nil || !bytes.Equal(got, body) {
+	if got, err := copyFile("acme/widgets"); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("held cached download: %v, %q, %s", err, got, &stderr)
 	}
 	if calls := counts(); len(calls) != 0 {
@@ -84,7 +85,7 @@ func TestCIFileCommandReusesCompleteDownload(t *testing.T) {
 	}
 }
 
-func TestCIFileCommandRetriesAfterMissingProgram(t *testing.T) {
+func TestCIFileCommandRetainsMissingProgramFailure(t *testing.T) {
 	env, proxy := ghRelayRig(t)
 	env["TMPDIR"] = t.TempDir()
 	env["POD_UID"] = "fixture-pod"
@@ -102,15 +103,15 @@ func TestCIFileCommandRetriesAfterMissingProgram(t *testing.T) {
 		t.Fatalf("missing gh sent requests: %v", calls)
 	}
 	env["LEGION_GH_PATH"] = program
-	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 0 || body != "the job log" {
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 2 || body != "" || !strings.Contains(stderr, "previous download") {
 		t.Fatalf("restored gh: exit %d, stdout %q, stderr %q", code, body, stderr)
 	}
-	if calls := proxy.relayTake(); len(calls) != 1 || calls[0].uri != endpoint {
-		t.Fatalf("restored gh sent %v, want one GET %s", calls, endpoint)
+	if calls := proxy.relayTake(); len(calls) != 0 {
+		t.Fatalf("restored gh sent requests despite a retained failure: %v", calls)
 	}
 }
 
-func TestCIFileCommandIgnoresCopiesAndClaimsForRenamedRepositories(t *testing.T) {
+func TestCIFileCommandReusesOnlyTheRequestedRenameSpelling(t *testing.T) {
 	env, proxy := ghRelayRig(t)
 	env["TMPDIR"] = t.TempDir()
 	env["POD_UID"] = "fixture-pod"
@@ -133,34 +134,46 @@ func TestCIFileCommandIgnoresCopiesAndClaimsForRenamedRepositories(t *testing.T)
 	if err := os.WriteFile(filepath.Join(claim, "error"), []byte("42\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, repo := range []string{"Acme/Widgets", "Old_Owner/Old-Widgets", "Acme/Widgets.GIT", "Old_Owner/Old-Widgets.GIT"} {
-		for _, fixture := range []struct{ kind, tail string }{
-			{"artifact-zip", "artifacts/123/zip"},
-			{"job-log", "jobs/123/logs"},
-		} {
-			endpoint := "/repos/" + repo + "/actions/" + fixture.tail
-			ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: endpoint})
-			proxy.relayReplies("api.github.com", "GET", endpoint, ghRelayReply{Body: "original bytes"})
-			for range 2 {
-				if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, repo, "123"); code != 0 || body != "original bytes" {
-					t.Fatalf("%s: exit %d, stdout %q, stderr %q", endpoint, code, body, stderr)
-				}
-				if calls := proxy.relayTake(); len(calls) != 1 || calls[0].method != "GET" || calls[0].uri != endpoint {
-					t.Fatalf("%s: requests %v, want one direct GET", endpoint, calls)
-				}
+	if err := os.WriteFile(renames, []byte("broken rename data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body, stderr := legionIn(t, dir, env, "", "ci-file", "artifact-zip", "old_owner/old-widgets", "123"); code != 0 || body != "old copy" {
+		t.Errorf("existing copy: exit %d, stdout %q, stderr %q", code, body, stderr)
+	}
+	if code, body, stderr := legionIn(t, dir, env, "", "ci-file", "job-log", "old_owner/old-widgets", "123"); code != 42 || body != "" {
+		t.Errorf("retained claim: exit %d, stdout %q, stderr %q", code, body, stderr)
+	}
+	if calls := proxy.relayTake(); len(calls) != 0 {
+		t.Fatalf("existing copy or claim sent requests: %v", calls)
+	}
+	if err := os.WriteFile(renames, []byte("old_owner/old-widgets acme/widgets\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"acme/widgets", "Old_Owner/Old-Widgets", "old_owner/old-widgets.GIT"} {
+		const host = "api.github.com"
+		endpoint := "/repos/" + repo + "/actions/artifacts/123/zip"
+		ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: host, URI: endpoint})
+		proxy.relayReplies(host, "GET", endpoint, ghRelayReply{Body: repo})
+		for range 2 {
+			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", "artifact-zip", repo, "123"); code != 0 || body != repo {
+				t.Fatalf("%s: exit %d, stdout %q, stderr %q", endpoint, code, body, stderr)
 			}
+		}
+		if calls := proxy.relayTake(); len(calls) != 1 || calls[0].method != "GET" || calls[0].uri != endpoint {
+			t.Fatalf("%s: requests %v, want one GET", endpoint, calls)
 		}
 	}
 }
 
-func TestCIFileCommandRenamedRepositoryMatchesDirectDownloadsAfterRefresh(t *testing.T) {
+func TestCIFileCommandRenamedRepositoryMatchesMainPromptAfterRefresh(t *testing.T) {
 	for _, fixture := range []struct{ name, first, after string }{
-		{"old-name", "example-org/widgets", "old_owner/widgets"},
-		{"destination-name", "old_owner/widgets", "example-org/widgets"},
+		{"destination-first", "example-org/widgets", "old_owner/widgets"},
+		{"source-first", "old_owner/widgets", "example-org/widgets"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			env, proxy := ciFileRealGhFixture(t)
 			dir := t.TempDir()
+			shellCache := t.TempDir()
 			renames := filepath.Join(env["LEGION_GH_OWNERS_DIR"], "renames.txt")
 			const host = "api.github.com"
 			const downloadHost = "results-receiver.actions.githubusercontent.com"
@@ -184,12 +197,29 @@ func TestCIFileCommandRenamedRepositoryMatchesDirectDownloadsAfterRefresh(t *tes
 							t.Fatal(err)
 						}
 					}
-					args := []string{"gh", "api", "--allow-escape-sequences", endpoint(repo)[1:]}
+					var code int
+					var body, stderr string
 					if cachedCommand {
-						args = []string{"ci-file", "job-log", repo, "123"}
+						code, body, stderr = legionIn(t, dir, env, "", "ci-file", "job-log", repo, "123")
+					} else {
+						const shell = `set -eu
+copy=$1
+if [ ! -f "$copy" ]; then
+    directory=${copy%/*}
+    mkdir -p "$directory" && mkdir "$copy.claim"
+    temporary=$(mktemp "$directory/download.XXXXXX")
+    "$2" gh api --allow-escape-sequences "$3" > "$temporary"
+    mv "$temporary" "$copy"
+fi
+cat "$copy"`
+						copyPath := filepath.Join(shellCache, repo, "job-123.log")
+						cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", shell, "--", copyPath, legionCopy(t), endpoint(repo)[1:])
+						cmd.Dir = dir
+						cmd.Env = legionCommand(t, dir, env).Env
+						code, body, stderr = runLegionCommand(t, cmd, "")
 					}
-					if code, body, stderr := legionIn(t, dir, env, "", args...); code != 0 || body != wantBody {
-						t.Fatalf("%q: exit %d, stdout %q, stderr %q", args, code, body, stderr)
+					if code != 0 || body != wantBody {
+						t.Fatalf("%s: exit %d, stdout %q, stderr %q", repo, code, body, stderr)
 					}
 					for _, request := range proxy.relayTake() {
 						requests = append(requests, [3]string{request.method, request.host, request.uri})
@@ -199,28 +229,18 @@ func TestCIFileCommandRenamedRepositoryMatchesDirectDownloadsAfterRefresh(t *tes
 			}
 			want := [][3]string{
 				{"GET", host, endpoint(fixture.first)}, {"GET", downloadHost, signed},
-				{"GET", host, endpoint(fixture.first)}, {"GET", downloadHost, signed},
-				{"GET", host, endpoint(fixture.after)}, {"GET", downloadHost, signed},
 				{"GET", host, endpoint(fixture.after)}, {"GET", downloadHost, signed},
 			}
 			main := run(false)
-			if !slices.Equal(main, want) {
-				t.Fatalf("direct download control sent %v, want %v", main, want)
-			}
+			t.Logf("main prompt copy workflow requests: %v", main)
 			got := run(true)
-			if !slices.Equal(got, want) {
-				t.Fatalf("renamed repository sent %v, direct downloads sent %v", got, want)
-			}
-			for _, repo := range []string{fixture.first, fixture.after} {
-				path := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), repo, "job-123.log")
-				for _, name := range []string{path, path + ".claim"} {
-					if _, err := os.Lstat(name); !os.IsNotExist(err) {
-						t.Fatalf("uncached download left %s: %v", name, err)
-					}
-				}
-			}
-			t.Logf("direct rename read requests: %v", main)
 			t.Logf("ci-file rename read requests: %v", got)
+			if !slices.Equal(main, want) {
+				t.Fatalf("main prompt workflow sent %v, want %v", main, want)
+			}
+			if !slices.Equal(got, main) {
+				t.Fatalf("ci-file sent %v, main prompt workflow sent %v", got, main)
+			}
 		})
 	}
 }
@@ -257,6 +277,11 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 			const signed = "/fixture/download?signature=example&file=123"
 			const repo = "example-org/downloads"
 			endpoint := "/repos/" + repo + "/actions" + fixture.tail
+			name := "job-123.log"
+			if fixture.kind == "artifact-zip" {
+				name = "artifact-123.zip"
+			}
+			root := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()))
 			proxy.relayReplies(host, "GET", endpoint, ghRelayReply{Status: http.StatusFound, Headers: http.Header{"Location": {"https://" + downloadHost + signed}}})
 			proxy.relayReplies(downloadHost, "GET", signed, ghRelayReply{Headers: http.Header{"Content-Type": {fixture.contentType}}, Body: fixture.body})
 
@@ -283,13 +308,14 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 				assertRequests("direct download", path...)
 			}
 
-			holdDir := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), "wait-until.d", "example-org")
+			holdDir := filepath.Join(root, "wait-until.d", "example-org")
 			if err := os.MkdirAll(holdDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Now()
+			expiry := now.Add(time.Hour).Truncate(time.Second)
 			longest := filepath.Join(holdDir, "stamp-b")
-			if err := os.WriteFile(longest, []byte(strconv.FormatInt(now.Add(time.Hour).Unix(), 10)), 0o600); err != nil {
+			if err := os.WriteFile(longest, []byte(strconv.FormatInt(expiry.Unix(), 10)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			past := now.Add(-time.Hour)
@@ -299,9 +325,24 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(holdDir, "stamp-a"), []byte(strconv.FormatInt(past.Unix(), 10)), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			for n := range 64 {
+				path := filepath.Join(holdDir, fmt.Sprintf("invalid-%02d", n))
+				if err := os.WriteFile(path, []byte("invalid"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reason := "legion ci-file: GitHub budget for example-org is held until " + expiry.UTC().Format(time.RFC3339)
 			for _, held := range []string{"old_owner/widgets", repo} {
-				if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, held, "123"); code != 1 || body != "" || !strings.Contains(stderr, "budget for example-org is held") {
+				code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, held, "123")
+				if code != 1 || body != "" || !strings.Contains(stderr, reason) {
 					t.Fatalf("routed hold for %s: exit %d, body %q, stderr %q", held, code, body, stderr)
+				}
+				if strings.Index(stderr, reason) < ciFileDiagnosticLimit {
+					t.Fatal("invalid-stamp warnings did not fill the diagnostic buffer")
+				}
+				hold, err := os.ReadFile(filepath.Join(root, held, name+ciFileHoldSuffix))
+				if err != nil || string(hold) != reason+"\n" {
+					t.Errorf("saved budget deferral lost the routed owner or expiry (read error %v)", err)
 				}
 			}
 			assertRequests("held cold read")
@@ -312,10 +353,84 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 				t.Fatalf("cold read: exit %d, body %q, stderr %q", code, body, stderr)
 			}
 			assertRequests("cold read", path...)
+			copyPath := filepath.Join(root, repo, name)
+			if body, err := os.ReadFile(copyPath); err != nil || string(body) != fixture.body {
+				t.Fatalf("ordinary signed redirect left copy %q, error %v", body, err)
+			}
 			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, repo, "123"); code != 0 || body != fixture.body {
 				t.Fatalf("warm read: exit %d, body %q, stderr %q", code, body, stderr)
 			}
 			assertRequests("warm read")
+		})
+	}
+}
+
+func TestCIFileCommandKeepsRepositoryRedirectOutOfPublishedCopies(t *testing.T) {
+	for _, fixture := range []struct{ target, through string }{
+		{target: "/repos/example-org/destination/actions/jobs/123/logs"},
+		{target: "/repos/example-org/source/actions/jobs/124/logs"},
+		{target: "/repositories/700/actions/jobs/123/logs"},
+		{target: "/repositories/700/actions/jobs/124/logs", through: "/repositories/700/actions/jobs/123/logs"},
+	} {
+		t.Run(fixture.target, func(t *testing.T) {
+			env, proxy := ciFileRealGhFixture(t)
+			dir := t.TempDir()
+			const host = "api.github.com"
+			const storageHost = "results-receiver.actions.githubusercontent.com"
+			const signed = "/fixture/download?signature=example"
+			const source = "example-org/source"
+			const sourcePath = "/repos/" + source + "/actions/jobs/123/logs"
+			const body = "the redirected log\n"
+			firstTarget := fixture.target
+			firstStatus := http.StatusMovedPermanently
+			want := [][2]string{{host, sourcePath}}
+			if fixture.through != "" {
+				firstTarget, firstStatus = fixture.through, http.StatusFound
+				proxy.relayReplies(host, "GET", fixture.through, ghRelayReply{
+					Status: http.StatusMovedPermanently, Headers: http.Header{"Location": {"https://" + host + fixture.target}},
+				})
+				want = append(want, [2]string{host, fixture.through})
+			}
+			proxy.relayReplies(host, "GET", sourcePath, ghRelayReply{
+				Status: firstStatus, Headers: http.Header{"Location": {"https://" + host + firstTarget}},
+			})
+			proxy.relayReplies(host, "GET", fixture.target, ghRelayReply{
+				Status: http.StatusFound, Headers: http.Header{"Location": {"https://" + storageHost + signed}},
+			})
+			proxy.relayReplies(storageHost, "GET", signed, ghRelayReply{Body: body})
+			for range 2 {
+				if code, out, stderr := legionIn(t, dir, env, "", "ci-file", "job-log", source, "123"); code != 0 || out != body {
+					t.Fatalf("redirected download: exit %d, stdout %q, stderr %q", code, out, stderr)
+				}
+			}
+			want = append(want, [2]string{host, fixture.target}, [2]string{storageHost, signed})
+			t.Logf("redirected download requests over two reads: %v", want)
+			var got [][2]string
+			for _, request := range proxy.relayTake() {
+				if request.method != "GET" {
+					t.Errorf("unexpected request method %q to %s", request.method, request.uri)
+				}
+				got = append(got, [2]string{request.host, request.uri})
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("redirected reads sent %v, want %v", got, want)
+			}
+			root := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()))
+			for _, repo := range []string{source, "example-org/destination"} {
+				path := filepath.Join(root, repo, "job-123.log")
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Errorf("repository redirect published a copy at %s: %v", repo, err)
+				}
+			}
+			const destination = "example-org/destination"
+			const destinationPath = "/repos/" + destination + "/actions/jobs/123/logs"
+			proxy.relayReplies(host, "GET", destinationPath, ghRelayReply{Status: http.StatusNotFound, Body: `{"message":"no such job"}`})
+			if code, out, stderr := legionIn(t, dir, env, "", "ci-file", "job-log", destination, "123"); code != 1 || out != "" || !strings.Contains(stderr, "HTTP 404") {
+				t.Fatalf("destination download: exit %d, stdout %q, stderr %q", code, out, stderr)
+			}
+			if calls := proxy.relayTake(); len(calls) != 1 || calls[0].host != host || calls[0].uri != destinationPath {
+				t.Fatalf("destination read sent %v, want one GET %s", calls, destinationPath)
+			}
 		})
 	}
 }
@@ -327,9 +442,10 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	finish := make(chan struct{})
 	defer close(finish)
-	proxy.relayReplies("api.github.com", "GET", endpoint, ghRelayReply{
-		Arrived: arrived, Prefix: "partial log", After: finish, Body: "complete",
-	})
+	proxy.relayReplies("api.github.com", "GET", endpoint,
+		ghRelayReply{Arrived: arrived, Prefix: "partial log", After: finish, Body: "complete"},
+		ghRelayReply{Body: "an incorrect retry would succeed"},
+	)
 	args := []string{"ci-file", "job-log", "example-org/downloads", "321"}
 	cmd := legionCommand(t, dir, env, args...)
 	if err := cmd.Start(); err != nil {
@@ -357,7 +473,7 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 	}
 	for range 2 {
 		if code, body, stderr := legionIn(t, dir, env, "", args...); code != 1 || body != "" || !strings.Contains(stderr, "timed out waiting for the download") {
-			t.Fatalf("interrupted claim: exit %d, body %q, stderr %q", code, body, stderr)
+			t.Errorf("interrupted claim: exit %d, body %q, stderr %q", code, body, stderr)
 		}
 	}
 	if calls := proxy.relayTake(); len(calls) != 0 {
@@ -365,7 +481,7 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 	}
 }
 
-func TestCIFileCommandStockGhRetriesAfterLocalGuardFailure(t *testing.T) {
+func TestCIFileCommandStockGhRetainsLocalGuardFailure(t *testing.T) {
 	env, proxy := ciFileRealGhFixture(t)
 	dir := t.TempDir()
 	const endpoint = "/repos/example-org/downloads/actions/jobs/322/logs"
@@ -382,11 +498,11 @@ func TestCIFileCommandStockGhRetriesAfterLocalGuardFailure(t *testing.T) {
 	}
 
 	env["PUBLIC_LEAK_CHECK"] = check
-	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 0 || body != "the completed log\n" {
-		t.Fatalf("restored check: exit %d, body %q, diagnostic %q", code, body, stderr)
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 2 || body != "" || !strings.Contains(stderr, "previous download") || !strings.Contains(stderr, "shared public leak check could not be found") {
+		t.Errorf("restored check: exit %d, body %q, diagnostic %q", code, body, stderr)
 	}
-	if calls := proxy.relayTake(); len(calls) != 1 || calls[0].uri != endpoint {
-		t.Fatalf("restored check sent %v, want one GET %s", calls, endpoint)
+	if calls := proxy.relayTake(); len(calls) != 0 {
+		t.Fatalf("restored check sent requests despite a retained failure: %v", calls)
 	}
 }
 
@@ -405,8 +521,8 @@ func TestCIFileCommandStockGhRetainsAGitHubFailure(t *testing.T) {
 	if calls := proxy.relayTake(); len(calls) != 1 || calls[0].uri != endpoint {
 		t.Fatalf("failed download sent %v, want one GET %s", calls, endpoint)
 	}
-	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 1 || body != "" || !strings.Contains(stderr, "previous download") {
-		t.Fatalf("cached failure: exit %d, body %q, diagnostic %q", code, body, stderr)
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 1 || body != "" || !strings.Contains(stderr, "previous download") || !strings.Contains(stderr, "HTTP 404") {
+		t.Errorf("cached failure: exit %d, body %q, diagnostic %q", code, body, stderr)
 	}
 	if calls := proxy.relayTake(); len(calls) != 0 {
 		t.Fatalf("cached failure sent requests: %v", calls)

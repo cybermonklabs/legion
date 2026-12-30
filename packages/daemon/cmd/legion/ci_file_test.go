@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -85,7 +86,7 @@ func TestCIFileConcurrentAndFailedRequests(t *testing.T) {
 		if endpoint == "repos/acme/other/actions/artifacts/7/zip" {
 			io.WriteString(out, "partial")
 			io.WriteString(stderr, "download failed")
-			return ciFileResult{status: 9, mayHaveSent: true}
+			return ciFileResult{status: 9}
 		}
 		io.WriteString(out, "complete binary\x00")
 		return ciFileResult{}
@@ -151,9 +152,13 @@ func TestCIFileRecordsAbandonedClaimAndReadsLateCopy(t *testing.T) {
 	}
 }
 
-func TestCIFileRenameRefreshKeepsBothNamesUncachedDuringDownload(t *testing.T) {
-	for _, after := range []string{"old_owner/widgets", "example-org/widgets"} {
-		t.Run(after, func(t *testing.T) {
+func TestCIFileRenameRefreshKeepsClaimsSeparateWhileDownloading(t *testing.T) {
+	for _, names := range [][2]string{
+		{"old_owner/widgets", "example-org/widgets"},
+		{"example-org/widgets", "old_owner/widgets"},
+	} {
+		source, destination := names[0], names[1]
+		t.Run(source, func(t *testing.T) {
 			root, owners := t.TempDir(), t.TempDir()
 			t.Setenv("LEGION_GH_OWNERS_DIR", owners)
 			pairs := filepath.Join(owners, "renames.txt")
@@ -164,12 +169,12 @@ func TestCIFileRenameRefreshKeepsBothNamesUncachedDuringDownload(t *testing.T) {
 			started, finished := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(finished) })
 			defer release()
-			read := func(ctx context.Context, repo string, fetch ciFileFetch) <-chan error {
+			read := func(ctx context.Context, repo, want string, fetch ciFileFetch) <-chan error {
 				out := make(chan error, 1)
 				go func() {
 					var body, diagnostic bytes.Buffer
 					status := readCIFile(ctx, root, []string{"job-log", repo, "123"}, &body, &diagnostic, fetch)
-					if status != 0 || body.String() != "the completed log" || diagnostic.Len() != 0 {
+					if status != 0 || body.String() != want || diagnostic.Len() != 0 {
 						out <- fmt.Errorf("%s: status %d, stdout %q, stderr %q", repo, status, &body, &diagnostic)
 						return
 					}
@@ -177,37 +182,140 @@ func TestCIFileRenameRefreshKeepsBothNamesUncachedDuringDownload(t *testing.T) {
 				}()
 				return out
 			}
-			first := read(ctx, "old_owner/widgets", func(_ context.Context, _ []string, stdout, _ io.Writer) ciFileResult {
+			destinationDir := filepath.Join(root, destination)
+			if err := os.MkdirAll(destinationDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(destinationDir, "job-123.log"), []byte("destination's old copy"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			first := read(ctx, source, "the completed log", func(_ context.Context, _ []string, stdout, _ io.Writer) ciFileResult {
 				close(started)
 				<-finished
 				io.WriteString(stdout, "the completed log")
-				return ciFileResult{mayHaveSent: true}
+				return ciFileResult{}
 			})
 			testwait.Receive(t, "the original caller to start the download", started)
+			recorded, err := os.ReadFile(filepath.Join(root, ".ci-file-renames"))
+			if err != nil || !slices.Equal(strings.Fields(string(recorded)), []string{"old_owner/widgets", "example-org/widgets"}) {
+				t.Errorf("while the first fetch was blocked, recorded rename names %q, error %v", recorded, err)
+			}
 			if err := os.WriteFile(pairs, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			noFetch := func(_ context.Context, args []string, _, _ io.Writer) ciFileResult {
+				t.Errorf("an existing copy or claim sent another request: %q", args)
+				return ciFileResult{status: 1}
+			}
+			second := read(ctx, destination, "destination's old copy", noFetch)
+			if err := testwait.Receive(t, "the destination to read its own copy", second); err != nil {
+				t.Error(err)
+			}
 			waiting := make(chan struct{})
-			second := read(&ghLockWaitContext{Context: ctx, waiting: waiting}, after, func(_ context.Context, args []string, stdout, _ io.Writer) ciFileResult {
-				if !slices.Equal(args, []string{"api", "--allow-escape-sequences", "repos/" + after + "/actions/jobs/123/logs"}) {
-					t.Errorf("download args %q", args)
-				}
-				io.WriteString(stdout, "the completed log")
-				return ciFileResult{mayHaveSent: true}
-			})
+			joined := read(&ghLockWaitContext{Context: ctx, waiting: waiting}, source, "the completed log", noFetch)
 			select {
 			case <-waiting:
-				t.Fatal("the second caller waited for a cache claim")
-			case err := <-second:
-				if err != nil {
-					t.Fatal(err)
-				}
+			case err := <-joined:
+				t.Fatalf("second read of %s returned before its claim completed: %v", source, err)
 			case <-ctx.Done():
-				t.Fatal("the second caller did not complete its direct download")
+				t.Fatal("the second caller did not join the claim")
 			}
 			release()
 			if err := testwait.Receive(t, "the original download to complete", first); err != nil {
 				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the joined caller to read the completed copy", joined); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCIFileJoinedReaderReceivesTheBudgetDeferral(t *testing.T) {
+	t.Setenv("LEGION_GH_OWNERS_DIR", "")
+	root := t.TempDir()
+	ctx := testwait.Context(t)
+	args := []string{"job-log", "acme/widgets", "123"}
+	started, finish, waiting := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
+	const reason = "legion ci-file: GitHub budget for routed-owner is held"
+	type result struct {
+		code   int
+		stderr string
+	}
+	read := func(ctx context.Context, fetch ciFileFetch) <-chan result {
+		answer := make(chan result, 1)
+		go func() {
+			var stderr bytes.Buffer
+			code := readCIFile(ctx, root, args, io.Discard, &stderr, fetch)
+			answer <- result{code, stderr.String()}
+		}()
+		return answer
+	}
+	first := read(ctx, func(_ context.Context, _ []string, _, stderr io.Writer) ciFileResult {
+		close(started)
+		<-finish
+		io.WriteString(stderr, reason+"\n")
+		return ciFileResult{status: 1, budgetHold: errors.New(reason)}
+	})
+	testwait.Receive(t, "the claimant to prepare the download", started)
+	joined := read(&ghLockWaitContext{Context: ctx, waiting: waiting}, func(context.Context, []string, io.Writer, io.Writer) ciFileResult {
+		t.Error("the joined reader fetched")
+		return ciFileResult{status: 2}
+	})
+	testwait.Receive(t, "the second reader to join the claim", waiting)
+	release()
+	for _, reader := range []<-chan result{first, joined} {
+		got := testwait.Receive(t, "the GitHub budget deferral", reader)
+		if got.code != 1 || !strings.Contains(got.stderr, reason) {
+			t.Errorf("budget deferral: exit %d, stderr %q", got.code, got.stderr)
+		}
+	}
+	var body bytes.Buffer
+	code := readCIFile(ctx, root, args, &body, io.Discard, func(_ context.Context, _ []string, stdout, _ io.Writer) ciFileResult {
+		io.WriteString(stdout, "download after the hold")
+		return ciFileResult{}
+	})
+	if code != 0 || body.String() != "download after the hold" {
+		t.Fatalf("read after deferral: exit %d, stdout %q", code, &body)
+	}
+}
+
+func TestCIFileRetainedFailureRedactsSplitAndTruncatedURLs(t *testing.T) {
+	const marker = "fake-secret-marker"
+	const reason = "gh: download failed (HTTP 404)\n"
+	for _, test := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"split signed URL", []string{"https://", "signed.example/log?signature=" + marker + "\n"}},
+		{"truncated user info", []string{"https://", marker + strings.Repeat("a", ciFileDiagnosticLimit), "@api.github.com/\n"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("LEGION_GH_OWNERS_DIR", "")
+			root := t.TempDir()
+			args := []string{"job-log", "acme/widgets", "123"}
+			code := readCIFile(t.Context(), root, args, io.Discard, io.Discard,
+				func(_ context.Context, _ []string, _, stderr io.Writer) ciFileResult {
+					io.WriteString(stderr, reason)
+					for _, chunk := range test.chunks {
+						io.WriteString(stderr, chunk)
+					}
+					return ciFileResult{status: 1}
+				})
+			if code != 1 {
+				t.Fatalf("failed download exited %d, want 1", code)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "acme", "widgets", "job-123.log.claim", "error"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(data, []byte(reason)) || len(data) > ciFileDiagnosticLimit+4 {
+				t.Errorf("saved failure should retain the HTTP error within its size limit")
+			}
+			if bytes.Contains(data, []byte(marker)) {
+				t.Error("saved failure retained a URL credential")
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,14 +33,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 }
 
 type ghCallPolicy struct {
-	checkOwner  func(string) error
-	mayHaveSent bool
-}
-
-func (p *ghCallPolicy) maySend() {
-	if p != nil {
-		p.mayHaveSent = true
-	}
+	checkOwner func(string) error
+	response   func(*http.Request, *http.Response)
 }
 
 func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Writer, policy *ghCallPolicy) (status int) {
@@ -70,7 +65,6 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
-		policy.maySend()
 		return runGitCredential(call.forkReads(ctx), args[2:], stdout, stderr)
 	}
 	beforeGh, stopHangup := hangupCancels(ctx)
@@ -82,7 +76,6 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 	}()
 	if read, ok := sharedCheckVisibilityRead(args, env); ok {
-		policy.maySend()
 		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr, call)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
@@ -101,7 +94,6 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 	}
 	if lookup, ok := sharedCheckParentLookup(args, env); ok {
-		policy.maySend()
 		return answerParentLookup(beforeGh, started, environ, wrapper, args, lookup, os.Stdout, os.Stderr, call)
 	}
 	helpEnv := ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
@@ -174,6 +166,9 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 	}
 	relays := call.relays
+	if policy != nil {
+		relays.observeResponse = policy.response
+	}
 	var buffered []byte
 	read := leakguard.GhReadWhole
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, ghVersionRead(args), target.WritesNothing)
@@ -197,14 +192,13 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 			guardEnv = environ
 		}
 		guard := leakguard.New(leakguardOptions(leakguard.Options{
-			OnVisibility:            call.guardAnswered,
-			OnCurl:                  call.curlRead(ghKindGuardRead),
-			OnStep:                  steps.write,
-			OnTLSTimeout:            guardTLS.told,
-			OnPossibleGitHubRequest: policy.maySend,
-			RoleState:               ghRoleStateBase,
-			GhRead:                  ghGuardRead(env, relays, nil),
-			Env:                     guardEnv,
+			OnVisibility: call.guardAnswered,
+			OnCurl:       call.curlRead(ghKindGuardRead),
+			OnStep:       steps.write,
+			OnTLSTimeout: guardTLS.told,
+			RoleState:    ghRoleStateBase,
+			GhRead:       ghGuardRead(env, relays, nil),
+			Env:          guardEnv,
 		}))
 		guardCtx := beforeGh
 		if deadline, ok := ghCallerDeadline(env, time.Now()); ok {
@@ -214,11 +208,7 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		var privateNodes func(context.Context, []byte) ([]byte, error)
 		if target.PrivateNamesGraphQL {
-			query := ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
-			privateNodes = func(ctx context.Context, payload []byte) ([]byte, error) {
-				policy.maySend()
-				return query(ctx, payload)
-			}
+			privateNodes = ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
 		}
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
 			Args:                args,
@@ -285,7 +275,11 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		return status
 	}
 	steps.write(ghStepGh)
-	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, call, policy)
+	var childStderr io.Writer = os.Stderr
+	if policy != nil {
+		childStderr = stderr
+	}
+	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, childStderr, call)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()
