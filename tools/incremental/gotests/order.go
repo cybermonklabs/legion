@@ -134,8 +134,14 @@ func (l limits) String() string {
 type turn struct {
 	// alone is held for writing by a test that runs alone, and for reading by each that others may run beside.
 	alone sync.RWMutex
+	// slots holds one for each further test that may now run beside those that call t.Parallel. A TestMain can change how many go test
+	// runs at once, so there is one until a process of the package has said the number.
 	slots chan struct{}
+	heard sync.Once
 }
+
+// mostAtOnce is more than any machine runs at once.
+const mostAtOnce = 1 << 16
 
 func (p *plugin) turnOf(name string) *turn {
 	p.mu.Lock()
@@ -144,7 +150,9 @@ func (p *plugin) turnOf(name string) *turn {
 		p.turns = map[string]*turn{}
 	}
 	if p.turns[name] == nil {
-		p.turns[name] = &turn{slots: make(chan struct{}, p.limits.parallel)}
+		t := &turn{slots: make(chan struct{}, mostAtOnce)}
+		t.slots <- struct{}{}
+		p.turns[name] = t
 	}
 	return p.turns[name]
 }
@@ -155,10 +163,19 @@ func (t *turn) take(parallel bool) (done func()) {
 		t.alone.Lock()
 		return t.alone.Unlock
 	}
-	t.slots <- struct{}{}
+	<-t.slots
 	t.alone.RLock()
 	return func() {
 		t.alone.RUnlock()
-		<-t.slots
+		t.slots <- struct{}{}
 	}
+}
+
+// hear takes how many tests of the package may run beside each other. The first number holds, as for go test, which has one process.
+func (t *turn) hear(most int) {
+	t.heard.Do(func() {
+		for range min(most, mostAtOnce) - 1 {
+			t.slots <- struct{}{}
+		}
+	})
 }
