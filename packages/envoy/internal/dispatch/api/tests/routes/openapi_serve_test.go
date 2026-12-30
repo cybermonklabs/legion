@@ -6,6 +6,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,18 +20,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	if declaration, present := document["x-dispatch-invocations"]; present {
@@ -34,7 +35,7 @@ func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 
 func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	t.Parallel()
-	rendered, err := testserver.RenderedOpenAPI()
+	rendered, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -54,6 +55,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	Note                        func(state sidebyside.State)
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -94,10 +96,20 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
-	return NewRouteTourTracing(t, nil)
+	return newRouteTourOn(t, nil, nil)
+}
+
+func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, nil, register)
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, queryTracer, nil)
+}
+
+func newRouteTourOn(t *testing.T, queryTracer pgx.QueryTracer, register RegisterServer) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	listenerURL := TourDeliveryListener(t, fakeURL)
@@ -149,6 +161,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
+		Register:                 register,
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
