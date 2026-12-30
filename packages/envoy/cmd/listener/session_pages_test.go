@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -52,8 +55,22 @@ func getSessions(t *testing.T, server *httptest.Server, target string) *http.Res
 	return response
 }
 
+func getSessionsRaw(t *testing.T, server *httptest.Server, rawQuery string) *http.Response {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions?"+rawQuery, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("GET /v1/sessions?%s: %v", rawQuery, err)
+	}
+	return response
+}
+
 func sessionPageOf(t *testing.T, response *http.Response, target string) sessionPage {
 	t.Helper()
+	header := response.Header
 	rows := readFilteredQuery[[]listenerwire.SessionInfo](t, response, target, http.StatusOK)
 	if rows == nil {
 		t.Fatalf("GET %s answered null, want an array", target)
@@ -62,10 +79,29 @@ func sessionPageOf(t *testing.T, response *http.Response, target string) session
 	for _, row := range rows {
 		page.ids = append(page.ids, row.SessionID)
 	}
-	if total, ok := listenerwire.SessionsTotal(response.Header); ok {
+	switch totals := header.Values("Envoy-Total"); len(totals) {
+	case 0:
+	case 1:
+		total, err := strconv.Atoi(totals[0])
+		if err != nil {
+			t.Fatalf("GET %s carries Envoy-Total %q, want a whole number", target, totals[0])
+		}
 		page.total = total
+	default:
+		t.Fatalf("GET %s carries Envoy-Total %q, want one value", target, totals)
 	}
-	page.next, _ = listenerwire.SessionsNextPage(response.Header)
+	switch links := header.Values("Link"); len(links) {
+	case 0:
+	case 1:
+		linked, opened := strings.CutPrefix(links[0], "<")
+		linked, closed := strings.CutSuffix(linked, `>; rel="next"`)
+		if !opened || !closed || !strings.HasPrefix(linked, "/v1/sessions?") {
+			t.Fatalf(`GET %s carries Link %q, want one </v1/sessions?...>; rel="next"`, target, links[0])
+		}
+		page.next = linked
+	default:
+		t.Fatalf("GET %s carries Link %q, want one value", target, links)
+	}
 	return page
 }
 
@@ -102,6 +138,19 @@ func pageTotals(pages []sessionPage) []int {
 	return totals
 }
 
+func pageTokenOf(t *testing.T, page sessionPage) string {
+	t.Helper()
+	next, err := url.Parse(page.next)
+	if err != nil || page.next == "" {
+		t.Fatalf("the page's next link is %q (%v), want a target", page.next, err)
+	}
+	token := next.Query().Get("page_token")
+	if token == "" {
+		t.Fatalf("the next link %q carries no page_token", page.next)
+	}
+	return token
+}
+
 func awaitSessionCopy(t *testing.T, d *listenerDeps, want ...string) {
 	t.Helper()
 	testwait.Until(t, "the copy to list exactly "+strings.Join(want, ", "), func() (error, bool) {
@@ -115,6 +164,14 @@ func awaitSessionCopy(t *testing.T, d *listenerDeps, want ...string) {
 		}
 		return nil, slices.Equal(listed, want)
 	})
+}
+
+func refusedSessionsQuery(t *testing.T, response *http.Response, target string, status int, code string, expected ...string) {
+	t.Helper()
+	answer := readFilteredQuery[listenerwire.APIError](t, response, target, status)
+	if answer.Code != code || !slices.Equal(answer.Expected, expected) || answer.Error == "" {
+		t.Errorf("GET %s = %+v, want code %q, expected %q and an error", target, answer, code, expected)
+	}
 }
 
 func TestAPagedSessionListAnswersEachSessionOnceWhileSessionsRegisterAndLeave(t *testing.T) {
@@ -150,6 +207,55 @@ func TestAPagedSessionListAnswersEachSessionOnceWhileSessionsRegisterAndLeave(t 
 	if totals := pageTotals(pages); !slices.Equal(totals, []int{6, 6, 6}) {
 		t.Errorf("the pages carry the totals %v, want 6 on each, the six sessions of the first page's snapshot", totals)
 	}
+}
+
+func TestALaterPageWaitsUntilItsCopyHoldsEverySessionTheFirstPageCounted(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	proxy := testnats.StartProxy(t, d.client.Conn.ConnectedUrl())
+	replica, _ := stalledSessionsRigOn(t, proxy.URL())
+	replica.clock = nil
+	for _, id := range []string{"a", "c", "d"} {
+		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
+	}
+	awaitSessionCopy(t, replica, "a", "c", "d")
+	current, lagging := sessionListServer(t, d), sessionListServer(t, replica)
+	proxy.FreezeServerReplies()
+	t.Cleanup(proxy.Restore)
+	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
+	if ids := readSessionPage(t, lagging, "/v1/sessions").ids; !slices.Equal(ids, []string{"a", "c", "d"}) {
+		t.Fatalf("the lagging listener lists %v, want a, c and d: its copy must serve without b", ids)
+	}
+
+	first := readSessionPage(t, current, "/v1/sessions?limit=1")
+	if !slices.Equal(first.ids, []string{"a"}) || first.total != 4 || first.next == "" {
+		t.Fatalf("the first page of 1 holds %v with total %d and next link %q, want a, total 4 and a next link", first.ids, first.total, first.next)
+	}
+	behind := getSessions(t, lagging, first.next)
+	if retry := behind.Header.Get("Retry-After"); retry != "5" {
+		t.Errorf("the lagging listener's answer to the second page carries Retry-After %q, want 5", retry)
+	}
+	refusedSessionsQuery(t, behind, first.next, http.StatusServiceUnavailable, "refilling")
+	pages := append([]sessionPage{first}, readSessionPages(t, current, first.next)...)
+	if want := [][]string{{"a"}, {"b"}, {"c"}, {"d"}}; !slices.EqualFunc(pageIDs(pages), want, slices.Equal) {
+		t.Errorf("the current listener answers the pages %v, want %v", pageIDs(pages), want)
+	}
+
+	proxy.Restore()
+	if err := replica.sessions.WaitCopyHorizon(testwait.Context(t), d.sessions.CopyHorizon()); err != nil {
+		t.Fatalf("wait for the lagging copy to hold the current copy's horizon: %v", err)
+	}
+	if caught := readSessionPage(t, lagging, first.next); !slices.Equal(caught.ids, []string{"b"}) || caught.total != 4 || caught.next == "" {
+		t.Errorf("once its copy holds b, the lagging listener answers the second page with %v, total %d and next link %q; want b, total 4 and a next link",
+			caught.ids, caught.total, caught.next)
+	}
+
+	proxy.FreezeServerReplies()
+	replica.sessions.Disconnected()
+	if ids := readSessionPage(t, lagging, "/v1/sessions").ids; !slices.Equal(ids, []string{"a", "b", "c", "d"}) {
+		t.Errorf("a listener whose copy lost its stream lists %v without a limit, want a, b, c and d from the copy", ids)
+	}
+	refusedSessionsQuery(t, getSessions(t, lagging, "/v1/sessions?limit=1"), "/v1/sessions?limit=1", http.StatusServiceUnavailable, "refilling")
 }
 
 func TestAFilteredSessionPageLeadsPastTheSessionsItsSelectorsLeaveOut(t *testing.T) {
@@ -245,22 +351,24 @@ func TestASessionListWithoutALimitAnswersTheWholeArrayAlone(t *testing.T) {
 	}
 
 	whole, header := answer("/v1/sessions")
-	if values := header.Values(listenerwire.SessionsTotalHeader); values != nil {
-		t.Errorf("GET /v1/sessions carries %s %q, want none", listenerwire.SessionsTotalHeader, values)
+	if values := header.Values("Envoy-Total"); values != nil {
+		t.Errorf("GET /v1/sessions carries Envoy-Total %q, want none", values)
 	}
 	if page := readSessionPage(t, server, "/v1/sessions"); !slices.Equal(page.ids, []string{"s1", "s2", "s3"}) {
 		t.Fatalf("GET /v1/sessions lists %v, want every session in the order of its id", page.ids)
 	}
-	if filtered, _ := answer("/v1/sessions?machine=test-machine"); !bytes.Equal(filtered, whole) {
-		t.Errorf("GET /v1/sessions?machine=test-machine answered\n%s\nwant the bytes GET /v1/sessions answers:\n%s", filtered, whole)
+	for _, target := range []string{"/v1/sessions?machine=test-machine", "/v1/sessions?title=%ZZ&dir=%2Ftest"} {
+		if filtered, _ := answer(target); !bytes.Equal(filtered, whole) {
+			t.Errorf("GET %s answered\n%s\nwant the bytes GET /v1/sessions answers:\n%s", target, filtered, whole)
+		}
 	}
-	for _, target := range []string{"/v1/sessions?limit=3", "/v1/sessions?limit=" + strconv.Itoa(listenerwire.MaxSessionPageLimit)} {
+	for _, target := range []string{"/v1/sessions?limit=3", "/v1/sessions?limit=1000"} {
 		page, header := answer(target)
 		if !bytes.Equal(page, whole) {
 			t.Errorf("GET %s answered\n%s\nwant the bytes GET /v1/sessions answers:\n%s", target, page, whole)
 		}
-		if total, ok := listenerwire.SessionsTotal(header); !ok || total != 3 {
-			t.Errorf("GET %s carries %s %q, want 3", target, listenerwire.SessionsTotalHeader, header.Values(listenerwire.SessionsTotalHeader))
+		if totals := header.Values("Envoy-Total"); !slices.Equal(totals, []string{"3"}) {
+			t.Errorf("GET %s carries Envoy-Total %q, want 3", target, totals)
 		}
 	}
 }
@@ -269,51 +377,89 @@ func TestAPageTokenCarriesOnlyTheReadItsSelectorsMade(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	for _, id := range []string{"s1", "s2", "s3", "s4"} {
-		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
+		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id, Dir: "/test/work"})
 	}
 	server := sessionListServer(t, d)
-	first := readSessionPage(t, server, "/v1/sessions?limit=1&machine=test-machine")
-	next, err := url.Parse(first.next)
-	if err != nil || first.next == "" {
-		t.Fatalf("the first page's next link is %q (%v), want a target", first.next, err)
-	}
-	token := next.Query().Get(listenerwire.SessionsPageTokenKey)
-	if token == "" {
-		t.Fatalf("the next link %q carries no page_token", first.next)
-	}
-	escaped := url.QueryEscape(token)
+	token := url.QueryEscape(pageTokenOf(t, readSessionPage(t, server, "/v1/sessions?limit=1&machine=test-machine")))
 
 	for _, test := range []struct {
 		query string
 		want  []string
 		next  bool
 	}{
-		{"limit=2&machine=test-machine&page_token=" + escaped, []string{"s2", "s3"}, true},
-		{"machine=test-machine&page_token=" + escaped, []string{"s2", "s3", "s4"}, false},
+		{"limit=2&machine=test-machine&page_token=" + token, []string{"s2", "s3"}, true},
+		{"machine=test-machine&page_token=" + token, []string{"s2", "s3", "s4"}, false},
+		{"page_token=" + token + "&subagents=true&untitled=true&machine=test-machine&limit=1", []string{"s2"}, true},
 	} {
 		target := "/v1/sessions?" + test.query
 		if page := readSessionPage(t, server, target); !slices.Equal(page.ids, test.want) || (page.next != "") != test.next || page.total != 4 {
 			t.Errorf("GET %s lists %v with total %d and next link %q, want %v, total 4 and a next link %v", target, page.ids, page.total, page.next, test.want, test.next)
 		}
 	}
+	for _, selectors := range []string{
+		"",
+		"machine=other-machine",
+		"machine=test-machine&ids=",
+		"machine=test-machine&ids=s2,s3",
+		"machine=test-machine&include=unresponsive",
+		"machine=test-machine&dir=%2Ftest",
+		"machine=test-machine&title=worker",
+		"machine=test-machine&subagents=false",
+		"machine=test-machine&untitled=false",
+		"machine=test-machine&exclude_ids=s9",
+	} {
+		target := "/v1/sessions?limit=1&" + selectors + "&page_token=" + token
+		refusedSessionsQuery(t, getSessions(t, server, target), target, http.StatusBadRequest, "page_token_filters", "page_token")
+	}
+}
+
+func TestASessionListRefusesAPagingKeyOrTokenItCannotRead(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for _, id := range []string{"s1", "s2"} {
+		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
+	}
+	server := sessionListServer(t, d)
+	issued := pageTokenOf(t, readSessionPage(t, server, "/v1/sessions?limit=1"))
+	raw, err := base64.RawURLEncoding.DecodeString(issued)
+	var fields map[string]any
+	if err == nil {
+		err = json.Unmarshal(raw, &fields)
+	}
+	if err != nil {
+		t.Fatalf("decode the issued page token %q: %v", issued, err)
+	}
+	fields["stream"] = 1
+	replaced, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := func(token string) string { return base64.RawURLEncoding.EncodeToString([]byte(token)) }
 
 	for _, refused := range []struct {
 		query string
 		code  string
 		key   string
 	}{
-		{"limit=1&machine=other-machine&page_token=" + escaped, listenerwire.CodePageTokenFilters, listenerwire.SessionsPageTokenKey},
-		{"limit=1&page_token=" + escaped, listenerwire.CodePageTokenFilters, listenerwire.SessionsPageTokenKey},
-		{"limit=1&machine=test-machine&page_token=not-a-token%21", listenerwire.CodePageTokenInvalid, listenerwire.SessionsPageTokenKey},
-		{"limit=0", "", listenerwire.SessionsLimitKey},
-		{"limit=" + strconv.Itoa(listenerwire.MaxSessionPageLimit+1), "", listenerwire.SessionsLimitKey},
-		{"subagents=maybe", "", listenerwire.SessionsSubagentsKey},
+		{"limit=0", "", "limit"},
+		{"limit=1001", "", "limit"},
+		{"limit=", "", "limit"},
+		{"limit=%ZZ", "", "limit"},
+		{"limit=1&limit=2", "", "limit"},
+		{"page_token=", "page_token_invalid", "page_token"},
+		{"page_token=%ZZ", "page_token_invalid", "page_token"},
+		{"page_token=not-a-token%21", "page_token_invalid", "page_token"},
+		{"limit=1&page_token=" + issued + "&page_token=" + issued, "page_token_invalid", "page_token"},
+		{"page_token=" + encoded(`{"v":2,"after":"s1","selectors":"x","total":2}`), "page_token_invalid", "page_token"},
+		{"page_token=" + encoded(`{"v":1,"after":"","selectors":"x","total":2}`), "page_token_invalid", "page_token"},
+		{"page_token=" + encoded(`{"v":1,"after":"s1","selectors":"x","total":-1}`), "page_token_invalid", "page_token"},
+		{"limit=1&page_token=" + encoded(string(replaced)), "page_token_invalid", "page_token"},
+		{"machine=a&machine=b", "", "machine"},
+		{"subagents=maybe", "", "subagents"},
+		{"subagents=false&subagents=false", "", "subagents"},
+		{"untitled=true&untitled=false", "", "untitled"},
 	} {
-		target := "/v1/sessions?" + refused.query
-		answer := readFilteredQuery[listenerwire.APIError](t, getSessions(t, server, target), target, http.StatusBadRequest)
-		if answer.Code != refused.code || !slices.Equal(answer.Expected, []string{refused.key}) || answer.Error == "" {
-			t.Errorf("GET %s = %+v, want code %q, expected [%s] and an error", target, answer, refused.code, refused.key)
-		}
+		refusedSessionsQuery(t, getSessionsRaw(t, server, refused.query), "/v1/sessions?"+refused.query, http.StatusBadRequest, refused.code, refused.key)
 	}
 }
 
@@ -333,5 +479,32 @@ func TestAnEdgeCallersPagesHoldOnlyTheSessionsItMaySee(t *testing.T) {
 	}
 	if want := [][]string{{"a"}, {"d"}}; !slices.EqualFunc(pageIDs(pages), want, slices.Equal) || !slices.Equal(pageTotals(pages), []int{2, 2}) {
 		t.Errorf("an edge caller of project OUT read the pages %v with totals %v, want %v with total 2 on each", pageIDs(pages), pageTotals(pages), want)
+	}
+}
+
+func TestAPrivateProjectsSessionNeitherFillsNorCountsInAPageOfATokenThatDoesNotNameIt(t *testing.T) {
+	t.Parallel()
+	const service = "ses_service_for_priv"
+	rig := newPrivateRig(t)
+	_, intruder := rig.ownedPrivRole(t)
+	rig.makePrivate(t, "PRIV")
+	rig.serviceSession(t, service)
+	target := "/v1/sessions?limit=1&ids=" + privOwner + "," + service
+	for _, reader := range []struct {
+		name  string
+		token string
+		want  string
+		total string
+		next  bool
+	}{
+		{"the INFRA token", intruder, service, "1", false},
+		{"a token naming PRIV (control)", rig.personToken("ses_priv_reader", "INFRA", "PRIV"), privOwner, "2", true},
+	} {
+		answer := rig.call(t, http.MethodGet, reader.token, target, "")
+		rows := listed(t, answer)
+		if _, shown := rows[reader.want]; len(rows) != 1 || !shown || answer.Header().Get("Envoy-Total") != reader.total || (answer.Header().Get("Link") != "") != reader.next {
+			t.Errorf("%s's GET %s lists %d rows (%s shown: %t) with Envoy-Total %q and Link %q; want only %s, total %s and a next link %t",
+				reader.name, target, len(rows), reader.want, shown, answer.Header().Get("Envoy-Total"), answer.Header().Get("Link"), reader.want, reader.total, reader.next)
+		}
 	}
 }
