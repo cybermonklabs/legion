@@ -291,8 +291,8 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx := testwait.Context(t)
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds := &waitBounds{wait: &lockWaitBounds{lock: `select pg_advisory_lock($1)`}}
-	traced := storetest.TracedStore(t, database, bounds)
+	bounds, waits := &waitBounds{}, recordLockWaits(t, database)
+	traced := waits.store(t, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
 	booted := make(chan error, 1)
@@ -324,7 +324,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
-	bounds.wait.requireNone(t, "the boot's wait for the step's lock")
+	waits.requireNone(t, "the boot's wait for the step's lock")
 	if !askNodeStands(t, database, ask) {
 		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
