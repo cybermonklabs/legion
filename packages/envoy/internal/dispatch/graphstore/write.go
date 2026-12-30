@@ -110,7 +110,7 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversatio
 		return nil
 	}
 	if !queueSourceLocks(b, nodes, len(tuples), func(index int) Tuple { return tuples[index] }, nil, store.GraphSourceLockInputs{}) {
-		return
+		return nil
 	}
 	mark := int64(0)
 	if len(nodes) > 0 {
