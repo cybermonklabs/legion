@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
@@ -179,6 +180,7 @@ func (m *SlackLogin) Metadata(ctx context.Context, req MintRequest) (Metadata, e
 	return Metadata{}, nil
 }
 func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
+	ctx = serviceends.WithJudge(ctx, nil)
 	value, err := ParseValue(typeSlackLogin, req.Value)
 	if err != nil {
 		return Minted{}, err

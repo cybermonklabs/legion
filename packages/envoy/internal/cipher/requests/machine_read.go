@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -1071,9 +1072,11 @@ func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served pol
 // refusal of the stored value itself (secrets.ErrMintStoredValue) is no leaving, since it was made
 // before any call and the value is as bad whoever waits: it also has the policy refuse the secret
 // as value-malformed, at version and under secretType, under the release's bound rather than its
-// caller's cancellation (withoutCaller).
+// caller's cancellation (withoutCaller). A mint that was not sent because its caller has ended, or
+// because nobody could read whether it has (serviceends.Judge), is no failed mint: it is answered
+// as it is and writes no line.
 func (m *Machine) typeRefused(ctx context.Context, name, secretType, version string, err error) error {
-	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
+	if errors.Is(err, secrets.ErrMintNarrowingRefused) || errors.Is(err, serviceends.ErrEnded) || errors.Is(err, serviceends.ErrUnjudged) {
 		return err
 	}
 	if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {

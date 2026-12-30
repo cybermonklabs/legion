@@ -7,8 +7,8 @@
  		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
  		return caller{}, false
  	}
--	if s.refuseEndedCaller(w, r, verified) {
-+	if false && s.refuseEndedCaller(w, r, verified) {
+-	if s.refuseEndedCaller(w, r, verified) || s.refuseServiceEndedAtHold(w, r, verified) {
++	if s.refuseServiceEndedAtHold(w, r, verified) {
  		return caller{}, false
  	}
  	return caller{path: who}, true
