@@ -3,33 +3,32 @@ package nativeclient
 import (
 	"maps"
 	"slices"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type followRemoval struct {
 	topic, reason string
 	list          listNumber
+	heard         uint64
 	isTold        bool
 	saves         uint64
 }
 
-func (r *followRemoval) isOlderThan(list listNumber) bool {
-	return list.logID == r.list.logID && list.seq > r.list.seq
+func (r *followRemoval) isOlderThan(list listNumber, try uint64) bool {
+	return try > r.heard || list.logID == r.list.logID && list.seq > r.list.seq
 }
 
-func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, stored native.SessionListRequest, off []string) {
+func (f *follows) hearsRemovals(n *followNews, list listNumber, sent followSent, off []string) {
 	has := n.list
 	for t, r := range f.removals {
 		holds := slices.Contains(has.topics, t)
 		switch {
-		case slices.Contains(stored.Add, t), slices.Contains(stored.Remove, t) && r.isOlderThan(list):
+		case slices.Contains(sent.request.Add, t), slices.Contains(sent.request.Remove, t) && r.isOlderThan(list, sent.number):
 			delete(f.removals, t)
 		case has.takenOff[t] != "":
-			if list.logID != r.list.logID || r.isOlderThan(list) {
-				r.list = list
+			if list.logID != r.list.logID || r.isOlderThan(list, sent.number) {
+				r.list, r.heard = list, f.calls
 			}
-		case r.isTold && saves >= r.saves, holds && r.isOlderThan(list) && !slices.Contains(off, t):
+		case r.isTold && sent.saves >= r.saves, holds && r.isOlderThan(list, sent.number) && !slices.Contains(off, t):
 			delete(f.removals, t)
 		case holds:
 			has.takenOff[t] = r.reason
@@ -41,7 +40,7 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, st
 	maps.DeleteFunc(has.leaves, func(t string, _ []string) bool { return has.takenOff[t] != "" })
 	for _, t := range slices.Sorted(maps.Keys(has.takenOff)) {
 		if r := f.removals[t]; r == nil || r.reason != has.takenOff[t] {
-			f.removals[t] = &followRemoval{topic: t, reason: has.takenOff[t], list: list}
+			f.removals[t] = &followRemoval{topic: t, reason: has.takenOff[t], list: list, heard: f.calls}
 			n.removals = append(n.removals, f.removals[t])
 		}
 	}

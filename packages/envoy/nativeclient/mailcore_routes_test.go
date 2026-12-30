@@ -237,36 +237,56 @@ func TestMailCore_RI1_RightsThatChangeThereAndBack(t *testing.T) {
 	})
 }
 
-func TestMailCore_FO24_NewRightsInAPauseGoAtOnceOnTheNextConnection(t *testing.T) {
+func TestMailCore_FO24_WhichConnectionEndsAPause(t *testing.T) {
 	t.Parallel()
-	w := signedCore(t)
-	theirs := func(seq uint64) native.SessionListResult {
-		a := coreList(native.SessionListStatusChanged, seq)
-		a.ContextID = fmt.Sprint("theirs ", seq)
-		return a
-	}
-	at := listAt(120)
-	w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
-	w.pump()
-	for seq := uint64(120); seq < 123; seq++ {
-		for w.list == nil {
-			if w.c.list.tokenAsked {
-				w.c.list.renewed("ours", w.now)
-			} else {
-				w.now = w.c.wake(w.now)
-			}
+	for name, run := range map[string]struct {
+		changes          int
+		context          string
+		isRenewed, waits bool
+	}{
+		"the token for the first changed, the same rights":    {1, "ours", true, false},
+		"the token for the first changed, other rights":       {1, "narrow", true, false},
+		"the token for a later changed, the same rights":      {3, "ours", true, true},
+		"the token for a later changed, other rights":         {3, "narrow", true, true},
+		"the host has new rights, and no token was asked for": {0, "narrow", true, false},
+		"the connection breaks, and no token was asked for":   {0, "ours", false, false},
+		"the connection breaks while the token is on its way": {3, "ours", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			at := listAt(120)
+			w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
 			w.pump()
-		}
-		w.answer(theirs(seq))
-		if w.save != nil {
-			w.persist()
-		}
-	}
-	if wakes := w.c.wake(w.now); w.list != nil || !wakes.After(w.now) {
-		t.Fatalf("the list %+v goes and the library wakes at %s, want its pause", w.list, wakes)
-	}
-	w.reconnects("narrow")
-	if w.list == nil {
-		t.Fatal("under the new rights no list goes on the next connection")
+			theirs := func(seq uint64) native.SessionListResult {
+				a := coreList(native.SessionListStatusChanged, seq)
+				a.ContextID = fmt.Sprint("theirs ", seq)
+				return a
+			}
+			for seq := uint64(120); seq < 120+uint64(run.changes); seq++ {
+				for w.list == nil {
+					if w.c.list.tokenAsked {
+						w.c.list.renewed("ours", w.now)
+					} else {
+						w.now = w.c.wake(w.now)
+					}
+					w.pump()
+				}
+				w.answer(theirs(seq))
+				if w.save != nil {
+					w.persist()
+				}
+			}
+			if w.c.list.tokenAsked != (run.changes > 0) {
+				t.Fatalf("a token is asked for %t after %d changed", w.c.list.tokenAsked, run.changes)
+			}
+			w.list = nil
+			w.c.disconnect()
+			w.c.connect(run.context, []string{"P", "Q"}, run.isRenewed, w.now)
+			w.pump()
+			if waits := w.list == nil; waits != run.waits {
+				t.Fatalf("on the new connection %+v goes, want the list to wait %t", w.list, run.waits)
+			}
+		})
 	}
 }

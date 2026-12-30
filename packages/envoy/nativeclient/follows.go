@@ -238,8 +238,14 @@ func newFollows(session string, limits followLimits, fresh bool, saved followRec
 	return f
 }
 
-func (f *follows) connect(changed bool, now time.Time) {
-	f.online, f.tries, f.adding, f.pauses.until = true, nil, nil, time.Time{}
+func (f *follows) connect(changed, isAsked bool, now time.Time) {
+	f.online, f.tries, f.adding = true, nil, nil
+	switch {
+	case !isAsked:
+		f.pauses.until = time.Time{}
+	case f.restateAt.After(f.pauses.until):
+		f.pauses.until = f.restateAt
+	}
 	again := f.call.at
 	f.call.connected(now)
 	if f.state() == listEnds {
@@ -1058,7 +1064,7 @@ func (f *follows) beats(h followBeat, now time.Time) bool {
 	if a := f.adoption; a != nil && a.result.List.LogID == h.list.logID {
 		a.off = joined(a.off, slices.Collect(maps.Keys(has.takenOff)))
 	}
-	f.hearsRemovals(&n, h.list, h.saves, native.SessionListRequest{}, nil)
+	f.hearsRemovals(&n, h.list, followSent{saves: h.saves}, nil)
 	if len(n.removals) > 0 {
 		f.tell(n)
 	}

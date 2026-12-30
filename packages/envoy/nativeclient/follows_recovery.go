@@ -242,16 +242,18 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 	if r.PathChangeSaved != "" {
 		has.path = r.PathChangeSaved
 	}
-	context, stored := r.ContextID, native.SessionListRequest{}
+	context := r.ContextID
 	if r.Status == native.SessionListStatusStored {
-		context, stored = sent.context, sent.request
+		context = sent.context
+	} else {
+		sent.request = native.SessionListRequest{}
 	}
 	if context != f.rights.context {
 		f.rights = followRights{context: context}
 	}
 	f.takes(r.List)
 	n.list, n.isAdopted = &has, true
-	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, sent.saves, stored, off)
+	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, sent, off)
 	f.judges(&n, r)
 	if r.Gap != nil && !f.gapped[r.List.SessionListBase] {
 		g := *r.Gap

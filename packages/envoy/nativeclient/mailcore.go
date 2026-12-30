@@ -38,13 +38,13 @@ func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 	return c
 }
 
-func (c *mailCore) connect(context string, projects []string, now time.Time) {
-	changed := context != c.context
+func (c *mailCore) connect(context string, projects []string, isRenewed bool, now time.Time) {
+	changed, isAsked := context != c.context, isRenewed && c.list.tokenAsked
 	c.context, c.projects = context, slices.Clone(projects)
-	if changed {
+	if changed || isAsked {
 		c.list.renewed(context, now)
 	}
-	c.list.connect(changed, now)
+	c.list.connect(changed, isAsked, now)
 	c.box.connect(now)
 	c.settles()
 }

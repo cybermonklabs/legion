@@ -333,7 +333,7 @@ func TestFollows_FO16_ANewSessionIsSaidUntilItsFirstList(t *testing.T) {
 	w.core = newFollows(me, followSearchLimits(), true, followRecord{}, nil)
 	w.air = nil
 	w.core.renewed(w.context, w.now)
-	w.core.connect(true, w.now)
+	w.core.connect(true, false, w.now)
 	w.pump()
 	w.plays(t, "the list is answered", "the host gives its list", "the answer is lost", "time passes", "the list is answered", "the list is answered",
 		"the service has no list any more", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves", "the list is answered")
@@ -493,7 +493,7 @@ func TestFollows_AnotherListOnTheSameBaseIsNoReasonToHurry(t *testing.T) {
 func TestFollows_LO10_TheListsNumberFalls(t *testing.T) {
 	t.Parallel()
 	w := signsIn(t)
-	w.plays(t, "the log loses its end", "a heartbeat goes out", "the heartbeat is answered")
+	w.plays(t, "the log loses a million lists", "a heartbeat goes out", "the heartbeat is answered")
 	if want := (listNumber{"l1", 11}); w.core.first != want {
 		t.Errorf("heartbeat changed threshold to %+v, want %+v", w.core.first, want)
 	}
@@ -589,7 +589,7 @@ func TestFollows_FO6_AWholeListNeverIncludesUnansweredChanges(t *testing.T) {
 func TestFollows_FO20_SavedPositionStartsAndSurvivesNoList(t *testing.T) {
 	base := &native.SessionListBase{LogID: "earlier", ListSeq: 90211, Write: callID(91)}
 	f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}}}, nil)
-	f.connect(true, boxStart)
+	f.connect(true, false, boxStart)
 	first := f.next(boxStart, false).list
 	if first == nil || first.Base == nil || *first.Base != *base || !first.Start || len(first.Add) != 0 {
 		t.Fatalf("first request = %+v, want saved triple and no change", first)
@@ -605,7 +605,7 @@ func TestFollows_FO28_OnlyEqualStaysAreCompared(t *testing.T) {
 		t.Run(callID(pair[0])+"/"+callID(pair[1]), func(t *testing.T) {
 			base := &native.SessionListBase{LogID: "l1", ListSeq: 10, Write: callID(10)}
 			f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}, cameBy: pair[0]}}, nil)
-			f.connect(true, boxStart)
+			f.connect(true, false, boxStart)
 			f.next(boxStart, false)
 			l := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 11, Write: callID(11)}, CameBy: pair[1]}
 			f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusChanged, List: l}}, boxStart)
@@ -758,7 +758,7 @@ func TestFollows_FO30_AnswerCounterAndNewsKeepTheirAnswer(t *testing.T) {
 	if f.answers != start+1 {
 		t.Fatal("earlier connection answer advanced counter")
 	}
-	f.connect(false, w.now)
+	f.connect(false, false, w.now)
 	f.next(w.now, false)
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusChanged, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 21, Write: callID(21)}, Topics: []string{topicA, topicB, topicC}}}}, w.now)
 	n := f.next(w.now.Add(5*time.Second), false).news
@@ -945,7 +945,7 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 			changes = append(changes, followChange{topic: topicC, ends: true, number: 400, id: "host-end"})
 		}
 		restarted := newFollows(me, followSearchLimits(), false, followRecord{followed: *n.list}, changes)
-		restarted.connect(true, w.now)
+		restarted.connect(true, false, w.now)
 		r := restarted.next(w.now, false).list
 		if r == nil || len(r.Add)+len(r.Remove) != 0 {
 			t.Fatal("restart change preceded sign-in")
@@ -1021,7 +1021,7 @@ func TestFollows_LO14_WriteIdentityAndUnreadableBase(t *testing.T) {
 func TestFollows_LO15_StartupBaseAndRunningNewLogAreDifferent(t *testing.T) {
 	base := &native.SessionListBase{LogID: "old", ListSeq: 90, Write: callID(90)}
 	f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}}}, nil)
-	f.connect(true, boxStart)
+	f.connect(true, false, boxStart)
 	r := f.next(boxStart, false).list
 	if r == nil || r.Base == nil || *r.Base != *base || r.Whole {
 		t.Fatalf("startup did not send old proof: %+v", r)

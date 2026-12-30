@@ -17,7 +17,7 @@ func listIn(log string, seq, cameBy uint64, topics ...string) *native.SessionLis
 func startsWith(t *testing.T, saved followRecord, changes ...followChange) *follows {
 	t.Helper()
 	f := newFollows(me, followSearchLimits(), false, saved, changes)
-	f.connect(true, boxStart)
+	f.connect(true, false, boxStart)
 	if d := f.next(boxStart, false); d.list == nil || !d.list.Start || d.list.Whole {
 		t.Fatalf("the start is %+v, want a sign-in on the saved base", d.list)
 	}
@@ -644,7 +644,7 @@ func TestFollows_FO12_WhatAnOwnTryMayHaveBroughtIsNoOneElses(t *testing.T) {
 			r.brings("list " + map[bool]string{false: "remove", true: "add"}[ends] + " c, on l1:11")
 			second := r.wishes(topicC, ends)
 			r.f.disconnect()
-			r.f.connect(false, r.now)
+			r.f.connect(false, false, r.now)
 			goes := "list " + map[bool]string{false: "add", true: "remove"}[ends] + " c, on l1:"
 			r.brings(goes + "11")
 			r.hears(changedList("l1", 12, has...))
@@ -680,7 +680,7 @@ func TestFollows_FO12_AWholeListWithoutAnAnswerMayHaveBroughtATopic(t *testing.T
 	r.brings("list start, whole [b a]")
 	r.wishes(topicA, true)
 	r.f.disconnect()
-	r.f.connect(false, r.now)
+	r.f.connect(false, false, r.now)
 	r.brings("list start, whole [b a]")
 	r.hears(changedList("l2", 5, topicB, topicA))
 	r.brings("save l2:5 [b a]", "list start, on l2:5")
@@ -848,7 +848,7 @@ func TestFollows_MV2_AfterALostAnswerOnlyWhatTheHostDoesNotFollowIsTold(t *testi
 			r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
 			r.brings("list start, whole [c], since the move 7, path 7.l1, on l1:10")
 			r.f.disconnect()
-			r.f.connect(false, r.now)
+			r.f.connect(false, false, r.now)
 			r.brings("list start, whole [c], since the move 7, path 7.l1, on l1:10")
 			r.hears(changedIn(7, 5, topicC, topicA))
 			r.brings("save l2:5 [c a]", "list start, path 7.l1, on l2:5")
@@ -986,7 +986,7 @@ func TestFollows_MV2_ARestartKeepsWhatCameWithoutAWord(t *testing.T) {
 			r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
 			r.brings("list start, whole [c], since the move 7, path 7.l1, on l1:10")
 			r.f.disconnect()
-			r.f.connect(false, r.now)
+			r.f.connect(false, false, r.now)
 			r.f.next(r.now, false)
 			r.hears(changedIn(7, 5, topicC, topicA))
 			r.brings("save l2:5 [c a]", "list start, path 7.l1, on l2:5")

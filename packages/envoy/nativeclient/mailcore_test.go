@@ -79,7 +79,7 @@ func (w *coreCase) starts() {
 func (w *coreCase) connects(context string) {
 	w.t.Helper()
 	w.list, w.read = nil, nil
-	w.c.connect(context, []string{"P", "Q"}, w.now)
+	w.c.connect(context, []string{"P", "Q"}, false, w.now)
 	w.pump()
 }
 
@@ -457,7 +457,7 @@ func TestMailCore_FO26_ALossKeepsTheRightsAndTheTimeOfItsAnswer(t *testing.T) {
 	}
 	w.now = at("10:07:00")
 	w.c.disconnect()
-	w.c.connect("fresh", []string{"Q"}, w.now)
+	w.c.connect("fresh", []string{"Q"}, false, w.now)
 	w.hostGives()
 	w.savesMissing(100, coverageWord{"P", at("10:00:00"), at("10:04:00")})
 }

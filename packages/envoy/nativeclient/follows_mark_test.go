@@ -247,12 +247,12 @@ func TestFollows_FO5_TheQuestionToTheHostStands(t *testing.T) {
 			},
 			"a new connection": func(r *followRun) {
 				r.f.disconnect()
-				r.f.connect(false, r.now)
+				r.f.connect(false, false, r.now)
 			},
 			"new rights": func(r *followRun) {
 				r.f.disconnect()
 				r.f.renewed("other rights", r.now)
-				r.f.connect(true, r.now)
+				r.f.connect(true, false, r.now)
 			},
 		} {
 			t.Run(name+"/"+what, func(t *testing.T) {
@@ -292,7 +292,7 @@ func TestFollows_FO5_TheQuestionToTheHostStands(t *testing.T) {
 func TestFollows_FO5_ANewSessionHasNoMark(t *testing.T) {
 	t.Parallel()
 	r := &followRun{t, newFollows(me, followSearchLimits(), true, followRecord{}, nil), boxStart}
-	r.f.connect(true, r.now)
+	r.f.connect(true, false, r.now)
 	r.brings("list start, new")
 	r.hears(noList())
 	r.brings("asks the host")
@@ -501,7 +501,7 @@ func TestFollows_LO11_ALowerWholeListKeepsTheFirstList(t *testing.T) {
 	}
 	r.f.disconnect()
 	r.f.renewed("other rights", r.now)
-	r.f.connect(true, r.now)
+	r.f.connect(true, false, r.now)
 	r.f.next(r.now, false)
 	r.hears(storedList("l1", 9, topicC))
 	if m := r.f.mail(); !m.reads || m.first != (listNumber{"l1", 9}) {
@@ -757,8 +757,8 @@ func TestFollows_LO11_AFollowAndAnEndOutliveAStopAfterEachStep(t *testing.T) {
 		ends   bool
 		events []string
 	}{
-		"a follow, and a lower list": {topicA, false, slices.Concat(signedIn, []string{"the agent follows A", "the list is answered", "the log loses its end", "another program stores its list", "another program ends A"}, isLower, []string{"the list is answered", "the host saves"})},
-		"an end, and a lower list":   {topicC, true, slices.Concat(signedIn, []string{"the agent ends C", "the list is answered", "the log loses its end", "another program stores its list", "another program follows C"}, isLower)},
+		"a follow, and a lower list": {topicA, false, slices.Concat(signedIn, []string{"the agent follows A", "the list is answered", "the log loses a million lists", "another program stores its list", "another program ends A"}, isLower, []string{"the list is answered", "the host saves"})},
+		"an end, and a lower list":   {topicC, true, slices.Concat(signedIn, []string{"the agent ends C", "the list is answered", "the log loses a million lists", "another program stores its list", "another program follows C"}, isLower)},
 		"a follow, and no list":      {topicA, false, slices.Concat(marked, []string{"the agent follows A", "the list is answered"}, isWhole())},
 		"an end, and no list":        {topicC, true, slices.Concat(marked, []string{"the agent ends C", "the list is answered"}, isWhole("another program follows C"))},
 	} {
