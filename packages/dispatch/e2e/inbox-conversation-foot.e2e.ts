@@ -10,6 +10,7 @@ import {
   createProject,
   editArtifact,
   getInbox,
+  markThreadRead,
   requestApproval,
   withOpenedAsk,
 } from "./api";
@@ -1204,6 +1205,119 @@ test("at 1440 px → and ← scroll a wide code block that Tab gave the focus an
   await page.keyboard.press(first === opened ? "ArrowRight" : "ArrowLeft");
   await expect.poll(selected, { message: "the key steps to the other item" }).not.toBe(opened);
 });
+
+const LATE_PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="450" viewBox="0 0 600 450"><rect width="600" height="450" fill="#4a7a6a"/></svg>`;
+
+interface LatePicture {
+  readonly body: string;
+  readonly load: () => void;
+}
+
+async function latePicture(page: Page, name: string): Promise<LatePicture> {
+  const gate = Promise.withResolvers<void>();
+  const address = `/api/v1/issues/FOOT-1/artifacts/${name}/versions/1`;
+  await page.route(`**${address}`, async (route) => {
+    await gate.promise;
+    await route.fulfill({ body: LATE_PICTURE, contentType: "image/svg+xml" });
+  });
+  return { body: `![${name}](${address})`, load: gate.resolve };
+}
+
+async function newestReply(card: Locator): Promise<{ below: number; height: number; top: number }> {
+  return foot(card)
+    .locator("[data-foot-replies]")
+    .evaluate((area) => {
+      const newest = [...area.querySelectorAll("[data-reply], [data-inbox-thread-turn]")].at(-1);
+      if (newest === undefined) throw new Error("the conversation has no reply");
+      const room = area.getBoundingClientRect();
+      const reply = newest.getBoundingClientRect();
+      return {
+        below: reply.bottom - room.bottom,
+        height: reply.height,
+        top: reply.top - room.top,
+      };
+    });
+}
+
+for (const kind of ["question", "thread"] as const) {
+  // SLOW(>=2s): one item whose newest reply holds a picture seeded, the picture held until the conversation is drawn, then a reply sent.
+  test(`at 1440 px a late picture in a ${kind}'s newest reply leaves the reply's end in view and the reader's own sent reply in its place, and moves nothing once the reader has scrolled`, async ({
+    page,
+  }) => {
+    const seeded = await seedKind(kind, 0);
+    const root = seeded.row.replace(/^reply:/, "");
+    const say = (body: string) =>
+      createComment(
+        "FOOT-1",
+        kind === "question" ? { ask_id: root, body } : { body, reply_to: root },
+        asSession()
+      );
+    for (let place = 1; place <= 3; place++) await say(`${replyText(place)}\n\n${WORDS}`);
+    const picture = await latePicture(page, "lease-map");
+    const newest = await say(`${replyText(4)}\n\n${picture.body}\n\nThe map is above.`);
+    if (kind === "thread") await markThreadRead(root, newest.created_at);
+
+    const card = await openItem(page, WINDOWS[0] as Config, seeded);
+    await openTheConversation(card);
+    await expect(conversation(card).getByText("The map is above.")).toBeVisible();
+    await twoFrames(page);
+    const before = await newestReply(card);
+    expect(before.below, "the newest reply's end in view").toBeLessThanOrEqual(1);
+    picture.load();
+    await expect
+      .poll(async () => (await newestReply(card)).height, {
+        message: "the picture grows the reply",
+      })
+      .toBeGreaterThan(before.height + 100);
+    await twoFrames(page);
+    expect((await newestReply(card)).below, "its end stays in view").toBeLessThanOrEqual(1);
+
+    const later = await latePicture(page, "ledger-map");
+    const box = foot(card).getByRole("textbox").first();
+    await box.click();
+    await page.keyboard.type(`Mine: ${later.body}`);
+    await page.keyboard.press("Control+Enter");
+    await expect(box, "the reply is sent").toHaveValue("");
+    await expect(conversation(card).getByText("Mine:")).toBeVisible();
+    await twoFrames(page);
+    const sent = await newestReply(card);
+    expect(sent.below, "the reader's own reply in view").toBeLessThanOrEqual(1);
+    later.load();
+    await expect
+      .poll(async () => (await newestReply(card)).height, {
+        message: "the picture grows the reply",
+      })
+      .toBeGreaterThan(sent.height + 100);
+    await twoFrames(page);
+    const settled = await newestReply(card);
+    expect(settled.top, "the reader's own reply starts in view").toBeGreaterThanOrEqual(-1);
+    expect(
+      Math.min(settled.below, settled.top - 12),
+      "the reader's own reply whole, or from its start where it is taller than the room"
+    ).toBeLessThanOrEqual(1);
+
+    const last = await latePicture(page, "last-map");
+    await say(`${replyText(6)}\n\n${last.body}`);
+    await expect(conversation(card).getByText("Reply 6")).toBeVisible();
+    await foot(card).locator("[data-foot-replies]").hover();
+    await page.mouse.wheel(0, -120);
+    const place = () =>
+      foot(card)
+        .locator("[data-foot-replies]")
+        .evaluate((area) => area.scrollTop);
+    await twoFrames(page);
+    const scrolled = await place();
+    const drawn = await newestReply(card);
+    last.load();
+    await expect
+      .poll(async () => (await newestReply(card)).height, {
+        message: "the picture grows the reply",
+      })
+      .toBeGreaterThan(drawn.height + 100);
+    await twoFrames(page);
+    expect(await place(), "the reader's own scroll stays").toBe(scrolled);
+  });
+}
 
 async function replyPlaces(card: Locator): Promise<string[]> {
   return conversation(card).evaluate((part) =>

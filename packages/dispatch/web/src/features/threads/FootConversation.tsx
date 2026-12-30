@@ -27,6 +27,7 @@ import { isViewer } from "../refs/actor";
 import { PlainText } from "../refs/plain-text";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
+import { useRepliesPlace } from "./replies-place";
 
 export interface FootReply {
   readonly author: Actor;
@@ -39,9 +40,6 @@ export interface FootReply {
 const OPENING_MS = 2500;
 
 const DRAWING = '[aria-busy="true"]';
-const REPLY = "[data-inbox-thread-turn], [data-reply]";
-const UNREAD_REPLY = "[data-inbox-thread-unread], [data-reply-unread]";
-const REPLIES_TOP_ROOM = 12;
 
 const readersChoices = new WeakMap<QueryClient, Map<string, boolean>>();
 
@@ -174,43 +172,6 @@ function useFootOpen(
   return [state, choose];
 }
 
-function showFrom(replies: HTMLElement, reply: Element | undefined): void {
-  if (reply === undefined) return;
-  const top = reply.getBoundingClientRect().top - replies.getBoundingClientRect().top;
-  replies.scrollTop += top - replies.clientTop - REPLIES_TOP_ROOM;
-}
-
-function useRepliesPlace(
-  area: RefObject<HTMLElement | null>,
-  { count, mine, open, sent }: { count: number; mine: boolean; open: boolean; sent: boolean }
-): void {
-  const placed = useRef<{ readonly count: number; readonly open: boolean }>({ count, open: false });
-  useLayoutEffect(() => {
-    const was = placed.current;
-    placed.current = { count, open };
-    const replies = area.current;
-    if (!open || replies === null) return;
-    if (!was.open) {
-      const unread = sent ? null : replies.querySelector(UNREAD_REPLY);
-      if (unread === null) replies.scrollTop = replies.scrollHeight;
-      else showFrom(replies, unread);
-      return;
-    }
-    const landed = count - was.count;
-    if (landed <= 0) return;
-    const drawn = [...replies.querySelectorAll(REPLY)];
-    if (mine) {
-      showFrom(replies, drawn.at(-1));
-      return;
-    }
-    const lastSeen = drawn.at(-landed - 1);
-    const sawTheEnd =
-      lastSeen === undefined ||
-      lastSeen.getBoundingClientRect().bottom <= replies.getBoundingClientRect().bottom + 1;
-    if (sawTheEnd) showFrom(replies, drawn.at(-landed));
-  }, [area, count, mine, open, sent]);
-}
-
 function UnreadDot(): ReactNode {
   return (
     <span
@@ -265,7 +226,7 @@ export function FootConversation({
     if (open || mine) setSeen(newest.id);
   }, [mine, newest.id, open]);
   const fresh = !open && !mine && (unread || newest.id !== seen);
-  useRepliesPlace(area, { count, mine, open, sent });
+  useRepliesPlace(area, { count, mine, open, sent, unread });
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape inside the conversation closes it; the keys belong to the line and the replies it holds.
     <div
@@ -280,13 +241,13 @@ export function FootConversation({
     >
       {open ? (
         <div
-          className="space-y-4 overflow-y-auto px-4 pt-3 pb-2 max-md:px-3"
+          className="overflow-y-auto px-4 pt-3 pb-2 max-md:px-3"
           data-foot-replies=""
           id={areaId}
           ref={area}
           style={cap > 0 ? { maxHeight: `${cap}px` } : undefined}
         >
-          {children}
+          <div className="space-y-4">{children}</div>
         </div>
       ) : null}
       {/* biome-ignore lint/plugin/native-control: the conversation's line, one full-width row with the newest reply's writer, age and words, the count and the chevron; the design's buttons take no className and draw a control's box, so none can draw this row */}

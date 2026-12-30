@@ -1,0 +1,117 @@
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+
+import { movesTheReader } from "../doc/readers-scroll";
+import { AnchoringHold } from "../shell/native-anchoring";
+
+const REPLY = "[data-inbox-thread-turn], [data-reply]";
+const UNREAD_REPLY = "[data-inbox-thread-unread], [data-reply-unread]";
+const REPLIES_TOP_ROOM = 12;
+const READERS_PRESSES = ["click", "pointerdown", "touchmove", "wheel"] as const;
+
+interface HeldPlace {
+  readonly keep: () => void;
+  readonly letGo: () => void;
+}
+
+function holdPlace(replies: HTMLElement, content: Element, place: () => void): HeldPlace {
+  const anchoring = new AnchoringHold();
+  const reader = new AbortController();
+  let left = 0;
+  const keep = () => {
+    if (reader.signal.aborted) return;
+    place();
+    left = replies.scrollTop;
+  };
+  const sizes = new ResizeObserver(keep);
+  const letGo = () => {
+    reader.abort();
+    sizes.disconnect();
+    anchoring.release();
+  };
+  const heard = { capture: true, passive: true, signal: reader.signal };
+  for (const press of READERS_PRESSES) replies.addEventListener(press, letGo, heard);
+  replies.addEventListener(
+    "keydown",
+    (event) => {
+      if (movesTheReader(event)) letGo();
+    },
+    heard
+  );
+  replies.addEventListener(
+    "scroll",
+    () => {
+      if (Math.abs(replies.scrollTop - left) >= 1) letGo();
+    },
+    heard
+  );
+  anchoring.hold(replies);
+  sizes.observe(replies);
+  sizes.observe(content);
+  keep();
+  return { keep, letGo };
+}
+
+function showFrom(replies: HTMLElement, reply: Element | undefined): void {
+  if (reply?.isConnected !== true) return;
+  const top = reply.getBoundingClientRect().top - replies.getBoundingClientRect().top;
+  replies.scrollTop += top - replies.clientTop - REPLIES_TOP_ROOM;
+}
+
+function showsTheEndOf(replies: HTMLElement, reply: Element | undefined): boolean {
+  return (
+    reply === undefined ||
+    reply.getBoundingClientRect().bottom <= replies.getBoundingClientRect().bottom + 1
+  );
+}
+
+function placeToOpenAt(replies: HTMLElement, sent: boolean): () => void {
+  let unread: Element | null = null;
+  return () => {
+    if (!sent && unread?.isConnected !== true) unread = replies.querySelector(UNREAD_REPLY);
+    if (unread === null) replies.scrollTop = replies.scrollHeight;
+    else showFrom(replies, unread);
+  };
+}
+
+export function useRepliesPlace(
+  area: RefObject<HTMLElement | null>,
+  {
+    count,
+    mine,
+    open,
+    sent,
+    unread,
+  }: { count: number; mine: boolean; open: boolean; sent: boolean; unread: boolean }
+): void {
+  const placed = useRef<{ readonly count: number; readonly open: boolean }>({ count, open: false });
+  const held = useRef<HeldPlace | null>(null);
+  useLayoutEffect(() => {
+    const was = placed.current;
+    placed.current = { count, open };
+    const replies = area.current;
+    const content = replies?.firstElementChild;
+    if (!open || replies == null || content == null) {
+      held.current?.letGo();
+      return;
+    }
+    const hold = (place: () => void) => {
+      held.current?.letGo();
+      held.current = holdPlace(replies, content, place);
+    };
+    if (!was.open) {
+      hold(placeToOpenAt(replies, sent));
+      return;
+    }
+    const landed = count - was.count;
+    if (landed > 0) {
+      const drawn = [...replies.querySelectorAll(REPLY)];
+      if (mine || showsTheEndOf(replies, drawn.at(-landed - 1))) {
+        const first = drawn.at(mine ? -1 : -landed);
+        hold(() => showFrom(replies, first));
+        return;
+      }
+    }
+    held.current?.keep();
+  }, [area, count, mine, open, sent, unread]);
+  useEffect(() => () => held.current?.letGo(), []);
+}

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for a wheel, a finger's drag, a press on a scroll bar or a scroll.
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -273,6 +274,15 @@ test("a foot that grows while its item opens counts in the decision", () => {
 
 const REPLY_HEIGHT = 100;
 const AREA_HEIGHT = 250;
+const grown = new Map<number, number>();
+
+function replyHeight(reply: Element): number {
+  return grown.get(Number(reply.getAttribute("data-inbox-thread-turn"))) ?? REPLY_HEIGHT;
+}
+
+function drawnTurns(area: Element): Element[] {
+  return [...area.querySelectorAll("[data-inbox-thread-turn]")];
+}
 
 function drawnReplies(
   ids: readonly number[],
@@ -299,16 +309,31 @@ function drawnReplies(
 }
 
 function layReplies(): () => void {
+  grown.clear();
   const rect = spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  const length = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight");
+  Object.defineProperty(Element.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: Element) {
+      return 20 + drawnTurns(this).reduce((sum, reply) => sum + replyHeight(reply), 0);
+    },
+  });
   rect.mockImplementation(function (this: HTMLElement) {
     const box = (top: number, height: number) => new DOMRect(0, top, 300, height);
     const area = this.closest<HTMLElement>("[data-foot-replies]");
     if (area === null) return box(0, 0);
     if (this === area) return box(0, AREA_HEIGHT);
-    const place = [...area.querySelectorAll("[data-inbox-thread-turn]")].indexOf(this);
-    return box(12 + place * REPLY_HEIGHT - area.scrollTop, REPLY_HEIGHT);
+    const turns = drawnTurns(area);
+    const above = turns
+      .slice(0, turns.indexOf(this))
+      .reduce((sum, one) => sum + replyHeight(one), 0);
+    return box(12 + above - area.scrollTop, replyHeight(this));
   });
-  return () => rect.mockRestore();
+  return () => {
+    rect.mockRestore();
+    if (length === undefined) Reflect.deleteProperty(Element.prototype, "scrollHeight");
+    else Object.defineProperty(Element.prototype, "scrollHeight", length);
+  };
 }
 
 function repliesArea(view: { container: HTMLElement }): HTMLElement {
@@ -343,6 +368,7 @@ for (const [who, author, at, moves] of [
     try {
       const area = repliesArea(view);
       area.scrollTop = at;
+      fireEvent.scroll(area);
       view.rerender(pane([1, 2, 3, 4, 5, 6, 7], author));
       expect(area.scrollTop).toBe(moves ? 6 * REPLY_HEIGHT : at);
     } finally {
@@ -351,6 +377,96 @@ for (const [who, author, at, moves] of [
     }
   });
 }
+
+function grow(view: { container: HTMLElement }, reply: number, height: number): void {
+  grown.set(reply, height);
+  resized(repliesArea(view).firstElementChild);
+}
+
+test("a newest reply that grows once the conversation is open keeps its end in view, also while the reader types in the box", async () => {
+  const restore = layReplies();
+  const view = render(<Pane>{drawnReplies([1, 2, 3, 4, 5, 6], [])}</Pane>);
+  try {
+    const area = repliesArea(view);
+    expect(area.scrollTop).toBe(area.scrollHeight);
+    grow(view, 6, 400);
+    expect(area.scrollTop).toBe(20 + 5 * REPLY_HEIGHT + 400);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("textbox", { name: "Box" }));
+    await user.keyboard("Noted, {ArrowLeft}thanks");
+    grow(view, 6, 600);
+    expect(area.scrollTop).toBe(20 + 5 * REPLY_HEIGHT + 600);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("the first unread reply stays at the top while a reply above it and the newest reply grow", () => {
+  const restore = layReplies();
+  const view = render(<Pane>{drawnReplies([1, 2, 3, 4, 5, 6], [3, 4, 5, 6])}</Pane>);
+  try {
+    grow(view, 1, 300);
+    expect(repliesArea(view).scrollTop).toBe(300 + REPLY_HEIGHT);
+    grow(view, 6, 500);
+    expect(repliesArea(view).scrollTop).toBe(300 + REPLY_HEIGHT);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+for (const [what, readerActs] of [
+  ["turns the wheel", (area: HTMLElement) => fireEvent.wheel(area)],
+  ["drags a finger", (area: HTMLElement) => fireEvent.touchMove(area)],
+  ["presses the scroll bar", (area: HTMLElement) => fireEvent.pointerDown(area)],
+  ["presses Page Up", (area: HTMLElement) => fireEvent.keyDown(area, { key: "PageUp" })],
+  [
+    "scrolls it any other way",
+    (area: HTMLElement) => {
+      area.scrollTop = 140;
+      fireEvent.scroll(area);
+    },
+  ],
+] as const) {
+  test(`once the reader ${what}, a reply that grows moves nothing`, () => {
+    const restore = layReplies();
+    const view = render(<Pane>{drawnReplies([1, 2, 3, 4, 5, 6], [])}</Pane>);
+    try {
+      const area = repliesArea(view);
+      readerActs(area);
+      const place = area.scrollTop;
+      grow(view, 6, 400);
+      expect(area.scrollTop).toBe(place);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+test("the reader's own reply stays in place while a reply above it grows", () => {
+  const restore = layReplies();
+  const queries = client();
+  const pane = (ids: readonly number[], author?: FootReply["author"]) => (
+    <Pane queries={queries}>{drawnReplies(ids, [], author)}</Pane>
+  );
+  const view = render(pane([1, 2, 3, 4, 5, 6]));
+  try {
+    const area = repliesArea(view);
+    fireEvent.wheel(area);
+    area.scrollTop = 100;
+    fireEvent.scroll(area);
+    view.rerender(pane([1, 2, 3, 4, 5, 6, 7], { id: "alice", kind: "user" }));
+    expect(area.scrollTop).toBe(6 * REPLY_HEIGHT);
+    grow(view, 6, 350);
+    expect(area.scrollTop).toBe(5 * REPLY_HEIGHT + 350);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 function SendingBox({ landedAt }: { landedAt: number }): ReactNode {
   useReplySent("", landedAt, true);
