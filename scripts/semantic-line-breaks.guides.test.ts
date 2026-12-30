@@ -57,10 +57,6 @@ function guideFiles() {
 }
 
 const ROLLBACKS = "docs/rollbacks";
-// A page another pull request deletes, whose link into docs/kubernetes goes with it: #16326.
-const ROLLBACKS_DELETED_ELSEWHERE = new Set([
-  `${ROLLBACKS}/20261228153528_close_request_status_rows.md`,
-]);
 
 const UNWALKED = new Set([".git", ".jj", ".lake", ".worktrees", "node_modules"]);
 
@@ -158,13 +154,6 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
         file !== `${KUBERNETES}.md` &&
         !file.startsWith(`${KUBERNETES}/`) &&
         !file.startsWith(`${ROLLBACKS}/`)
-      ) {
-        continue;
-      }
-      if (
-        ROLLBACKS_DELETED_ELSEWHERE.has(source) &&
-        file.startsWith(`${KUBERNETES}/`) &&
-        !existsSync(resolve(REPO_ROOT, file))
       ) {
         continue;
       }

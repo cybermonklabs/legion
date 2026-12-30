@@ -57,19 +57,19 @@ package api
 // older daemon neither reads nor writes: a row it inserts carries no sequence, no document, no
 // version and its own clock, as before this release, while a decision it keeps over a row this
 // release kept is written beside that row's sequence, document and version, the earlier
-// review's, which is why the rollback under this contract clears the
-// three columns first.
+// review's, which is why the way back in the header of `20261112215432_delivery_resume.up.sql`
+// clears the three columns first.
 // `20261118073048_phase_entry_awaiting.up.sql` replaces `phases.entry_verbatim` with
 // `phases.entry_awaiting`, the wait a resume answered, so the sweep's send again of a lost resume
 // start is rendered at that send rather than sent as the text written at the raise. A daemon of
 // the release before this one names `entry_verbatim` in its phases reads and writes, so it cannot
-// run on this schema until the block under this contract puts it back.
+// run on this schema until the way back in that migration's own header puts it back.
 // `20261122212816_readmitted_approval_artifact.up.sql` adds `readmitted_approvals.artifact`, the
 // document whose approval a root's re-admission kept, so its architect's start asks the kept
 // approval of that document; every row already there takes the empty string. An earlier daemon
 // names the column in no statement, and its keep of an approval over a row this release kept
-// leaves the column as it stood, the document of the earlier approval, which the rollback
-// under this contract clears.
+// leaves the column as it stood, the document of the earlier approval, which the way back in
+// that migration's own header clears.
 //
 // This release's image pins Oh My Pi v18.18.6-sami.20261127-055727 (`.omp-pin`), which main's
 // #5813 moved the pin to while this change was open, after #5183's, #5473's, #5577's, #5702's,
