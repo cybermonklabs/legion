@@ -1218,9 +1218,10 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 const pinHeader = "Nats-Pin-Id"
 
 type ownReading struct {
-	end    context.CancelFunc
-	closed chan struct{}
-	err    error
+	beginning sync.Mutex
+	end       context.CancelFunc
+	closed    chan struct{}
+	err       error
 }
 
 func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
@@ -1236,7 +1237,7 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			if metadata, delivered := own.OfJetStream(message); delivered {
 				take(message, metadata)
 			}
-		}, jetstream.PullMaxMessages(consumerFetchBatch))
+		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.AbortOnMissingResource())
 	}
 	consuming, err := begin(consumer)
 	if err != nil {
@@ -1247,23 +1248,27 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 	go func() {
 		defer close(reading.closed)
 		for {
+			closed := consuming.Closed()
 			select {
 			case <-running.Done():
 				consuming.Stop()
-				<-consuming.Closed()
+				<-closed
 				return
-			case <-consuming.Closed():
+			case <-closed:
 			}
 			if !pinned.Load() {
 				return
 			}
 			consumer, err := lookUpAgain(running, names, info.Name, spec.Logger)
+			reading.beginning.Lock()
 			if running.Err() != nil {
+				reading.beginning.Unlock()
 				return
 			}
 			if err == nil {
 				consuming, err = begin(consumer)
 			}
+			reading.beginning.Unlock()
 			if err != nil {
 				reading.err = fmt.Errorf("read durable consumer %s on after a message with the header %s: %w", info.Name, pinHeader, err)
 				return
@@ -1273,7 +1278,11 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 	return reading, nil
 }
 
-func (r *ownReading) Stop() { r.end() }
+func (r *ownReading) Stop() {
+	r.beginning.Lock()
+	defer r.beginning.Unlock()
+	r.end()
+}
 
 func (r *ownReading) wait(ctx context.Context) error {
 	select {

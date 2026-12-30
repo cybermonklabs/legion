@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -122,6 +124,9 @@ func (l *mpFrameLog) notOnceUnlessResent(messages []mpMessage, outputs ...string
 				}
 				causes[m.session] = cause
 			}
+			if cause == "" && l.linkLostBetweenCopies(m, outputs) {
+				cause = relayPullLost
+			}
 			if cause != "" {
 				resent = append(resent, fmt.Sprintf("%s to %s delivered 2 times, after %q", m.event, m.session, cause))
 				continue
@@ -132,6 +137,33 @@ func (l *mpFrameLog) notOnceUnlessResent(messages []mpMessage, outputs ...string
 		}
 	}
 	return wrong, resent
+}
+
+func (l *mpFrameLog) linkLostBetweenCopies(m mpMessage, outputs []string) bool {
+	l.mu.Lock()
+	frames := slices.Clone(l.frames[m.session])
+	l.mu.Unlock()
+	// A session answers a frame long before its next message is published, so a lost link leaves only
+	// the last frame unacknowledged: a repeat after another message has another cause.
+	first := slices.IndexFunc(frames, func(frame mpFrame) bool { return frame.event == m.event })
+	if first < 0 || first+1 == len(frames) || frames[first+1].event != m.event {
+		return false
+	}
+	again := frames[first+1].at
+	for _, output := range outputs {
+		for line := range strings.SplitSeq(output, "\n") {
+			var record struct {
+				At        time.Time `json:"ts"`
+				Msg       string    `json:"msg"`
+				SessionID string    `json:"session_id"`
+			}
+			if json.Unmarshal([]byte(line), &record) == nil && record.Msg == relayPullLost && record.SessionID == m.session &&
+				!record.At.Before(m.published) && !record.At.After(again) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // notOnce, the check requireOnce fails on, refuses a frame the session took twice: here one it
@@ -206,6 +238,45 @@ func TestTheOnceCheckRefusesACopyNoResendOfItsSessionExplains(t *testing.T) {
 	} {
 		if wrong, resent := mpTakenTimes(m, c.took).notOnceUnlessResent([]mpMessage{m}, c.output); len(wrong) != 1 || len(resent) > 0 {
 			t.Errorf("%s: refused %v, passed %v; want it refused", c.name, wrong, resent)
+		}
+	}
+}
+
+func mpLossLine(t *testing.T, msg, sessionID string, at time.Time) string {
+	t.Helper()
+	line, err := json.Marshal(map[string]any{"level": "INFO", "msg": msg, "session_id": sessionID, "ts": at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line)
+}
+
+func TestTheOnceCheckPassesOnlyTheCopyThatALostLinkExplains(t *testing.T) {
+	t.Parallel()
+	m := mpMessage{event: "evt-mp-at-the-drop", session: "ses_mp_link_lost", published: time.Now()}
+	after := func(wait time.Duration) time.Time { return m.published.Add(wait) }
+	first, again := mpFrame{event: m.event, at: after(time.Millisecond)}, mpFrame{event: m.event, at: after(time.Second)}
+	other := mpFrame{event: "evt-mp-between", at: after(500 * time.Millisecond)}
+	atTheDrop := mpLossLine(t, relayPullLost, m.session, after(10*time.Millisecond))
+	for _, c := range []struct {
+		name   string
+		frames []mpFrame
+		output string
+		passes bool
+	}{
+		{"lost between the copies", []mpFrame{first, again}, atTheDrop, true},
+		{"no loss logged", []mpFrame{first, again}, "", false},
+		{"lost before the message", []mpFrame{first, again}, mpLossLine(t, relayPullLost, m.session, after(-time.Second)), false},
+		{"lost after the second copy", []mpFrame{first, again}, mpLossLine(t, relayPullLost, m.session, after(2*time.Second)), false},
+		{"another session's loss", []mpFrame{first, again}, mpLossLine(t, relayPullLost, "ses_mp_other", after(10*time.Millisecond)), false},
+		{"the main connection's loss", []mpFrame{first, again}, mpLossLine(t, relayInterestsLost, m.session, after(10*time.Millisecond)), false},
+		{"another message between the copies", []mpFrame{first, other, again}, atTheDrop, false},
+		{"a third copy", []mpFrame{first, again, again}, atTheDrop, false},
+	} {
+		log := &mpFrameLog{frames: map[string][]mpFrame{m.session: c.frames}}
+		wrong, resent := log.notOnceUnlessResent([]mpMessage{m}, "", c.output)
+		if passed := len(wrong) == 0 && len(resent) == 1; passed != c.passes {
+			t.Errorf("%s: refused %v, passed %v; want it passed %t", c.name, wrong, resent, c.passes)
 		}
 	}
 }
