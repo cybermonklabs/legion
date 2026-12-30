@@ -423,9 +423,11 @@ func TestWhileDispatchDoesNotAnswerPersonsWaitInOrderAndOthersGoOn(t *testing.T)
 	i.waitPut("m2", "m4", "d1", "d3")
 	i.isSaved("d1")
 	i.isSaved("d3")
-	i.read(func() {
-		require.Contains(t, i.replies, "reply-1 done")
-		require.Contains(t, i.replies, "reply-3 done")
+	testwait.Eventually(t, "both to be confirmed after Dispatch heard of them", func() (confirmed bool) {
+		i.read(func() {
+			confirmed = slices.Contains(i.replies, "reply-1 done") && slices.Contains(i.replies, "reply-3 done")
+		})
+		return confirmed
 	})
 	require.Equal(t, uint64(4), *i.Registration().Resume.Seq)
 }
