@@ -8,6 +8,8 @@ PREWINDOW_ROOMS_DIR='phase-rooms'
 PREWINDOW_ROOMS_FILE='phase-rooms.json'
 PR_SUBSCRIBERS_FILE=pr-subscribers.json
 PR_SUBSCRIBERS_TRIES=100
+WEBHOOKS_END_SECONDS=120
+REPLAY_SENDER_JOB=""
 SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
 SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
 PREWINDOW_SINCE=""
@@ -169,10 +171,32 @@ replay_webhooks_start() {
   local name=$1 job=$2 out=$3 mix=$4 hour=$5 duration=$6 secrets
   shift 6
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
+  note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for at most $duration at the hour $hour of the named day's deliveries"
+  REPLAY_SENDER_JOB=$job
   runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" -mix "$mix" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+}
+
+replay_webhooks_stop() {
+  local name=$1 dir=$2 job=webhooks-$1 rc
+  if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
+    note "replay-mix $name: the webhook sender had ended by itself, with exit $rc, before loadgen run did, so it was sent no SIGTERM and part of the run had no webhooks"
+  else
+    note "replay-mix $name: loadgen run has ended, so the webhook sender is sent its SIGTERM; it ends once its deliveries in flight have their answers"
+    runner_stop "$job" TERM || note "replay-mix $name: stopping the webhook sender returned non-zero; the wait for its end stops it after $WEBHOOKS_END_SECONDS s"
+  fi
+  rc=$(runner_wait "$job" "$WEBHOOKS_END_SECONDS" "$dir")
+  REPLAY_SENDER_JOB=""
+  [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record, if it wrote one, says what it sent (see $dir/$job.log)"
+}
+
+replay_sender_cancel() {
+  local job=$REPLAY_SENDER_JOB
+  [ -n "$job" ] || return 0
+  REPLAY_SENDER_JOB=""
+  note "the run ends before its webhook sender, the runner job $job, which is sent its SIGTERM"
+  runner_stop "$job" TERM || note "stopping the webhook sender $job returned non-zero; it ends with the runner pod, or once its longest time is over"
 }
 
 replay_pr_subscribers_start() {
@@ -504,6 +528,7 @@ replay_prewindow() {
   [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     rc=$(runner_wait "webhooks-phase-$name" "$seconds" "$dir")
+    REPLAY_SENDER_JOB=""
     [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its webhook sender ended with $rc (see $dir/webhooks-phase-$name.log)"
   fi
   stub_legion_publishing "$name" hold

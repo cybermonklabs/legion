@@ -324,6 +324,21 @@ if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]
   } >/dev/null 2>&1 &
   exit 0
 fi
+# Production's two listeners, which run-job reads in namespaces of their own and so apart from every
+# check of the copy's calls: production-reads holds one line per read. FAKE_PRODUCTION_LISTENER and
+# FAKE_PRODUCTION_DISPATCH_LISTENER="CPU MEMORY": other sizes. FAKE_PRODUCTION_REFUSED: no right to read.
+if [[ $* == "-n "*"-example get deployment "*listener" -o json"* ]]; then
+  printf '%s\n' "$*" >>"$FAKE_DIR/production-reads"
+  if [ -n "${FAKE_PRODUCTION_REFUSED:-}" ]; then
+    echo 'Error from server (Forbidden): deployments.apps is forbidden' >&2
+    exit 1
+  fi
+  size=${FAKE_PRODUCTION_LISTENER:-2 3Gi}
+  [ "$5" = envoy-listener ] || size=${FAKE_PRODUCTION_DISPATCH_LISTENER:-500m 1Gi}
+  jq -n --arg cpu "${size% *}" --arg memory "${size#* }" '{cpu: $cpu, memory: $memory} as $r
+    | {spec: {template: {spec: {containers: [{name: "sidecar", resources: {}}, {name: "envoy-listener", resources: {requests: $r, limits: $r}}]}}}}'
+  exit 0
+fi
 printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
@@ -1732,6 +1747,15 @@ case $verb in
         [[ $serving_name != "${FAKE_STAND_IN_DOWN:-}" && $serving_name != "${FAKE_STAND_IN_DOWN:-}"-* ]] || exit 1
         ;;
       "cat /work/logs/"*.rc)
+        # The window's webhook sender runs until something stops it. FAKE_SENDER_ENDED_EARLY: it
+        # ended by itself, before the run did.
+        sender=${cmd[1]##*/}
+        sender=${sender%.rc}
+        if [[ $sender == webhooks-* && $sender != webhooks-phase-* && -z ${FAKE_SENDER_ENDED_EARLY:-} ]] &&
+          ! grep -qxF -- "$sender" "$FAKE_DIR/runner-stops" 2>/dev/null; then
+          echo "cat: /work/logs/$sender.rc: No such file or directory" >&2
+          exit 1
+        fi
         # FAKE_RC_UNTIL_STOP: the job has no exit status until something stops it (the disk
         # watcher), as a job that still runs has none. At most 200 reads, so a watcher that never
         # fires fails the test instead of hanging it.
@@ -2701,7 +2725,8 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW \
-  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED
+  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED \
+  FAKE_PRODUCTION_LISTENER FAKE_PRODUCTION_DISPATCH_LISTENER FAKE_PRODUCTION_REFUSED FAKE_SENDER_ENDED_EARLY
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -2799,7 +2824,7 @@ split_pods() {
 
 reset_fake() {
   rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/loadgen.log" "$fake/deleted" \
-    "$fake/runner-argv.jsonl" "$fake/plan-argv.jsonl" \
+    "$fake/runner-argv.jsonl" "$fake/plan-argv.jsonl" "$fake/production-reads" \
     "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" \
     "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
@@ -2881,6 +2906,7 @@ other_stand_in_args=(--chat-no-record "the test's answerer has no record of the 
   --broker-no-record "the test's broker has no record of the day")
 stand_in_args=("${other_stand_in_args[@]}" "${identity_no_record[@]}" "${file_store_no_record[@]}")
 embed_args=(--embed-no-record "no record of production's embedding calls holds the test's day" --stub-embed-latency 250ms --stub-embed-documents-latency 100ms)
+production_args=(--production-listener-namespace sessions-example --production-dispatch-namespace dispatch-example)
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --legion-sample "$legion_sample")
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 readonly replay_mix_file=$tmp/mix-2026-11-30.json
@@ -3733,7 +3759,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest" "NATS_IMAGE=registry.example.com/hub/nats@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi LISTENER_CPU=2 LISTENER_MEMORY=3Gi DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -4828,7 +4854,14 @@ pass "the runner is a Job of one pod: up applies a batch/v1 Job with backoffLimi
 
 part_runner_memory() {
 
-local run_dir runner bad old
+local run_dir runner bad old size sizes_re='^(DISPATCH_)?LISTENER_(CPU|MEMORY)='
+listener_is() {
+  local doc
+  doc=$(doc_of Deployment "$1")
+  { [ "$(grep -cE '^ +cpu: ' <<<"$doc")" = 2 ] && [ "$(grep -cxF "              cpu: \"$2\"" <<<"$doc")" = 2 ] &&
+    [ "$(grep -cE '^ +memory: ' <<<"$doc")" = 2 ] && [ "$(grep -cxF "              memory: $3" <<<"$doc")" = 2 ]; } ||
+    fail "up does not request and limit $2 CPU and $3 for $1: $(grep -E '^ +(cpu|memory): ' <<<"$doc" | tr -s ' ' | tr '\n' ' ')"
+}
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -4843,8 +4876,20 @@ runner=$(doc_of Job runner "$fake/created.yaml")
   fail "up with no --runner-cpu does not request and limit 8 CPUs for the runner: $runner"
 [ "$(jq -r .runner_cpu "$run_dir/state.json")" = 8 ] ||
   fail "state.json does not keep the runner's default CPUs, 8: $(jq -c .runner_cpu "$run_dir/state.json")"
+listener_is listener 2 3Gi
+listener_is dispatch-listener 500m 1Gi
+grep -qF $'listener\trequests and limits: cpu 2, memory 3Gi; dispatch-listener: cpu 500m, memory 1Gi' "$tmp/out" ||
+  fail "up does not print the listeners' sizes with the others: $(grep -F 'requests' "$tmp/out")"
 old=$tmp/runner-memory-old-state.json
-jq 'del(.runner_memory, .runner_cpu)' "$run_dir/state.json" >"$old"
+jq 'del(.runner_memory, .runner_cpu, .listener_cpu, .listener_memory, .dispatch_listener_cpu, .dispatch_listener_memory)' "$run_dir/state.json" >"$old"
+# shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
+[ "$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  STATE=$old
+  manifest_values | grep -E "$sizes_re" | sort | paste -sd' '
+)" = "DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi LISTENER_CPU=2 LISTENER_MEMORY=3Gi" ] ||
+  fail "a state.json that records no size of the listeners does not render them at production's"
 # shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
 [ "$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
@@ -4857,7 +4902,8 @@ run_cluster down --namespace "$ns"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory-given
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory 40Gi --runner-cpu 16
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory 40Gi --runner-cpu 16 \
+  --listener-cpu 4 --listener-memory 6Gi --dispatch-listener-cpu 1500m --dispatch-listener-memory 2Gi
 ((RC == 0)) || fail "up --runner-memory 40Gi --runner-cpu 16 exited $RC: $(cat "$tmp/out")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 runner=$(doc_of Job runner "$fake/created.yaml")
@@ -4876,6 +4922,27 @@ runner=$(doc_of Job runner "$fake/created.yaml")
   STATE=$run_dir/state.json
   manifest_values | grep -E '^RUNNER_(CPU|MEMORY)=' | sort | paste -sd' '
 )" = "RUNNER_CPU=16 RUNNER_MEMORY=40Gi" ] || fail "a later render of the run does not take the runner's CPUs and memory from state.json"
+listener_is listener 4 6Gi
+listener_is dispatch-listener 1500m 2Gi
+# shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
+[ "$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  STATE=$run_dir/state.json
+  manifest_values | grep -E "$sizes_re" | sort | paste -sd' '
+)" = "DISPATCH_LISTENER_CPU=1500m DISPATCH_LISTENER_MEMORY=2Gi LISTENER_CPU=4 LISTENER_MEMORY=6Gi" ] ||
+  fail "a later render of the run does not take the listeners' sizes from state.json"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2030,SC2031,SC2034 # cluster.sh's, set in this subshell alone
+  STATE=$run_dir/state.json OPT=([listener-cpu]=4 [listener-memory]=6Gi [dispatch-listener-cpu]=1500m [dispatch-listener-memory]=2Gi)
+  ! held_bus_differs || fail "a take-over with the sizes its copy's listeners have would start them again"
+  OPT[dispatch-listener-memory]=3Gi
+  held_bus_differs || fail "a take-over with another --dispatch-listener-memory would keep the listeners its first Job started"
+  OPT=()
+  held_bus_differs || fail "a take-over at production's sizes would keep listeners of other sizes"
+)
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 
@@ -4895,6 +4962,17 @@ for bad in 0 100 7500m 1.5 08; do
     fail "up took --runner-cpu $bad, or refused it without naming it and the bound: exit $RC: $(cat "$tmp/out")"
   no_create || fail "up created something before refusing --runner-cpu $bad"
 done
+for bad in "listener-cpu 0|whole cores from 1 to 99 or millicores" "dispatch-listener-cpu 1.5|whole cores from 1 to 99 or millicores" \
+  "listener-memory 3072Mi|a whole number of Gi from 1 to 96" "dispatch-listener-memory 0Gi|a whole number of Gi from 1 to 96"; do
+  size=${bad%%|*}
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-listener-size-${size% *}
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "--${size% *}" "${size#* }"
+  { ((RC != 0)) && grep -qF -- "up: --${size% *} '${size#* }' is not ${bad#*|}" "$tmp/out"; } ||
+    fail "up took --$size, or refused it without naming it and the bound: exit $RC: $(cat "$tmp/out")"
+  no_create || fail "up created something before refusing --$size"
+done
+pass "up requests and limits listener at --listener-cpu and --listener-memory, 2 and 3Gi by default, and dispatch-listener at --dispatch-listener-cpu and --dispatch-listener-memory, 500m and 1Gi by default, prints them, keeps them in state.json for every later render (production's where a state.json records none), starts them again in a take-over that names others, and refuses a size of another form by name before anything is created"
 pass "up requests and limits the runner's CPUs at --runner-cpu, 8 by default, and its memory at --runner-memory, 16Gi by default, keeps both in state.json for every later render (8 and 16Gi where a state.json records none), and refuses a CPU count that is no whole number from 1 to 99 and a memory that is no whole number of Gi from 1 to 96 by name before anything is created"
 }
 
@@ -5959,7 +6037,7 @@ run_cluster replay-mix --namespace "$ns" agents --mix "$agents_mix_file" "${embe
 ((RC == 0)) || fail "replay-mix of a schema 2 mix exited $RC: $(tail -n 5 "$tmp/out")"
 problems=""
 for bad in "replay-mix-agents|-mix $step/${agents_mix_file##*/}|-mix-hour peak|-duration 1m -warmup 300s|-share 0.5" \
-  "webhooks-agents|-mix $step/${agents_mix_file##*/}|-hour peak|-duration 360s|-share 0.5" \
+  "webhooks-agents|-mix $step/${agents_mix_file##*/}|-hour peak|-duration 3080s|-share 0.5" \
   "phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-mix-hour 22|-duration 5m -warmup 0s|" \
   "webhooks-phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-hour 22|-duration 5m|"; do
   IFS='|' read -r job mix case_hour case_duration wanted <<<"$bad"
@@ -6342,7 +6420,7 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --db-reading exited $RC: $(cat "$tmp/out")"
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 reset_fake
-run_cluster run-job --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --db-reading "near-copy:end:10s=$one" --db-reading "key-fills:start,end:5s=$two"
 ((RC == 0)) || fail "run-job -- tenfold with two --db-reading exited $RC: $(cat "$tmp/out")"
 job=$(jq -c '.items[] | select(.kind == "Job") | .spec.template.spec' "$tmp/out")
@@ -6354,7 +6432,7 @@ jq -e --arg a "near-copy:end:10s=/etc/loadtest-run-job/db-reading-near-copy/${on
 jq -e --rawfile one "$one" --rawfile two "$two" '.items[] | select(.kind == "ConfigMap") | .data["db-reading-near-copy"] == $one and .data["db-reading-key-fills"] == $two' "$tmp/out" >/dev/null ||
   fail "run-job's ConfigMap does not carry each --db-reading's statement under db-reading-NAME: $(jq -c '.items[] | select(.kind == "ConfigMap") | .data' "$tmp/out")"
 ! grep -qF -- "$one" "$tmp/out" || fail "run-job left a --db-reading's local path in the manifest"
-run_cluster run-job --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --db-reading "near-copy:end:10s=$one" --db-reading "near-copy:start:5s=$two"
 { ((RC != 0)) && grep -qF 'run-job: --db-reading names near-copy twice' "$tmp/out" && ! grep -q '"kind":' "$tmp/out"; } ||
   fail "run-job printed a manifest for two --db-reading of one name: exit $RC: $(tail -n 3 "$tmp/out")"
@@ -6583,10 +6661,13 @@ reset_fake
 local image envimg
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
-run_cluster run-job --name lt-20261203t010101-ab12 --namespace dispatch-scratch --image "$image" \
+run_cluster run-job "${production_args[@]}" --name lt-20261203t010101-ab12 --namespace dispatch-scratch --image "$image" \
   --active-deadline-seconds 14400 -- up --database cloudsql --dispatch-image "$envimg" --db-login-secret scratch1
 ((RC == 0)) || fail "run-job exited $RC: $(cat "$tmp/out")"
-[ ! -s "$fake/kubectl.log" ] || fail "run-job made a kubectl call: $(cat "$fake/kubectl.log")"
+[ ! -s "$fake/kubectl.log" ] || fail "run-job made a kubectl call beside the reads of production's listeners: $(cat "$fake/kubectl.log")"
+[ "$(cat "$fake/production-reads")" = "-n sessions-example get deployment envoy-listener -o json
+-n dispatch-example get deployment dispatch-listener -o json" ] ||
+  fail "run-job did not read each of production's two listeners once, with a get alone: $(cat "$fake/production-reads")"
 yq() { PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$1"; }
 local doc job; doc=$(yq "$tmp/out") || fail "run-job did not print valid YAML: $(cat "$tmp/out")"
 go build -o "$tmp/sample-loadgen" ./loadtest
@@ -6634,7 +6715,7 @@ local mixfile=$tmp/run-job-mix.json
   head -c 900000 /dev/zero | tr '\0' x
   printf '"}\n'
 } >"$mixfile"
-run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
+run_cluster run-job "${production_args[@]}" --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
   --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --warmup 5m --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
@@ -6673,7 +6754,7 @@ local chatfile=$tmp/run-job-chat-sample.json gwfile=$tmp/run-job-gateway-sample.
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["chat"]}' >"$chatfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["gateway"]}' >"$gwfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": [{"message": "mw"}]}' >"$mwfile"
-run_cluster run-job --name lt-20261203t010101-ef56 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 \
+run_cluster run-job "${production_args[@]}" --name lt-20261203t010101-ef56 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 \
   -- tenfold --mix "$mixfile" --chat-sample "$chatfile" --gateway-sample "$gwfile" --merge-window-sample "$mwfile" --github-fake sample --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job -- tenfold --chat-sample --gateway-sample --merge-window-sample exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job with the samples did not print valid YAML: $(cat "$tmp/out")"
@@ -6694,7 +6775,7 @@ for flag in chat-sample gateway-sample merge-window-sample; do
 done
 local costs=$tmp/run-job-graphql-costs.json
 printf '[\r\n  {"kind":"synthetic","query_sha256":"%064d","cost":7,"source":"synthetic wrapper fixture"}\r\n]\r\n\r\n' 0 >"$costs"
-run_cluster run-job --name graphql-costs --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name graphql-costs --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --github-fake sample --github-fake-graphql-costs "$costs"
 ((RC == 0)) || fail "run-job could not carry GraphQL costs: $(cat "$tmp/out")"
 jq -j '.items[] | select(.kind == "ConfigMap")
@@ -6713,7 +6794,7 @@ printf '%s\n' '{"day":"2026-11-30","source":"test","lines":["timing"]}' >"$all_i
 for flag in "${file_flags[@]}"; do
   all_files+=("--$flag" "$all_input")
 done
-run_cluster run-job --name all-files --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- "${all_files[@]}"
+run_cluster run-job "${production_args[@]}" --name all-files --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- "${all_files[@]}"
 ((RC == 0)) || fail "run-job carrying every file flag exited $RC: $(cat "$tmp/out")"
 for flag in "${file_flags[@]}"; do
   jq -e --arg f "--$flag" --arg p "$mountdir/$flag/${all_input##*/}" '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index($f) as $i | .[$i + 1] == $p' "$tmp/out" >/dev/null ||
@@ -6724,32 +6805,75 @@ done
 local raw=$tmp/raw-chat.json source_before
 printf '%s\n' '{"day":"2026-11-30","from":"2026-11-30T04:00:00Z","to":"2026-12-01T04:00:00Z","source":"operator","lines":["time=2026-11-30T10:00:00Z msg=\"going: the short answer\" steps=\"model 0-1\" caller=private address=private peer=private user_agent=private"]}' >"$raw"
 source_before=$(sha256sum "$raw")
-run_cluster run-job --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
+run_cluster run-job "${production_args[@]}" --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
 ((RC == 0)) || fail "run-job could not filter the raw sample: $(cat "$tmp/out")"
 ! grep -q private "$tmp/out" || fail "raw sample fields reached the ConfigMap"
 jq -e '.items[] | select(.kind == "ConfigMap") | .data["chat-sample"] | fromjson | .from == "2026-11-30T04:00:00Z" and (.lines[0] | contains("steps="))' "$tmp/out" >/dev/null ||
   fail "filtered sample lost its window or timing fields"
 [ "$(sha256sum "$raw")" = "$source_before" ] || fail "sample filtering rewrote the operator input"
-FAKE_SAMPLE_FILTER_REFUSE=1 run_cluster run-job --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
+FAKE_SAMPLE_FILTER_REFUSE=1 run_cluster run-job "${production_args[@]}" --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
 { ((RC != 0)) && ! grep -q '"kind":' "$tmp/out" && ! grep -q private "$tmp/out"; } ||
   fail "run-job printed a manifest or the refused sample after filtering failed: $(cat "$tmp/out")"
 local bigmix=$tmp/run-job-bigmix.json
 head -c 1048577 /dev/zero | tr '\0' x >"$bigmix"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$bigmix" --dump-bucket example-dump-bucket
 ((RC != 0)) || fail "run-job accepted a --mix file over the ConfigMap's 1 MiB limit"
 grep -qF '1 MiB' "$tmp/out" || fail "run-job's refusal of an over-limit file does not name the limit: $(cat "$tmp/out")"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --schedule "$bigmix"
 { ((RC != 0)) && grep -qF -- '--schedule' "$tmp/out" && grep -qF '1 MiB' "$tmp/out"; } ||
   fail "run-job accepted a schedule over 1 MiB or did not name its limit"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 up
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 up
 ((RC != 0)) || fail "run-job accepted args with no -- separator"
 grep -qF -- '--' "$tmp/out" || fail "run-job's refusal of a missing -- does not name it: $(cat "$tmp/out")"
-run_cluster run-job --name x --namespace dispatch-scratch --image not-a-digest --active-deadline-seconds 10 -- up
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image not-a-digest --active-deadline-seconds 10 -- up
 ((RC != 0)) || fail "run-job accepted an --image that is not a digest"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" -- up
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" -- up
 ((RC != 0)) || fail "run-job accepted a missing --active-deadline-seconds"
+run_job_sizes() {
+  rm -f -- "$fake/production-reads"
+  run_cluster run-job --name sizes --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 "$@"
+}
+run_job_refuses() {
+  local what=$1 want
+  shift
+  { ((RC != 0)) && ! grep -q '"kind":' "$tmp/out"; } || fail "run-job printed a manifest for $what: exit $RC: $(tail -n 3 "$tmp/out")"
+  for want in "$@"; do
+    grep -qF -- "$want" "$tmp/out" || fail "run-job's refusal of $what does not say '$want': $(cat "$tmp/out")"
+  done
+}
+FAKE_PRODUCTION_LISTENER="4 6Gi" FAKE_PRODUCTION_DISPATCH_LISTENER="500m 2Gi" run_job_sizes "${production_args[@]}" -- up
+run_job_refuses "listeners smaller than production's" \
+  "production's deployment envoy-listener has cpu 4 in requests and 4 in limits, and the copy's listener would have 2: give --listener-cpu 4 after --" \
+  "production's deployment envoy-listener has memory 6Gi in requests and 6Gi in limits, and the copy's listener would have 3Gi: give --listener-memory 6Gi after --" \
+  "production's deployment dispatch-listener has memory 2Gi in requests and 2Gi in limits, and the copy's dispatch-listener would have 1Gi: give --dispatch-listener-memory 2Gi after --"
+! grep -qF -- '--dispatch-listener-cpu' "$tmp/out" || fail "run-job's refusal names a size that is production's: $(cat "$tmp/out")"
+FAKE_PRODUCTION_LISTENER="4 6Gi" FAKE_PRODUCTION_DISPATCH_LISTENER="500m 2Gi" run_job_sizes "${production_args[@]}" \
+  -- tenfold --listener-cpu 4 --listener-memory 6Gi --dispatch-listener-memory 2Gi
+{ ((RC == 0)) && jq -e '.items[0].spec.template.spec.containers[0].args == ["tenfold", "--listener-cpu", "4", "--listener-memory", "6Gi", "--dispatch-listener-memory", "2Gi"]' "$tmp/out" >/dev/null; } ||
+  fail "run-job refused the sizes production has, or did not hand them to the Job: exit $RC: $(cat "$tmp/out")"
+FAKE_PRODUCTION_LISTENER="2000m 3072Mi" FAKE_PRODUCTION_DISPATCH_LISTENER="0.5 1024Mi" run_job_sizes "${production_args[@]}" --production-context context-example -- all
+((RC == 0)) || fail "run-job took production's sizes written another way for other sizes: $(cat "$tmp/out")"
+[ "$(grep -c -- ' --context context-example$' "$fake/production-reads")" = 2 ] ||
+  fail "run-job did not read both listeners through --production-context: $(cat "$fake/production-reads")"
+FAKE_PRODUCTION_REFUSED=1 run_job_sizes "${production_args[@]}" -- up
+run_job_refuses "a production it may not read" "deployments.apps is forbidden" "could not read production's deployment envoy-listener in sessions-example" "--production-unread"
+run_job_sizes -- up
+run_job_refuses "a run whose production is not named" "--production-listener-namespace" "--production-dispatch-namespace" "--production-unread"
+run_job_sizes "${production_args[@]}" --production-unread "no access from this pod" -- up
+run_job_refuses "a read and the reason for none" "--production-unread was given with --production-listener-namespace"
+run_job_sizes "${production_args[@]}" -- up --listener-cpu 2 --listener-cpu 4
+run_job_refuses "a size given twice" "run-job: --listener-cpu appears twice in the cluster.sh args"
+run_job_sizes "${production_args[@]}" -- up --listener-memory 3
+run_job_refuses "a size of another form" "run-job: --listener-memory '3' is not a whole number of Gi from 1 to 96"
+run_job_sizes --production-unread "no access from this pod" -- up
+{ ((RC == 0)) && [ ! -e "$fake/production-reads" ] && grep -qF 'run-job: production'"'"'s listeners were not read, so their sizes are unchecked: no access from this pod' "$tmp/out" &&
+  sed -n '/^{/,$p' "$tmp/out" | jq -e '.items[0].metadata.annotations == {"dispatch-loadtest/production-listeners-unread": "no access from this pod"}' >/dev/null; } ||
+  fail "run-job --production-unread read production, or printed a Job that does not carry the reason: exit $RC: $(cat "$tmp/out")"
+run_job_sizes -- status --namespace "$ns"
+{ ((RC == 0)) && [ ! -e "$fake/production-reads" ]; } || fail "run-job held a command that starts no listener to production's sizes: exit $RC: $(cat "$tmp/out")"
+pass "run-job reads production's two listeners before it prints a Job that starts a copy's, refuses each size that differs, naming both sizes and the option to give, takes the same size written another way, and refuses a production it cannot read unless --production-unread states why, which the printed Job carries"
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job part exited $RC: $(cat "$tmp/out")"
 pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs cluster.sh <args...> in in-cluster mode, with serviceAccountName dispatch-scratch-runner (the one ServiceAccount) and its token mounted, backoffLimit 0, restartPolicy Never, the operator's activeDeadlineSeconds, POD_UID from the downward API, LEGION_ISSUE from the printing shell, the --image and resources for cluster.sh alone, and no secret value; it carries each local file flag's file, --schedule among them, in a ConfigMap mounted read-only under its flag's key, with the command line rewritten to /etc/loadtest-run-job/<flag>/<basename> and the volume item's path <flag>/<basename>, refuses a file over 1 MiB, holds no kind but a batch/v1 Job and a v1 ConfigMap, makes no kubectl call and refuses a missing --, a bad image and a missing deadline"
@@ -8337,18 +8461,23 @@ pass "each build's Deployment and migrate Job of tenfold --seed --seed-image car
 part_seed_embed() {
 
 local envimg oldimg mix_args incluster_args seed_fake_args run_dir stub stub_at roll_at seed_at fin_at rename_at base psql_lines
+local delays=$tmp/seed-query-delays.txt other_delays=$tmp/other-query-delays.txt sha other_sha
+printf '%s\n' pairs 0 180000 912345 >"$delays"
+printf '%s\n' 0 180000 912346 >"$other_delays"
+sha=$(sha256sum "$delays" | cut -d' ' -f1) other_sha=$(sha256sum "$other_delays" | cut -d' ' -f1)
 tenfold_seed_setup
 export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
 export "${pod_dsn_env[@]}"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed
-run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}" --embed-query-delays "$delays"
 ((RC == 0)) || fail "tenfold --seed exited $RC: $(tail -n 5 "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 stub=$(grep '^stub-embed-seed ' "$fake/runner-starts") || fail "tenfold --seed started no stub embedder for the seed: $(cut -d' ' -f1 "$fake/runner-starts" | tr '\n' ' ')"
-[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -cert-out /work/stub-embed/seed/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file /work/secrets/stub-embed-seed."*"/stub-embed-key"* ]] ||
-  fail "the seed's stub embedder does not answer at the run's stated times: $stub"
+[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -cert-out /work/stub-embed/seed/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -query-delays /work/stub-embed/seed/query-delays.txt -key-file /work/secrets/stub-embed-seed."*"/stub-embed-key"* ]] ||
+  fail "the seed's stub embedder does not answer at the run's stated times beside a draw of --embed-query-delays: $stub"
+grep -qE -- "^-n $ns cp $delays [^ ]+:/work/stub-embed/seed/query-delays.txt " "$fake/kubectl.log" || fail "tenfold --seed did not put --embed-query-delays into the runner"
 stub_at=$(grep -n -m1 ' sh stub-embed-seed ' "$fake/kubectl.log" | cut -d: -f1)
 roll_at=$(awk -v s="${stub_at:-0}" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
 seed_at=$(grep -n -m1 ' sh seed ' "$fake/kubectl.log" | cut -d: -f1)
@@ -8363,7 +8492,8 @@ grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 30m -embed-d
 grep -qF "replay-mix ts: the copy's Dispatch embeds through the run's running stub embedder (runner job stub-embed-seed)" "$tmp/out" ||
   fail "replay-mix does not say it reuses the seed's stub embedder: $(grep -F 'stub embedder' "$tmp/out")"
 grep -qx 'stub-embed-seed' "$fake/runner-stops" || fail "the seed's stub embedder was not stopped at the run's end: $(cat "$fake/runner-stops" 2>/dev/null)"
-jq -e '.stub_embed_job == null and .stub_embed.latency == "250ms" and .stub_embed_documents.latency == "100ms"' "$run_dir/state.json" >/dev/null ||
+jq -e --arg sha "$sha" '.stub_embed_job == null and .stub_embed.latency == "250ms" and .stub_embed_documents.latency == "100ms"
+  and .stub_embed.query_delays == {sha256: $sha, lines: 4} and .stub_embed_documents.query_delays == null' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not keep the seed's stub embedder's answer times with its job cleared once stopped: $(jq -c '{stub_embed, stub_embed_documents, stub_embed_job}' "$run_dir/state.json")"
 pass "tenfold --seed starts the stub embedder at the run's stated answer times and rolls Dispatch to it before the seed writes anything, waits in seed-finish up to 2 h for the embedding queue to drain before the template is taken, and its replay-mix reuses that stub embedder, starting no second one, and stops it at the run's end"
 psql_lines=$(grep -F 'exec postgres-0 -c postgres -- ' "$fake/kubectl.log" | grep -F ' psql -X -U dispatch ' | grep -vF -- '-c set statement_timeout') || true
@@ -8408,6 +8538,13 @@ FAKE_COPY_SOURCE=dump run_cluster replay-mix --namespace "$ns" other --mix "$rep
 { [ ! -d "$run_dir/steps/other" ] && ! grep -qE '^[a-z-]+-other ' "$fake/runner-starts" &&
   ! awk -v b="$base" 'NR > b && / (create|apply) /' "$fake/kubectl.log" | grep -q .; } ||
   fail "replay-mix made its step, started a runner job or applied something before refusing the running stub embedder's answer times: $(grep -E -- '-other ' "$fake/runner-starts")"
+jq --arg sha "$sha" '.stub_embed = {answer_time: "fallback", latency: "250ms", why: "no record of production'"'"'s embedding calls holds the test'"'"'s day", query_delays: {sha256: $sha, lines: 4}}' \
+  "$run_dir/state.json" >"$tmp/seed-embed-state.json" && mv "$tmp/seed-embed-state.json" "$run_dir/state.json"
+FAKE_COPY_SOURCE=dump run_cluster replay-mix --namespace "$ns" other --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" \
+  --embed-query-delays "$other_delays"
+{ ((RC != 0)) && grep -qF "4 lines of SHA-256 $sha" "$tmp/out" && grep -qF "3 lines of SHA-256 $other_sha" "$tmp/out" &&
+  grep -qF 'Give replay-mix the answer times that stub embedder was started with; nothing was started' "$tmp/out" && [ ! -d "$run_dir/steps/other" ]; } ||
+  fail "replay-mix reused a running stub embedder that draws its query delays from another file, or its refusal does not name both (exit $RC): $(tail -n 3 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(tail -n 5 "$tmp/out")"
 pass "replay-mix refuses to reuse a running stub embedder at answer times other than its own, naming both, and starts nothing"
@@ -9262,25 +9399,25 @@ image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 reset_fake
 head -c 600000 /dev/zero | tr '\0' x >"$mix"
 head -c 600000 /dev/zero | tr '\0' x >"$chat"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
 ((RC != 0)) || fail "run-job carried --mix and --reuse-copy files of 1200000 bytes together"
 grep -qF "the files the cluster.sh args name are 1200000 bytes together (--mix '$mix' 600000 bytes, --reuse-copy '$chat' 600000 bytes), over the 1 MiB (1048576 bytes)" "$tmp/out" ||
   fail "run-job's refusal of files over 1 MiB together does not name each file and the sum: $(cat "$tmp/out")"
 head -c 524288 /dev/zero | tr '\0' x >"$mix"
 head -c 524288 /dev/zero | tr '\0' x >"$chat"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job refused files of exactly 1048576 bytes together: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
 [ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the two files' 1048576 bytes: $total"
 printf x >"$schedule"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 { ((RC != 0)) && grep -qF '1048577 bytes together' "$tmp/out" && grep -qF -- "--schedule '$schedule' 1 bytes" "$tmp/out"; } ||
   fail "run-job omitted the schedule from the combined 1 MiB bound"
 head -c 524287 /dev/zero | tr '\0' x >"$chat"
-run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 ((RC == 0)) || fail "run-job refused an exact 1 MiB total including the schedule: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")

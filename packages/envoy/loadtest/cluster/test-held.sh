@@ -209,8 +209,8 @@ got=$(grep '^replay-mix-second ' "$fake/runner-starts") || problems+="the step a
 for want in " -mix /work/steps/second/${after_mix_file##*/} " " -rate-multiple 11 -session-multiple 11 -duration 20m -warmup 300s "; do
   [[ $got == *"$want"* ]] || problems+="the step after the judged hour lacks '$want': $got"$'\n'
 done
-[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 1500s "* ]] ||
-  problems+="the step after the judged hour sent not its own day's webhooks for its warm-up and its window: $(held_started webhooks-second)"$'\n'
+[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 4220s "* ]] ||
+  problems+="the step after the judged hour sent not its own day's webhooks for as long as its loadgen run may take: $(held_started webhooks-second)"$'\n'
 [[ $got != *" -schedule "* && $got != *" -plan "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule, its plan or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
 [ "$(held_work)" = "$before" ] || problems+="the step after the judged hour loaded, multiplied, ranked or vacuumed the copy again: $(held_work), not $before"$'\n'
 { [ "$(held_first_files)" = "$shipped" ] && ! grep -q '^second ' "$fake/job-files-names"; } || problems+="the failed step changed the judged hour's files, or shipped its own"$'\n'
@@ -244,7 +244,7 @@ held_ended
 pvcs=$tmp/take-over-pvcs.json quota=$tmp/take-over-quota.json
 jq -n '{items: ([{metadata: {name: "data-postgres-0"}, spec: {resources: {requests: {storage: "100Gi"}}}}] +
   [range(3) | {metadata: {name: "nats-js-nats-\(.)"}, spec: {resources: {requests: {storage: "20Gi"}}}}])}' >"$pvcs"
-jq '.data["state.json"] |= (@base64d | fromjson | del(.listeners) | .hub_claim_gi = 20 | .window_open = "abandoned"
+jq '.data["state.json"] |= (@base64d | fromjson | del(.listeners, .listener_cpu, .listener_memory, .dispatch_listener_cpu, .dispatch_listener_memory) | .hub_claim_gi = 20 | .window_open = "abandoned"
     | .migrate_jobs = {"migrate-dispatch-rank": {job: "migrate-dispatch-rank", end: "Complete", seconds: 3600, log: "migrate-dispatch-rank.log"}} | tojson | @base64)' \
   "$fake/run-state.json" >"$fake/run-state.json.new" && mv -- "$fake/run-state.json.new" "$fake/run-state.json"
 nats_image=registry.example.com/hub/nats@sha256:$(printf 'd%.0s' {1..64})
@@ -268,7 +268,7 @@ run_cluster tenfold "${HELD_FLAGS[@]/$commit_ok/$commit_other}" --take-over "$fi
 run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first" --nats-image registry.example.com/hub/nats:latest
 { ((RC != 0)) && grep -qF "tenfold: --nats-image 'registry.example.com/hub/nats:latest' is not registry/repository@sha256:" "$tmp/out" &&
   [ "$(cat "$fake/lock.json")" = "$before" ]; } || fail "take-over took a NATS image with no digest, or changed the lock before refusing it: exit $RC: $(tail -n 4 "$tmp/out")"
-HELD_FLAGS+=(--nats-image "$nats_image" --nats-volume 1467Gi --listener-image "$listener_image")
+HELD_FLAGS+=(--nats-image "$nats_image" --nats-volume 1467Gi --listener-image "$listener_image" --listener-cpu 4)
 export FAKE_PVCS_FILE=$pvcs FAKE_QUOTA_JSON=$quota
 jq -n '{items: [{metadata: {name: "storage"}, status: {hard: {"requests.storage": "4500Gi",
   "premium-rwo.storageclass.storage.k8s.io/requests.storage": "4501Gi"}, used: {"requests.storage": "160Gi",
@@ -304,12 +304,13 @@ moved=$(grep -o 'patch job runner --type merge -p .*' "$fake/kubectl.log" | grep
 [ "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make)" = "1 2 1" ] ||
   fail "the take-over did not go on at the failed multiply: $(cat "$fake/runner-starts")"
 jq -e --arg i "$nats_image" --arg l "$listener_image" '.images.nats == $i and .images.listener == $l and .hub_claim_gi == 1467
-  and .listeners == ["listener", "dispatch-listener"] and .steps.bus.ended_at != null and .steps.start.ended_at != null
+  and .listeners == ["listener", "dispatch-listener"] and .listener_cpu == "4" and .dispatch_listener_memory == "1Gi" and .steps.bus.ended_at != null and .steps.start.ended_at != null
   and .steps.copy.ended_at != null and .steps.window == null and .bus_open == null' "$run_dir/state.json" >/dev/null ||
   fail "take-over held before recording its new bus and both listeners: $(jq -c '{images, hub_claim_gi, listeners, steps, bus_open}' "$run_dir/state.json")"
 grep -qF "image: $nats_image" <<<"$(doc_of StatefulSet nats)" || fail "take-over did not apply the requested NATS image"
 grep -q 'storage: 1467Gi$' <<<"$(doc_of StatefulSet nats)" || fail "take-over did not apply 1467Gi hub claims"
 grep -qF "image: $listener_image" <<<"$(doc_of Deployment listener)" || fail "take-over did not apply the requested listener image"
+[ "$(grep -cxF '              cpu: "4"' <<<"$(doc_of Deployment listener)")" = 2 ] || fail "take-over did not apply --listener-cpu 4 to its listener"
 grep -qF "image: $(jq -r .images.dispatch "$run_dir/state.json")" <<<"$(doc_of Deployment dispatch-listener)" ||
   fail "take-over did not apply dispatch-listener with Dispatch's image"
 { [ "$(grep -c ' delete statefulset/nats ' "$fake/kubectl.log")" = 1 ] &&

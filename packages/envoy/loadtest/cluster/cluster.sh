@@ -13,6 +13,7 @@
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-cpu 16] [--dispatch-memory 32Gi] [--runner-cpu 8] [--runner-memory 16Gi] [--attribute-spend]
+#                 [--listener-cpu 2] [--listener-memory 3Gi] [--dispatch-listener-cpu 500m] [--dispatch-listener-memory 1Gi]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 1800] [--bus-allow-batched] [--outbox-lane-window N]
 #                 [--layout all [--dispatch-replicas 1] | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
@@ -33,8 +34,9 @@
 #       --pg-volume that is not a whole number of Gi, a --nats-volume that is not one or is below
 #       20Gi (The hub's data volumes, below), a --nats-image with no sha256 digest,
 #       a --pg-cpu, --pg-memory or --pg-compute-class that is no CPU count, Gi or ComputeClass
-#       name, a --dispatch-cpu that is not whole cores from 1 to 99 or millicores, a --dispatch-memory
-#       or --runner-memory that is not a whole number of Gi from 1 to 96, a --runner-cpu that is
+#       name, a --dispatch-cpu, --listener-cpu or --dispatch-listener-cpu that is not whole cores from
+#       1 to 99 or millicores, a --dispatch-memory, --runner-memory, --listener-memory or
+#       --dispatch-listener-memory that is not a whole number of Gi from 1 to 96, a --runner-cpu that is
 #       not a whole number from 1 to 99, and a session id
 #       that is no Kubernetes label value (The session label, below).
 #       Last before it takes the lock, it reads the namespace's claims and ResourceQuotas: the
@@ -53,15 +55,20 @@
 #       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; Dispatch
 #       --dispatch-cpu, default 16, / --dispatch-memory, default 32Gi, which state.json keeps as its
 #       Deployment's cpu and as dispatch_memory for every later
-#       render, listener 1 / 3Gi, dispatch-listener 500m / 1Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
+#       render, listener --listener-cpu, default 2, / --listener-memory, default 3Gi, and
+#       dispatch-listener --dispatch-listener-cpu, default 500m, / --dispatch-listener-memory, default
+#       1Gi, production's sizes (run-job, below, holds them to the live ones), which state.json keeps
+#       as listener_cpu, listener_memory, dispatch_listener_cpu and dispatch_listener_memory for every
+#       later render (listener's GOMEMLIMIT stays production's 2560MiB at any memory), the token issuer
+#       50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu, default 8, / --runner-memory, default 16Gi, which state.json keeps as
 #       runner_cpu and runner_memory for every later render), checks that the
 #       dispatch-listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, whose store watch reads each hub pod's data volume from then on (The hub's
-#       data volumes, below), and prints each copy container's requests and limits and the size
-#       of the Postgres data volume.
+#       data volumes, below), and prints each copy container's requests and limits, the two
+#       listeners' sizes and the size of the Postgres data volume.
 #       The Postgres claim is --pg-volume (default 100Gi), or, for a run at a multiple, the copy
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
@@ -70,7 +77,7 @@
 #       (--dispatch-image, or --dispatch-commit's), through every redeploy, rollout and rollback;
 #       listener serves sessions, webhooks and the generator, and runs --listener-image.
 #       --nats-image is the hub's NATS image (default manifests/nats.yaml's), taken as given.
-#       Budget 63.75 CPUs, 270.31Gi of memory and 20.5Gi of ephemeral storage for the default
+#       Budget 64.75 CPUs, 270.31Gi of memory and 20.5Gi of ephemeral storage for the default
 #       32-vCPU Postgres copy. These are the sums of container requests in manifests/, including
 #       the pprof sidecar and the reloader on each of the three NATS pods. The 10 pods count
 #       Postgres, Dispatch, the two listeners, the issuer, three NATS pods, nats-box and the runner.
@@ -305,7 +312,7 @@
 #       Dispatch to it. A mix that holds GET /api/v2/repositories/{owner}/{repo}/forward-merge needs
 #       --github-fake, since the GitHub and merge window stand-ins answer it.
 #   cluster.sh seed --namespace NS [--embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
-#                   --stub-embed-documents-latency D]
+#                   [--embed-query-delays FILE] --stub-embed-documents-latency D]
 #       loadgen seed, seed-refs and seed-finish, then the template database dispatch_seed. A
 #       database in the pod has its log from the seed's start to its end copied into the gzip file
 #       stage-logs/postgres-seed.log, with its span (postgres-seed.json), as copy does. Given the
@@ -511,7 +518,7 @@
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'redraw ...']...
-#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
+#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                  [--background-base FILE --phase-pending P]]
@@ -542,7 +549,7 @@
 #       summary.json's mix.plan_sha256 is its SHA-256, empty without one. A tenfold that makes its copy
 #       has no copy.json to plan with at its start: hold it with --hold-before-window and give --plan to
 #       next -- window. --warmup D (default 30s, at most 30m) is how long the load runs before the window that is
-#       read; the webhook sender runs through both, and an OFFSET below counts from the warm-up's start.
+#       read; the webhook sender runs through both, until loadgen run ends, and an OFFSET below counts from the warm-up's start.
 #       Each is checked before anything of the run is made. It applies the headless Service
 #       dispatch-pods so the sampler reaches each Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
 #       carries DISPATCH_FINAL_METRICS_LOG=1 where its build lists that setting, up's help), follows
@@ -670,7 +677,13 @@
 #       with --embed-no-record WHY, after --stub-embed-latency D (a whole number of ms or s above
 #       0), the answer time state.json keeps as stub_embed, and each document embedding call, which
 #       production's record holds no line of, after --stub-embed-documents-latency D (required, the
-#       same shape; stub_embed_documents); behind the Service stub-embed, its certificate
+#       same shape; stub_embed_documents). --embed-query-delays FILE, beside --embed-no-record alone,
+#       gives a stated answer time production's spread: each successful query call also waits a draw of
+#       FILE (loadgen stub-embed -query-delays), one whole number of microseconds a line, the first line
+#       optionally the word pairs. A FILE with no such line or with any other line is refused before
+#       anything is made; stub_embed.query_delays keeps its SHA-256 and its count of lines, all of them
+#       counted, never its times, and a run that reuses the seed's stub embedder is refused with
+#       another FILE. The stub embedder answers behind the Service stub-embed, its certificate
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
 #       (DISPATCH_EMBEDDER=azure at https://<host>, of <deployment>, SSL_CERT_FILE its certificate),
 #       so the window embeds in production's form. Every run first counts the copy's vectors by the
@@ -690,7 +703,12 @@
 #       <step>/pr-subscribers.json; a job that registers none stops the run, naming its log.
 #       --webhook-rates FILE (loadgen webhook-rates' file, the named day's deliveries to
 #       production's listener; it needs --github-fake) runs loadgen webhooks through the warm-up and
-#       the window at --rate-multiple times the day's rate of each event, signed with the listener's
+#       the window, to the end of loadgen run, whose start-up and end take no fixed time: its -duration
+#       is the longest that loadgen run may take, and it is sent its SIGTERM once loadgen run has ended,
+#       with any exit status, or once the command ends before that; it then sends nothing new, waits
+#       up to 30 s for the answers in flight and writes its record. One that ended by itself before
+#       is named in the log. It reads what waits for Dispatch's intakes on the copy's NATS (-nats). It
+#       sends at --rate-multiple times the day's rate of each event, signed with the listener's
 #       secret (state.json secrets.github_webhook_secret, on the job's standard input), each delivery
 #       naming a seeded head, those that owe a merge-state read at the day's shares of the subscribed
 #       pull requests (-subscribed <step>/pr-subscribers.json), into <step>/webhooks.json. The sender
@@ -956,7 +974,7 @@
 #                  [--db-reading NAME:EDGES:LIMIT=FILE]... [--pod-clocks on|off]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
-#                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
+#                  [--embed-query-delays FILE] --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                   [--background-base FILE --phase-pending P]]
 #                  [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -1036,7 +1054,8 @@
 #       it to this call's --private-projects and to this image's privacy rules before a server starts
 #       or stops; a refused take-over ends with exit 1 and leaves the copy and the lock.
 #       It refuses another --dispatch-commit; its image's loadgen and its --github-fake-image take the
-#       place of the first Job's. If --nats-image, --nats-volume or --listener-image differs from
+#       place of the first Job's. If --nats-image, --nats-volume, --listener-image or a size of the
+#       listeners (up's --listener-* and --dispatch-listener-* flags, or their defaults) differs from
 #       state.json, or the run has one listener, a bus step follows copy and precedes the hold.
 #       Before any removal it checks quota with the old hub claims freed, then stops Dispatch,
 #       listeners and the unfinished window's clients. A changed hub image or size replaces the
@@ -1087,12 +1106,15 @@
 #       copy-<run>), once the copy is held to the list and to this build's privacy rules as start
 #       --reuse-copy holds it, or deletes one that cluster.sh took.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
-#                  --active-deadline-seconds N -- <cluster.sh args...>
+#                  --active-deadline-seconds N
+#                  --production-listener-namespace NS --production-dispatch-namespace NS [--production-context CONTEXT]
+#                    | --production-unread WHY
+#                  -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
 #       --mix, --phase-mix, --schedule, --plan or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
-#       --file-store-sample), --github-fake-graphql-costs,
+#       --file-store-sample), --embed-query-delays, --github-fake-graphql-costs,
 #       --webhook-rates, --background-base or --production-peak, one ConfigMap holding them,
 #       mounted read-only; files
 #       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
@@ -1114,6 +1136,15 @@
 #       that hold --ci-lane, --dispatch-commit, --ci-backfill-commit or --ci-backfill-image twice:
 #       cluster.sh takes one as the flag and the other as a flag's value (--webhook-no-record
 #       --ci-lane, say), or refuses it given twice, and run-job cannot tell which it checks.
+#       Where the args are up's, tenfold's or all's, which start the copy's listeners, run-job reads
+#       (get alone), before it prints, production's deployment envoy-listener in
+#       --production-listener-namespace and its deployment dispatch-listener in
+#       --production-dispatch-namespace, through --production-context or kubectl's current context. It prints no Job where the CPU or memory
+#       in container envoy-listener's requests or limits is not what the args, or up's defaults, give
+#       the copy's listener, naming both sizes and the option to give after --; nor where it cannot read
+#       one, or the args give a size twice. --production-unread WHY, in place of the namespaces, makes no
+#       read: WHY goes to standard error and into the Job's annotation
+#       dispatch-loadtest/production-listeners-unread.
 #       The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
@@ -1373,7 +1404,8 @@
 # envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
 # DISPATCH_FINAL_METRICS_LOG), settings_table (the names its envoy-dispatch settings lists, null
 # for a build with no settings subcommand), migrate_job (false under --no-migrate-job), outbox_lane_window
-# (up --outbox-lane-window's N, else null), access_accounts (true once a mix needs
+# (up --outbox-lane-window's N, else null), listener_cpu, listener_memory, dispatch_listener_cpu and
+# dispatch_listener_memory (the listeners' sizes), access_accounts (true once a mix needs
 # DISPATCH_ACCESS_ACCOUNTS, up's help), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
@@ -1387,7 +1419,8 @@
 # secrets.sign_in_client_secret (the sign-in client's throwaway secret), secrets.push_vapid_key (the
 # run's Web Push key, 32 random bytes as unpadded base64url, production's form) and, once a
 # seed or a replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its
-# answer times, likewise), secrets.stub_embed_key, while it runs stub_embed_job (its runner job),
+# answer times, likewise, stub_embed with query_delays: {sha256, lines} of --embed-query-delays'
+# FILE where one was given), secrets.stub_embed_key, while it runs stub_embed_job (its runner job),
 # stub_embed_host and stub_embed_deployment (the embedder that made the copy's vectors, read at the
 # stub embedder's first start) and stub_embed_ip (the cluster IP of Service stub-embed, which each
 # Dispatch pod resolves stub_embed_host to).
@@ -1478,7 +1511,7 @@
 # stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
 # file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
-# {answer_time: "fallback", latency, why}, with served: {alive, answered, refused, abandoned,
+# {answer_time: "fallback", latency, why[, query_delays: {sha256, lines}]}, with served: {alive, answered, refused, abandoned,
 # failed_publishes}, a stand-in the run did not
 # start absent); hub-store.json, each hub pod's claim and its peak use (The hub's data volumes,
 # above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
@@ -1785,6 +1818,8 @@ BASELINE_ASKS_DEFAULT=13293
 DISPATCH_MEMORY_DEFAULT=32Gi
 RUNNER_CPU_DEFAULT=8
 RUNNER_MEMORY_DEFAULT=16Gi
+LISTENER_SIZE_FLAGS=(listener-cpu listener-memory dispatch-listener-cpu dispatch-listener-memory)
+LISTENER_SIZES_DEFAULT='{"listener_cpu": "2", "listener_memory": "3Gi", "dispatch_listener_cpu": "500m", "dispatch_listener_memory": "1Gi"}'
 DISPATCH_CPU_DEFAULT=16
 DISPATCH_WORKER=dispatch-worker
 POOL_SETTINGS=(DISPATCH_POOL_SIZE_SHARED DISPATCH_POOL_SIZE_ROOMS DISPATCH_POOL_SIZE_ROOM_APPENDS DISPATCH_POOL_SIZE_COMPACTION
@@ -2305,6 +2340,7 @@ declare -A PLACEHOLDER_KIND=(
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [DISPATCH_LOG]=log_path
   [DISPATCH_MEMORY]=dispatch_memory [RUNNER_CPU]=cpu [RUNNER_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
+  [LISTENER_CPU]=dispatch_cpu [LISTENER_MEMORY]=dispatch_memory [DISPATCH_LISTENER_CPU]=dispatch_cpu [DISPATCH_LISTENER_MEMORY]=dispatch_memory
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
@@ -2462,6 +2498,8 @@ manifest_values() {
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)", "NATS_IMAGE=\(.images.nats)", "DISPATCH_LISTENER_REPLICAS=0",
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
     "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)", "RUNNER_CPU=\(.runner_cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner_memory // $runner_memory)",
+    ($listener_sizes + . | "LISTENER_CPU=\(.listener_cpu)", "LISTENER_MEMORY=\(.listener_memory)",
+      "DISPATCH_LISTENER_CPU=\(.dispatch_listener_cpu)", "DISPATCH_LISTENER_MEMORY=\(.dispatch_listener_memory)"),
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
@@ -2508,7 +2546,8 @@ manifest_values() {
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" \
     --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --arg billing_key "$billing_key" \
-    --arg runner_cpu "$RUNNER_CPU_DEFAULT" --arg runner_memory "$RUNNER_MEMORY_DEFAULT" --arg runner_deadline "$RUNNER_DEADLINE_SECONDS"
+    --arg runner_cpu "$RUNNER_CPU_DEFAULT" --arg runner_memory "$RUNNER_MEMORY_DEFAULT" --arg runner_deadline "$RUNNER_DEADLINE_SECONDS" \
+    --argjson listener_sizes "$LISTENER_SIZES_DEFAULT"
 }
 
 require_own_issuer() {
@@ -3611,6 +3650,23 @@ hub_claim_given() {
 nats_image_check() {
   [ -z "${OPT[nats-image]:-}" ] || valid image "${OPT[nats-image]}" ||
     die "$1: --nats-image '${OPT[nats-image]}' is not registry/repository@sha256:<digest>"
+}
+
+listener_sizes() {
+  local cmd=$1 flag key value sizes=$LISTENER_SIZES_DEFAULT
+  for flag in "${LISTENER_SIZE_FLAGS[@]}"; do
+    value=${OPT[$flag]:-} key=${flag//-/_}
+    [ -n "$value" ] || continue
+    if [[ $flag == *-cpu ]]; then
+      valid dispatch_cpu "$value" ||
+        die "$cmd: --$flag '$value' is not whole cores from 1 to 99 or millicores (for example 4 or 500m; default $(jq -r ".$key" <<<"$LISTENER_SIZES_DEFAULT"), production's): the CPU request and limit of ${flag%-cpu}"
+    else
+      valid dispatch_memory "$value" ||
+        die "$cmd: --$flag '$value' is not a whole number of Gi from 1 to 96 (for example 4Gi; default $(jq -r ".$key" <<<"$LISTENER_SIZES_DEFAULT"), production's): the memory request and limit of ${flag%-memory}"
+    fi
+    sizes=$(jq -c --arg k "$key" --arg v "$value" '.[$k] = $v' <<<"$sizes") || die "$cmd: could not record --$flag"
+  done
+  printf '%s\n' "$sizes"
 }
 
 listeners_apply() {
@@ -6914,9 +6970,9 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
 
 layout_opts() {
@@ -7060,6 +7116,8 @@ up_run() {
     die "up: --runner-cpu '$runner_cpu' is not a whole number of CPUs from 1 to 99 (for example 16; default $RUNNER_CPU_DEFAULT): the runner's CPU request and limit"
   valid dispatch_memory "$runner_memory" ||
     die "up: --runner-memory '$runner_memory' is not a whole number of Gi from 1 to 96 (for example 40Gi; default $RUNNER_MEMORY_DEFAULT): the runner's memory request and limit"
+  local listener_sizes
+  listener_sizes=$(listener_sizes up) || exit 1
   local grace=${OPT[grace-seconds]:-$GRACE_SECONDS_DEFAULT} prestop=${OPT[prestop-seconds]:-$PRESTOP_SECONDS_DEFAULT}
   valid seconds "$grace" || die "up: --grace-seconds '$grace' is not a whole number of seconds from 0 to 9999 (default $GRACE_SECONDS_DEFAULT, production's)"
   valid seconds "$prestop" || die "up: --prestop-seconds '$prestop' is not a whole number of seconds from 0 to 9999 (default $PRESTOP_SECONDS_DEFAULT, production's)"
@@ -7228,7 +7286,7 @@ up_run() {
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$pg_image" --arg pg_ext "$PG_EXTENSIONS_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
-    --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
+    --argjson listener_sizes "$listener_sizes" --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --argjson chat_answers "$chat_answers" --arg stub_merge_window "$merge_window_answer" --rawfile ct <(random_hex 32) \
     --argjson identity_answer "$identity_answer" --rawfile sic <(random_hex 32) \
     --argjson broker_answer "$broker_answer" --rawfile bt <(random_hex 32) \
@@ -7248,7 +7306,7 @@ up_run() {
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
       stub_identity: $identity_answer,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
-        sign_in_client_secret: $sic}}' >"$STATE")
+        sign_in_client_secret: $sic}} + $listener_sizes' >"$STATE")
   chmod 600 "$STATE"
   # shellcheck disable=SC2016 # $c, $l, $r and $d are jq's variables
   state_set '.hub_claim_gi = $c | .listeners = $l | .runner_deadline_seconds = $r | .named_days = $d' \
@@ -7373,14 +7431,15 @@ print_resources() {
   local jp='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"\t"}{.name}{": requests "}{.resources.requests}{", limits "}{.resources.limits}{end}{"\n"}{end}'
   [ "$(state '.database // "incluster"')" = cloudsql ] ||
     printf 'postgres-0\tdata volume (claim data-postgres-0 on %s): %s\n' "$(state .storage_class)" "$(state .postgres.volume)"
+  state '"listener\trequests and limits: cpu \(.listener_cpu), memory \(.listener_memory); dispatch-listener: cpu \(.dispatch_listener_cpu), memory \(.dispatch_listener_memory)"'
   printf '$ kubectl -n %s get pod -l %s=%s -o jsonpath='"'"'%s'"'"'\n' "$NS" "$RUN_LABEL" "$RUN" "$jp"
   kube get pod -l "$RUN_LABEL=$RUN" -o jsonpath="$jp" || die "kubectl could not read the copy's pods"
 }
 
 cmd_seed() {
-  parse "namespace run embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency" "" "$@"
+  parse "namespace run embed-sample embed-no-record embed-query-delays stub-embed-latency stub-embed-documents-latency" "" "$@"
   positional 0 "no positional arguments"
-  [ -z "${OPT[embed-sample]:-}${OPT[embed-no-record]:-}${OPT[stub-embed-latency]:-}${OPT[stub-embed-documents-latency]:-}" ] ||
+  [ -z "${OPT[embed-sample]:-}${OPT[embed-no-record]:-}${OPT[embed-query-delays]:-}${OPT[stub-embed-latency]:-}${OPT[stub-embed-documents-latency]:-}" ] ||
     stub_embed_check_opts seed
   use_run
   exit_on_signal
@@ -7980,7 +8039,7 @@ cmd_replay_mix() {
   use_run
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap 'replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel' EXIT
+  trap 'replay_sender_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -9327,18 +9386,15 @@ replay_mix_run() {
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((warmup + $(duration_seconds "$duration")))s" -rate-multiple "$rate" \
-      ${OPT[share]:+-share "${OPT[share]}"}
+    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "${run_seconds}s" -rate-multiple "$rate" \
+      -nats "nats://nats.$NS.svc:4222" ${OPT[share]:+-share "${OPT[share]}"}
 
   replay_mix_arms_fire "$name"
 
   local rc
   rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
   [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
-  if [ -n "${OPT[webhook-rates]:-}" ]; then
-    rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
-    [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
-  fi
+  [ -z "${OPT[webhook-rates]:-}" ] || replay_webhooks_stop "$name" "$dir"
   stand_in_served "$name" end
 
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
@@ -9570,7 +9626,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in
@@ -9662,6 +9718,63 @@ all_exit() {
   exit "$rc"
 }
 
+runjob_listeners_check() {
+  local -a args=("$@")
+  local sessions=${OPT[production-listener-namespace]:-} dispatch=${OPT[production-dispatch-namespace]:-}
+  local context=${OPT[production-context]:-} unread=${OPT[production-unread]:-} i flag sizes problems more
+  case $1 in
+    up | tenfold | all) ;;
+    *) return 0 ;;
+  esac
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    flag=${args[i]#--}
+    [[ ${args[i]} == --* && " ${LISTENER_SIZE_FLAGS[*]} " == *" $flag "* ]] || continue
+    [ -z "${OPT[$flag]+set}" ] ||
+      die "run-job: --$flag appears twice in the cluster.sh args, so run-job cannot tell which to check; give it once; no manifest was printed"
+    ((i + 1 < ${#args[@]})) || die "run-job: --$flag at the end of the cluster.sh args names no size"
+    OPT[$flag]=${args[i + 1]}
+  done
+  sizes=$(listener_sizes run-job) || exit 1
+  if [ -n "$unread" ]; then
+    [ -z "$sessions$dispatch$context" ] ||
+      die "run-job: --production-unread was given with --production-listener-namespace, --production-dispatch-namespace or --production-context: it states why production's listeners are not read, and they name where to read them"
+    valid words "$unread" ||
+      die "run-job: --production-unread '$unread' holds a quote, a backslash, |, & or a control character, or is over 200 characters: the Job's annotation carries these words"
+    note "run-job: production's listeners were not read, so their sizes are unchecked: $unread"
+    return 0
+  fi
+  [ -n "$sessions" ] && [ -n "$dispatch" ] ||
+    die "run-job: --production-listener-namespace <ns> and --production-dispatch-namespace <ns> are required, the namespaces of production's deployments envoy-listener and dispatch-listener, whose sizes the copy's listeners are held to; where they cannot be read, --production-unread <why> states why; no manifest was printed"
+  valid namespace "$sessions" || die "run-job: --production-listener-namespace '$sessions' is not a namespace name"
+  valid namespace "$dispatch" || die "run-job: --production-dispatch-namespace '$dispatch' is not a namespace name"
+  problems=$(runjob_listener_differs "$sessions" envoy-listener listener "$sizes" "$context") || exit 1
+  more=$(runjob_listener_differs "$dispatch" dispatch-listener dispatch-listener "$sizes" "$context") || exit 1
+  problems+=${problems:+${more:+; }}$more
+  [ -z "$problems" ] || die "run-job: $problems; no manifest was printed"
+}
+
+runjob_listener_differs() {
+  local NS=$1 deployment=$2 copy=$3 sizes=$4 context=() live
+  [ -z "$5" ] || context=(--context "$5")
+  live=$(kube_read get deployment "$deployment" -o json ${context[@]+"${context[@]}"}) ||
+    die "run-job: could not read production's deployment $deployment in $NS (above), so the copy's sizes are unchecked: give a --production-context that may read it, or --production-unread <why> in place of the namespaces; no manifest was printed"
+  # shellcheck disable=SC2016 # $d, $c, $s, $r, $given and $key are jq's variables
+  jq -r --arg d "$deployment" --arg c "$copy" --argjson s "$sizes" '
+    def cpu: (if endswith("m") then .[:-1] | tonumber else tonumber * 1000 end) | round
+      | if . % 1000 == 0 then "\(. / 1000)" else "\(.)m" end;
+    def memory: . as $given | ((capture("^(?<n>[0-9]+)(?<u>[KMGT]i)$") // error("\($given) is no size in Ki, Mi, Gi or Ti"))
+        | (.n | tonumber) * {Ki: 1, Mi: 1024, Gi: 1048576, Ti: 1073741824}[.u])
+      | if . % 1048576 == 0 then "\(. / 1048576)Gi" else $given end;
+    ($c | gsub("-"; "_")) as $key
+    | (first(.spec.template.spec.containers[] | select(.name == "envoy-listener")) // error("it has no container envoy-listener")).resources as $r
+    | [["cpu", ($r.requests.cpu | cpu), ($r.limits.cpu | cpu), ($s[$key + "_cpu"] | cpu)],
+       ["memory", ($r.requests.memory | memory), ($r.limits.memory | memory), ($s[$key + "_memory"] | memory)]]
+    | map(select(.[1] != .[3] or .[2] != .[3])
+        | "production'"'"'s deployment \($d) has \(.[0]) \(.[1]) in requests and \(.[2]) in limits, and the copy'"'"'s \($c) would have \(.[3]): give --\($c)-\(.[0]) \(.[2]) after --")
+    | join("; ")' <<<"$live" ||
+    die "run-job: production's deployment $deployment in $NS gives no CPU and memory of its listener that can be compared (above), so the copy's sizes are unchecked; --production-unread <why> in place of the namespaces states why; no manifest was printed"
+}
+
 runjob_staging() {
   [ -z "$RUNJOB_SAMPLE_SCRATCH" ] || return 0
   caller_exit_trap=$(trap -p EXIT)
@@ -9677,8 +9790,8 @@ cmd_run_job() {
     if [ "$seen" = 0 ]; then outer+=("$a"); else inner+=("$a"); fi
   done
   [ "$seen" = 1 ] ||
-    die "run-job: the cluster.sh args come after -- (run-job --name <job> --namespace <ns> --image <ref@sha256> --active-deadline-seconds <n> -- <cluster.sh args...>)"
-  parse "namespace name image active-deadline-seconds" "" "${outer[@]}"
+    die "run-job: the cluster.sh args come after -- (run-job --name <job> --namespace <ns> --image <ref@sha256> --active-deadline-seconds <n> --production-listener-namespace <ns> --production-dispatch-namespace <ns> -- <cluster.sh args...>)"
+  parse "namespace name image active-deadline-seconds production-listener-namespace production-dispatch-namespace production-context production-unread" "" "${outer[@]}"
   positional 0 "no positional arguments before --"
   local name=${OPT[name]:-} image=${OPT[image]:-} deadline=${OPT[active-deadline-seconds]:-}
   ((${#inner[@]} > 0)) || die "run-job: no cluster.sh args after --; the Job runs cluster.sh <args...>"
@@ -9704,7 +9817,7 @@ cmd_run_job() {
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --phase-mix | --schedule | --plan | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
+      --mix | --phase-mix | --schedule | --plan | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --embed-query-delays | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -9758,6 +9871,7 @@ cmd_run_job() {
   done
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
+  runjob_listeners_check "${inner[@]}"
   local args_json file_items
   args_json=$(jq -nc '$ARGS.positional' --args -- "${rewritten[@]}") || die "run-job: could not render the cluster.sh args"
   file_items=$(jq -nc '[$ARGS.positional[] | {key: split("/")[0], path: .}]' --args -- "${found_paths[@]}") ||
@@ -9770,7 +9884,7 @@ cmd_run_job() {
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" --arg ephemeral "$RUNJOB_EPHEMERAL" \
-    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" \
+    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" --arg unread "${OPT[production-unread]:-}" \
     --argjson args "$args_json" --argjson hasfiles "$has_files" --argjson fileitems "$file_items" '
     {
       apiVersion: "batch/v1", kind: "Job",
@@ -9798,7 +9912,8 @@ cmd_run_job() {
     | if $hasfiles == 1 then
         .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
         | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname, items: $fileitems}}]
-      else . end') || die "run-job: could not render the Job"
+      else . end
+    | if $unread == "" then . else .metadata.annotations = {"dispatch-loadtest/production-listeners-unread": $unread} end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
     local cm_data='{}' cm_binary='{}' idx cm
@@ -10043,6 +10158,7 @@ tenfold_seed() {
 tenfold_exit() {
   local rc=$?
   trap - EXIT
+  replay_sender_cancel
   outbox_watch_end
   replay_deleted_watch_cancel
   replay_pod_clocks_cancel

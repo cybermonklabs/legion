@@ -830,7 +830,7 @@ func stubEmbedSentence(in *standIn) string {
 		return fmt.Sprintf("The stub embedder's answer time, as state.json records it: drawn from a sample, p50 %g s, p95 %g s, of %d answers on %s, from %s.",
 			in.P50Seconds, in.P95Seconds, in.Answers, in.Day, in.Source)
 	}
-	return fmt.Sprintf("The stub embedder's answer time, as state.json records it: the fallback, %s (%s).", in.Latency, in.Why)
+	return fmt.Sprintf("The stub embedder's answer time, as state.json records it: the fallback, %s (%s).", in.fallbackTime(), in.Why)
 }
 
 func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary) {

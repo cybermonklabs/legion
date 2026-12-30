@@ -417,7 +417,7 @@ held_step_run() {
   local tries
   use_run
   require_own_issuer
-  trap 'replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel; dispatch_rank_cancel' EXIT
+  trap 'replay_sender_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel; dispatch_rank_cancel' EXIT
   exit_on_signal
   tries=$(state ".steps[\"$LOADTEST_TENFOLD_STEP\"].tries // 1")
   case $LOADTEST_TENFOLD_STEP in
@@ -454,6 +454,7 @@ held_step_run() {
 }
 
 held_bus_wants() {
+  BUS_SIZES=$(listener_sizes tenfold) || exit 1
   BUS_IMAGE=${OPT[nats-image]:-$(state .images.nats)}
   BUS_GI=${OPT[nats-volume]:-$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI")}
   BUS_GI=${BUS_GI%Gi} BUS_LISTENER=$(state .images.listener) BUS_NEW=false
@@ -464,7 +465,9 @@ held_bus_wants() {
 
 held_bus_differs() {
   held_bus_wants
-  [ "$BUS_NEW $BUS_LISTENER $LISTENERS_JSON" != "false $(state .images.listener) $(state '.listeners | tojson')" ]
+  # shellcheck disable=SC2016 # $sizes is jq's variable
+  [ "$BUS_NEW $BUS_LISTENER $LISTENERS_JSON" != "false $(state .images.listener) $(state '.listeners | tojson')" ] ||
+    ! jq -e --argjson sizes "$BUS_SIZES" '. + $sizes == .' "$STATE" >/dev/null
 }
 
 held_bus_up() {
@@ -489,9 +492,9 @@ held_bus_up() {
     bus_remove
     words="the run's NATS is $BUS_IMAGE with ${#HUB_PODS[@]} claims of ${BUS_GI}Gi"
   fi
-  # shellcheck disable=SC2016 # $n, $g, $i, $r and $l are jq's variables
-  state_set '.images.nats = $n | .hub_claim_gi = $g | .images.listener = $i | .listeners = $l | if $r == "" then . else .image_sources.listener = $r end' \
-    --arg n "$BUS_IMAGE" --argjson g "$BUS_GI" --arg i "$BUS_LISTENER" --argjson l "$LISTENERS_JSON" --arg r "${OPT[listener-image]:-}"
+  # shellcheck disable=SC2016 # $n, $g, $i, $r, $l and $sizes are jq's variables
+  state_set '.images.nats = $n | .hub_claim_gi = $g | .images.listener = $i | .listeners = $l | . + $sizes | if $r == "" then . else .image_sources.listener = $r end' \
+    --arg n "$BUS_IMAGE" --argjson g "$BUS_GI" --arg i "$BUS_LISTENER" --argjson l "$LISTENERS_JSON" --arg r "${OPT[listener-image]:-}" --argjson sizes "$BUS_SIZES"
   if "$BUS_NEW"; then
     bus_apply
     held=$(state .postgres.volume)
@@ -587,6 +590,7 @@ held_run() {
   [ -z "${OPT[snapshot-class]:-}" ] || snapshot_right_check
   if [ -n "${OPT[take-over]:-}" ]; then
     nats_image_check tenfold
+    listener_sizes tenfold >/dev/null
     held_take_over "${OPT[take-over]}"
     if held_bus_differs; then
       state_set 'del(.steps.bus, .steps.start)'

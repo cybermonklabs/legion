@@ -20,7 +20,14 @@ part_stand_ins() {
 
 local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json broker_sample=$tmp/broker-sample.json
 local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
-local start token dispatch want bad flags broker_token
+local start token dispatch want bad flags broker_token delays=$tmp/query-delays no_record="--embed-no-record none --stub-embed-latency 250ms --stub-embed-documents-latency 100ms"
+printf '%s\n' 0 180000 9123456789 >"$delays"
+: >"$delays-none"
+echo pairs >"$delays-title"
+printf '%s\n' 180000 pairs >"$delays-late-title"
+printf '%s\n' pairs 180000 1.5 >"$delays-fraction"
+printf '%s\n' -5 >"$delays-negative"
+printf '180000\n\n9123456789\n' >"$delays-blank"
 local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
 local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
 stand_ins_samples
@@ -116,8 +123,15 @@ grep -qE -- "^-n $ns cp $run_dir/steps/si/stand-ins.json [^ ]+:/work/steps/si/st
   fail "replay-mix did not put stand-ins.json into the runner's step directory"
 grep -q 'job-files .* rollout.json stand-ins.json ' "$fake/kubectl.log" || fail "replay-mix did not ship stand-ins.json with the step's files"
 FAKE_SERVED_NO_ABANDONED=stub-broker \
-  run_cluster replay-mix --namespace "$ns" sn --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+  run_cluster replay-mix --namespace "$ns" sn --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" --embed-query-delays "$delays"
 ((RC == 0)) || fail "replay-mix with a stand-in that counts no abandoned call exited $RC: $(cat "$tmp/out")"
+start=$(grep '^stub-embed-sn ' "$fake/runner-starts") || fail "replay-mix --embed-query-delays started no stub embedder"
+{ [[ $start == *" -documents-latency 100ms -query-delays /work/stub-embed/sn/query-delays.txt -key-file "* ]] &&
+  grep -qE -- "^-n $ns cp $delays [^ ]+:/work/stub-embed/sn/query-delays.txt " "$fake/kubectl.log"; } ||
+  fail "the stub embedder does not draw from --embed-query-delays, or the file did not reach the runner: $start"
+jq -e --arg sha "$(sha256sum "$delays" | cut -d' ' -f1)" '.embed.query_delays == {sha256: $sha, lines: 3}' "$run_dir/steps/sn/stand-ins.json" >/dev/null ||
+  fail "the step's stand-ins.json does not name --embed-query-delays by its SHA-256 and its lines: $(jq -c .embed "$run_dir/steps/sn/stand-ins.json" 2>/dev/null)"
+! grep -qF 9123456789 "$run_dir/state.json" "$run_dir/steps/sn/stand-ins.json" || fail "a record of the stub embedder holds --embed-query-delays' times"
 jq -e '.secrets_broker.served == {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} and .chat.served.alive == true' "$run_dir/steps/sn/stand-ins.json" >/dev/null ||
   fail "a stand-in that answered no abandoned count read as alive in stand-ins.json: $(jq -c '{secrets_broker, chat}' "$run_dir/steps/sn/stand-ins.json" 2>/dev/null)"
 run_cluster replay-mix --namespace "$ns" se --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-sample "$embed_sample" \
@@ -138,6 +152,14 @@ for bad in "|give --embed-sample FILE, a sample of production's record of the na
   "--embed-sample $embed_sample --stub-embed-latency 250ms|--stub-embed-latency is the stub embedder's fallback where production's record lacks the day" \
   "--embed-no-record none --stub-embed-latency 250ms|--stub-embed-documents-latency <duration> is required" \
   "--embed-no-record none --stub-embed-latency 250ms --stub-embed-documents-latency 0s|--stub-embed-documents-latency '0s' is not a whole number of ms or s above 0" \
+  "--embed-sample $embed_sample --stub-embed-documents-latency 100ms --embed-query-delays $delays|--embed-query-delays is for a stub embedder with a stated answer time (--embed-no-record), and --embed-sample was given" \
+  "$no_record --embed-query-delays $delays-absent|--embed-query-delays '$delays-absent' is not a file" \
+  "$no_record --embed-query-delays $delays-none|--embed-query-delays '$delays-none' holds no line of a time" \
+  "$no_record --embed-query-delays $delays-title|--embed-query-delays '$delays-title' holds no line of a time" \
+  "$no_record --embed-query-delays $delays-late-title|--embed-query-delays '$delays-late-title' line 2, 'pairs', is no whole number of microseconds" \
+  "$no_record --embed-query-delays $delays-fraction|--embed-query-delays '$delays-fraction' line 3, '1.5', is no whole number of microseconds" \
+  "$no_record --embed-query-delays $delays-negative|--embed-query-delays '$delays-negative' line 1, '-5', is no whole number of microseconds" \
+  "$no_record --embed-query-delays $delays-blank|--embed-query-delays '$delays-blank' line 2, '', is no whole number of microseconds" \
   "--embed-sample $utc_sample --stub-embed-documents-latency 100ms|--embed-sample '$utc_sample' is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster replay-mix --namespace "$ns" sx --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m ${flags[@]+"${flags[@]}"}

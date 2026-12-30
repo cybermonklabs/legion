@@ -307,8 +307,17 @@ got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started 
 [[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
   fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
-[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
-  fail "the window's webhook sender does not send through the warm-up and the window at the run's multiple, on the subscribed pull requests: $got"
+[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 2870s -rate-multiple 10 -nats nats://nats.$ns.svc:4222 -out /work/steps/pw/webhooks.json" ]] ||
+  fail "the window's webhook sender may not send for as long as loadgen run may take (the warm-up's 30 s, the window's 120, 20 and 2700), at the run's multiple, on the subscribed pull requests, reading what waits on the copy's NATS: $got"
+at=$(awk -v b="$base" 'NR > b && index($0, "cat /work/logs/replay-mix-pw.rc") { n = NR } END { print n }' "$fake/kubectl.log")
+prev=$(rline2 'kill -TERM' ' sh webhooks-pw')
+got=$(awk -v b="${prev:-0}" 'b > 0 && NR > b && index($0, "cat /work/logs/webhooks-pw.rc") { print NR; exit }' "$fake/kubectl.log")
+want=$(rline '/work/loadgen judge-input')
+{ [ -n "$at" ] && [ -n "$prev" ] && [ -n "$got" ] && [ -n "$want" ] && ((at < prev && prev < got && got < want)); } ||
+  fail "the order is not the end of loadgen run, the sender's SIGTERM, the wait for its end, the reading of the step's files (kubectl.log lines: ${at:-none}, ${prev:-none}, ${got:-none}, ${want:-none})"
+{ [ "$(grep -cx webhooks-pw "$fake/runner-stops")" = 1 ] && ! grep -qF 'job webhooks-pw: the wait is past its deadline' "$tmp/out"; } ||
+  fail "the window's sender was not stopped once, by the end of the run: $(grep -F webhooks-pw "$tmp/out")"
+! grep -qx webhooks-phase-pw "$fake/runner-stops" || fail "a phase's sender that ended by its own T was sent a SIGTERM"
 got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen pr-subscribers"
 [[ $got == *"/work/loadgen pr-subscribers -listener http://listener.$ns.svc:9020 -listener-token-file /work/secrets/pr-subscribers-pw."*"/listener-token -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -multiple 10 -out /work/steps/pw/pr-subscribers.json" ]] ||
   fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
@@ -385,6 +394,11 @@ FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps -
   fail "a step 3 sender that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 { [ ! -e "$run_dir/steps/ps/phase.json" ] && ! grep -qE '^(background-start-ps|replay-mix-ps) ' "$fake/runner-starts"; } ||
   fail "the run went on past a failed step 3 sender"
+FAKE_RC_FAIL_JOB=phase-pr run_cluster replay-mix --namespace "$ns" pr --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500
+{ ((RC != 0)) && grep -qF 'replay-mix pr: the pre-window phase stopped at step 3: its loadgen run ended with 1' "$tmp/out"; } ||
+  fail "a step 3 whose loadgen run failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
+[ "$(grep -cx webhooks-phase-pr "$fake/runner-stops")" = 1 ] || fail "a run that ended in step 3 left its webhook sender running: $(cat "$fake/runner-stops")"
 FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
 { ((RC != 0)) && grep -qF 'replay-mix pd: loadgen pr-subscribers wrote no record of its sessions and ended with 0, so no pull request is subscribed; its log is /work/logs/pr-subscribers-pd.log' "$tmp/out"; } ||
@@ -397,7 +411,7 @@ FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --
 ! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, subscribers that registered no session and a Legion stand-in that refused the phase's copies"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a failed step 3 loadgen run (whose webhook sender is then stopped), subscribers that registered no session and a Legion stand-in that refused the phase's copies"
 }
 
 part_prewindow_copies() {
@@ -421,6 +435,17 @@ got=$(grep '^replay-mix-pn ' "$fake/runner-starts") || fail "the run on a dump's
 { [[ $got != *attribution* ]] && ! grep -qF -- '-step /work/steps/pn' "$fake/attribution-passes-runs" 2>/dev/null &&
   ! grep -qF 'replay-mix pn: the run stages' "$tmp/out"; } ||
   fail "a run on a dump's copy staged the attribution pass, read it or named its part: $got; $(cat "$fake/attribution-passes-runs" 2>/dev/null)"
+FAKE_SENDER_ENDED_EARLY=1 run_cluster replay-mix --namespace "$ns" pe --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --webhook-rates "$rates"
+((RC == 0)) || fail "a webhook sender that ended by itself failed the run: exit $RC: $(tail -n 3 "$tmp/out")"
+{ grep -qF "replay-mix pe: the webhook sender had ended by itself, with exit 0, before loadgen run did, so it was sent no SIGTERM" "$tmp/out" &&
+  ! grep -qx webhooks-pe "$fake/runner-stops"; } ||
+  fail "a webhook sender that ended before the run did was sent a stop, or the run did not say so: $(grep -F 'webhook sender' "$tmp/out")"
+FAKE_RC_FAIL_JOB=replay-mix-px run_cluster replay-mix --namespace "$ns" px --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --webhook-rates "$rates"
+{ grep -qF 'replay-mix px: loadgen run ended with exit 1' "$tmp/out" && [ "$(grep -cx webhooks-px "$fake/runner-stops")" = 1 ] &&
+  ! grep -qF 'job webhooks-px: the wait is past its deadline' "$tmp/out"; } ||
+  fail "a loadgen run that failed did not end its webhook sender at once: $(grep -F px "$tmp/out" | tail -n 5)"
 FAKE_COPY_MULTIPLE=5 run_cluster replay-mix --namespace "$ns" pm --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
 { ((RC != 0)) && grep -qF "replay-mix: --background-multiple 10 is above the copy's multiple 5 (/work/copy/copy.json in the runner)" "$tmp/out"; } ||
@@ -435,7 +460,7 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pa --mix "$replay
   fail "replay-mix started something of a run on a seed's copy it refused"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's runs on the copy's kind exited $RC: $(cat "$tmp/out")"
-pass "with --webhook-no-record no sender runs, in the pre-window phase or the window; a dump's copy keeps step 0's floor of four times --phase-pending and names it in phase.json, and stages and reads nothing of the attribution pass; and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
+pass "with --webhook-no-record no sender runs, in the pre-window phase or the window; a dump's copy keeps step 0's floor of four times --phase-pending and names it in phase.json, and stages and reads nothing of the attribution pass; a webhook sender that ended before the run did is named and sent no stop, and one beside a loadgen run that failed is stopped at once; and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
 }
 
 part_prewindow_lost_drive() {

@@ -50,17 +50,23 @@ const (
 const stubSampleLimit = 1 << 20
 
 type standIn struct {
-	AnswerTime string         `json:"answer_time"`
-	Day        string         `json:"day,omitempty"`
-	From       string         `json:"from,omitempty"`
-	To         string         `json:"to,omitempty"`
-	Source     string         `json:"source,omitempty"`
-	Answers    int            `json:"answers,omitempty"`
-	P50Seconds float64        `json:"p50_seconds,omitempty"`
-	P95Seconds float64        `json:"p95_seconds,omitempty"`
-	Latency    string         `json:"latency,omitempty"`
-	Why        string         `json:"why,omitempty"`
-	Served     *standInServed `json:"served,omitempty"`
+	AnswerTime  string              `json:"answer_time"`
+	Day         string              `json:"day,omitempty"`
+	From        string              `json:"from,omitempty"`
+	To          string              `json:"to,omitempty"`
+	Source      string              `json:"source,omitempty"`
+	Answers     int                 `json:"answers,omitempty"`
+	P50Seconds  float64             `json:"p50_seconds,omitempty"`
+	P95Seconds  float64             `json:"p95_seconds,omitempty"`
+	Latency     string              `json:"latency,omitempty"`
+	Why         string              `json:"why,omitempty"`
+	QueryDelays *standInQueryDelays `json:"query_delays,omitempty"`
+	Served      *standInServed      `json:"served,omitempty"`
+}
+
+type standInQueryDelays struct {
+	SHA256 string `json:"sha256"`
+	Lines  int    `json:"lines"`
 }
 
 type standInServed struct {
@@ -165,6 +171,13 @@ func (in *standIn) refusal() string {
 			s.Answered, s.Refused, s.Abandoned, s.FailedPublishes)
 	}
 	return ""
+}
+
+func (in standIn) fallbackTime() string {
+	if in.QueryDelays == nil {
+		return in.Latency
+	}
+	return fmt.Sprintf("%s and a draw for each query call from the file of %d lines of SHA-256 %s", in.Latency, in.QueryDelays.Lines, in.QueryDelays.SHA256)
 }
 
 func (in standIn) says() string {

@@ -302,10 +302,13 @@ func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {
 func TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt(t *testing.T) {
 	t.Parallel()
 	fallback := &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "production's log holds no embeddings call of the day"}
+	drawn := *fallback
+	drawn.Latency, drawn.QueryDelays = "1ms", &standInQueryDelays{SHA256: "95b3", Lines: 1000}
 	for _, c := range []struct {
 		stub *standIn
 		want string
 	}{
+		{&drawn, "the fallback, 1ms and a draw for each query call from the file of 1000 lines of SHA-256 95b3 (production's log holds no embeddings call of the day)."},
 		{fallback, "The stub embedder's answer time, as state.json records it: the fallback, 300ms (production's log holds no embeddings call of the day)."},
 		{nil, "The run's state.json held no record of the stub embedder's answer time."},
 	} {

@@ -445,11 +445,14 @@ stub_embed_check_opts() {
   if [ -n "${OPT[embed-sample]:-}" ]; then
     [ -z "${OPT[stub-embed-latency]:-}" ] ||
       die "$cmd: --stub-embed-latency is the stub embedder's fallback where production's record lacks the day (--embed-no-record), and --embed-sample was given"
+    [ -z "${OPT[embed-query-delays]:-}" ] ||
+      die "$cmd: --embed-query-delays is for a stub embedder with a stated answer time (--embed-no-record), and --embed-sample was given, whose lines hold production's spread"
   else
     [ -n "${OPT[stub-embed-latency]:-}" ] ||
       die "$cmd: --embed-no-record needs --stub-embed-latency <duration>, the stub embedder's stated answer time (for example 300ms)"
     valid embed_latency "${OPT[stub-embed-latency]}" ||
       die "$cmd: --stub-embed-latency '${OPT[stub-embed-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
+    [ -z "${OPT[embed-query-delays]+set}" ] || stub_embed_query_delays_check "$cmd" "${OPT[embed-query-delays]}"
   fi
   [ -n "${OPT[stub-embed-documents-latency]:-}" ] ||
     die "$cmd: --stub-embed-documents-latency <duration> is required: the stub embedder's stated answer time of a document embedding call, which production's record holds no line of"
@@ -457,18 +460,38 @@ stub_embed_check_opts() {
     die "$cmd: --stub-embed-documents-latency '${OPT[stub-embed-documents-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
 }
 
+stub_embed_query_delays_check() {
+  local cmd=$1 file=$2 problem
+  [ -f "$file" ] || die "$cmd: --embed-query-delays '$file' is not a file"
+  problem=$(awk 'NR == 1 && $0 == "pairs" { next }
+    !/^[0-9]+$/ { bad = 1; printf "line %d, \047%.40s\047, is no whole number of microseconds", NR, $0; exit }
+    { times++ }
+    END { if (!bad && !times) printf "holds no line of a time" }' "$file") || die "$cmd: could not read --embed-query-delays '$file'"
+  [ -z "$problem" ] ||
+    die "$cmd: --embed-query-delays '$file' $problem: each line is one query call's wait in whole microseconds, after an optional first line, the word pairs"
+}
+
 stub_embed_describe() {
-  stand_in_describe "$1" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
-    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency
+  local file=${OPT[embed-query-delays]:-} described sum lines
+  described=$(stand_in_describe "$1" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
+    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || return 1
+  if [ -n "$file" ]; then
+    { sum=$(sha256_of "$file") && lines=$(awk 'END { print NR }' "$file"); } || die "$1: could not read --embed-query-delays '$file'"
+    # shellcheck disable=SC2016 # $sum and $lines are jq's variables
+    described=$(jq -c --arg sum "$sum" --argjson lines "$lines" '.embed.query_delays = {sha256: $sum, lines: $lines}' <<<"$described") || return 1
+  fi
+  printf '%s\n' "$described"
 }
 
 stub_embed_says() {
-  printf "a meaning search's answer time %s, a document embedding call's %s" \
-    "$(stand_in_says "$(jq -c .embed <<<"$1")")" "$(stand_in_says "$(jq -c .embed_documents <<<"$1")")"
+  printf "a meaning search's answer time %s%s, a document embedding call's %s" \
+    "$(stand_in_says "$(jq -c .embed <<<"$1")")" \
+    "$(jq -r '.embed.query_delays // empty | ", plus a draw for each query call from the file of \(.lines) lines of SHA-256 \(.sha256)"' <<<"$1")" \
+    "$(stand_in_says "$(jq -c .embed_documents <<<"$1")")"
 }
 
 stub_embed_up() {
-  local cmd=$1 job=stub-embed-$2 dir=/work/stub-embed/$2 secrets answer=() described i hosts placed
+  local cmd=$1 job=stub-embed-$2 dir=/work/stub-embed/$2 secrets answer=() delays=() described i hosts placed
   copy_is_ours "the run's Secret and the Service stub-embed" ||
     die "$cmd: refusing to start the stub embedder: the lock does not give this run the copy (above)"
   described=$(stub_embed_describe "$cmd") || exit 1
@@ -483,12 +506,16 @@ stub_embed_up() {
   stub_embed_place "$cmd" "${3:-}"
   runner_exec mkdir -p "$dir" || die "$cmd: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
+  if [ -n "${OPT[embed-query-delays]:-}" ]; then
+    runner_put "${OPT[embed-query-delays]}" "$dir/query-delays.txt"
+    delays=(-query-delays "$dir/query-delays.txt")
+  fi
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   hosts=(-host "stub-embed.$NS.svc")
   placed=$(state '.stub_embed_host | sub(":[0-9]+$"; "")')
   [ "$placed" = "stub-embed.$NS.svc" ] || hosts+=(-host "$placed")
   runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" "${hosts[@]}" -cert-out "$dir/cert.pem" \
-    "${answer[@]}" -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
+    "${answer[@]}" -documents-latency "$(state .stub_embed_documents.latency)" ${delays[@]+"${delays[@]}"} -key-file "$secrets/stub-embed-key"
   stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "$cmd: the stub embedder"
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
   note "$cmd: the copy's Dispatch embeds through the stub embedder, $(stub_embed_says "$described")"

@@ -161,7 +161,7 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 `all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
 A runner pod drives load; separate pods run Postgres, two listeners and the three-node NATS hub.
 As in production, Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the generator use `listener`, which runs `--listener-image`.
-Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), Dispatch to production's CPU and `--dispatch-memory`, the runner to `--runner-cpu` (8) and `--runner-memory` (16Gi).
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), Dispatch to production's CPU and `--dispatch-memory`, the listeners to production's sizes (`--listener-cpu`, `--listener-memory`, `--dispatch-listener-cpu`, `--dispatch-listener-memory`), the runner to `--runner-cpu` (8) and `--runner-memory` (16Gi).
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 `--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
 With `up --database cloudsql` (`--db-*` flags), the run's database is outside the pod; the target guard refuses production's address and instances outside `--instance-prefix`.
@@ -303,7 +303,8 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    When the NATS image or volume differs from *state.json*, take-over's `bus` step checks quota with the old claims freed, stops the copy and unfinished window's clients, and replaces the hub and claims through `up`'s apply.
    A changed listener image or a run made with one listener also runs the step, applying both listeners before the hold; matching recorded settings skip it.
    Each window's *layout.json* and report name the hub image, disk and listeners that window used.
-   `<up's flags>` stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
+   `<up's flags>` stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE]`, and `--stub-embed-documents-latency D`.
+   `run-job` refuses listeners of another size than production's, which it reads in the two `--production-…-namespace`s.
    The plan reads no row of the copy: its `made_up` names each value that the run reads there instead.
    When the mix's day ends after the copy's recovery point, upload sizes, the share of forced creates, deploy weights and a production copy's write targets come from the last full UTC day before that point; *copy.json*'s `write_targets` keeps the window `asked` for, and *summary.json* and the report give the uploads' day and the reason.
    With a mix of `mix-agents`, set the rate and the session multiple to its `agents.multiple` and give its schedule; the mix sets the registered sessions, so leave `--registered-session-multiple` out.
@@ -315,7 +316,8 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    multiple=$(jq .agents.multiple "$mix_file")
    packages/envoy/loadtest/cluster/cluster.sh run-job \
      --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
-     --active-deadline-seconds "$deadline_seconds" -- \
+     --active-deadline-seconds "$deadline_seconds" \
+     --production-listener-namespace "$listener_ns" --production-dispatch-namespace "$dispatch_ns" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --dump-stage-gib 500 --private-projects "$private_keys" \
@@ -377,7 +379,8 @@ Each run is this command with its own image, window and flags (`run_flags`), jud
 ```bash
 packages/envoy/loadtest/cluster/cluster.sh run-job \
   --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
-  --active-deadline-seconds "$deadline_seconds" -- \
+  --active-deadline-seconds "$deadline_seconds" \
+  --production-listener-namespace "$listener_ns" --production-dispatch-namespace "$dispatch_ns" -- \
   tenfold --namespace dispatch-scratch "${up_flags[@]}" --dispatch-image "$dispatch_image" --seed --merges-per-day 1450 \
   --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration "$window" "${run_flags[@]}" > "$job_manifest"
 ```
