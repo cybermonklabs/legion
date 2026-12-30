@@ -621,6 +621,10 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 			}
 		}
 	}
+	board.mu.Lock()
+	board.appendEvent("T-1", "comment.created", map[string]string{"kind": "user", "id": "operator"}, func() map[string]any { return map[string]any{"body": "injected"} })
+	board.mu.Unlock()
+	read("/api/v1/issues/T-1/events?after=0")
 	if log := read("/api/v1/events/log?after=0"); len(log) != 0 {
 		t.Errorf("the board's global log holds %s, want none of the filled events, which no test stored", log)
 	}
