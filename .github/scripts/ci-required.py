@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -136,11 +137,24 @@ def is_broker_input(path):
     }
 
 
-def has_design_source(paths):
+def has_design_source(paths, tree):
+    """Apply the ignore files in the lint target, not those in unstaged parent directories."""
     if not paths:
         return False
-    result = subprocess.run(['git', '-c', 'core.excludesFile=/dev/null', 'check-ignore', '--no-index', '-z', '--stdin'],
-                            input=b''.join(os.fsencode(path) + b'\0' for path in paths), stdout=subprocess.PIPE)
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run(['git', 'init', '-q', '--template=', work], check=True)
+        ignores = {'.gitignore'}
+        for path in paths:
+            for parent in PurePosixPath(path).parents:
+                if 'src' in parent.parts:
+                    ignores.add(str(parent / '.gitignore'))
+        for name in ignores & tree.keys():
+            staged = Path(work, name)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(subprocess.check_output(['git', 'cat-file', 'blob', f'HEAD:{name}']))
+        result = subprocess.run(['git', '-c', 'core.excludesFile=/dev/null', 'check-ignore', '--no-index',
+                                 '-z', '--stdin'], cwd=work, stdout=subprocess.PIPE,
+                                input=b''.join(os.fsencode(path) + b'\0' for path in paths))
     if result.returncode not in (0, 1):
         result.check_returncode()
     return result.stdout.count(b'\0') < len(paths)
@@ -154,6 +168,9 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
+    for package in after:
+        if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
+            sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
     design_sources = set()
@@ -196,7 +213,7 @@ def changed_inputs(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    if has_design_source(design_sources):
+    if has_design_source(design_sources, paths):
         script_tests.add('check_biome_design')
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, script_tests)
