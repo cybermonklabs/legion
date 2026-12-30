@@ -1,0 +1,37 @@
+# nats-session-path-login-pool-after-the-start: the pool of the paths opens once the tables are ready, after the pools were prepared, so the first token after a start waits for a connection and names no path.
+# package: ./cmd/cipherd/
+# must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
+# must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-on-the-auth-services-database-before-its-first-sign-in
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -263,20 +263,21 @@
+ 	fatal(err)
+ 	defer login.Close()
+ 	pathPool, holdPool := login.Pool, login.Pool
++	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
++		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
++		fatal(err)
++		defer holdPool.Close()
++	}
++	address, err := servingAddress(cfg.PublicURL)
++	fatal(err)
++	replica := newPolicyReplica(st, address)
++	fatal(login.start(ctx, replica.anotherServes))
++	<-login.ready
+ 	if cfg.NATS.Enabled() {
+ 		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
+ 		fatal(err)
+ 		defer pathPool.Close()
+ 	}
+-	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+-		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
+-		fatal(err)
+-		defer holdPool.Close()
+-	}
+-	address, err := servingAddress(cfg.PublicURL)
+-	fatal(err)
+-	replica := newPolicyReplica(st, address)
+-	fatal(login.start(ctx, replica.anotherServes))
+ 	holdFloor := &signedrecord.Floor{}
+ 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
+ 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
