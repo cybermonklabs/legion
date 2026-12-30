@@ -7,13 +7,13 @@ import type { CaseRow } from "./build-corpus";
 import {
   approvalTargetVersion,
   listOf,
+  optionsOf,
   outDirectory,
   pool,
   readCorpus,
   recordOf,
 } from "./corpus-io";
-import type { DispatchReplay } from "./judge-replay";
-import { withholdEmbeddedDispatchAsks } from "./judge-replay";
+import { type DispatchReplay, withholdEmbeddedDispatchAsks } from "./judge-replay";
 import { recommendedOptions } from "./owner-eval";
 import { cachedCliSource, readIssueEvents } from "./owner-evidence";
 import { issueOwnerWords, type OwnerWords } from "./owner-history";
@@ -91,14 +91,16 @@ export async function prepareCase(
     ])
   );
   const question = row.question ?? "";
-  const offered = row.options.flatMap(({ label }) => (label ? [label] : []));
+  const options = row.kind === "question" ? optionsOf(ask.options) : row.options;
+  const multiple = row.kind === "question" ? ask.multiple === true : row.multiple;
+  const offered = options.flatMap(({ label }) => (label ? [label] : []));
   const subject =
     row.kind === "approval"
       ? `Should every document in the approval request be approved? ${row.approval?.documents.map((document) => document.name).join(", ") ?? ""}`
       : DISPATCH_QUESTION_SUBJECT;
   const entries = [
     { source: ref, id: askId, field: "question", text: question },
-    ...row.options.flatMap((option, index) =>
+    ...options.flatMap((option, index) =>
       option.description
         ? [
             {
@@ -115,7 +117,7 @@ export async function prepareCase(
     row.kind === "question" && offered.length
       ? [
           question,
-          `Offered options (${row.multiple ? "multiple allowed" : "choose one"})\n${row.options
+          `Offered options (${multiple ? "multiple allowed" : "choose one"})\n${options
             .flatMap(({ label, description }) =>
               label ? [`- ${label}${description ? `: ${description}` : ""}`] : []
             )
@@ -227,14 +229,14 @@ export async function prepareCase(
       facts: {
         subject,
         evidence,
-        ...(row.kind === "approval" ? { options: offered, multiple: row.multiple } : {}),
+        ...(row.kind === "approval" ? { options: offered, multiple } : {}),
       },
       withheld: entries.map(({ source, id, field }) => ({ source, id, field })),
     },
     argument: { argument, entries },
     dispatch: { askedAt: at, whoami: { email: owner.email, id: owner.email }, reads: support },
   };
-  const recommended = row.kind === "question" ? recommendedOptions(row) : [];
+  const recommended = row.kind === "question" ? recommendedOptions({ ...row, options, multiple }) : [];
   return {
     prepared,
     label: {
@@ -245,7 +247,7 @@ export async function prepareCase(
       ...(row.kind === "question" ? { question, offered } : {}),
       words: row.words ?? undefined,
       recommended,
-      recommendedWords: row.options
+      recommendedWords: options
         .filter(({ label }) => label && recommended.includes(label))
         .map(({ label, description }) => [label, description].filter(Boolean).join(": "))
         .join("\n"),

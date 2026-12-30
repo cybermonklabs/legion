@@ -12,6 +12,7 @@ const issue = "PACKET-123";
 const question =
   "Should the canary wait for cert renewal? I would extend it even if the cert expires.";
 const description = "Extends the canary after certificate expiry.";
+const laterDescription = "This later edit changes the proposed policy.";
 const options = [
   { id: null, label: "Extend the canary", description },
   { id: null, label: "Pause the canary", description: null },
@@ -26,9 +27,11 @@ test("the historical packet command keeps the issue in facts and the entire ques
     project: "PACKET",
     kind: "question",
     urgency: null,
-    multiple: true,
+    multiple: false,
     question,
-    options,
+    options: options.map((option, index) =>
+      index === 0 ? { ...option, description: laterDescription } : option
+    ),
     selected: ["Pause the canary"],
     words: "Check that renewal is complete before extending the run.",
     hasWords: true,
@@ -139,6 +142,7 @@ else {
     "- Extend the canary: Extends the canary after certificate expiry."
   );
   expect(packet.argument.argument).toContain("- Pause the canary");
+  expect(packet.argument.argument).not.toContain(laterDescription);
   expect(packet.argument.argument).toContain("multiple allowed");
   expect(label.question).toBe(question);
   expect(label.offered).toEqual(["Extend the canary", "Pause the canary"]);
