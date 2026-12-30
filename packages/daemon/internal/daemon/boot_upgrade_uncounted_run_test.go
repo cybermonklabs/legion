@@ -2,11 +2,18 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -74,5 +81,47 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 	if starts := textRows(t, pool, `select concat_ws(' ', id::text, op, role, coalesce(claim, 'default'), coalesce(news, 'false'))
 		from boot_upgrade_outbox where issue = $1 and kind = 'supervise' and op = 'start' and role = $2`, r.key, string(claim.RoleReviewer)); len(starts) != 0 {
 		t.Fatalf("the boot queued the legacy starts %q of %s's reviewer, want none: the task path owns the reviewer's step and resumed %s", starts, r.key, token)
+	}
+}
+
+func TestAWorkerResumedDuringUpgradeStillOwesItsImportedTask(t *testing.T) {
+	t.Parallel()
+	left := leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "reviewer"}, place: 1}
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
+	ctx, pool := t.Context(), r.st.Pool()
+	role := claim.RoleImplementer
+	token := r.token(role)
+	if _, err := pool.Exec(ctx, `insert into claim_launches (claim, generation, role_profile)
+		values ($1, 1, $2)`, token, runtime.RebuiltRoleProfile); err != nil {
+		t.Fatalf("record the predecessor's role profile: %v", err)
+	}
+	attempt := workflow.StepID(r.key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 0)
+
+	r.boot()
+	worker := r.meet(role)
+	r.resumedInItsSession(role)
+	current := r.d.claim(token)
+	if current.Generation != 2 {
+		t.Fatalf("the resumed worker has process generation %d, want 2 after the interrupted launch at generation 1", current.Generation)
+	}
+	request := api.OwedRequest{ClaimToken: token, SessionID: worker.session, Secret: worker.secret}
+	want := fmt.Sprintf("task:%s:%s:1:2:default/a", r.key, attempt)
+	var got api.OwedResponse
+	var status int
+	if !testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+		var body []byte
+		status, body = r.d.request(http.MethodPost, "/legion/v1/claims/owed", request, false)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("read owed work: status %d, body %q, %v", status, body, err)
+		}
+		return status == http.StatusOK && got.Owes && got.WorkID == want
+	}) {
+		launches, err := r.st.TaskClaimLaunches(ctx, token)
+		t.Fatalf("the resumed worker's owed work = %d %+v, want %s. Saved launches: %+v (%v)", status, got, want, launches, err)
+	}
+
+	previous, err := store.TaskWaitLaunches(ctx, pool, token, 1, worker.session)
+	if err != nil || len(previous) != 0 {
+		t.Fatalf("the predecessor process can still read task custody after the resume: %+v, %v", previous, err)
 	}
 }
