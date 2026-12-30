@@ -1,6 +1,6 @@
 # Part C: run-or-carry list for the frozen candidate
 
-- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. The head of #16358 is now `d8a888daf895a46fddbab10b39137b20c20967dc`, which merges main `1f0680d3`. Every row here counts for it too, as "The merge of main" below says. Before it stood `108a38117378d1d185d29d338757f704814352c5`, which differs only in `skills/envoy/SKILL.md` and two changelog entries, and holds no other change to code or tests. So every row here counts for it: the scripted model does not act on the skill's words. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
+- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. The head of #16358 is now `3931362c75ec1a920e0753cf3cc908b18d96cd5e`. Every row here counts for it too, as "The merge of main" and "The last head" below say. Before it stood `108a38117378d1d185d29d338757f704814352c5`, which differs only in `skills/envoy/SKILL.md` and two changelog entries, and holds no other change to code or tests. So every row here counts for it: the scripted model does not act on the skill's words. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
 - Prior tested head: `b40986ef56c578e16e561fb891a7f379b04260d6`, on main `85babb4cd3fa44a0d047af4af58c1374dac9c974`.
 - Driver: `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d` for the rows still to run. The carried rows name their runs.
 - Authority: spec v50, Verification v44, and the architect's bar in dispatch://INFRA-8612/comment/b8f0d1a0-5978-46ee-a6ec-9d403f6cffdf. The bar says: "your runs on `b40986ef` count for each row that these five don't touch. At the pushed head: the rows with a Stop or a Retry of a typed message, the fork, and one plain pass over the rest of the list's first rows."
@@ -170,6 +170,13 @@ These changes came with main and not with part C. I propose no run for them beyo
 - **Listener:** log lines, counters, stop handling, and a shortcut that skips a subject with no message. The start position, the expiry walk and the notices decide as before.
 - **Dispatch:** the code that sends, retries, stops and accepts moved to `api/core` and decides as before. The outbox has a NATS connection of its own. In this rig it still sends one message at a time.
 - An independent reader found no row to run again. It could not read all of Dispatch's sending code, and I read that part. Neither of us read each database migration.
+
+## The last head
+
+`3931362c` stands on `d8a888da`. Two commits came: `eaf4806d` changes two test files, and `3931362c` changes words only. The repeat line now says just that the message may be a repeat, as spec v52 asks, and the text that explains a delivery to the agent is shorter.
+
+- **One row ran again:** `repeat/killed-after-the-note` with files and with SQL, in [52691122168](https://github.com/cybermonklabs/legion/actions/runs/52691122168). Both pass. The driver is `1476b1ac24204853b8df0dc3fdef23909cffa4d2`, which also fails on any advice after the line. This run takes the place of the two carries of that row above.
+- **Every other row stays:** the plugin adds the line and never reads it back, and no other row looks at its words.
 
 ## The independent read
 

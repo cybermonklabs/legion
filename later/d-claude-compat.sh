@@ -47,7 +47,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - name: Prepare exact main suites against the D product
         run: |
-          bash scripts/e2e/lib/main-claude-compatibility.sh 'PRODUCT' 'a8c6bf7fad6212c0382308ab2999b213a7b88ae2' "$RUNNER_TEMP/main-claude-proof"
+          bash scripts/e2e/lib/main-claude-compatibility.sh 'PRODUCT' '1f0680d3d2524c24e46bdc4d5bf2830564ede248' "$RUNNER_TEMP/main-claude-proof"
       - name: Install isolated frozen dependencies
         run: bash "$RUNNER_TEMP/main-claude-proof/prepare-dependencies.sh"
       - name: Run only the eleven unchanged main suites

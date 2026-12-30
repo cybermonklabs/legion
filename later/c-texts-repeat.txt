@@ -1,0 +1,2 @@
+file-repeat|pi|||HOST_RECORDS_PI_STORAGE=file|repeat/killed-after-the-note|
+sql-repeat|pi|||HOST_RECORDS_PI_STORAGE=sql|repeat/killed-after-the-note|

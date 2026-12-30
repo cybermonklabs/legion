@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tomllib
 
-PINNED_MAIN = "a8c6bf7fad6212c0382308ab2999b213a7b88ae2"
+PINNED_MAIN = "1f0680d3d2524c24e46bdc4d5bf2830564ede248"
 OLD_D = "dec5ec719e74cee2dbc16d58b82b62f3326f426a"
 SUITES = [
     "channel-relay",

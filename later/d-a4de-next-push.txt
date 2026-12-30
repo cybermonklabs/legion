@@ -1,0 +1,5 @@
+outage-held|codex||||outage/before-admission outage/after-exposure|
+outage-held-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-silent outage/line-stops-nothing handled/pod-thread-unreadable|
+outage-plain-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-damaged|
+outage-line|codex||||handled/outage-line|
+read-failure|codex||||conformance/read-failure|

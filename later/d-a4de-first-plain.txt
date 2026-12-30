@@ -1,0 +1,7 @@
+role-resume|codex||||handled/loaded-role-resume|
+role-new|codex||||handled/new-thread-role-held handled/new-thread-role-absent|
+loaded-resume|codex||||follows/loaded-fork-resume follows/loaded-new-resume|
+fork-new-process|codex||||follows/fork-topics-new-process|
+cut-off-turn|codex||||handled/cut-off-turn|
+identities|codex||||handled/source-collisions|
+turns|codex||||handled/turn-interrupted handled/new-thread-interrupted handled/pod-new-thread-interrupted handled/pod-turn-interrupted|

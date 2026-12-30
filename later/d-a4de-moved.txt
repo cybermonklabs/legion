@@ -1,0 +1,3 @@
+moved-person|codex||||handled/new-thread-role-person|
+moved-kill|codex||||handled/new-thread-role-moved-kill|
+moved-waiting|codex||||handled/new-thread-role-waiting|

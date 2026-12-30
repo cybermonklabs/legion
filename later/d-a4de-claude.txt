@@ -1,0 +1,10 @@
+first-311-1|claude|a4de762f7048e7dbe75f596426b2956a81f5b22b|2.1.311|HOST_RECORDS_UPGRADE_HALF=first|upgrade/legacy-takeover upgrade/return-and-back|
+first-311-2|claude|a4de762f7048e7dbe75f596426b2956a81f5b22b|2.1.311|HOST_RECORDS_UPGRADE_HALF=first|upgrade/cut-command upgrade/pasted-card|
+first-358-1|claude|a4de762f7048e7dbe75f596426b2956a81f5b22b|2.1.358|HOST_RECORDS_UPGRADE_HALF=first|upgrade/legacy-takeover upgrade/return-and-back|
+first-358-2|claude|a4de762f7048e7dbe75f596426b2956a81f5b22b|2.1.358|HOST_RECORDS_UPGRADE_HALF=first|upgrade/cut-command upgrade/pasted-card|
+stop-311|claude||2.1.311||stop/main-early stop/main-late|
+fork-311|claude||2.1.311||follows/fork-keeps-topics follows/fork-killed-before-registration follows/fork-in-a-new-process|
+fork-358|claude||2.1.358||follows/fork-keeps-topics follows/fork-killed-before-registration follows/fork-in-a-new-process|
+clear-311|claude||2.1.311||follows/clear-after-fork|
+clear-358|claude||2.1.358||follows/clear-after-fork|
+clear-on-main-311|claude|1f0680d3d2524c24e46bdc4d5bf2830564ede248|2.1.311|HOST_RECORDS_STAYS_ON_BASE=1|follows/clear-after-fork|
