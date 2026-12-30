@@ -195,8 +195,8 @@ func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 // delivers no event.
 //
 //   - kept_until_15_minutes: #1 holds #2, and #1 is pushed with its checks unread. Until the fact
-//     has been missing for GitHubReadBound (15 minutes), #2's check run is the same create, with
-//     no write after it, and its merge-window:held label gets no write. A pass that another wake
+//     has been missing for GitHubReadBound (15 minutes), the fake GitHub takes no write to #2's
+//     check run, and its merge-window:held label gets no write. A pass that another wake
 //     runs comes 67 seconds after the push, off the evaluator's own five-minute steps. Then each
 //     pass runs at the moment the pass before it asks for, as the evaluator's loop runs them, and
 //     the first pass at or after the bound runs at the bound: there the check says "Not judged"
@@ -216,10 +216,28 @@ func TestMergeWindowMissingFact(t *testing.T) {
 	t.Parallel()
 	const bound = mergewindow.GitHubReadBound
 	held := "Not judged: #2 waits for whether #1 holds it; the checks of #1"
-	keeps := func(t *testing.T, r *verdictRig, step, head string, before mergewindowtest.PostedCheckRun) {
+	type postedRun struct {
+		run    mergewindowtest.PostedCheckRun
+		writes int
+	}
+	writes := func(r *verdictRig, head string) int {
+		n := 0
+		for _, p := range r.h.GitHub.Posted() {
+			if p.Head == head {
+				n++
+			}
+		}
+		return n
+	}
+	posted := func(t *testing.T, r *verdictRig, step, head, conclusion, title string) postedRun {
 		t.Helper()
-		if after := r.requireRun(t, step, head, before.Conclusion, before.Title); after != before {
-			t.Fatalf("%s: the check run changed from %+v to %+v", step, before, after)
+		return postedRun{r.requireRun(t, step, head, conclusion, title), writes(r, head)}
+	}
+	keeps := func(t *testing.T, r *verdictRig, step, head string, before postedRun) {
+		t.Helper()
+		after := r.requireRun(t, step, head, before.run.Conclusion, before.run.Title)
+		if after != before.run || writes(r, head) != before.writes {
+			t.Fatalf("%s: the check run is %+v after %d writes to the head, want %+v after %d", step, after, writes(r, head), before.run, before.writes)
 		}
 	}
 
@@ -233,7 +251,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		r.pass(true)
 		r.requireHeld(t, "the first pass", 2, 1)
 		requireWrites(t, "the first pass", labels, "add "+mergewindowtest.Repo+" #2")
-		before := r.requireRun(t, "the first pass", lower, "failure", "Held by #1")
+		before := posted(t, r, "the first pass", lower, "failure", "Held by #1")
 		r.h.PushUnread(1, r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"}))
 		start := r.h.Clock.Now()
 		r.h.Pass()
@@ -274,7 +292,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 			opened[n] = r.open(n, key, true, fmt.Sprintf("other%d.txt", n))
 		}
 		r.pass(true)
-		before := r.requireRun(t, "the first pass", subject, "success", freeTitle(1))
+		before := posted(t, r, "the first pass", subject, "success", freeTitle(1))
 		r.h.PushUnread(2, r.h.Commit(opened[2], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
 		r.h.Pass()
 		r.requireNotJudged(t, "the push of #2", 1, "the checks of #2")
@@ -306,8 +324,8 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		r.requireHeld(t, "the first pass", 2, 1)
 		r.requireFree(t, "the first pass", 3)
 		requireWrites(t, "the first pass", labels, "add "+mergewindowtest.Repo+" #2")
-		heldBefore := r.requireRun(t, "the first pass", lower, "failure", "Held by #1")
-		before := r.requireRun(t, "the first pass", other, "success", freeTitle(3))
+		heldBefore := posted(t, r, "the first pass", lower, "failure", "Held by #1")
+		before := posted(t, r, "the first pass", other, "success", freeTitle(3))
 		r.h.PushUnread(1, r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"}))
 		r.h.Pass()
 		r.requireNotJudged(t, "the push of #1", 2, "the checks of #1")
@@ -328,7 +346,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		subject := r.open(1, "ACME-1", true, "s.txt")
 		peer := r.open(2, "ACME-2", true, "t.txt")
 		r.pass(true)
-		before := r.requireRun(t, "the first pass", subject, "success", freeTitle(1))
+		before := posted(t, r, "the first pass", subject, "success", freeTitle(1))
 		takes := func(step string) bool {
 			t.Helper()
 			e, s := r.last(t)
