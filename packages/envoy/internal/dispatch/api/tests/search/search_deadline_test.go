@@ -187,8 +187,24 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the search whose display trees were held answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
-	hit := apitest.SearchResultOf(apitest.DecodeBody[displaymodel.SearchResponse](t, answer), "ask", ask)
-	if hit == nil || hit.Ask == nil || hit.Ask.Answer == nil || len(hit.Ask.Answer.TextTree) == 0 {
+	// model.AskAnswer decodes itself, so a decoded displaymodel.SearchResponse has no tree of an answer.
+	type treedHit struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+		Ask  struct {
+			Answer struct {
+				TextTree struct {
+					Type string `json:"type"`
+				} `json:"text_tree"`
+			} `json:"answer"`
+		} `json:"ask"`
+	}
+	read := apitest.DecodeBody[struct {
+		Results []treedHit `json:"results"`
+	}](t, answer)
+	if !slices.ContainsFunc(read.Results, func(hit treedHit) bool {
+		return hit.Kind == "ask" && hit.ID == ask && hit.Ask.Answer.TextTree.Type == "doc"
+	}) {
 		t.Errorf("the search answered %s, want the ask %s with the tree of its answer", answer.Body.String(), ask)
 	}
 }
