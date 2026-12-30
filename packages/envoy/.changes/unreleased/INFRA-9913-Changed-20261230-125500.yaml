@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A role message of Dispatch's that reaches the listener through the role service names
+  `envoy.roles.v1.send.dispatch.<caller>` in `Envoy-Origin-Subject`, on its forward and on its kept
+  copy, in place of the role's topic. A listener that checks a message's source against the subject
+  it was first published on can then tell that Dispatch sent it. The messages of sessions and
+  daemons keep the role's topic, and so does a copy that an earlier release stored.
+time: 2026-12-30T12:55:00Z
+custom:
+    Issue: INFRA-9913
