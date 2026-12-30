@@ -33,10 +33,10 @@ registry_test_files_test(
 
 genquery(
     name = "inputs_loads",
-    expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/sealedbazel:all_files))',
+    expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/refuse:all_files))',
     scope = [
+        "//tools/moves/internal/refuse:all_files",
         "//tools/moves/internal/registryloads",
-        "//tools/moves/internal/sealedbazel:all_files",
     ],
 )
 
@@ -239,6 +239,10 @@ go_test_part(
         ":gazelle_cache_vendor",
         ":head_modules",
         ":head_packages",
+        # tree.tar holds MODULE.bazel, which bazel-diff does not see @registry_head_bazel read, so
+        # this edge is how ci selects the test where .github/scripts/ci-selection-inputs.py does not
+        # select every target for an edit of MODULE.bazel.
+        "//:MODULE.bazel",
         "@com_github_bazelbuild_buildtools//buildifier",
         "@com_github_bazelbuild_buildtools//buildozer",
         "@registry_head_bazel//:bazel",

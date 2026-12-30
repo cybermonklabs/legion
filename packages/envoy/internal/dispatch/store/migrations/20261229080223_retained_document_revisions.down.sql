@@ -28,13 +28,10 @@ begin
 end $$;
 alter function public.artifacts_question_revisions() security invoker;
 alter function public.artifacts_question_revisions() reset all;
-grant execute on function public.artifacts_question_revisions() to public;
 alter function public.asks_question_revisions() security invoker;
 alter function public.asks_question_revisions() reset all;
-grant execute on function public.asks_question_revisions() to public;
 alter function public.comments_question_revisions() security invoker;
 alter function public.comments_question_revisions() reset all;
-grant execute on function public.comments_question_revisions() to public;
 do $legacy$
 begin
   if to_regprocedure('public.messages_question_revisions()') is not null then
