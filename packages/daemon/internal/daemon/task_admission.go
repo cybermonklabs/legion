@@ -282,10 +282,17 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	if len(handlers) == 0 {
 		handlers = w.handlers
 	}
+	applyCtx, hold, err := w.taskIssues.holdForRemovedLabel(ctx, snapshot, fact)
+	if err != nil {
+		return err
+	}
+	if hold != nil {
+		handlers = append([]intake.Handler{hold}, handlers...)
+	}
 	if err := w.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return err
 	}
-	_, err = intake.ApplyFact(ctx, w.pool, taskStatusReadSource, fmt.Sprintf("status:%s:%d", fact.Key, fact.Seq), fact, handlers...)
+	_, err = intake.ApplyFact(applyCtx, w.pool, taskStatusReadSource, fmt.Sprintf("status:%s:%d", fact.Key, fact.Seq), fact, handlers...)
 	return err
 }
 

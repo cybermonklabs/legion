@@ -80,8 +80,12 @@ func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
 	if issue.StoppedBy == "" {
 		return true
 	}
+	return taskStopMarked(ctx, issue.Key)
+}
+
+func taskStopMarked(ctx context.Context, key string) bool {
 	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
-	return ok && marked(issue.Key)
+	return ok && marked(key)
 }
 
 // fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it

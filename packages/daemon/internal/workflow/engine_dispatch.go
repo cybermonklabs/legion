@@ -125,8 +125,17 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
+	leaves := taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status)
+	removal := fact
+	if leaves {
+		removal.Status = issue.Status
+	}
+	if left, err := e.labelRemoved(ctx, tx, *issue, removal); err != nil || left && !leaves {
 		return intake.Result{}, err
+	} else if left {
+		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
+			return intake.Result{}, err
+		}
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
@@ -295,7 +304,9 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 // unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
 // one to the admission would leave its running agents going, which is what the stop exists to end.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.PersonActor == "" && !controllerStatusWrite(fact) && fact.LabelSetter != string(claim.RoleController) {
+	proven := fact.PersonActor != "" || controllerStatusWrite(fact) || fact.LabelSetter == string(claim.RoleController) ||
+		taskStopMarked(ctx, issue.Key) && !record.OutOfWorkflow(fact.Status)
+	if !proven {
 		return false, nil
 	}
 	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) && !issue.Lingers() {

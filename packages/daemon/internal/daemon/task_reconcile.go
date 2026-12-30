@@ -1486,6 +1486,33 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	return true, nil
 }
 
+func (q *taskIssueQueue) holdForRemovedLabel(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (context.Context, intake.Handler, error) {
+	local, err := q.recordedForStop(ctx, snapshot.Issue)
+	if err != nil || local == nil || !local.HandedOver || !local.Behind(fact.Seq) || snapshot.Labeled || fact.HandedOver {
+		return ctx, nil, err
+	}
+	targets, _, _, err := q.lifecycleIssues(ctx, snapshot.Issue, true, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var marked []string
+	hold := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return err
+		}
+		marking, _, err := stopNotTakenYet(ctx, tx, targets, snapshot.Issue, fact.Seq)
+		if err != nil {
+			return err
+		}
+		if marked, err = q.work.records.MarkStoppedBy(ctx, tx, marking, snapshot.Issue, record.StopActorDispatch); err != nil {
+			return err
+		}
+		_, err = q.work.records.HoldStopSeq(ctx, tx, snapshot.Issue, snapshot.Issue, fact.Seq)
+		return err
+	})
+	return workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(marked, key) }), hold, nil
+}
+
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
 // status, a current fact (R53), when it names a move this record has not seen; the stop keeps that
 // actor, as the delivered event's stop would. Otherwise the read does not say who made the move, and
