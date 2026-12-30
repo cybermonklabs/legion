@@ -235,23 +235,23 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, wr
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
 	for range itemCountAttempts {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("count the document's items before the server's own write: %w", err)
-		}
 		log.Drain()
 		items := 0
 		if _, err := doc.Speculate(doc.ClientID(), nil, write, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
 			return err
 		}
-		if items > maxUpdateItems {
+		if items > s.maxPendingItems {
 			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
-				ErrDocumentTooLarge, items, maxUpdateItems)
+				ErrDocumentTooLarge, items, s.maxPendingItems)
 		}
 		if s.afterSettleItemsCounted != nil {
 			s.afterSettleItemsCounted()
 		}
 		edited := false
 		if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
+			}
 			if edited = log.Pending() > 0; edited {
 				return nil
 			}

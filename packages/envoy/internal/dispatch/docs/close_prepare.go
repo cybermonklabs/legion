@@ -233,7 +233,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		}
 	}
 	st.credit.askSources = stagedCloseAskSources(st.credit.askSources, renamed)
-	if err := recordStampedAskAuthors(ctx, tx, room, renamed, carried, nil); err != nil {
+	if err := recordStampedAskAuthors(ctx, tx, room, renamed, carried); err != nil {
 		return err
 	}
 	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.credit)

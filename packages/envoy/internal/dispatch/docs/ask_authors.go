@@ -248,7 +248,7 @@ func recordAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[s
 	return plan.send(ctx, tx)
 }
 
-func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor, fallback *model.Actor) error {
+func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor) error {
 	renames := make([]stampedAsk, 0, len(stamped))
 	for _, ask := range stamped {
 		if ask.copied || !storableAskBlockID(ask.previous) || !storableAskBlockID(ask.minted) {
@@ -273,17 +273,35 @@ func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stampe
 			authors[ask.minted] = author
 		}
 	}
-	if fallback != nil && len(stamped) > 0 {
-		if authors == nil {
-			authors = make(map[string]model.Actor, len(stamped))
-		}
-		for _, ask := range stamped {
-			if _, held := authors[ask.minted]; !held {
-				authors[ask.minted] = *fallback
-			}
-		}
-	}
 	return recordAskAuthors(ctx, tx, room, authors)
+}
+
+func stampedAskAuthorsOfRead(stamped []stampedAsk, read, live *pmdoc.Node, author model.Actor) map[string]model.Actor {
+	if len(stamped) == 0 {
+		return nil
+	}
+	minted := make(map[string]struct{}, len(stamped))
+	for _, ask := range stamped {
+		minted[ask.minted] = struct{}{}
+	}
+	authors := make(map[string]model.Actor, len(stamped))
+	pmdoc.Walk(live, func(block *pmdoc.Node) bool {
+		if _, held := minted[block.ID()]; held && equalBlocks(read, block) >= equalBlocks(live, block) {
+			authors[block.ID()] = author
+		}
+		return true
+	})
+	return authors
+}
+
+func equalBlocks(tree, block *pmdoc.Node) (equal int) {
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Equal(block) {
+			equal++
+		}
+		return true
+	})
+	return equal
 }
 
 func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) (map[string]model.Actor, error) {

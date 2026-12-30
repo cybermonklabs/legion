@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -716,16 +717,18 @@ func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *te
 	t.Parallel()
 	const (
 		question  = "Which region goes first?"
-		typed     = ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+		later     = "Which region goes last?"
+		opening   = ":::ask{urgency=\"med\" multiple=\"false\"}\n"
 		malformed = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
 	)
 	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
 	for _, test := range []struct {
-		name  string
-		edits int
-		arm   func(service *Service, edit func())
+		name       string
+		edits      int
+		withoutIDs int
+		arm        func(service *Service, edit func())
 	}{
-		{"an edit lands after each count of its repair", itemCountAttempts, func(service *Service, edit func()) {
+		{"an edit lands after each count of its repair", itemCountAttempts, 2, func(service *Service, edit func()) {
 			counts := 0
 			service.afterSettleItemsCounted = func() {
 				if counts++; counts > 1 && counts <= 1+itemCountAttempts {
@@ -733,7 +736,7 @@ func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *te
 				}
 			}
 		}},
-		{"an edit overtakes the settlement", 1, func(service *Service, edit func()) {
+		{"an edit overtakes the settlement", 1, 0, func(service *Service, edit func()) {
 			overtake := sync.OnceFunc(edit)
 			service.afterSettleRead = func(string) { overtake() }
 		}},
@@ -748,15 +751,19 @@ func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *te
 				broken := appendBlocks(t, malformed)(&pmdoc.Node{Type: "doc"}).Children[0]
 				broken.Children[1].Children[0].Children[0].Children = nil
 				tree.Children = append(tree.Children, broken)
-				return appendUnidentifiedBlocks(t, typed)(tree)
+				return appendUnidentifiedBlocks(t, opening+question+"\n:::\n")(tree)
 			})
 			waitForLandedAppends(t, service, artifactID)
 			versions := latestVersionNumber(t, service, artifactID)
 			edits := 0
 			test.arm(service, func() {
 				edits++
+				typed := appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits))
+				if edits == 1 {
+					typed = appendUnidentifiedBlocks(t, opening+later+"\n:::\n")
+				}
 				service.addConnection(artifactID, 2, alice)
-				editAsPeer(t, service, artifactID, appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits)))
+				editAsPeer(t, service, artifactID, typed)
 				service.removeConnection(artifactID, 2)
 			})
 
@@ -768,8 +775,8 @@ func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *te
 			if err := service.roomFailure(artifactID); err != nil {
 				t.Fatalf("the settlement failed the room: %v", err)
 			}
-			if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != 0 {
-				t.Errorf("the stored document holds %d blocks without an id, want none", repairs)
+			if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != test.withoutIDs {
+				t.Errorf("the stored document holds %d blocks without an id, want %d", repairs, test.withoutIDs)
 			}
 			if asked, now := asksOn(t, service, artifactID), latestVersionNumber(t, service, artifactID); asked != 0 || now != versions {
 				t.Errorf("the settlement opened %d asks and left the document at version %d, want no ask and version %d", asked, now, versions)
@@ -782,6 +789,9 @@ func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *te
 			if author := askAuthorByQuestion(t, service, artifactID, question); author != bob {
 				t.Errorf("the question's author is %+v, want bob, who typed it, and not alice, who edited after", author)
 			}
+			if author := askAuthorByQuestion(t, service, artifactID, later); author != alice {
+				t.Errorf("the later question's author is %+v, want alice, who typed it after the settlement's read", author)
+			}
 			if now := latestVersionNumber(t, service, artifactID); now != versions+1 {
 				t.Errorf("the next settlement left the document at version %d, want %d", now, versions+1)
 			}
@@ -789,6 +799,62 @@ func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *te
 				if block != "malformed" {
 					t.Errorf("the settled block %s still has the recorded author %+v", block, author)
 				}
+			}
+		})
+	}
+}
+
+func TestASettlementWhoseContextEndsAfterItsCountLeavesTheRoomOpen(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	generation := owedStamp(t, service, artifactID)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	service.afterSettleItemsCounted = cancel
+
+	outcome := service.settleRoomWithin(ctx, artifactID, generation, false)
+
+	if outcome.next != settleOutOfBudget || !errors.Is(outcome.err, context.Canceled) {
+		t.Errorf("the settlement ended with %d (%v), want %d and its context's end", outcome.next, outcome.err, settleOutOfBudget)
+	}
+	if err := service.roomFailure(artifactID); err != nil {
+		t.Errorf("the settlement failed the room: %v", err)
+	}
+	if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || !owed {
+		t.Errorf("the document owes a settlement: %t (%v), want true", owed, err)
+	}
+	service.afterSettleItemsCounted = nil
+	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
+}
+
+func TestOnlyAQuestionTheFirstReadHeldGetsThatReadsAuthor(t *testing.T) {
+	t.Parallel()
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	question := func(id, words string) *pmdoc.Node {
+		block := &pmdoc.Node{Type: "ask", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: words}}}}}
+		if id != "" {
+			block.Attrs.BlockID = pmdoc.Some(id)
+		}
+		return block
+	}
+	tree := func(blocks ...*pmdoc.Node) *pmdoc.Node { return &pmdoc.Node{Type: "doc", Children: blocks} }
+	minted := []stampedAsk{{minted: "first"}, {minted: "second"}}
+	for _, test := range []struct {
+		name       string
+		read, live *pmdoc.Node
+		want       []string
+	}{
+		{"both", tree(question("", "One?"), question("", "Two?")), tree(question("first", "One?"), question("second", "Two?")), []string{"first", "second"}},
+		{"two with the same words", tree(question("", "One?"), question("", "One?")), tree(question("first", "One?"), question("second", "One?")), []string{"first", "second"}},
+		{"one before a later question", tree(question("", "One?")), tree(question("first", "One?"), question("second", "Two?")), []string{"first"}},
+		{"one before a later question with its words", tree(question("", "One?")), tree(question("first", "One?"), question("second", "One?")), nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			authors := stampedAskAuthorsOfRead(minted, test.read, test.live, bob)
+			if credited := slices.Sorted(maps.Keys(authors)); !slices.Equal(credited, test.want) {
+				t.Errorf("the questions %v are the first read's author's, want %v", credited, test.want)
 			}
 		})
 	}

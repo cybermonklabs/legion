@@ -460,12 +460,15 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, ErrDocumentTooLarge) {
+			if err = s.settleOwedNow(ctx, room, deadline); errors.Is(err, ErrDocumentTooLarge) {
+				err = nil
+			}
+			if err == nil || attempt == issueSettleAttempts {
 				break
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
-		if err != nil && !errors.Is(err, ErrDocumentTooLarge) {
+		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}

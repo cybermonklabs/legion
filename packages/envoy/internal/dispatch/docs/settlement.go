@@ -367,7 +367,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	}
 	st.credit.askSources = state.askSources()
 	state.mu.Unlock()
-	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.carried, nil); err != nil {
+	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	return settleOn, settleOutcome{}
@@ -401,7 +401,10 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := s.srv.BroadcastUpdate(ctx, room, identityUpdate); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("broadcast the block ids stored alone: %w", err))
 	}
-	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried, &st.typist); err != nil {
+	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	if err := recordAskAuthors(ctx, tx, room, stampedAskAuthorsOfRead(st.renamed, st.read, st.reconciled, st.typist)); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.ledger.writes.Send(ctx); err != nil {

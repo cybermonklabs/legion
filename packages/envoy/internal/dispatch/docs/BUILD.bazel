@@ -561,6 +561,7 @@ go_test(
         "settle_search_vector_test.go",
         "settlement_credit_test.go",
         "settlement_item_limit_plain_test.go",
+        "settlement_item_limit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_hooks_test.go",
