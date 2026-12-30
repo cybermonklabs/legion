@@ -527,10 +527,12 @@ static int is_seen(uint64_t hash) {
 }
 
 // The calls that somebody else tells of. In the process that called watch_begin, Python's hooks hear a call that Python
-// announces by an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left
-// out. Python announces no look, but what stands in the place of its functions there tells of each, and announces it here
-// (watch_look_begins). Nothing else is left out, wherever its code lies: a Python can have ctypes, sqlite and OpenSSL in
-// the interpreter itself, and nobody else hears those. In a started Python,
+// announces by an audit event: the event marks the thread with what it names, and the next call of its kind from the
+// interpreter there that names the same is left out. Python announces what it then does not do (an open of a number, or one
+// that another hook refuses), and other code can come between (an `opener`, a handler of a signal): those name something
+// else, or nothing. Python announces no look, but what stands in the place of its functions there tells of each, and makes
+// it through watch_told_look. Nothing else is left out, wherever its code lies: a Python can have ctypes, sqlite and
+// OpenSSL in the interpreter itself, and nobody else hears those. In a started Python,
 // a listing that os.listdir announces is left out where the code that asks is the import system's (its file begins with
 // "<frozen importlib"), and noted as i <directory>/importlib.metadata where it is that of importlib.metadata or of its
 // backport, which list each place of sys.path for the packages that are installed there. A listing that os.listdir or
@@ -540,10 +542,11 @@ static int is_seen(uint64_t hash) {
 
 enum announced {
     OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256,
-    CUTS = 512, OWN = 1024, TOLD = 2048
+    CUTS = 512, OWN = 1024, TOLD = 2048, WRITES = 4096
 };
 #define CHANGES (OPENS | MAKES | RENAMES | LINKS | REMOVES | CUTS)
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
+static __thread uint64_t named[2] __attribute__((tls_model("initial-exec")));  // the paths, as `name_of` has them
 static int hooked = -1;
 static int in_stage;
 static int is_unknown_fork;  // a process that was forked, until Python's hooks there say that they know (k)
@@ -561,12 +564,15 @@ static struct {
     void (*drop)(void *);
     void *(*failed)(void);
     void (*clear)(void);
+    void *(*item)(void *, ssize_t);
+    int (*bytes)(void *, char **, ssize_t *);
+    long (*number)(void *);
+    void *none;
 } python;
 static struct {
     int (*lock)(void);
     void (*unlock)(int);
 } running;
-static void (*keep_object)(void *);  // Py_IncRef
 
 // Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
 static unsigned asker(const char *file, size_t size) {
@@ -595,11 +601,48 @@ static unsigned asked_by_import(void) {
     return found;
 }
 
+// What a call names: the path as it is written, from the directory `dir`. The names in an open directory are asked for by
+// its number alone, which Python makes anew.
+#define A_NUMBER 1
+#define ANY_PLACE INT_MAX  // os.open does not announce its `dir_fd`
+static uint64_t name_of(int dir, const char *path, size_t size) {
+    return hash_of(1469598103934665603u ^ (uint64_t)(uint32_t)(dir < 0 ? AT_FDCWD : dir) << 8, path, size) | 2;
+}
+
+static uint64_t name_in_call(unsigned what, int dir, const char *path) {
+    if (!path) return 0;
+    if ((what & LISTS) && dir != AT_FDCWD && !strcmp(path, ".")) return A_NUMBER;
+    return name_of(dir, path, strlen(path));
+}
+
+// The same of what an event names in these places of its values, 0 where that is no path. `dir` is -1 where the event has
+// no number of a directory.
+static uint64_t name_in_event(void *args, int at, int dir) {
+    void *path = python.item(args, at), *number = dir < 0 || dir == ANY_PLACE ? NULL : python.item(args, dir);
+    ssize_t size = 0;
+    char *bytes = NULL;
+    const char *text = !path || path == python.none ? NULL : python.text(path, &size);
+    if (path == python.none) text = ".", size = 1;
+    else if (path && !text && (python.clear(), python.bytes(path, &bytes, &size) == 0)) text = bytes;
+    long from = number ? python.number(number) : dir == ANY_PLACE && text && *text != '/' ? ANY_PLACE : AT_FDCWD;
+    if (python.failed()) python.clear();
+    return text ? name_of((int)from, text, (size_t)size) : 0;
+}
+
+static int is_for_writing(void *args) {
+    void *mode = python.item(args, 1), *flags = python.item(args, 2);
+    const char *text = mode && mode != python.none ? python.text(mode, NULL) : NULL;
+    long asked = flags ? python.number(flags) : 0;
+    if (python.failed()) python.clear();
+    return (asked & O_ACCMODE) != O_RDONLY || (text && strpbrk(text, "wax+"));
+}
+
 // The hooks in Python ask who called, and what that one holds (sys._getframe, frame.f_code, gc.get_referents). Those
 // events do nothing else, so they keep the mark.
 static int hear_python(const char *event, void *args, void *data) {
-    (void)args, (void)data;
+    (void)data;
     unsigned now = 0;
+    int first = 0, second = -1, dir = -1;  // the places of what it names, and of the number of a directory
     if (is_unknown_fork && in_stage) {
         is_unknown_fork = 0;
         static const char text[] = "a process that C code forked: Python there does not know of it";
@@ -611,18 +654,28 @@ static int hear_python(const char *event, void *args, void *data) {
             const char *rest = event + 3;
             if (!strcmp(rest, "listdir")) now = in_stage ? LISTS : asked_by_import();
             else if (!strcmp(rest, "scandir")) now = in_stage ? SCANS : SCANS | (asked_by_import() & OWN);
-            else if (!strcmp(rest, "mkdir")) now = MAKES;
-            else if (!strcmp(rest, "rename")) now = RENAMES;
-            else if (!strcmp(rest, "link") || !strcmp(rest, "symlink")) now = LINKS;
-            else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;
+            else if (!strcmp(rest, "mkdir")) now = MAKES, dir = 2;
+            else if (!strcmp(rest, "rename")) now = RENAMES, second = 1, dir = 2;
+            else if (!strcmp(rest, "link")) now = LINKS, second = 1, dir = 2;
+            else if (!strcmp(rest, "symlink")) now = LINKS, first = 1, dir = 2;
+            else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES, dir = 1;
             else if (!strcmp(rest, "truncate")) now = CUTS;
-            else if (!strcmp(rest, "chmod") || !strcmp(rest, "chown") || !strcmp(rest, "utime") || strstr(rest, "xattr"))
-                now = LOOKS;
+            else if (!strcmp(rest, "chmod")) now = LOOKS, dir = 2;
+            else if (!strcmp(rest, "chown") || !strcmp(rest, "utime")) now = LOOKS, dir = 3;
+            else if (strstr(rest, "xattr")) now = LOOKS;
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
         return 0;
     } else if (event[0] == 'g' && !strcmp(event, "gc.get_referents")) {
         return 0;
+    }
+    if (now == OPENS && python.item && python.item(args, 1) == python.none) dir = ANY_PLACE;
+    if (now) {  // what it does not name in the way that Python does is not told: then the call is noted too
+        named[0] = python.item ? name_in_event(args, first, dir) : 0;
+        named[1] = second < 0 || !named[0] ? 0 : name_in_event(args, second, dir + 1);
+        if (!named[0] && (now & (LISTS | SCANS | OWN))) named[0] = A_NUMBER;
+        if (!named[0] || (second >= 0 && !named[1])) now = 0;
+        else if (now == OPENS && is_for_writing(args)) now |= WRITES;
     }
     if (announced != now) announced = now;
     return 0;
@@ -649,12 +702,14 @@ static void hook_python(int always) {
         __typeof__(python) found = {dlsym(RTLD_DEFAULT, "PyEval_GetFrame"), dlsym(RTLD_DEFAULT, "PyFrame_GetCode"),
                                     dlsym(RTLD_DEFAULT, "PyObject_GetAttrString"), dlsym(RTLD_DEFAULT, "PyUnicode_AsUTF8AndSize"),
                                     dlsym(RTLD_DEFAULT, "Py_DecRef"), dlsym(RTLD_DEFAULT, "PyErr_Occurred"),
-                                    dlsym(RTLD_DEFAULT, "PyErr_Clear")};
-        if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear)
+                                    dlsym(RTLD_DEFAULT, "PyErr_Clear"), dlsym(RTLD_DEFAULT, "PyTuple_GetItem"),
+                                    dlsym(RTLD_DEFAULT, "PyBytes_AsStringAndSize"), dlsym(RTLD_DEFAULT, "PyLong_AsLong"),
+                                    dlsym(RTLD_DEFAULT, "_Py_NoneStruct")};
+        if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear &&
+            found.item && found.bytes && found.number && found.none)
             python = found;
         __typeof__(running) lock = {dlsym(RTLD_DEFAULT, "PyGILState_Ensure"), dlsym(RTLD_DEFAULT, "PyGILState_Release")};
         if (python.clear && lock.lock && lock.unlock) running = lock;
-        keep_object = (__typeof__(keep_object))dlsym(RTLD_DEFAULT, "Py_IncRef");
         hooked = add && add(hear_python, NULL) == 0;
     }
     if (interpreters < 0 && (always || hooked == 1)) {
@@ -670,26 +725,43 @@ static int from_interpreter(const void *from) {
     return 0;
 }
 
+// Whether an event named what this call names. Of two names, where the call has one, either. Only for a path that the kernel
+// has read: it says so of one that nobody can read (EFAULT), and here that is a crash.
+static int is_named(unsigned what, int dir, const char *path) {
+    uint64_t name = name_in_call(what, dir, path);
+    if ((what & OPENS) && path && *path != '/' && named[0] == name_in_call(what, ANY_PLACE, path)) return 1;
+    return name && (named[0] == name || named[1] == name);
+}
+
 // 1 where the call is left out, 2 where it is a listing for the packages that are installed, 3 where it is a listing
-// that a started Python's own code asked for, else 0.
-static int left_out(unsigned what, int dir, const void *from) {
-    if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
+// that a started Python's own code asked for, else 0. What was announced stays where this call names something else.
+static int left_out(unsigned what, int dir, const char *path, const void *from) {
     unsigned had = announced;
+    if (!what || !had || interpreters <= 0 || !from_interpreter(from)) return 0;
+    if (in_stage && what == LOOKS && (had & TOLD)) return 1;
+    if (!is_named(what, dir, path)) return 0;
     if (!in_stage) {
         if (!(what & LISTS) || !(had & (LISTS | OWN))) return 0;
         announced = had & ~(LISTS | PACKAGES | OWN | SCANS);
         if (had & OWN) return 3;
         return dir != AT_FDCWD ? 0 : had & PACKAGES ? 2 : 1;
     }
-    if (what == LOOKS) return !!(had & (LOOKS | TOLD));  // one call can have more notes: `look_is_over` takes it off
+    if (what == LOOKS) return !!(had & LOOKS);  // one call can have more notes: `look_is_over` takes it off
+    if ((what & OPENS) && (had & OPENS) && ((what ^ had) & WRITES)) return 0;
     announced = had & ~what;
-    return !!(had & what);
+    return !!(had & what & ~WRITES);
+}
+
+// The same for a call that names two.
+static int both_left_out(unsigned what, int od, const char *old, int nd, const char *new, const void *from) {
+    return is_named(what, od, old) && is_named(what, nd, new) && left_out(what, nd, new, from);
 }
 
 // The same for what is noted beside the call itself, which takes the mark off.
-static int is_left_out(unsigned what, const void *from) {
-    if (what == LOOKS) what |= TOLD;
-    return in_stage && (announced & what) && interpreters > 0 && from_interpreter(from);
+static int is_left_out(unsigned what, int dir, const char *path, const void *from) {
+    if (!in_stage || !announced || interpreters <= 0 || !from_interpreter(from)) return 0;
+    if (what == LOOKS && (announced & TOLD)) return 1;
+    return (announced & what & ~WRITES) && is_named(what, dir, path);
 }
 
 static void look_is_over(const void *from) {
@@ -700,7 +772,7 @@ static void look_is_over(const void *from) {
 // left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
     if (!listening() || !path || !*path) return;
-    int out = left_out(what, dir, from);
+    int out = left_out(what, dir, path, from);
     if (out == 1) return;
     const char *more = out == 2 ? "/importlib.metadata" : "";
     if (out == 2) kind = 'i';
@@ -726,6 +798,11 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
 // Whether the kernel kept a call from what is there, and did not find nothing.
 static int refused(int error) { return error == EACCES || error == EPERM || error == EROFS; }
 
+// Whether the kernel read the path, and says something of what is there.
+static int is_of_a_path(int error) {
+    return refused(error) || error == ENOENT || error == ENOTDIR || error == EEXIST || error == EISDIR || error == ENOTEMPTY;
+}
+
 static long without_last_name(const char *whole, long size) {
     while (size > 1 && whole[size - 1] == '/') size--;
     while (size > 1 && whole[size - 1] != '/') size--;
@@ -736,7 +813,7 @@ static long without_last_name(const char *whole, long size) {
 // An o for the path or, for a change of its `names`, for its directory: beside the note of a call of the kind `what`.
 static void note_rights(int asked, int given, int names, unsigned what, int dir, const char *path, const void *from) {
     int before = errno;
-    char *room = listening() && path && *path && !is_left_out(what, from) ? take_room() : NULL;
+    char *room = listening() && path && *path && !is_left_out(what, dir, path, from) ? take_room() : NULL;
     long size = room ? whole_path(dir, path, room) : -2;
     if (size > 0 && names) size = without_last_name(room, size);
     const char said[2] = {(char)('0' + asked), given ? '1' : '0'};
@@ -751,7 +828,7 @@ static void note_rights(int asked, int given, int names, unsigned what, int dir,
 // the first of these, and an l for each link at the end of the path that led there. Whether there is one.
 static int closed_above(int error, unsigned what, int dir, const char *path, const void *from) {
     struct stat s;
-    if (error != EACCES || !path || is_left_out(what, from) || K4(SYS_newfstatat, dir, path, &s, 0) != -EACCES) return 0;
+    if (error != EACCES || !path || is_left_out(what, dir, path, from) || K4(SYS_newfstatat, dir, path, &s, 0) != -EACCES) return 0;
     char *room = listening() ? take_room() : NULL, *next = room ? room + ROOM / 2 : NULL;
     long size = room ? whole_path(dir, path, room) : -1;
     int found = 0;
@@ -982,7 +1059,6 @@ static void failed_at(int error, int lists, unsigned what, int dir, const char *
     else if (error == ENOTEMPTY) kind = 'd';
     if (!(what & OPENS)) closed_above(error, what, dir, path, from);
     if (kind) note_at(kind, what, dir, path, from);
-    else left_out(what, dir, from);
 }
 
 // The same where the call was to change the names in the directory of the path: an o for that directory where it was refused.
@@ -1002,7 +1078,7 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
 // both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
     int error = errno, swapped = !!(flags & RENAME_EXCHANGE);
-    if (left_out(RENAMES, nd, from)) return answer;
+    if ((answer == 0 || is_of_a_path(error)) && both_left_out(RENAMES, od, old, nd, new, from)) return answer;
     if (answer == 0) {
         note_at('h', 0, od, old, from);
         if (swapped) note_at('h', 0, nd, new, from);
@@ -1029,18 +1105,15 @@ static void say_one_file(int od, const char *old, int nd, const char *new) {
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
     if (answer == 0 && listening() && old && *old && new) say_one_file(od, old, nd, new), errno = error;
-    if (left_out(LINKS, nd, from)) return answer;
+    if ((answer == 0 || is_of_a_path(error)) && both_left_out(LINKS, od, old, nd, new, from)) return answer;
     if (answer == 0) note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
     else failed_at(error, 0, 0, od, old, from), not_changed(error, 0, 0, nd, new, from);
     return answer;
 }
 
-// After a call that took the path, unless it failed with EFAULT or EBADF: a note of its kind. Else it is only taken off
-// what Python announced.
+// After a call that took the path, unless it failed with EFAULT or EBADF: a note of its kind.
 static long took(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
-    int error = errno;
-    if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, from);
-    else note_at(kind, what, dir, path, from);
+    if (answer >= 0 || (errno != EFAULT && errno != EBADF)) note_at(kind, what, dir, path, from);
     return answer;
 }
 
@@ -1113,10 +1186,10 @@ static void note_names(const char *folder, size_t size) {
 // Whoever comes while another still reads them reads them too: the first to change them has noted them. What Python
 // announced its hooks hear.
 static void names_before(int dir, const char *path, int replaces, const void *from) {
-    if (!listening() || !path || is_left_out(CHANGES, from)) return;
+    if (!listening() || !path) return;
     struct stat s;
     long there = K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);  // the kernel can read the path, or it is left alone
-    if (there != -ENOENT && (there || !replaces)) return;
+    if ((there != -ENOENT && (there || !replaces)) || is_left_out(CHANGES, dir, path, from)) return;
     char *room = free_room();
     long size = room ? without_last_name(room, whole_path(dir, path, room)) : -1;
     if (size > 0) {
@@ -1134,7 +1207,7 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
     if (fd < 0 || KIND(flags) == 'r' || (flags & (O_NOFOLLOW | O_PATH)) || (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
         return 0;
     if (!listening() || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(s.st_mode)) return 0;
-    if (left_out(OPENS, dir, from)) return 1;
+    if (left_out(OPENS | WRITES, dir, path, from)) return 1;
     char link[32], *room = take_room();
     proc_fd(link, (int)fd);
     long size = room ? led_to(link, room) : -1;
@@ -1151,15 +1224,16 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
 // list gives. An unnamed file (O_TMPFILE) asks for its directory.
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
     struct stat s;
+    const unsigned what = OPENS | ((flags & O_ACCMODE) == O_RDONLY ? 0 : WRITES);
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = error == EISDIR || ((flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT));
-    if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, OPENS, dir, path, from), errno = error;
-    if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
+    if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, what, dir, path, from), errno = error;
+    if (unnamed && answer >= 0) note_at('l', what, dir, path, from);
     else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))
-        failed_at(error, 0, OPENS, dir, path, from);
+        failed_at(error, 0, what, dir, path, from);
     else if (fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))
-        took(answer, 'l', OPENS, dir, path, from);
-    else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), OPENS, dir, path, from);
+        took(answer, 'l', what, dir, path, from);
+    else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), what, dir, path, from);
     return answer;
 }
 
@@ -3097,7 +3171,6 @@ long watched_syscall(long number, ...) {
     case SYS_openat2:
         if (answer >= 0 || (error != EFAULT && error != EINVAL && error != E2BIG))
             opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
-        else left_out(OPENS, dir, from);
         break;
     case SYS_newfstatat: case SYS_statx: looked(answer, dir, second, from); break;
     case SYS_faccessat: case SYS_faccessat2: asked_rights(answer, (int)a[2], dir, second, from); break;
@@ -3355,27 +3428,41 @@ OUT void watch_note(char kind, const char *text) {
 /// How many looks came here in the process of a stage: whether those of Python itself do.
 OUT uint64_t watch_looks(void) { return atomic_load(&looks); }
 
-/// Functions of Python without an argument, for `PyMethodDef`, that give what they were made with. Between the two, whoever
-/// calls them tells of the looks that the interpreter makes in this thread, or they are the watch's own.
-OUT void *watch_look_begins(void *given, void *none) {
-    (void)none;
-    announced |= TOLD;
-    if (keep_object) keep_object(given);
-    return given;
+static int is_plain(void *value, const void *entry) {
+    static const void *kinds[4];
+    static const char *const names[] = {"PyUnicode_Type", "PyBytes_Type", "PyLong_Type", "PyBool_Type"};
+    const void *kind = ((void *const *)value)[1];
+    for (int i = 0; i < 4; i++)
+        if (!kinds[i]) kinds[i] = dlsym(RTLD_DEFAULT, names[i]);
+    return value == python.none || kind == entry || kind == kinds[0] || kind == kinds[1] || kind == kinds[2] || kind == kinds[3];
 }
-OUT void *watch_look_ends(void *given, void *none) {
-    (void)none;
-    announced &= ~(unsigned)TOLD;
-    if (keep_object) keep_object(given);
-    return given;
+
+/// A function of Python, for `PyMethodDef` (`METH_FASTCALL | METH_KEYWORDS`), made with the type of `os.scandir`'s entries: it
+/// calls its first value, a function in C, with the others. Whoever calls it tells of the looks that the interpreter makes
+/// for that, or they are the watch's own. No code of Python runs meanwhile that could look for something else: where a value
+/// is of a kind that can have some, nobody tells.
+OUT void *watch_told_look(void *entry, void *const *given, ssize_t count, void *names) {
+    static void *(*call)(void *, void *const *, size_t, void *);
+    static ssize_t (*size_of)(void *);
+    if (!call) size_of = (__typeof__(size_of))dlsym(RTLD_DEFAULT, "PyTuple_Size"), call = (__typeof__(call))dlsym(RTLD_DEFAULT, "PyObject_Vectorcall");
+    unsigned before = announced;
+    ssize_t all = count + (names ? size_of(names) : 0), plain = 1;
+    while (plain < all && is_plain(given[plain], entry)) plain++;
+    if (plain == all) announced = before | TOLD;
+    void *answer = call(given[0], given + 1, (size_t)count - 1, names);
+    announced = before;
+    return answer;
 }
 
 /// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
 /// Python's audit hooks: what Python had announced before is kept aside for the call that it announced.
 OUT void watch_own_listing(int on) {
-    static __thread unsigned before __attribute__((tls_model("initial-exec")));
-    if (on) before = announced;
-    else announced = before;
+    static __thread struct {
+        uint64_t named[2];
+        unsigned announced;
+    } before __attribute__((tls_model("initial-exec")));
+    if (on) before.announced = announced, before.named[0] = named[0], before.named[1] = named[1];
+    else announced = before.announced, named[0] = before.named[0], named[1] = before.named[1];
 }
 
 /// What is installed for this process, from the next watch_begin on: the root of the project, and then each place where

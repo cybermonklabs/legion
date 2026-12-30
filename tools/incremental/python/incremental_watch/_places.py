@@ -46,8 +46,7 @@ class _Told:
     """What tells the library of a look that is the package's own, or of which it tells itself: the
     library notes each other one of the interpreter, wherever its code lies. Nothing without it."""
 
-    begins: Callable[[], object] = staticmethod(lambda: None)
-    ends: Callable[[], object] = staticmethod(lambda: None)
+    look: Callable[..., Any] = staticmethod(lambda look, *args, **named: look(*args, **named))
     is_listening = False
 
 
@@ -55,13 +54,11 @@ told = _Told()
 
 
 def is_told[**P, T](look: Callable[P, T]) -> Callable[P, T]:
+    """Only for one look by a function in C, so that nothing else can look meanwhile."""
+
     @functools.wraps(look)
     def own_look(*args: P.args, **named: P.kwargs) -> T:
-        told.begins()
-        try:
-            return look(*args, **named)
-        finally:
-            told.ends()
+        return told.look(look, *args, **named)
 
     return own_look
 
@@ -69,6 +66,9 @@ def is_told[**P, T](look: Callable[P, T]) -> Callable[P, T]:
 stat_of = is_told(posix.stat)
 may = is_told(posix.access)
 link_of = is_told(posix.readlink)
+stat_of_entry = is_told(posix.DirEntry.stat)
+is_dir, is_file = is_told(posix.DirEntry.is_dir), is_told(posix.DirEntry.is_file)
+is_link = is_told(posix.DirEntry.is_symlink)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -143,16 +143,15 @@ _KINDS = (
 )
 
 
-@is_told
 def kind_of(entry: os.DirEntry[Any]) -> str:
     """In the words of the engine. For most it takes no look at the disk."""
-    if entry.is_symlink():
+    if is_link(entry):
         return "link"
-    if entry.is_dir(follow_symlinks=False):
+    if is_dir(entry, follow_symlinks=False):
         return "directory"
-    if entry.is_file(follow_symlinks=False):
+    if is_file(entry, follow_symlinks=False):
         return "file"
-    mode = entry.stat(follow_symlinks=False).st_mode
+    mode = stat_of_entry(entry, follow_symlinks=False).st_mode
     return next((kind for is_it, kind in _KINDS if is_it(mode)), "file")
 
 

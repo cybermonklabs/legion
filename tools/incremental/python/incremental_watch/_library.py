@@ -14,6 +14,7 @@ import hashlib
 import itertools
 import os
 import pathlib
+import posix
 import signal
 import struct
 import tempfile
@@ -71,9 +72,7 @@ class Library:
         self._is_connected = False
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
-        # As functions of Python they take a tenth of the time that `ctypes` takes for a call.
-        self._functions = [_function(held.watch_look_begins), _function(held.watch_look_ends)]
-        (told.begins, _), (told.ends, _) = self._functions
+        self._look = told_look(held)
 
     def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one
@@ -90,7 +89,7 @@ class Library:
                 os.makedirs(place, exist_ok=True)
             again = self._begin(os.fsencode(notes))
             if not again:
-                told.is_listening = True
+                told.is_listening, told.look = True, self._look[0]
                 if not self._is_connected and not self._hears_python():
                     self.end()
                     os.unlink(notes)
@@ -129,8 +128,9 @@ class Library:
         self._keep(os.fsencode(directory))
 
 
-def _function(code: Any) -> tuple[Callable[[], object], object]:
-    """It as a function of Python without arguments, with what has to live as long as that."""
+def told_look(held: ctypes.CDLL) -> tuple[Callable[..., Any], object]:
+    """The library's `watch_told_look` as a function of Python, which takes a tenth of the time that
+    `ctypes` takes for a call, with what has to live as long as that."""
     import ctypes
 
     class Method(ctypes.Structure):  # `PyMethodDef`
@@ -141,12 +141,13 @@ def _function(code: Any) -> tuple[Callable[[], object], object]:
             ("text", ctypes.c_char_p),
         ]
 
-    method = Method(b"look", ctypes.cast(code, ctypes.c_void_p), 4)  # `METH_NOARGS`
+    code = ctypes.cast(held.watch_told_look, ctypes.c_void_p)
+    method = Method(b"look", code, 0x82)  # `METH_FASTCALL | METH_KEYWORDS`
     make = ctypes.pythonapi.PyCFunction_NewEx
     make = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_void_p, ctypes.py_object, ctypes.c_void_p)(
         ctypes.cast(make, ctypes.c_void_p).value
     )
-    return make(ctypes.addressof(method), None, None), method
+    return make(ctypes.addressof(method), posix.DirEntry, None), method
 
 
 def write(library: bytes, directory: str) -> str:

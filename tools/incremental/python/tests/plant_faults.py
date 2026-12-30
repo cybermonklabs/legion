@@ -24,8 +24,10 @@ LOCK = """static void put(char kind, const struct part *parts, int count) {
     atomic_store(&busy, 0);
 }"""
 
-LOOK = "    if (what == LOOKS) return !!(had & (LOOKS | TOLD));"
+LOOK = "    if (what == LOOKS) return !!(had & LOOKS);"
+LEFT_OUT = "    announced = had & ~what;\n    return !!(had & what & ~WRITES);"
 OWN = "python_s_own_c_code_asks"
+AFTER = "other_code_asks_after"
 
 # name: (what the source says, what the fault makes of it, the tests that are to see it)
 FAULTS = {
@@ -55,7 +57,7 @@ FAULTS = {
         "of_the_project",
     ),
     "the stage process leaves out nothing that Python announced": (
-        "    announced = had & ~what;\n    return !!(had & what);",
+        LEFT_OUT,
         "    return 0;",
         "what_python_announces",
     ),
@@ -172,8 +174,8 @@ FAULTS = {
         "not_looked_at",
     ),
     "a path that was refused with EFAULT is read": (
-        "if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, from);",
-        "if (0) left_out(what, dir, from);",
+        "if (answer >= 0 || (errno != EFAULT && errno != EBADF)) note_at",
+        "note_at",
         "can_not_be_read",
     ),
     "a named pipe is opened": (
@@ -253,7 +255,7 @@ FAULTS = {
     ),
     "a failed call notes nothing": (
         "else not_changed(errno, kind == 'g', what, dir, path, from);",
-        "else left_out(what, dir, from);",
+        "",
         "cell_of_the_table and mkdir and no",
     ),
     "a failed rename notes only its new name": (
@@ -287,7 +289,7 @@ FAULTS = {
         "where_none_is_new",
     ),
     "the names from before what Python announces are noted too": (
-        "|| is_left_out(CHANGES, from)) return;",
+        "|| is_left_out(CHANGES, dir, path, from)) return;",
         "|| (0 && from)) return;",
         "what_python_announces_are_not",
     ),
@@ -322,7 +324,7 @@ FAULTS = {
         "swapped",
     ),
     "a removal that Python announced is noted again": (
-        'else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;',
+        'else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES, dir = 1;',
         "",
         "removal_that_python_announces",
     ),
@@ -337,39 +339,70 @@ FAULTS = {
         "notes_a_path_again",
     ),
     "what Python announced from an open directory is noted": (
-        "    announced = had & ~what;\n    return !!(had & what);",
-        "    announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
+        LEFT_OUT,
+        "    announced = had & ~what;\n    return dir == AT_FDCWD && (had & what & ~WRITES);",
         "announced_from_an_open_directory",
     ),
     "a look from an open directory is noted": (
-        LOOK,
-        "    if (what == LOOKS) return dir == AT_FDCWD && (had & (LOOKS | TOLD));",
+        "    if (in_stage && what == LOOKS && (had & TOLD)) return 1;",
+        "    if (in_stage && what == LOOKS && (had & TOLD)) return dir == AT_FDCWD;",
         "somebody_tells_of_it",
     ),
     "each look from the interpreter's file is left out": (
-        LOOK,
-        "    if (what == LOOKS) return 1;",
+        "    if (!what || !had || interpreters <= 0 || !from_interpreter(from)) return 0;",
+        "    if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;\n"
+        "    if (in_stage && what == LOOKS) return 1;",
         OWN,
     ),
     "a look that Python announced is noted": (
         LOOK,
-        "    if (what == LOOKS) return !!(had & TOLD);",
+        "    if (what == LOOKS) return 0;",
         OWN,
     ),
     "a look of which Python's hooks tell is noted": (
-        LOOK,
-        "    if (what == LOOKS) return !!(had & LOOKS);",
+        "    if (in_stage && what == LOOKS && (had & TOLD)) return 1;",
+        "",
         "somebody_tells_of_it",
     ),
     "who tells of a look tells of all after it": (
-        "    announced &= ~(unsigned)TOLD;",
-        "",
+        "    void *answer = call(given[0], given + 1, (size_t)count - 1, names);\n    announced = before;",
+        "    void *answer = call(given[0], given + 1, (size_t)count - 1, names);",
         f"asks_after_python or ({OWN} and after)",
     ),
     "Python announces a look, and all after it": (
-        "from_interpreter(from)) announced &= ~(unsigned)LOOKS;",
-        "0) announced = 0;",
+        "    if (now) {  // what",
+        "    if (now == LOOKS) now |= TOLD;\n    if (now) {  // what",
         f"asks_after_python or ({OWN} and after)",
+    ),
+    "a call that Python announced is any call after that": (
+        "    return name && (named[0] == name || named[1] == name);",
+        "    return name || dir || path || !path;",
+        AFTER,
+    ),
+    "a refused call has the directory of any other": (
+        "    long from = number ? python.number(number) :",
+        "    long from = number ? AT_FDCWD :",
+        "announced_from_an_open_directory",
+    ),
+    "an open that names no directory is one from the working directory": (
+        "    if (now == OPENS && python.item && python.item(args, 1) == python.none) dir = ANY_PLACE;\n",
+        "",
+        "announced_from_an_open_directory",
+    ),
+    "a value that runs code runs it while somebody tells": (
+        "    if (plain == all) announced = before | TOLD;",
+        "    announced = before | TOLD;",
+        AFTER,
+    ),
+    "what the watch lists in a hook takes away what Python named": (
+        "    else announced = before.announced, named[0] = before.named[0], named[1] = before.named[1];",
+        "    else announced = before.announced;",
+        "own_listing or what_python_announces_are_not",
+    ),
+    "an event without values is one with values": (
+        "    const char *text = !path || path == python.none ? NULL",
+        "    const char *text = path == python.none ? NULL",
+        "event_of_somebody_else",
     ),
     "the watch does not see that Python's looks come to it": (
         "    if (in_stage) atomic_fetch_add_explicit(&looks, 1, memory_order_relaxed);",
@@ -542,8 +575,8 @@ FAULTS = {
     ),
     "the library asks for a name that an old libc.so.6 has not": (
         "static int take_loading(int waits) {\n",
-        "extern int pthread_mutex_trylock(void *);\n"
-        "static int take_loading(int waits) {\n    if (waits > 1) return pthread_mutex_trylock(NULL);\n",
+        "extern int pthread_mutex_trylock(void *);\nstatic long other[16];\n"
+        "static int take_loading(int waits) {\n    if (waits) pthread_mutex_trylock(other);\n",
         "has_what_the_library_asks_for",
     ),
     "a library that asks in its start waits for who loads another": (
@@ -823,9 +856,29 @@ ONE_MACHINE = {
 # Seen where `ctypes` lies in the interpreter's own file, and in no other Python.
 IN_THE_INTERPRETER = {
     "what C code makes from the interpreter's file is Python's": (
-        "    return in_stage && (announced & what) && interpreters > 0 && from_interpreter(from);",
-        "    return in_stage && interpreters > 0 && from_interpreter(from);",
+        "    return (announced & what & ~WRITES) && is_named(what, dir, path);",
+        "    return 1;",
         "what_python_announces_are_not",
+    ),
+    "what is announced for one file is told of each": (
+        "    if (!is_named(what, dir, path)) return 0;",
+        "",
+        AFTER,
+    ),
+    "who reads a file tells of who writes it": (
+        "    if ((what & OPENS) && (had & OPENS) && ((what ^ had) & WRITES)) return 0;",
+        "",
+        AFTER,
+    ),
+    "a rename has one name": (
+        "    return is_named(what, od, old) && is_named(what, nd, new) && left_out(what, nd, new, from);",
+        "    return (is_named(what, od, old) || is_named(what, nd, new)) && left_out(what, nd, new, from);",
+        AFTER,
+    ),
+    "a path that nobody can read is read where a mark is left": (
+        "    if ((answer == 0 || is_of_a_path(error)) && both_left_out(RENAMES",
+        "    if (both_left_out(RENAMES",
+        AFTER,
     ),
 }
 if "_ctypes" in sys.builtin_module_names:

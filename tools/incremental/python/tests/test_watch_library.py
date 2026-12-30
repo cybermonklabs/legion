@@ -269,6 +269,8 @@ lib = ctypes.CDLL(None)
 lib.watch_begin.argtypes = [ctypes.c_char_p]
 lib.watch_note.argtypes = [ctypes.c_char, ctypes.c_char_p]
 lib.watch_keep.argtypes = [ctypes.c_char_p]
+sys.path.append(sys.argv[3])
+from incremental_watch._library import told_look
 notes = sys.argv[1]
 answer = lib.watch_begin(notes.encode())
 if answer:
@@ -286,7 +288,7 @@ def host(
     notes = place / "host.notes"
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
     found = subprocess.run(
-        [python, "-c", HOST, str(notes), textwrap.dedent(stage)],
+        [python, "-c", HOST, str(notes), textwrap.dedent(stage), str(CRATE)],
         env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": ""} | variables,
         cwd=place,
         capture_output=True,
@@ -1467,39 +1469,37 @@ def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
     (tmp_path / "d").mkdir()
     (tmp_path / "d/plugin.py").write_text("")
     look = """
-    begins, ends = lib.watch_look_begins, lib.watch_look_ends
+    tells, _ = told_look(lib) if TOLD else (lambda look, *given, **named: look(*given, **named), None)
     here, entry = os.open("d", os.O_RDONLY), next(os.scandir("d"))
     for look, *path in (
-        (os.stat, "d/plugin.py"), (os.lstat, "d/none"), (os.access, "d/none.txt", 4), (entry.stat,),
-        (os.path.isdir, "d"), (os.path.lexists, "d/no"), (lambda: os.stat("n", dir_fd=here),),
+        (os.stat, "d/plugin.py"), (os.lstat, "d/none"), (os.access, "d/none.txt", 4), (os.DirEntry.stat, entry),
+        (os.stat, b"d"), (os.lstat, "d/no"), (os.stat, "n", here),
     ):
-        TOLD and begins(None, None)
         try:
-            look(*path)
+            tells(look, *path) if path[1:] != [here] else tells(look, path[0], dir_fd=here)
         except FileNotFoundError:
             pass
-        TOLD and ends(None, None)
     """
     (notes, _), _ = host(library, tmp_path, look.replace("TOLD", str(is_told)))
     asked = [] if is_told else ["d", "d/n", "d/no", "d/none", "d/none.txt", "d/plugin.py"]
     assert sorted({n[1] for n in notes if n[0] in "sl"}) == [str(tmp_path / name) for name in asked]
 
 
-@uses("access", "watch_look_ends", "watch_looks")
+@uses("access", "watch_told_look", "watch_looks")
 def test_what_c_code_asks_after_python_is_noted(library: str, tmp_path: pathlib.Path):
     """The mark of a look that somebody tells of, or that Python announced, is for that look. The
     interpreter's own file asks too: past `os`, and with `ctypes` where that is built into it."""
     after = """
     import posix
-    c, begins, ends = ctypes.CDLL(None), lib.watch_look_begins, lib.watch_look_ends
+    c, (tells, _) = ctypes.CDLL(None), told_look(lib)
     lib.watch_looks.restype = ctypes.c_uint64
     for who, ask in ((b"c", c.access), (b"python", posix.access)):
         def asks(name, before=lib.watch_looks()):
             ask(who + name, 0)
             assert lib.watch_looks() > before
         asks(b"-first")
-        begins(None, None), os.stat("."), ends(None, None), asks(b"-after-a-look")
-        begins(None, None), ends(None, None), asks(b"-after-no-look")
+        tells(os.stat, "."), asks(b"-after-a-look")
+        tells(len, "."), asks(b"-after-no-look")
         os.chmod(".", 0o755), asks(b"-after-a-chmod")
         open("made", "w").close(), asks(b"-after-an-open")
     """
@@ -1507,6 +1507,19 @@ def test_what_c_code_asks_after_python_is_noted(library: str, tmp_path: pathlib.
     when = ["after-a-chmod", "after-a-look", "after-an-open", "after-no-look", "first"]
     asked = [str(tmp_path / f"{who}-{one}") for who in ("c", "python") for one in when]
     assert sorted({n[1] for n in notes if n[0] == "s"}) == asked
+
+
+@uses("watch_begin")
+def test_an_event_of_somebody_else_that_has_a_name_of_python_s_is_none(
+    library: str, tmp_path: pathlib.Path
+):
+    events = """
+    for name in ("open", "os.listdir", "os.mkdir", "os.rename", "os.chmod"):
+        for given in ((), (1,), (None, None), (b"\\xff", object()), ("\\udcff", 2**80, 2**80)):
+            sys.audit(name, *given)
+    print("lives")
+    """
+    assert host(library, tmp_path, events)[1] == "lives\n"
 
 
 INSIDE = {
@@ -1935,7 +1948,10 @@ static void *load_many(void *first) {
     for (long i = (long)first; i < 160; i += 8) {
         char name[32];
         snprintf(name, sizeof name, "./many%ld.so", i);
-        loaded += dlopen(name, RTLD_NOW) != NULL;
+        void *library = dlopen(name, RTLD_NOW);
+        int (*reads)(const char *) = library ? dlsym(library, "reads") : NULL;
+        snprintf(name, sizeof name, "of-many%ld", i);
+        loaded += reads && reads(name) < 0;
     }
     return (void *)loaded;
 }
@@ -1962,7 +1978,7 @@ __attribute__((constructor)) static void start(void) { load_inner(); }
 """
 INNER = """
 #include <fcntl.h>
-int reads(void) { return open("words.txt", O_RDONLY); }
+int reads(const char *name) { return open(name, O_RDONLY); }
 """
 
 
@@ -1993,10 +2009,12 @@ def test_a_library_that_asks_in_its_start_waits_for_nobody_who_loads_another(
 
 @uses("watch_begin", "dlopen")
 def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path: pathlib.Path):
+    """Each of them is connected, whoever found it."""
     for number in range(160):
         shutil.copy(tmp_path / "inner.so", tmp_path / f"many{number}.so")
     (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())")
     assert (said, lost) == ("160\n", 0)
+    assert len([n for n in notes if n[0] == "r" and "/of-many" in n[1]]) == 160
     assert [n for n in notes if n[0] == "U"] == []
 
 
