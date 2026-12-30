@@ -53,6 +53,7 @@ func (*statementRecorder) SendBatch(context.Context, *pgx.Batch) pgx.BatchResult
 type capabilityCaller struct {
 	person, session, tokenHash, tokenTable string
 	proofID, proofTarget                   string
+	borrowingProject                       string
 	cookie, pod, recordPerson, tieSession  bool
 }
 
@@ -73,6 +74,11 @@ func capabilityRequestCaller(t *testing.T, rig *BrokerTokenRig, database *store.
 		}
 		caller.person, caller.session, caller.pod = answer.Person, answer.Session, answer.PersonPod
 		caller.tieSession = answer.Person != "" && answer.ProjectScope != ciphertoken.ProjectScopeResults
+		if answer.ProjectScope == ciphertoken.ProjectScopeDelegated && answer.Act != nil {
+			if project, daemon := strings.CutPrefix(answer.Act.Subject, ciphertoken.LegionDaemonSessionPrefix); daemon {
+				caller.borrowingProject = project
+			}
+		}
 		parts := strings.Split(request.Header.Get("DPoP"), ".")
 		if len(parts) != 3 {
 			t.Fatal("the capability request has no readable DPoP claims")
@@ -144,6 +150,8 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 		return caller.cookie && bound(0, caller.person)
 	case sql == sessionMoveStatement():
 		return caller.pod && bound(0, caller.session)
+	case sql == apitest.FenceReadStatement:
+		return bound(0, caller.borrowingProject)
 	case sql == apitest.CallerProofStatement:
 		return bound(0, caller.proofID) && bound(1, caller.proofTarget)
 	case sql == apitest.CallerTokenStatement || caller.tokenTable != "" && sql == apitest.NormalizedStatement("update "+caller.tokenTable+" "+core.AgentTokenUseForTest):
@@ -154,6 +162,18 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 	default:
 		return false
 	}
+}
+
+func (caller capabilityCaller) markCallerStatements(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
+	begun, fenceRead := apitest.CheckBegins(statements), false
+	for i := range statements {
+		statements[i].CallerResolution = caller.permits(sent[i])
+		if apitest.NormalizedStatement(statements[i].Sql) == apitest.FenceReadStatement {
+			statements[i].CallerResolution = statements[i].CallerResolution && i < begun && !fenceRead
+			fenceRead = true
+		}
+	}
+	caller.markSessionTie(statements, sent)
 }
 
 func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
@@ -167,8 +187,17 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 		apitest.SessionTieLockStatement,
 		apitest.NormalizedStatement(store.RestoreStatementTimeout),
 		apitest.SessionTieWriteStatement,
-		"commit",
 	}
+	if caller.borrowingProject != "" {
+		expected = append(expected,
+			apitest.NormalizedStatement(store.SaveStatementTimeout),
+			apitest.NormalizedStatement(store.LiftDefaultStatementTimeout),
+			apitest.FenceStepGateStatement,
+			apitest.NormalizedStatement(store.RestoreStatementTimeout),
+			apitest.FenceStepReadStatement,
+		)
+	}
+	expected = append(expected, "commit")
 	i := apitest.CheckBegins(statements)
 	if i < 0 || i+len(expected) > len(statements) {
 		return
@@ -195,6 +224,11 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 		if j == 3 {
 			lock, ok := sent[i+j].Text(2)
 			if !ok || lock != accessrule.SessionOwnerLock {
+				return
+			}
+		}
+		if index, fenced := map[string]int{apitest.FenceStepGateStatement: 1, apitest.FenceStepReadStatement: 0}[sql]; fenced {
+			if project, ok := sent[i+j].Text(index); !ok || project != caller.borrowingProject {
 				return
 			}
 		}

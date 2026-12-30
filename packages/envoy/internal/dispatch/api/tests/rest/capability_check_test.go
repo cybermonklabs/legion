@@ -449,6 +449,36 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	}
 }
 
+// TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction judges one check of a token that a
+// Legion daemon borrowed. Its one read of that daemon's fence, and its record of the session's
+// person with the fence's step, belong to finding out who the caller is. Under each change they do
+// not.
+func TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	class := apitest.CredentialClassNamed(t, rig.Classes, "delegated")
+	targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed by the borrowed check")
+	faults := rig.BorrowedCheckFaults(t, class, apitest.CapabilityRequest(class, "dispatch_issue_update", targets, policy))
+	fence, record := "from legion_fences where project_key = $1\"", "insert into session_owners"
+	for change, want := range map[string]map[string]bool{
+		"none":                         {fence: false, record: false},
+		"no daemon borrowed the token": {fence: true, record: true},
+		"another project's daemon borrowed the token": {fence: true, record: true},
+		"a second read of the fence":                  {fence: true, record: false},
+		"a record without the fence's step":           {fence: false, record: true},
+	} {
+		found := strings.Join(faults[change], "\n")
+		for statement, refused := range want {
+			if strings.Contains(strings.ToLower(found), statement) != refused {
+				t.Errorf("%s: a fault names %q is %t, want %t:\n%s", change, statement, !refused, refused, found)
+			}
+		}
+		if (len(faults[change]) == 0) != (change == "none") {
+			t.Errorf("%s: the check has %d faults:\n%s", change, len(faults[change]), found)
+		}
+	}
+}
+
 func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()

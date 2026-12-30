@@ -297,6 +297,50 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
+	return rig.tracedSend(t, class, body, nil)
+}
+
+// BorrowedCheckFaults sends the check as TracedSend does, with a token that a Legion daemon
+// borrowed, and answers the faults of the statements it ran under each change of them or of the
+// daemon.
+func (rig CapabilityRig) BorrowedCheckFaults(t *testing.T, class apitest.CredentialClass, body map[string]any) map[string][]string {
+	t.Helper()
+	faults := map[string][]string{}
+	rig.tracedSend(t, class, body, func(caller capabilityCaller, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
+		if caller.borrowingProject == "" {
+			t.Fatalf("no Legion daemon borrowed %s's token", class.Name)
+		}
+		at := func(sql string) int {
+			return slices.IndexFunc(statements, func(statement apitest.RequestTraceStatement) bool {
+				return apitest.NormalizedStatement(statement.Sql) == sql
+			})
+		}
+		fence, record, step := at(apitest.FenceReadStatement), at(apitest.SessionTieWriteStatement), at(apitest.FenceStepReadStatement)
+		if fence < 0 || record < 0 || step < record {
+			t.Fatalf("the check ran no read of the fence, or no record of its session's person with the fence's step: %+v", statements)
+		}
+		judge := func(change, borrowingProject string, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
+			caller := caller
+			caller.borrowingProject = borrowingProject
+			caller.markCallerStatements(statements, sent)
+			faults[change] = apitest.CapabilityTransactionFaults(statements)
+		}
+		judge("none", caller.borrowingProject, slices.Clone(statements), sent)
+		judge("no daemon borrowed the token", "", slices.Clone(statements), sent)
+		judge("another project's daemon borrowed the token", "OTHER", slices.Clone(statements), sent)
+		judge("a second read of the fence", caller.borrowingProject,
+			slices.Insert(slices.Clone(statements), fence, statements[fence]), slices.Insert(slices.Clone(sent), fence, sent[fence]))
+		judge("a record without the fence's step", caller.borrowingProject,
+			slices.Delete(slices.Clone(statements), record+1, step+1), slices.Delete(slices.Clone(sent), record+1, step+1))
+	})
+	return faults
+}
+
+func (rig CapabilityRig) tracedSend(
+	t *testing.T, class apitest.CredentialClass, body map[string]any,
+	judge func(caller capabilityCaller, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement),
+) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
+	t.Helper()
 	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
 	if !ok {
 		t.Fatal("the capability request has no wire recorder on its server and identity pools")
@@ -344,7 +388,6 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 				statement.Traced = true
 				matched++
 			}
-			statement.CallerResolution = caller.permits(sent)
 			statements = append(statements, statement)
 			sentStatements = append(sentStatements, sent)
 		}
@@ -355,7 +398,10 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
-	caller.markSessionTie(statements, sentStatements)
+	if judge != nil {
+		judge(caller, statements, sentStatements)
+	}
+	caller.markCallerStatements(statements, sentStatements)
 	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
 		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution

@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -130,31 +131,44 @@ func OneStep(t *testing.T, what string, answer CapabilityAnswerForTest) Capabili
 
 func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTraceStatement) {
 	t.Helper()
+	for _, fault := range CapabilityTransactionFaults(statements) {
+		t.Error(fault)
+	}
+	if CheckBegins(statements) < 0 {
+		t.FailNow()
+	}
+}
+
+// CapabilityTransactionFaults is each statement of a capability check that is neither part of
+// finding out who the caller is nor a read of the check's one read-only transaction.
+func CapabilityTransactionFaults(statements []RequestTraceStatement) (faults []string) {
+	fault := func(format string, arguments ...any) { faults = append(faults, fmt.Sprintf(format, arguments...)) }
 	begun := CheckBegins(statements)
 	if begun < 0 {
-		t.Fatalf("the check began no transaction: %+v", statements)
+		fault("the check began no transaction: %+v", statements)
+		return faults
 	}
 	begin := statements[begun]
 	if NormalizedStatement(begin.Sql) != "begin isolation level repeatable read read only" || begin.Before != 'I' || begin.After != 'T' {
-		t.Errorf("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction", begin.Sql, begin.Before, begin.After)
+		fault("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction", begin.Sql, begin.Before, begin.After)
 	}
 	for _, statement := range statements {
 		if !statement.Traced {
-			t.Errorf("the check's wire executed SQL with no attributable status observation on connection %d: %q", statement.Connection, statement.Sql)
+			fault("the check's wire executed SQL with no attributable status observation on connection %d: %q", statement.Connection, statement.Sql)
 		}
 		if statement.Failed {
-			t.Errorf("the check's wire statement failed with SQLSTATE %s: %q", statement.Code, statement.Sql)
+			fault("the check's wire statement failed with SQLSTATE %s: %q", statement.Code, statement.Sql)
 		}
 		escaped, err := capabilitySQLHasUnicodeIdentifier(statement.Sql)
 		if err != nil {
-			t.Errorf("the check's wire SQL could not be scanned (transaction status %c -> %c): %q: %v", statement.Before, statement.After, statement.Sql, err)
+			fault("the check's wire SQL could not be scanned (transaction status %c -> %c): %q: %v", statement.Before, statement.After, statement.Sql, err)
 		} else if escaped {
-			t.Errorf("the check's wire SQL uses an undecoded Unicode-escaped identifier (transaction status %c -> %c): %q", statement.Before, statement.After, statement.Sql)
+			fault("the check's wire SQL uses an undecoded Unicode-escaped identifier (transaction status %c -> %c): %q", statement.Before, statement.After, statement.Sql)
 		}
 	}
 	for _, statement := range statements[:begun] {
 		if !statement.CallerResolution || !statement.CallerTransaction && (statement.Before != 'I' || statement.After != 'I') {
-			t.Errorf("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no statement bound to the actual caller's credential rows",
+			fault("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no statement bound to the actual caller's credential rows",
 				statement.Sql, statement.Connection, statement.Before, statement.After)
 		}
 	}
@@ -162,7 +176,7 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 	for _, statement := range statements[begun+1:] {
 		lower := NormalizedStatement(pgmigrate.WithoutComments(statement.Sql))
 		if statement.Connection != begin.Connection {
-			t.Errorf("the check ran %q on connection %d, outside its transaction on connection %d", statement.Sql, statement.Connection, begin.Connection)
+			fault("the check ran %q on connection %d, outside its transaction on connection %d", statement.Sql, statement.Connection, begin.Connection)
 		}
 		if NormalizedStatement(statement.Sql) == NormalizedStatement(access.VisibleProjectsSQL) && !ended &&
 			statement.Connection == begin.Connection && statement.Before == 'T' && statement.After == 'T' && statement.Traced && !statement.Failed {
@@ -170,29 +184,30 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 		}
 		switch {
 		case ended:
-			t.Errorf("after its transaction the check ran %q (transaction status %c -> %c)", statement.Sql, statement.Before, statement.After)
+			fault("after its transaction the check ran %q (transaction status %c -> %c)", statement.Sql, statement.Before, statement.After)
 		case lower == "rollback" || lower == "commit":
 			if statement.Before != 'T' || statement.After != 'I' {
-				t.Errorf("the check ended its transaction with %q (transaction status %c -> %c), want a healthy transaction becoming idle", statement.Sql, statement.Before, statement.After)
+				fault("the check ended its transaction with %q (transaction status %c -> %c), want a healthy transaction becoming idle", statement.Sql, statement.Before, statement.After)
 			}
 			ended = true
 		case capabilityTransactionStatement.MatchString(lower):
-			t.Errorf("the check changed its transaction: %q", statement.Sql)
+			fault("the check changed its transaction: %q", statement.Sql)
 		case capabilityLockStatement.MatchString(lower):
-			t.Errorf("the check took a lock: %q", statement.Sql)
+			fault("the check took a lock: %q", statement.Sql)
 		case !capabilityStatementHasNoWrites(statement.Sql) || writeStatement.MatchString(lower):
-			t.Errorf("the check wrote: %q", statement.Sql)
+			fault("the check wrote: %q", statement.Sql)
 		case !capabilityReadStatement.MatchString(lower) || capabilityEffectStatement.MatchString(lower) || len(pgmigrate.Statements(statement.Sql)) != 1:
-			t.Errorf("the check ran SQL that is not one side-effect-free read: %q", statement.Sql)
+			fault("the check ran SQL that is not one side-effect-free read: %q", statement.Sql)
 		}
 		if lower != "rollback" && lower != "commit" && (statement.Before != 'T' || statement.After != 'T') {
-			t.Errorf("the check ran %q outside a healthy transaction (transaction status %c -> %c)", statement.Sql, statement.Before, statement.After)
+			fault("the check ran %q outside a healthy transaction (transaction status %c -> %c)", statement.Sql, statement.Before, statement.After)
 		}
 	}
 	if !visible {
-		t.Errorf("the check recorded no healthy caller visibility read inside its transaction: %+v", statements)
+		fault("the check recorded no healthy caller visibility read inside its transaction: %+v", statements)
 	}
 	if !ended {
-		t.Errorf("the check ended no transaction: %+v", statements)
+		fault("the check ended no transaction: %+v", statements)
 	}
+	return faults
 }

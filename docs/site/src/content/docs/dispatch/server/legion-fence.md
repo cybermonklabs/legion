@@ -15,12 +15,14 @@ To go back past it, stop every Legion daemon, then delete every row of `legion_f
 A daemon that still runs can raise its fence again, and that brings the refusal back.
 Without those rows, every daemon is unfenced until it raises its fence again.
 
-A roll back past the later release that repaired the fence needs none of that, and the database does not refuse it.
+The database does not refuse a roll back past the later release that repaired the fence, and the rows of `legion_fences` can stay.
 The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
-It brings three faults back.
+It brings five faults back.
 A write that a daemon makes with a token borrowed from another session is not checked against the fence.
 Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daemon that started it.
 A comment, an ask or a named version that waited behind a refused close can keep the id of a block that Dispatch never stored.
+A refused close of an issue moves the next settlement of a document at its item limit by ten minutes.
+A keyed run report that meets a GitHub rate limit loses its `Idempotency-Key`, with or without a fence.
 So stop every Legion daemon that names an epoch before such a roll back.
 
 Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.

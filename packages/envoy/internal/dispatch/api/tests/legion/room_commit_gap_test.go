@@ -33,6 +33,8 @@ const gapParagraph = "The browser's marked paragraph."
 const gapBlock = "browser-gap-block"
 const gapCommentMark = "gap-comment-mark"
 const gapAskMark = "gap-ask-mark"
+const gapUnsavedBlock = "browser-unsaved-block"
+const gapUnsavedText = "Reworded and never saved."
 const gapSummary = "The version queued behind the failed commit"
 
 func holdGapRoom(t *testing.T, room string) (func(string), <-chan struct{}, func()) {
@@ -66,22 +68,30 @@ func gapRequest(t *testing.T, issue, artifact, kind string) *http.Request {
 	return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.BrokerTestPerson)
 }
 
+func gapMarkedParagraph(text string, id pmdoc.Attr[string]) (*pmdoc.Node, error) {
+	paragraph, err := pmdoc.Parse(text + "\n")
+	if err != nil {
+		return nil, err
+	}
+	block := paragraph.Children[0]
+	block.Attrs.BlockID = id
+	block.Children[0].Marks = []pmdoc.Mark{
+		{Type: string(docs.MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(gapCommentMark), By: pmdoc.Some("user:alice")}}},
+		{Type: string(docs.MarkAsk), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(gapAskMark), By: pmdoc.Some("user:alice")}}},
+	}
+	return block, nil
+}
+
 func typeGapParagraph(t *testing.T, rig *refusedWriteRig, peer *apitest.SyncedPeer, withID bool) {
 	t.Helper()
 	peer.Edit(t, func(tree *pmdoc.Node) error {
-		paragraph, err := pmdoc.Parse(gapParagraph + "\n")
+		id := pmdoc.Attr[string]{}
+		if withID {
+			id = pmdoc.Some(gapBlock)
+		}
+		block, err := gapMarkedParagraph(gapParagraph, id)
 		if err != nil {
 			return err
-		}
-		block := paragraph.Children[0]
-		if withID {
-			block.Attrs.BlockID = pmdoc.Some(gapBlock)
-		} else {
-			block.Attrs.BlockID = pmdoc.Attr[string]{}
-		}
-		block.Children[0].Marks = []pmdoc.Mark{
-			{Type: string(docs.MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(gapCommentMark), By: pmdoc.Some("user:alice")}}},
-			{Type: string(docs.MarkAsk), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(gapAskMark), By: pmdoc.Some("user:alice")}}},
 		}
 		tree.Children = append(tree.Children, block)
 		return nil
@@ -572,11 +582,11 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 	}
 }
 
-func holdFailingGapSave(t *testing.T, rig *refusedWriteRig, peer *apitest.SyncedPeer, artifact string) (uint32, func()) {
+func holdFailingGapSave(t *testing.T, rig *refusedWriteRig, artifact string, edit func()) (uint32, func()) {
 	t.Helper()
 	failGapCommit(t, rig.Database, artifact, 0)
 	commit := holdGapInsert(t, rig.Database, artifact, 0)
-	typeGapParagraph(t, rig, peer, true)
+	edit()
 	save := testwait.Until(t, "the browser's save to hold the document's lock", func() (uint32, bool) {
 		var pid uint32
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
@@ -602,7 +612,7 @@ func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testin
 			rig.documents.BeforeFailedEvictionForTest(evictionHook)
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
 			testcleanup.Add(t, peer.Close)
-			save, commit := holdFailingGapSave(t, rig, peer, artifact)
+			save, commit := holdFailingGapSave(t, rig, artifact, func() { typeGapParagraph(t, rig, peer, true) })
 			waiting, waitingPID := rig.oneConnectionServer(t)
 			queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
 			testwait.UntilBeforeAnswer(t, "the browser's save to block the request", "the queued "+kind, queued, func() (bool, bool) {
@@ -632,6 +642,32 @@ func (d gapJoinDocs) JoinMark(ctx context.Context, artifactID string, kind docs.
 	return d.API.JoinMark(ctx, artifactID, kind, id)
 }
 
+func gapAnswerJoinedAfterDrop(t *testing.T, rig *refusedWriteRig, issue, artifact, kind string, commit func()) *httptest.ResponseRecorder {
+	t.Helper()
+	beforeJoin, read, join := holdGapRoom(t, artifact)
+	deps := rig.Deps
+	deps.Docs = gapJoinDocs{API: rig.documents, beforeJoin: beforeJoin}
+	paused, _ := rig.oneConnectionServerOn(t, deps)
+	queued := sentThrough(paused, gapRequest(t, issue, artifact, kind))
+	testwait.UntilBeforeAnswer(t, "the request to read its mark in the open document", "the "+kind, queued, func() (bool, bool) {
+		select {
+		case <-read:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	commit()
+	testwait.Eventually(t, "the failed room to close completely", func() bool {
+		return rig.failedRooms() != "" && !slices.Contains(rig.documents.ResidentRooms(), artifact)
+	})
+	if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
+		t.Fatalf("the failed room's work did not end: %v", err)
+	}
+	join()
+	return testwait.Receive(t, "the "+kind, queued)
+}
+
 func TestServedAnchorsReadBeforeAFailedSaveClosesTheRoomKeepStoredBlockIDs(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"comment", "ask"} {
@@ -641,34 +677,101 @@ func TestServedAnchorsReadBeforeAFailedSaveClosesTheRoomKeepStoredBlockIDs(t *te
 			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
 			testcleanup.Add(t, peer.Close)
-			_, commit := holdFailingGapSave(t, rig, peer, artifact)
-			beforeJoin, read, join := holdGapRoom(t, artifact)
-			deps := rig.Deps
-			deps.Docs = gapJoinDocs{API: rig.documents, beforeJoin: beforeJoin}
-			paused, _ := rig.oneConnectionServerOn(t, deps)
-			queued := sentThrough(paused, gapRequest(t, issue, artifact, kind))
-			testwait.UntilBeforeAnswer(t, "the request to read its mark in the open document", "the "+kind, queued, func() (bool, bool) {
-				select {
-				case <-read:
-					return true, true
-				default:
-					return false, false
-				}
-			})
-			commit()
-			testwait.Eventually(t, "the failed room to close completely", func() bool {
-				return rig.failedRooms() != "" && !slices.Contains(rig.documents.ResidentRooms(), artifact)
-			})
-			if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
-				t.Fatalf("the failed room's work did not end: %v", err)
-			}
-			join()
-			answer := testwait.Receive(t, "the "+kind, queued)
+			_, commit := holdFailingGapSave(t, rig, artifact, func() { typeGapParagraph(t, rig, peer, true) })
+			answer := gapAnswerJoinedAfterDrop(t, rig, issue, artifact, kind, commit)
 			if answer.Code != http.StatusServiceUnavailable {
 				t.Errorf("%s on a mark that no save stored: status=%d body=%s", kind, answer.Code, answer.Body.String())
 			}
 			requireGapRecords(t, rig, issue, artifact, kind, answer)
 		})
+	}
+}
+
+func TestServedAnchorsOnAStoredMarkThatAFailedSaveChangedKeepWhatIsStored(t *testing.T) {
+	t.Parallel()
+	replaceLast := func(tree *pmdoc.Node, blocks ...*pmdoc.Node) {
+		tree.Children = append(tree.Children[:len(tree.Children)-1], blocks...)
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*pmdoc.Node) error
+	}{
+		{"moved to a new block", func(tree *pmdoc.Node) error {
+			left, err := pmdoc.Parse("What stays in the first block.\n")
+			if err != nil {
+				return err
+			}
+			left.Children[0].Attrs.BlockID = pmdoc.Some(gapBlock)
+			moved, err := gapMarkedParagraph(gapParagraph, pmdoc.Some(gapUnsavedBlock))
+			if err != nil {
+				return err
+			}
+			replaceLast(tree, left.Children[0], moved)
+			return nil
+		}},
+		{"reworded", func(tree *pmdoc.Node) error {
+			reworded, err := gapMarkedParagraph(gapUnsavedText, pmdoc.Some(gapBlock))
+			if err != nil {
+				return err
+			}
+			replaceLast(tree, reworded)
+			return nil
+		}},
+	} {
+		for _, kind := range []string{"comment", "ask"} {
+			t.Run(change.name+"/"+kind, func(t *testing.T) {
+				rig := newRefusedWriteRig(t)
+				issue := rig.issues[fenceTestProject]
+				artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+				peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
+				testcleanup.Add(t, peer.Close)
+				peer.Edit(t, func(tree *pmdoc.Node) error {
+					block, err := gapMarkedParagraph(gapParagraph, pmdoc.Some(gapBlock))
+					if err != nil {
+						return err
+					}
+					tree.Children = append(tree.Children, block)
+					return nil
+				})
+				stored := func() map[string]bool {
+					return gapIDs(documentTree(t, apitest.LoadStoredDocument(t, rig.Database, artifact)))
+				}
+				testwait.Eventually(t, "the marked paragraph to be stored", func() bool {
+					return stored()[gapBlock] && rig.documents.RoomFigures().DurableAppends == 0
+				})
+				_, commit := holdFailingGapSave(t, rig, artifact, func() { peer.Edit(t, change.edit) })
+				markKind, mark := docs.MarkComment, gapCommentMark
+				if kind == "ask" {
+					markKind, mark = docs.MarkAsk, gapAskMark
+				}
+				open, err := rig.documents.VerifyMark(testwait.Context(t), artifact, markKind, mark)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if open.Quote == gapParagraph && open.BlockID == gapBlock {
+					t.Fatal("the open document reads as the stored one, so the case proves nothing")
+				}
+				answer := gapAnswerJoinedAfterDrop(t, rig, issue, artifact, kind, commit)
+				if answer.Code != http.StatusCreated {
+					t.Fatalf("%s on a stored mark: status=%d body=%s", kind, answer.Code, answer.Body.String())
+				}
+				if ids := stored(); ids[gapUnsavedBlock] || !ids[gapBlock] {
+					t.Fatalf("the stored block ids are %v, so the save did not fail", ids)
+				}
+				requireGapRecords(t, rig, issue, artifact, kind, answer)
+				var raw []byte
+				if err := rig.Database.Pool.QueryRow(context.Background(), `select anchor from `+kind+`s where issue_key = $1 and anchor is not null`, issue).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				var anchor model.Anchor
+				if err := json.Unmarshal(raw, &anchor); err != nil {
+					t.Fatal(err)
+				}
+				if anchor.BlockID == nil || *anchor.BlockID != gapBlock || anchor.Quote != gapParagraph {
+					t.Errorf("the %s is on %s, want block %q and quote %q", kind, raw, gapBlock, gapParagraph)
+				}
+			})
+		}
 	}
 }
 

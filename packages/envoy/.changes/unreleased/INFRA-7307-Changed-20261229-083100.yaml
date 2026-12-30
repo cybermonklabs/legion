@@ -7,7 +7,9 @@ body: |-
   therefore send `Legion-Epoch` on these writes too. The session stays the author of the write. A
   refused write does not record whose session it is. If the broker's answer for the token changes
   while Dispatch records that, the write answers `401 BROKER_TOKEN_NOT_A_SESSION`. A write with the
-  session's own token ignores the header, and a read with a borrowed token does as before.
+  session's own token ignores the header, and a `GET` or `HEAD` with a borrowed token does as before.
+  A `POST` that only computes an answer, such as `POST /api/v2/me/capability-checks`, is checked as a
+  write is.
 time: 2026-12-29T08:31:00Z
 custom:
   Issue: INFRA-7307
