@@ -22,13 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, previous, candidate *workflowstore.Plan) error {
+func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, previous, candidate *workflowstore.Plan) error {
 	plans := map[string]*workflowstore.Plan{candidate.Issue: candidate}
 	seen := core.ReferenceSeen(ctx)
 	credential := core.ListedCredential(ctx, caller)
 	visible := func(issue string) (bool, error) {
 		project, private, err := core.IssueProject(ctx, tx, issue)
-		return project != "" && seen(project) && (caller == "" || access.CredentialCovers(credential, project, private)), err
+		return project != "" && seen(project) && (!caller.Tied() || access.CredentialCovers(credential, project, private)), err
 	}
 	children := make(map[string]bool)
 	for i := range candidate.Tasks {
