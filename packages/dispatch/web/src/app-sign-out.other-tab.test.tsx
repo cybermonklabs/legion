@@ -1,10 +1,12 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";
+import { whoAmIQuery } from "./api/queries";
 import {
   aliceWrite,
   assertSingleDelete,
@@ -30,6 +32,12 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+function whoAmIReadWhenAsked(): QueryClient {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  return queryClient;
+}
+
 const managedIdentityRoutes = (["broadcast", "gone holder"] as const).flatMap((route) =>
   (["same login", "different login", "signed out", "unknown"] as const).map(
     (identity) => [route, identity] as const
@@ -49,7 +57,7 @@ test.each(managedIdentityRoutes)(
       if (path === `${deletePath(id)}/text`) return deleteMode();
       if (method === "DELETE") return new Response(null, { status: 204 });
     });
-    const app = renderApp();
+    const app = renderApp({ queryClient: whoAmIReadWhenAsked() });
     const signer = otherTab("managed-delete-holder");
     try {
       try {
@@ -148,7 +156,10 @@ test.each([
     });
     const channelName = `dispatch-sign-in:${crypto.randomUUID()}`;
     const channel = new BroadcastChannel(channelName);
-    const app = renderApp({ signIns: new SignInChannel(channel, undefined) });
+    const app = renderApp({
+      queryClient: whoAmIReadWhenAsked(),
+      signIns: new SignInChannel(channel, undefined),
+    });
     const first = otherTab("first-delete-holder", [], channelName);
     const second = otherTab("second-delete-holder", [], channelName);
     const checks = () => http.requests.filter(({ path }) => path === "/auth/whoami").length;
@@ -439,6 +450,7 @@ async function holdingForAnotherTab() {
     signedIn: boolean;
   } = { signedIn: true };
   const app = renderApp({
+    queryClient: whoAmIReadWhenAsked(),
     whoAmI: async () => {
       const parked = state.parked;
       if (parked !== undefined) {
