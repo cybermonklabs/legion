@@ -108,9 +108,6 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			record.Expiry = &session.KnownExpiry{StreamID: streamID}
 		}
 		expiry := record.Expiry
-		if ask.confirmed != nil {
-			expiry.Confirm(*ask.confirmed)
-		}
 		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
 			expiry.Notice(*ask.gone)
 		}
