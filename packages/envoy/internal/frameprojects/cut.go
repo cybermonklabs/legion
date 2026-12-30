@@ -11,6 +11,10 @@ import (
 
 // Cut returns the message without what its Dispatch event holds of the projects that sees refuses,
 // and the text itself where there is nothing to cut.
+//
+// It does not ask whether the reader may see the message at all. So the caller asks Projects first,
+// together with the projects of the subject, and nobody who may not see one of them gets the text.
+//
 // seesUnknownReplySource says whether the reader may see a quoted reply whose project the event
 // does not name; nil is no.
 //
