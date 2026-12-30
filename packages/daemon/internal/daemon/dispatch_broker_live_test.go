@@ -2233,18 +2233,19 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		if err != nil {
 			return err
 		}
-		key, err := dispatch.ForwardReportKey(refs.steps, refs.step, submission)
+		answer, err := client.SubmitRunReportBody(ctx, refs.steps, refs.step, uuid.NewString(), body)
 		if err != nil {
 			return err
 		}
-		answer, err := client.SubmitRunReportBody(ctx, refs.steps, refs.step, key, body)
-		if err != nil {
+		if answer.Status != http.StatusOK {
+			return fmt.Errorf("report body submission returned HTTP %d with body %s", answer.Status, answer.Body)
+		}
+		var receipt report.Receipt
+		if err := json.Unmarshal(answer.Body, &receipt); err != nil {
 			return err
 		}
-		if answer.Status/100 != 2 {
-			return fmt.Errorf("Dispatch answered the report %d: %s", answer.Status, answer.Body)
-		}
-		return json.Unmarshal(answer.Body, &refs.receipt)
+		refs.receipt = receipt
+		return nil
 	})
 	call("ApplyRunReport", false, func() error { return client.ApplyRunReport(ctx, refs.steps, refs.step, refs.receipt.ID) })
 	call("RunReport", true, func() error { _, err := client.RunReport(ctx, refs.steps, refs.step); return err })
