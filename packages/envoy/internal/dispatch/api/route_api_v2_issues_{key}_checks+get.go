@@ -58,10 +58,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"heads a failed discovery of a result commit's pull requests could add to also answers unknown for " +
 			"read_failed, whatever its subjects answer, except a subject holding a pass and a fail keeps " +
 			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
-			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
+			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable, or no_github_reader where Dispatch holds no GitHub reader. " +
 			"For a branch check with no known eligible merge, a failed discovery in a repository used for " +
 			"merge selection leaves every result and pass_stands unknown for read_failed, except that " +
-			"an unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
+			"an unreadable linked repository keeps repository_unreadable, or no_github_reader where Dispatch holds no GitHub reader. An after_merge check gives " +
 			"compared_nothing read_failed instead of not_merged in this case. An after_merge check scoped " +
 			"with ci_repo uses only its named repository. A default_branch check scoped to the issue's own " +
 			"repository counts only that repository's merges and failed discoveries. " +
