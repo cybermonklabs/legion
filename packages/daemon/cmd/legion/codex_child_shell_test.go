@@ -307,7 +307,7 @@ func codexFixturePrograms(t *testing.T) (codex, bun string) {
 	t.Helper()
 	codex = os.Getenv("LEGION_TEST_CODEX")
 	if codex == "" {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the namespace test target did not supply the pinned Codex executable")
 		}
 		t.Skip("set LEGION_TEST_CODEX to the native Codex binary from .codex-pin")
