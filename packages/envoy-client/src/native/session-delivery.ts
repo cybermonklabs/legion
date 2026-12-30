@@ -42,6 +42,7 @@ export function movedStore(turn: Turn): void {
     atHost: 0n,
     handledAnswered: null,
     gapDemand: undefined,
+    hostPause: undefined,
     attempts: turn.state.attempts.filter(({ kind }) => kind !== "refuse"),
   });
 }
@@ -128,6 +129,7 @@ function turnAway(
     since: turn.now,
   });
 }
+
 export function takeCapabilities(turn: Turn, capabilities: readonly string[]): void {
   update(turn, { capabilities });
   const { name, row } = turn.state;
@@ -141,6 +143,7 @@ export function takeCapabilities(turn: Turn, capabilities: readonly string[]): v
       turnAway(turn, item.mail, item.store, reading.reason);
   }
 }
+
 export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
   const items: Queued[] = [];
   for (const mail of copies) {
@@ -235,9 +238,11 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
           : { kind: "agent_input_refused", case: answer.never }
       );
   } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {
+    const { reading, store } = turn.state.mailbox;
+    const isOfLeftMailbox = reading === "none" && item.store !== store;
     update(turn, {
       mailbox: reread(turn.state.mailbox),
-      hostPause: turn.now + PUT_OFF_MS,
+      hostPause: isOfLeftMailbox ? turn.state.hostPause : turn.now + PUT_OFF_MS,
       row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
     });
     later(turn, turn.now + PUT_OFF_MS);

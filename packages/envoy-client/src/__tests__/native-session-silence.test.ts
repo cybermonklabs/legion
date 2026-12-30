@@ -15,9 +15,14 @@ import { named, idle as rest, sent } from "../native/session-waits";
 const silences = (rig: Rig) =>
   rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent");
 
-function answerFirst(rig: Rig, verb: "list" | "mail" | "receipt", result: unknown): void {
+function answerFirst(
+  rig: Rig,
+  verb: "list" | "mail" | "receipt",
+  result: unknown,
+  after = 5_000
+): void {
   const { call } = rig.last(verb);
-  rig.advance(rig.now + 5_000);
+  rig.advance(rig.now + after);
   expect(rig.last(verb).call).toBeGreaterThan(call);
   rig
     .event({ kind: "answer", call, answer: { request_id: `${call}`, result } } as SessionEvent)
@@ -93,4 +98,54 @@ test("rule 11: a call that nothing asks for any more shortens no running wait, a
   expect(rest(resting, 2_000)).toBe(resting);
   expect(rest(resting, 30_000)).toEqual({});
   expect(sent(rest(resting, 30_000), 2, 90_000, () => 0).wait).toMatchObject({ since: 90_000 });
+});
+
+const lower = (rig: Rig, ms: number): void => {
+  for (const until = rig.now + ms; rig.now < until; ) {
+    const { call } = rig.last("receipt");
+    rig.answer("receipt", acknowledged(0n));
+    while (rig.last("receipt").call === call && rig.now < until) rig.advance(rig.now + 1_000);
+  }
+};
+
+test("rule 12: a place that is answered lower again and again is no standstill", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page([copy(1)]))
+    .word("m1", "handled");
+  lower(rig, 600_000);
+  expect(rig.calls("receipt").length).toBeGreaterThan(15);
+  expect(silences(rig)).toEqual([]);
+});
+
+test("rule 12: nor is it where each lower answer belongs to a try before the last", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page([copy(1)]))
+    .word("m1", "handled");
+  for (let n = 0; n < 20; n++) answerFirst(rig, "receipt", acknowledged(0n), 30_000);
+  expect(silences(rig)).toEqual([]);
+});
+
+test("RD10: such a receipt ends no standstill of the reads, which is told after two minutes", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)], 1n, { more: true }));
+  rig.word("m1", "handled");
+  const refusal = { code: "unavailable", retry_after_ms: 20_000 } as const;
+  const from = rig.now;
+  for (const until = from + 600_000; rig.now < until; ) {
+    const [read, receipt] = [rig.last("mail").call, rig.last("receipt").call];
+    rig.event({ kind: "answer", call: read, answer: { request_id: "x", refusal } }).run();
+    rig
+      .event({
+        kind: "answer",
+        call: receipt,
+        answer: { request_id: "y", result: acknowledged(0n) },
+      } as SessionEvent)
+      .run();
+    rig.advance(rig.now + 1_000);
+  }
+  expect(silences(rig).map(({ notice }) => notice)).toEqual([{ kind: "mail-silent", since: from }]);
+  expect(
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers")
+  ).toEqual([]);
 });

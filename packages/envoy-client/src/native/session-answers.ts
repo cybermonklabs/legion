@@ -20,7 +20,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { answered, blocked, isClosed, longer, named, type Pace } from "./session-waits";
+import { answered, blocked, heard, isClosed, longer, named, type Pace } from "./session-waits";
 
 function paceOf(turn: Turn, attempt: Attempt): Pace {
   return attempt.kind === "refuse"
@@ -326,8 +326,8 @@ function receiptAnswered(
   settle(turn, "receipt", call, !isLower);
   const pace = turn.state.lanes.receipt;
   const isOpen = turn.state.attempts.some(({ kind }) => kind === "receipt");
-  if (isLower && !isOpen && !isClosed(pace, turn.now))
-    lane(turn, "receipt", { ...pace, isRepair: true });
+  if (isLower && !isClosed(pace, turn.now))
+    lane(turn, "receipt", { ...heard(pace, turn.now), ...(isOpen ? {} : { isRepair: true }) });
   fit(turn, "receipt");
 }
 

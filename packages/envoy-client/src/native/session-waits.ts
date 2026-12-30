@@ -39,6 +39,11 @@ export function reconnect(before: Pace, now: number): Pace {
   return { ...before, ...(before.wait === undefined ? {} : { wait: recall(before.wait, now) }) };
 }
 
+/** After an answer that leaves the call owed: the next silence begins now, and the pauses go on growing. */
+export function heard(pace: Pace, now: number): Pace {
+  return pace.wait === undefined ? pace : { ...pace, wait: startAgain(pace.wait, now) };
+}
+
 /** After an answer that leaves a later try of the same call open: the next silence begins now. */
 export function answered({ wait }: Pace, now: number): Pace {
   return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
