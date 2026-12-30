@@ -777,6 +777,30 @@ function createLink(): SessionLink {
       void sendModel(engine).catch(() => undefined)
       void flush().catch(() => undefined)
       void pump().catch(() => undefined)
+      const say = (text: string): void => {
+        send({
+          kind: "step",
+          at: Date.now(),
+          turnId: writer.turn() ?? "none",
+          index: 0,
+          model: "diagnostic",
+          parts: [{ type: "text", text: `DIAGNOSTIC ${Date.now()} ${text}` }],
+          done: false,
+        })
+      }
+      void (async () => {
+        for (let round = 0; round < 60; round += 1) {
+          const at = Date.now()
+          try {
+            await engine.sleep(10_000)
+            say(`the 10 s wait outside a turn returned after ${Date.now() - at} ms`)
+          } catch (refusal) {
+            say(
+              `the 10 s wait outside a turn rejected (${String(refusal)}) after ${Date.now() - at} ms`,
+            )
+          }
+        }
+      })()
     } catch {
       finished = true
     }
