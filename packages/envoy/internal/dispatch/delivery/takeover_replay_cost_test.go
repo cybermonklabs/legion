@@ -750,6 +750,20 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			unexpected = append(unexpected, r.String())
 		}
 	}
+	{
+		charged, total := 0, len(replayed)
+		for _, r := range replayed {
+			if !strings.HasPrefix(r.credential, "app ") {
+				charged++
+			}
+		}
+		var all []string
+		for _, r := range replayed {
+			all = append(all, r.String())
+		}
+		t.Logf("measure: takeover replay made %d GitHub requests in total, %d not on the App JWT; %d workflow run reads, PR #42 reads %v, job listings %v, App requests %v, unexpected %v; by caller and credential %v; original %d requests, by caller and credential %v; replayed:\n%s",
+			total, charged, runReads, classified, listed, replayedByApp, unexpected, byCallerAndCredential(replayed), len(original), byCallerAndCredential(original), strings.Join(all, "\n"))
+	}
 	if len(unexpected) != 0 || !maps.Equal(listed, wantListed) || runReads != 0 || !maps.Equal(classified, wantClassification) {
 		var lines []string
 		for _, r := range replayed {
