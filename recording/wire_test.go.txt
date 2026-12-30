@@ -1,0 +1,392 @@
+//go:build testhooks
+
+package zzwire
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var (
+	zzUUID  = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	zzTime  = regexp.MustCompile(`20[0-9]{2}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?`)
+	zzHash  = regexp.MustCompile(`\b[0-9a-f]{40,64}\b`)
+	zzSpace = regexp.MustCompile(`\s+`)
+)
+
+type zzNames struct {
+	ids map[string]string
+}
+
+func (n *zzNames) plain(text string) string {
+	text = zzUUID.ReplaceAllStringFunc(text, func(id string) string {
+		if _, known := n.ids[id]; !known {
+			n.ids[id] = fmt.Sprintf("<uuid %d>", len(n.ids)+1)
+		}
+		return n.ids[id]
+	})
+	return zzHash.ReplaceAllString(zzTime.ReplaceAllString(text, "<time>"), "<hash>")
+}
+
+func (n *zzNames) bound(statement storetest.SentStatement) []string {
+	held := reflect.ValueOf(statement)
+	values, formats := held.FieldByName("values"), held.FieldByName("formats")
+	var out []string
+	for i := 0; i < values.Len(); i++ {
+		format := int64(0)
+		if formats.Len() == 1 {
+			format = formats.Index(0).Int()
+		} else if i < formats.Len() {
+			format = formats.Index(i).Int()
+		}
+		value := values.Index(i)
+		switch {
+		case value.IsNil():
+			out = append(out, "null")
+		case format == 0:
+			out = append(out, "text "+n.plain(string(value.Bytes())))
+		case value.Len() == 16:
+			raw := value.Bytes()
+			out = append(out, "uuid "+n.plain(fmt.Sprintf("%x-%x-%x-%x-%x", raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])))
+		case len(value.Bytes()) > 1 && value.Bytes()[0] == 1 && utf8.Valid(value.Bytes()[1:]):
+			out = append(out, "jsonb "+n.plain(string(value.Bytes()[1:])))
+		case value.Len() == 8:
+			out = append(out, "8 bytes")
+		default:
+			out = append(out, fmt.Sprintf("binary %d bytes %s", value.Len(), n.plain(fmt.Sprintf("%q", value.Bytes()))))
+		}
+	}
+	return out
+}
+
+type zzMark struct {
+	Call   string
+	Status int
+	From   int
+	To     int
+}
+
+type zzStatement struct {
+	SQL    string
+	Rows   int
+	Failed bool `json:",omitempty"`
+	Values []string
+}
+
+type zzTrip struct {
+	Connection int
+	Statements []zzStatement
+}
+
+func zzScalar(oid uint64, raw []byte) string {
+	switch {
+	case oid == 2950 || (oid == 0 && len(raw) == 16):
+		return fmt.Sprintf("uuid %x-%x-%x-%x-%x", raw[:4], raw[4:6], raw[6:8], raw[8:10], raw[10:])
+	case oid == 1184 || oid == 1114:
+		return "time"
+	case oid == 3802 && len(raw) > 0:
+		return "jsonb " + string(raw[1:])
+	case oid == 17:
+		return "bytes"
+	case oid == 25 || oid == 1043 || oid == 114 || oid == 19:
+		return "text " + string(raw)
+	case len(raw) == 8 && oid != 701:
+		number := int64(binary.BigEndian.Uint64(raw))
+		if number > 700_000_000_000_000 && number < 950_000_000_000_000 {
+			return "time"
+		}
+		return fmt.Sprintf("int %d", number)
+	case len(raw) == 4:
+		return fmt.Sprintf("int %d", int32(binary.BigEndian.Uint32(raw)))
+	case len(raw) == 2:
+		return fmt.Sprintf("int %d", int16(binary.BigEndian.Uint16(raw)))
+	case len(raw) == 1:
+		return fmt.Sprintf("byte %d", raw[0])
+	case len(raw) > 1 && raw[0] == 1 && utf8.Valid(raw[1:]):
+		return "jsonb " + string(raw[1:])
+	default:
+		return fmt.Sprintf("other oid %d, %d bytes", oid, len(raw))
+	}
+}
+
+func zzArray(raw []byte) (string, bool) {
+	if len(raw) < 12 {
+		return "", false
+	}
+	dims, flags, oid := binary.BigEndian.Uint32(raw), binary.BigEndian.Uint32(raw[4:]), uint64(binary.BigEndian.Uint32(raw[8:]))
+	if dims > 1 || flags > 1 || oid < 16 || oid > 5000 {
+		return "", false
+	}
+	if dims == 0 {
+		return fmt.Sprintf("array of %d []", oid), len(raw) == 12
+	}
+	if len(raw) < 20 {
+		return "", false
+	}
+	count, rest := int(binary.BigEndian.Uint32(raw[12:])), raw[20:]
+	var out []string
+	for range count {
+		if len(rest) < 4 {
+			return "", false
+		}
+		size := int32(binary.BigEndian.Uint32(rest))
+		rest = rest[4:]
+		if size < 0 {
+			out = append(out, "null")
+			continue
+		}
+		if int(size) > len(rest) {
+			return "", false
+		}
+		out = append(out, zzScalar(oid, rest[:size]))
+		rest = rest[size:]
+	}
+	return fmt.Sprintf("array of %d [%s]", oid, strings.Join(out, " | ")), len(rest) == 0
+}
+
+func zzValues(statement storetest.SentStatement) []string {
+	held := reflect.ValueOf(statement)
+	values, formats, oids := held.FieldByName("values"), held.FieldByName("formats"), held.FieldByName("oids")
+	out := []string{}
+	for i := range values.Len() {
+		format, oid := int64(0), uint64(0)
+		if formats.Len() == 1 {
+			format = formats.Index(0).Int()
+		} else if i < formats.Len() {
+			format = formats.Index(i).Int()
+		}
+		if i < oids.Len() {
+			oid = oids.Index(i).Uint()
+		}
+		value := values.Index(i)
+		if value.IsNil() {
+			out = append(out, "null")
+			continue
+		}
+		raw := value.Bytes()
+		if format == 0 {
+			out = append(out, "text "+string(raw))
+			continue
+		}
+		if array, ok := zzArray(raw); ok {
+			out = append(out, array)
+			continue
+		}
+		out = append(out, zzScalar(oid, raw))
+	}
+	return out
+}
+
+func zzWriteTrips(t *testing.T, sent *storetest.SentStatements, marks []zzMark) {
+	t.Helper()
+	var trips []zzTrip
+	for _, trip := range sent.RoundTrips()[:marks[len(marks)-1].To] {
+		written := zzTrip{Connection: trip.Connection}
+		for _, statement := range trip.Statements {
+			written.Statements = append(written.Statements, zzStatement{SQL: zzSpace.ReplaceAllString(statement.SQL, " "), Rows: statement.Rows, Failed: statement.Failed, Values: zzValues(statement)})
+		}
+		trips = append(trips, written)
+	}
+	past, err := filepath.Glob(filepath.Join(os.Getenv("SQLPRINT_DIR"), "trips-*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"calls": marks, "trips": trips})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("SQLPRINT_DIR"), fmt.Sprintf("trips-%d.json", len(past)+1)), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestZZWire(t *testing.T) {
+	sent := &storetest.SentStatements{}
+	database := storetest.Open(t)
+	traced := storetest.SentStore(t, database, sent)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: traced, RecipientsAtCommit: os.Getenv("ZZ_RECORD") == "on"})
+	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: traced}, ids)
+	}
+	names := &zzNames{ids: map[string]string{}}
+	var out strings.Builder
+	calls := 0
+	var marks []zzMark
+	call := func(what string, want int, send func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		t.Helper()
+		start := sent.StatementCount()
+		began := sent.RoundTripCount()
+		response := send()
+		if response.Code != want {
+			t.Errorf("%s: status %d, want %d: %.300s", what, response.Code, want, response.Body.String())
+		}
+		calls++
+		marks = append(marks, zzMark{Call: what, Status: response.Code, From: began, To: sent.RoundTripCount()})
+		fmt.Fprintf(&out, "#### %s: %d\n", what, response.Code)
+		for i, statement := range sent.StatementsSince(start) {
+			if statement.SQL == storetest.PoolPing || statement.ConnectHook() {
+				continue
+			}
+			fmt.Fprintf(&out, "-- %d rows %d %s\n", i+1, statement.Rows, zzSpace.ReplaceAllString(names.plain(statement.SQL), " "))
+			for position, value := range names.bound(statement) {
+				fmt.Fprintf(&out, "--   $%d %s\n", position+1, value)
+			}
+		}
+		return response
+	}
+	person := func(what string, want int, method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return call(what, want, func() *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
+		})
+	}
+	session := func(what string, want int, method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return call(what, want, func() *httptest.ResponseRecorder { return apitest.SessionRequest(t, handler, method, target, body) })
+	}
+	type made struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	type artifactMade struct {
+		Artifact model.Artifact `json:"artifact"`
+	}
+	person("project created", http.StatusCreated, http.MethodPost, "/api/v1/projects", map[string]any{"key": "WIRE", "name": "Wire"})
+	issue := apitest.DecodeBody[made](t, person("issue created by a person with a spec", http.StatusCreated, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "WIRE", "title": "First", "spec": "# Spec\n\nFirst words.\n\nSecond words.\n"}))
+	child := apitest.DecodeBody[made](t, session("issue created by a session under it", http.StatusCreated, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "WIRE", "title": "Second", "parent": issue.Key, "actor": apitest.SessionActor()}))
+	session("issue claimed by a session", http.StatusOK, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{"actor": apitest.SessionActor()})
+	person("issue status and route changed by a person", http.StatusOK, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]any{"status": "in_progress", "route": "session:session-routed"})
+	person("issue title changed by a person", http.StatusOK, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "First, renamed"})
+	session("issue status changed by a session", http.StatusOK, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "in_progress", "actor": apitest.SessionActor()})
+	person("document edited by a person", http.StatusOK, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits",
+		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Third words.\n"}}, "summary": "adds words"})
+	session("document edited by a session", http.StatusOK, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits",
+		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Fourth words.\n"}}, "summary": "adds more", "actor": apitest.SessionActor()})
+	document := apitest.DecodeBody[artifactMade](t, person("document created by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "notes.md", "content": "# Notes\n\nA line.\n"})).Artifact
+	session("document created by a session", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "session.md", "content": "# Session\n\nA line.\n", "actor": apitest.SessionActor()})
+	comment := apitest.DecodeBody[model.Comment](t, session("comment by a session", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "A session's comment.", "actor": apitest.SessionActor()}))
+	person("reply by a person in its thread", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "A person's reply.", "reply_to": comment.ID})
+	person("comment by a person on a document", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "On the document.", "anchor": map[string]any{"artifact": document.Slug, "quote": "A line."}})
+	person("comment resolved by a person", http.StatusOK, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+	ask := apitest.DecodeBody[model.Ask](t, session("ask opened by a session", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		map[string]any{"question": "Which one?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}, "actor": apitest.SessionActor()}))
+	person("ask answered by a person", http.StatusOK, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{"selected": []string{"Yes"}, "option_indices": []int{0}})
+	person("message on an issue by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "A person's message."})
+	session("message on an issue by a session", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "A session's message.", "actor": apitest.SessionActor()})
+	targeted := apitest.DecodeBody[model.Message](t, person("message to a session by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "A question to a session.", "target": "session:session-0123456789abcdef", "delivery": "btw"}))
+	session("reply of that session", http.StatusCreated, http.MethodPost, "/api/v1/messages/"+targeted.ID+"/reply",
+		map[string]any{"body": "The session's answer.", "attempt": 1, "actor": apitest.SessionActor()})
+	mention := apitest.DecodeBody[model.Comment](t, person("comment by a person that mentions a session", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Please look.", "mentions": []map[string]string{{"target": "session:session-0123456789abcdef"}}}))
+	session("reply of the mentioned session", http.StatusCreated, http.MethodPost, "/api/v1/comments/"+mention.ID+"/reply",
+		map[string]any{"body": "Looked at it.", "attempt": 1, "actor": apitest.SessionActor()})
+	refused := apitest.DecodeBody[model.Message](t, person("second message to a session by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "Another question.", "target": "session:session-0123456789abcdef", "delivery": "btw"}))
+	session("error report of that session on the message", http.StatusOK, http.MethodPost, "/api/v1/messages/"+refused.ID+"/reply",
+		map[string]any{"error": "No active model.", "attempt": 1, "actor": apitest.SessionActor()})
+	person("retry of the message in its own mode by a person", http.StatusCreated, http.MethodPost, "/api/v1/messages/"+refused.ID+"/deliveries",
+		map[string]any{"delivery": "btw"})
+	person("retry of the message in another mode by a person", http.StatusCreated, http.MethodPost, "/api/v1/messages/"+refused.ID+"/deliveries",
+		map[string]any{"delivery": "steer"})
+	unheard := apitest.DecodeBody[model.Comment](t, person("second comment by a person that mentions a session", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Please look here too.", "mentions": []map[string]string{{"target": "session:session-0123456789abcdef"}}}))
+	session("error report of the mentioned session", http.StatusOK, http.MethodPost, "/api/v1/comments/"+unheard.ID+"/reply",
+		map[string]any{"error": "No active model.", "attempt": 1, "actor": apitest.SessionActor()})
+	person("retry of the mention in its own mode by a person", http.StatusCreated, http.MethodPost, "/api/v1/comments/"+unheard.ID+"/deliveries",
+		map[string]any{"delivery": "steer"})
+	person("retry of the mention in another mode by a person", http.StatusCreated, http.MethodPost, "/api/v1/comments/"+unheard.ID+"/deliveries",
+		map[string]any{"delivery": "btw"})
+	premortem := apitest.DecodeBody[artifactMade](t, person("pre-mortem created by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "graph-premortem.md", "content": apitest.ReadPremortemCapture(t).Document.Markdown})).Artifact
+	risks := make([]api.PremortemEntry, 0, 11)
+	for risk := range 11 {
+		risks = append(risks, api.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
+	}
+	person("pre-mortem converted and retired by a person", http.StatusOK, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+premortem.Slug+"/premortem-convert",
+		map[string]any{"prevented_by": risks, "dry_run": false})
+	empty := apitest.DecodeBody[artifactMade](t, person("empty document created by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "empty.md"})).Artifact
+	person("empty document removed by a person", http.StatusNoContent, http.MethodDelete, "/api/v1/artifacts/"+empty.ID, nil)
+	person("issue closed by a person", http.StatusOK, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "done"})
+	if !strings.Contains(out.String(), "coalesce(ar.slug") {
+		t.Fatal("no call read its events' recipients after the commit")
+	}
+	background(t, sent, database, traced, served)
+	if blind := sent.Blind(); len(blind) > 0 {
+		t.Fatalf("the recorder was blind: %v", blind)
+	}
+	defer func() { zzWriteTrips(t, sent, marks) }()
+	past, err := filepath.Glob(filepath.Join(os.Getenv("SQLPRINT_DIR"), "wire-*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("SQLPRINT_DIR"), fmt.Sprintf("wire-%d.sql", len(past)+1)), []byte(fmt.Sprintf("calls %d\n%s", calls, out.String())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// background runs the outbox over the events of the calls, and counts what it sends to the database.
+func background(t *testing.T, sent *storetest.SentStatements, database, traced *store.Store, served *api.ServerForTest) {
+	t.Helper()
+	start := sent.StatementCount()
+	deps := *api.ServerDepsForTest(served)
+	deps.Store = traced
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: traced, Publisher: &apitest.RecordingOutboxPublisher{}, Broker: deps.Events,
+			Listen: traced.Pool.Listener, RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
+			Intents: testserver.RelayOf(deps), Logger: deps.Logger,
+		}).Run(ctx)
+	}()
+	left := -1
+	for deadline := time.Now().Add(90 * time.Second); left != 0 && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where published_at is null`).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel()
+	<-stopped
+	records, timeouts := 0, 0
+	for _, statement := range sent.StatementsSince(start) {
+		switch {
+		case strings.Contains(statement.SQL, "with event_record_hold as"):
+			records++
+		case strings.Contains(statement.SQL, "set_config('transaction_timeout'"):
+			timeouts++
+		}
+	}
+	fmt.Printf("== BACKGROUND events_left=%d recorded_batches=%d transaction_timeouts=%d\n", left, records, timeouts)
+}
