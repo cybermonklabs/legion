@@ -1207,12 +1207,13 @@ async function barFaults(bar: Locator): Promise<string[]> {
       [each, ...each.querySelectorAll("*")]
         .filter(
           (part) =>
-            part.clientWidth > 1 &&
             getComputedStyle(part).overflowX !== "visible" &&
+            getComputedStyle(part).position !== "absolute" &&
             part.scrollWidth > part.clientWidth
         )
         .map(
-          (part) => `"${nameOf(each)}" shows ${part.clientWidth} px of ${part.scrollWidth} px of words`
+          (part) =>
+            `"${nameOf(each)}" shows ${part.clientWidth} px of ${part.scrollWidth} px of words`
         )
     );
     const over = shown.flatMap((one, index) =>
