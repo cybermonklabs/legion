@@ -23,7 +23,7 @@ The two issues use the same native Dispatch plan. A and B produce independent wo
 | `join-conflict-repaired` | Git reports an unresolved `x.txt` when D joins C into its worktree based on A. The agent resolves it. The repair has A and C as its parents, contains both intended lines and has no conflict markers. D's own commit follows the repair. |
 | `one-pod` | Every observed launch uses the issue's single simulated pod, with one process launch per agent in this walk. |
 
-The controlled runtime creates the issue copy with the production path helpers and carries the actual daemon spawn and resume calls. The driver follows the commands and inputs in the authorized task prompts and uses real Git to prepare the copies, merge, commit and push. Controlled workers register, start turns over the worker stream and report to Dispatch through the same routes as the running agents. The test needs no Kubernetes cluster or external GitHub.
+The controlled runtime creates the issue copy with the production path helpers and carries the actual daemon spawn and resume calls. The driver reads the working-copy command, its branch and the input revisions from the authorized task prompts, but it does not run the command. It points the task's branch at the start revision in the origin clone with `git update-ref`, and the simulated pod opens the working copy for that branch. The driver then uses real Git to merge, commit and push. Controlled workers register, start turns over the worker stream and report to Dispatch through the same routes as the running agents. The test needs no Kubernetes cluster or external GitHub.
 
 ## Controls
 
@@ -37,7 +37,7 @@ Run a control with `TASK_COPIES_CONTROL=<name> bash scripts/e2e/task-copies.sh`.
 | `starts-unrecorded` | Remove the observed start head of D. | `UNKNOWN d-starts-from-the-join` with an empty start head. |
 | `no-repair` | Suppress C's merge in D's agent after it receives the correct inputs. | `FAIL join-conflict-repaired` because there was no conflict on C's revision. |
 | `lasts-unrecorded` | Remove the observed final commits of A and C from the repair check. | `UNKNOWN join-conflict-repaired` with no final commit for A. |
-| `implementer-gone` | End D's exact process during its first turn. The daemon starts a new process for the same attempt and session. The resumed session takes its native recovery notice before the agent repairs the join. | `FAIL one-pod` because D has two launches. |
+| `implementer-gone` | End D's exact process during its first turn. The daemon starts a new process for the same attempt and session. Because the process ended in the task's turn, the daemon takes the task back and sends it again to the resumed session under D's next launch, before the agent repairs the join. | `FAIL one-pod` because D has two launches. |
 | `calls-unread` | Hide the observed runtime calls and launches from the pod check. | `UNKNOWN one-pod` with no observed launches. |
 
 ## Evidence
