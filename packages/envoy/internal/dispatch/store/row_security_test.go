@@ -109,9 +109,9 @@ func readCatalogRelations(t *testing.T, database *Store) map[string]catalogRelat
 func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	requireInstalledRowSecurity(t, database)
 	closeTheLaterTables(t, database)
 	catalog := readCatalogRelations(t, database)
-	requireInstalledRowSecurity(t, database)
 
 	for _, name := range slices.Sorted(maps.Keys(catalog)) {
 		if _, classed := RowSecurityClasses[name]; !classed {
