@@ -1427,6 +1427,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	viewer.All = true
 	origin := searchorigin.FromRoute(r, searchRouteOf(r))
 
 	query := r.URL.Query()
