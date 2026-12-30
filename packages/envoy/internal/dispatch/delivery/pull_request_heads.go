@@ -603,8 +603,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	written, err := writePullRequestHead(ctx, pool, broker, head)
-	if head.history != nil {
+	switch {
+	case head.history != nil:
 		noteHistoryApplication(ctx, head.history, written, err)
+	case err != nil:
+		noteRefusalNotStored(ctx, head.Repo, head.Number, err)
 	}
 	return written, err
 }
@@ -1668,6 +1671,18 @@ const stampRefusedHistoryHead = `
 			when issue_key is not null then least(attribution_rule, $4::integer)
 			else attribution_rule end
 	where repo = $1 and number = $2`
+
+func (a *Attributor) storeHistoryFailure(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, number int, cause error) error {
+	failure := a.applyHistoryFailure(ctx, pool, broker, repo, number, cause)
+	if failure == nil {
+		return cause
+	}
+	noteRefusalNotStored(ctx, repo, number, failure)
+	if limited, ok := githubapp.AsRateLimit(cause); ok {
+		return errors.Join(limited, failure)
+	}
+	return fmt.Errorf("store the failed history read of %s#%d (%s): %w", repo, number, cause.Error(), failure)
+}
 
 func (a *Attributor) applyHistoryFailure(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, number int, cause error) error {
 	var failed *historyReadFailure

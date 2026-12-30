@@ -1014,6 +1014,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An envelope that clears a cut-list credit preserves the unread mark its guarded head write left, including an older event's refusal and an ambiguous base in the same second.
   A permanently refused envelope rejudges attribution in the write transaction, so a direct issue link added during its GitHub read is applied or keeps the head due for a refresh.
   The delivery backfill asks again after a back-off of 15 minutes to a day, or sooner where a head write changes the row's issue or inputs; a page that fails, or a walk that ends short of the comparison's count, leaves the rows unread for the next pass.
+  A refusal ends an event or puts off a row only once its write is stored: where that write fails, or another write of the head overtakes it, the event is handed back and the row stays for the next pass.
   A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
 
 - The title and body of a write older than a row with certified cut-list credit decide nothing, because they can have changed since, whether a late event or a lagging GitHub answer carries them.

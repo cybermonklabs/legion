@@ -520,9 +520,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 		})
 	budget.settle(reserved, calls)
 	if err != nil {
-		if failure := r.attributor.applyHistoryFailure(ctx, r.pool, r.events, pr.Repo, pr.Number, err); failure != nil {
-			slog.Warn("dispatch delivery: store a failed whole-history read", "repo", pr.Repo, "number", pr.Number, "error", failure)
-		}
+		err = r.attributor.storeHistoryFailure(ctx, r.pool, r.events, pr.Repo, pr.Number, err)
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited

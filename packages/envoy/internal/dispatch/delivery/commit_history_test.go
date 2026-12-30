@@ -2339,6 +2339,162 @@ func TestARefusedWholeReadClearsACutListCredit(t *testing.T) {
 	}
 }
 
+func (r *wholeHistoryRig) losingTheNextClear(t *testing.T) *store.Pool {
+	t.Helper()
+	return storetest.Traced(t, r.pool, &failedTransactionRead{sql: clearCutListCreditQuery}, nil)
+}
+
+func (r *wholeHistoryRig) deliveryStep(pool *store.Pool, partial bool) func(ctx context.Context) error {
+	reconcile := NewReconcile(pool, r.client, events.NewBroker(), NewAttributor())
+	reconcile.clock = noPageWaits{}
+	if partial {
+		return reconcile.reconcilePartialPullRequests
+	}
+	return reconcile.reconcileAttributionInputs
+}
+
+func (r *wholeHistoryRig) wantRefusalNotStored(t *testing.T, step string) {
+	t.Helper()
+	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.bystander {
+		t.Errorf("%s: #%d's head row is %+v; want the cut list's %s, whose clear was lost", step, r.h.number, head, r.issues.bystander)
+	}
+	r.wantDeliveryEnd(t, step, false, false)
+}
+
+func (r *wholeHistoryRig) wantRefusalStored(t *testing.T, step string, unfetchable, backedOff bool) {
+	t.Helper()
+	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != "" || head.complete || !head.read {
+		t.Errorf("%s: #%d's head row is %+v; want nobody, incomplete and read", step, r.h.number, head)
+	}
+	r.wantNoBystander(t, step)
+	r.wantDeliveryEnd(t, step, unfetchable, backedOff)
+}
+
+func (r *wholeHistoryRig) wantDeliveryEnd(t *testing.T, step string, unfetchable, backedOff bool) {
+	t.Helper()
+	var gone, waits bool
+	if err := r.pool.QueryRow(r.ctx, `select unfetchable_at is not null, attribution_retry_after is not null
+		from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number).Scan(&gone, &waits); err != nil {
+		t.Fatal(err)
+	}
+	if gone != unfetchable || waits != backedOff {
+		t.Errorf("%s: #%d's delivery row is unfetchable %t and backed off %t; want %t and %t", step, r.h.number, gone, waits, unfetchable, backedOff)
+	}
+}
+
+func TestARefusalWhoseWriteIsLostIsReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"redelivered merge", "partial completion", "backfill"} {
+		for _, overtaken := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, overtaken %t", step, overtaken), func(t *testing.T) {
+				t.Parallel()
+				r := newWholeHistoryRig(t, 8626, true)
+				r.storeCutCredit(t)
+				r.refuseTheWholeHistory()
+				pool := r.pool
+				if overtaken {
+					var marked atomic.Bool
+					r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+						if what == "compare" && marked.CompareAndSwap(false, true) {
+							if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+								t.Errorf("write #%d's head row during its read: %v", r.h.number, err)
+							}
+						}
+						return false
+					}
+				} else {
+					pool = r.losingTheNextClear(t)
+				}
+				merge, partial := step == "redelivered merge", step == "partial completion"
+				read := func() error { return r.deliveryStep(pool, partial)(r.ctx) }
+				if partial {
+					r.legacyExec(t, `update delivery_pull_requests set partial = true where repo = $1 and number = $2`)
+				}
+				if merge {
+					if _, err := r.pool.Exec(r.ctx, `insert into applied_deliveries (delivery_id, effect) values ('merge', $1)`, effectPullRequestHead); err != nil {
+						t.Fatal(err)
+					}
+					intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, r.pool), r.client, events.NewBroker(), nil, NewAttributor())
+					read = func() error {
+						_, err := intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, r.h.envelope(t, "closed"))
+						return err
+					}
+				}
+				if err := read(); errors.Is(err, errTimelineNotStored) != merge || !merge && err != nil {
+					t.Errorf("the read whose write was lost answered %v; want the merge owed and the pass whole", err)
+				}
+				r.wantRefusalNotStored(t, "after the lost write")
+				if err := read(); errors.Is(err, errTimelineNotStored) || (err != nil) != merge {
+					t.Errorf("the next read answered %v; want the merge's final refusal and the pass whole", err)
+				}
+				r.wantRefusalStored(t, "after the next read", partial, true)
+			})
+		}
+	}
+}
+
+func TestARefusalWhoseHeadWriteFailsEndsNoDeliveryInItsPass(t *testing.T) {
+	t.Parallel()
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial %t", partial), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8627, true)
+			r.storeCutCredit(t)
+			r.refuseTheWholeHistory()
+			if partial {
+				r.legacyExec(t, `update delivery_pull_requests set partial = true where repo = $1 and number = $2`)
+			}
+			if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+				t.Fatal(err)
+			}
+			pool := r.losingTheNextClear(t)
+			reconcile := NewReconcile(pool, r.client, events.NewBroker(), NewAttributor())
+			reconcile.clock = noPageWaits{}
+			pass := func() {
+				ctx := withWholeReads(r.ctx)
+				if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+					t.Fatalf("refresh the stale heads: %v", err)
+				}
+				if err := r.deliveryStep(pool, partial)(ctx); err != nil {
+					t.Fatalf("read the delivery row in the same pass: %v", err)
+				}
+			}
+			pass()
+			r.wantRefusalNotStored(t, "after the pass whose head write failed")
+			pass()
+			r.wantRefusalStored(t, "after the next pass", partial, !partial)
+		})
+	}
+}
+
+func TestARateLimitWhoseFailureIsNotStoredStopsThePass(t *testing.T) {
+	t.Parallel()
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial %t", partial), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8628, true)
+			r.storeCutCredit(t)
+			if partial {
+				r.legacyExec(t, `update delivery_pull_requests set partial = true where repo = $1 and number = $2`)
+			}
+			r.h.fail = func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+				if what != "compare" {
+					return false
+				}
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusForbidden)
+				return true
+			}
+			err := r.deliveryStep(r.losingTheNextClear(t), partial)(r.ctx)
+			if _, limited := githubapp.AsRateLimit(err); !limited {
+				t.Errorf("the pass ended with %v; want GitHub's rate limit", err)
+			}
+			r.wantRefusalNotStored(t, "after the rate limit")
+		})
+	}
+}
+
 // TestACutBodyAfterACutListStampCreditsNothing: a results read-through stamps merged #N credited to
 // bystander from GitHub's 250-commit list. The merge's `closed` envelope then arrives with a body
 // the listener cut and no body inputs, so its head write reads no commits; its delivery step reads

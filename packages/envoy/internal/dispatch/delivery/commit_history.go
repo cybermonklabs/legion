@@ -195,6 +195,12 @@ func noteWholeReadFailed(ctx context.Context, repoFull string, number int, err e
 	noteWholeReadOutcome(ctx, repoFull, number, outcome, err)
 }
 
+func noteRefusalNotStored(ctx context.Context, repoFull string, number int, err error) {
+	if wholeReadOf(ctx, repoFull, number).outcome == wholeReadRefused {
+		noteWholeReadOutcome(ctx, repoFull, number, wholeReadNotApplied, err)
+	}
+}
+
 type creditOrigin int16
 
 const (

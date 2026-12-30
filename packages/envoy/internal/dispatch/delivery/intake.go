@@ -811,10 +811,7 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, repoFull string, number int, fetched FetchedPullRequest, listed []DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	history, _, err := a.prepareHistory(ctx, waits, logger, pool, github, repoFull, number, fetched.payload, nil)
 	if err != nil {
-		if failure := a.applyHistoryFailure(ctx, pool, broker, repoFull, number, err); failure != nil {
-			return false, errors.Join(err, failure)
-		}
-		return false, err
+		return false, a.storeHistoryFailure(ctx, pool, broker, repoFull, number, err)
 	}
 	pr := DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
