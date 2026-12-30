@@ -1285,6 +1285,26 @@ func TestEachTurnHasItsStartAndItsEnd(t *testing.T) {
 	})
 }
 
+func TestAMessageComesOnceForAllTriesOfItsTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		try := func(end acp.StopReason, want ...string) {
+			t.Helper()
+			r.hub.Message("m-1", "", []acp.ContentBlock{acp.TextBlock("Do it.")})
+			r.hub.TurnEnded("t-1", "m-1", end)
+			for _, kind := range want {
+				if got := c.line().Update.Kind; got != kind {
+					t.Fatalf("got the line %q, want %q", got, kind)
+				}
+			}
+		}
+		try(legionacp.StopReasonFailed, "user_message_chunk", legionacp.UpdateTurnComplete)
+		try(acp.StopReasonEndTurn, legionacp.UpdateTurnComplete)
+		try(acp.StopReasonEndTurn, "user_message_chunk", legionacp.UpdateTurnComplete)
+	})
+}
+
 func TestAMessageSaysWhoWroteIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)

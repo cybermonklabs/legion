@@ -165,6 +165,9 @@ func (h *Hub) TurnEnded(turn, message string, reason acp.StopReason) {
 	if reason == legionacp.StopReasonInterrupted {
 		h.endCompaction()
 	}
+	if reason != legionacp.StopReasonFailed {
+		delete(h.told, message)
+	}
 	h.say(legionacp.TurnComplete{
 		SessionUpdate: legionacp.UpdateTurnComplete, StopReason: reason, Message: message, Meta: metaOf(legionacp.KeyTurn, turn),
 	})
