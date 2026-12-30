@@ -234,6 +234,37 @@ test("Access reports the private switch refusal without changing the displayed v
   }
 });
 
+test("the private switch is held while its write is out, and a second press sends nothing", async () => {
+  const saved = Promise.withResolvers<void>();
+  const sent: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      sent.push(await request.json());
+      await saved.promise;
+      return Response.json({ ...coreAccess, visibility: "private" });
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    expect(screen.getByText("Visibility: Public")).toBeInTheDocument();
+    expect(visibility.getAttribute("aria-disabled")).toBeNull();
+    await pressHeld(userEvent.setup(), visibility, {
+      name: "the private switch",
+      sent: () => sent.length,
+    });
+    saved.resolve();
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(visibility).toBeChecked();
+    expect(visibility.getAttribute("aria-disabled")).toBeNull();
+    expect(sent).toEqual([{ visibility: "private" }]);
+  } finally {
+    saved.resolve();
+    page.restore();
+  }
+});
+
 test("an administrator opens a private project's access record without seeing its content tabs", async () => {
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
@@ -244,7 +275,7 @@ test("an administrator opens a private project's access record without seeing it
   try {
     expect(await screen.findByRole("switch", { name: "Private project" })).toBeChecked();
     expect(screen.getByText("Private project")).toBeInTheDocument();
-    expect(screen.queryByText(/^Visibility:/)).not.toBeInTheDocument();
+    expect(screen.getByText("Visibility: Private")).toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(document.title).toBe("CORE access · Dispatch");
   } finally {

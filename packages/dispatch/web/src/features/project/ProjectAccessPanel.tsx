@@ -304,9 +304,8 @@ export function ProjectAccessPanel({
                 }
               }}
             />
-          ) : (
-            <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
-          )}
+          ) : null}
+          <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
       {me.isError ? (
