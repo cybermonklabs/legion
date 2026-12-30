@@ -1,0 +1,17 @@
+kind: Changed
+body: >-
+  The merge window reads the rules GitHub applies to the default branch
+  (GET /repos/{owner}/{repo}/rules/branches/{branch}) once in each decision pass and decides under
+  that read. The read sends the ETag of the token's last read, and GitHub answers unchanged rules
+  with 304, which does not count against the primary rate limit. GitHub gives each token its own
+  ETag for the same rules, so the rules' own hash is their version. A read that fails decides
+  nothing: the repository's pull requests stay not judged, and the pass reads again at its stored
+  retry time. The reconcile pass no longer reads the rules every five minutes. A repository_ruleset
+  delivery of the merge window App's webhook, for a repository or for its organization, carries no
+  rules: it only starts a decision of each window repository it can reach. The merge bot reads the
+  rules again only where it starts or lands a staging, and acts only where they are the ones the
+  window judged under; it lands only where they allow squash. The advisory lock
+  MergeWindowReadinessPolicy is gone.
+time: 2026-12-30T18:23:11Z
+custom:
+  Issue: INFRA-7964

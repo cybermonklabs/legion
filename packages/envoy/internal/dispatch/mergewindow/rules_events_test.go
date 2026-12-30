@@ -1,0 +1,170 @@
+package mergewindow_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// readyUnderRules is a harness whose #1 is approved and passes ci-ok, the one check the rules of main
+// require, before any decision.
+func readyUnderRules(t *testing.T) (*mergewindowtest.Harness, string) {
+	t.Helper()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 2, "A")
+	head := h.Commit(h.Origin.SHA("main"), "add a file", map[string]string{"a.txt": "a\n"})
+	h.Open(1, "ACME-1", head, "b1", "main")
+	h.Approve(1, head)
+	h.CI.Add(head, cievidence.CheckRun{ID: 101, Name: "ci-ok", AppID: mergewindowtest.RequiredCheckApp, AppSlug: "github-actions",
+		CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
+	h.SettleAsRecorded(1, head)
+	h.Refresh()
+	return h, head
+}
+
+type windowDecision struct {
+	input     string
+	judgement int64
+	verdict   string
+}
+
+func lastDecision(t *testing.T, h *mergewindowtest.Harness) windowDecision {
+	t.Helper()
+	var d windowDecision
+	if err := h.Store.Pool.QueryRow(t.Context(), `select i.input, i.judgement, coalesce(d.verdict, '')
+		from merge_window_decision_inputs i left join merge_window_decisions d on d.repo = i.repo and d.number = 1
+		where i.repo = $1`, mergewindowtest.Repo).Scan(&d.input, &d.judgement, &d.verdict); err != nil {
+		t.Fatalf("read the window's last decision: %v", err)
+	}
+	return d
+}
+
+func requireReady(t *testing.T, h *mergewindowtest.Harness, head string) {
+	t.Helper()
+	if run, posted := h.GitHub.LatestCheckRun(head); !posted || run.Conclusion != "success" {
+		t.Fatalf("under the rules that require ci-ok alone the window posted %+v (%t), want success", run, posted)
+	}
+}
+
+// requireNewCheckMissing holds the window's decision after the rules of main came to require
+// new-check, which #1 has no run of: a new decision, under the new rules.
+func requireNewCheckMissing(t *testing.T, h *mergewindowtest.Harness, head string, before windowDecision) {
+	t.Helper()
+	after := lastDecision(t, h)
+	if after.input == before.input || after.judgement == before.judgement {
+		t.Fatalf("the window made no new decision after the rules changed: before %+v, after %+v", before, after)
+	}
+	if run, posted := h.GitHub.LatestCheckRun(head); !posted || run.Conclusion == "success" || !strings.Contains(run.Summary, "new-check") {
+		t.Fatalf("under the rules that require new-check the window posted %+v (%t), want #1 not ready for new-check", run, posted)
+	}
+}
+
+func TestMergeWindowActsOnEvents(t *testing.T) {
+	t.Parallel()
+	// One decision pass reads the rules of main once. A pass with no change reads them again with
+	// one conditional read, which GitHub answers 304, and makes no new decision.
+	t.Run("start_reads_once", func(t *testing.T) {
+		t.Parallel()
+		h, head := readyUnderRules(t)
+		reads, _ := h.GitHub.RulesReads()
+		h.Pass()
+		first, _ := h.GitHub.RulesReads()
+		if first-reads != 1 {
+			t.Fatalf("the first decision pass read the rules %d times, want once", first-reads)
+		}
+		requireReady(t, h, head)
+		decided, posts := lastDecision(t, h), len(h.Posted())
+		_, notModified := h.GitHub.RulesReads()
+		h.Pass()
+		again, againNotModified := h.GitHub.RulesReads()
+		if again-first != 1 || againNotModified-notModified != 1 {
+			t.Fatalf("a pass with no change read the rules %d times, %d answered 304; want one conditional read answered 304",
+				again-first, againNotModified-notModified)
+		}
+		if got := lastDecision(t, h); got != decided || len(h.Posted()) != posts {
+			t.Fatalf("a pass with no change made a decision (%+v, was %+v) or posted (%d posts, was %d)", got, decided, len(h.Posted()), posts)
+		}
+	})
+	// A ruleset delivery, of the repository's ruleset or of its organization's, carries no rules and
+	// wakes the window: the pass it starts, with the clock not moved, reads the changed rules and
+	// decides under them.
+	t.Run("ruleset_change_decided_at_once", func(t *testing.T) {
+		t.Parallel()
+		for _, org := range []bool{false, true} {
+			name := "a repository ruleset"
+			if org {
+				name = "an organization ruleset"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h, head := readyUnderRules(t)
+				h.Pass()
+				requireReady(t, h, head)
+				before := lastDecision(t, h)
+				h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
+				at := h.Clock.Now()
+				h.DeliverRuleset(org)
+				h.Pass()
+				if !h.Clock.Now().Equal(at) {
+					t.Fatalf("the clock moved from %s to %s", at, h.Clock.Now())
+				}
+				requireNewCheckMissing(t, h, head, before)
+			})
+		}
+	})
+	// Rules that change with no delivery are the rules of the next decision: the pass reads them
+	// from GitHub, with no restart and no stored copy to refresh.
+	t.Run("rules_change_without_a_delivery_reach_the_next_decision", func(t *testing.T) {
+		t.Parallel()
+		h, head := readyUnderRules(t)
+		h.Pass()
+		requireReady(t, h, head)
+		before := lastDecision(t, h)
+		h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
+		h.Pass()
+		requireNewCheckMissing(t, h, head, before)
+	})
+	// A read of the rules that fails judges no pull request: #1's decision is unread, which admits
+	// no group, and the pass stores when to read again. The pass at that time reads the rules again
+	// and decides under them.
+	t.Run("failed_read_admits_nothing_and_is_read_again_at_the_stored_time", func(t *testing.T) {
+		t.Parallel()
+		h, head := readyUnderRules(t)
+		h.Pass()
+		requireReady(t, h, head)
+		before := lastDecision(t, h)
+		h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
+		h.GitHub.FailRulesReads(1, http.StatusServiceUnavailable)
+		reads, _ := h.GitHub.RulesReads()
+		h.Pass()
+		failed, _ := h.GitHub.RulesReads()
+		if failed-reads != 1 {
+			t.Fatalf("the pass read the rules %d times, want once", failed-reads)
+		}
+		if got := lastDecision(t, h); got.verdict != "unread" {
+			t.Fatalf("after a failed read of the rules #1's decision is %+v, want unread", got)
+		}
+		var retryAt *time.Time
+		if err := h.Store.Pool.QueryRow(t.Context(), `select retry_at from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&retryAt); err != nil {
+			t.Fatal(err)
+		}
+		if now := h.Clock.Now(); retryAt == nil || !retryAt.After(now) || retryAt.After(now.Add(time.Minute)) {
+			t.Fatalf("after a failed read of the rules the pass stored the next try %v; want within a minute after %s", retryAt, now)
+		}
+		h.Clock.Set(*retryAt)
+		h.Pass()
+		if again, _ := h.GitHub.RulesReads(); again-failed != 1 {
+			t.Fatalf("the pass at the stored time read the rules %d times, want once", again-failed)
+		}
+		if got := lastDecision(t, h); got.verdict != "free" {
+			t.Fatalf("after the rules were read again #1's decision is %+v, want free", got)
+		}
+		requireNewCheckMissing(t, h, head, before)
+	})
+}

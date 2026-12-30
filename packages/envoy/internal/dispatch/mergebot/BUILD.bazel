@@ -175,6 +175,8 @@ go_test(
         "reaudit_record_test.go",
         "red_group_by_tester_test.go",
         "required_readiness_test.go",
+        "rules_guard_test.go",
+        "rules_live_test.go",
         "run_cause_record_test.go",
         "size_journal_test.go",
         "size_test.go",

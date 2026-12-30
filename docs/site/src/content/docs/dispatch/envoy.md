@@ -89,9 +89,12 @@ With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `gi
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
 It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
-A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
-envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
-fields. The capped `payload` is unchanged.
+Other events do not carry these fields. The capped `payload` is unchanged.
+A `repository_ruleset` delivery of the webhook of the merge window's App
+(`ENVOY_MERGE_WINDOW_APP_ID`) goes out as a `….readiness` envelope that carries no GitHub body:
+its payload (`kind` `ruleset`) names the repository as `repo`, or, for an organization's ruleset,
+the organization as `org` on the subject `notifications.github.<org>.~organization.readiness`.
+It only starts the merge window's decisions, which read the branch's rules from GitHub.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
