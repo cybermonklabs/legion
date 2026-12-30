@@ -461,12 +461,12 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                     told.may(folder_of(path), "write")
                 else:
                     told.may_write(path)
-                can_make = bool(flags & os.O_CREAT)  # else it opens what somebody made before
-                if flags & os.O_APPEND and can_make and not flags & (os.O_RDWR | _ANEW):
+                if flags & os.O_APPEND and not flags & (os.O_RDWR | _ANEW):
                     told.append(path, is_log=_is_for_a_log())
                 else:
-                    is_anew = bool(flags & _ANEW or not flags & os.O_RDWR)
-                    told.write(path, anew=can_make and is_anew)
+                    # Without any of these it changes a part of what somebody made before.
+                    is_part = flags & os.O_RDWR or not flags & os.O_CREAT
+                    told.write(path, anew=bool(flags & _ANEW or not is_part))
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:

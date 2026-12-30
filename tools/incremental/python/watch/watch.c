@@ -964,10 +964,11 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
-// Without O_CREAT it opens what somebody made before, so that counts as used too (b).
+// Without O_CREAT, O_TRUNC and O_APPEND it changes a part of what somebody made before, so that counts as used too (b). With
+// O_TRUNC it does not: so `cp` opens what is there, and where nothing is there it makes the file.
 #define KIND(flags) \
     (((flags) & O_ACCMODE) == O_RDONLY ? 'r' \
-     : !((flags) & O_CREAT) ? 'b' \
+     : !((flags) & (O_CREAT | O_TRUNC | O_APPEND)) ? 'b' \
      : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
      : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \
      : 'b')

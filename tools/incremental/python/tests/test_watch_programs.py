@@ -1589,18 +1589,29 @@ def test_what_nobody_may_reach_by_a_link(process: str, line: str, root: pathlib.
 
 
 @pytest.mark.parametrize("process", [*OF_THE_STAGE, "a started Python"])
-@pytest.mark.parametrize("flags", ["os.O_WRONLY", "os.O_WRONLY | os.O_APPEND", "os.O_WRONLY | os.O_TRUNC", "os.O_RDWR"])
+@pytest.mark.parametrize(
+    ("flags", "is_used"),
+    [("os.O_WRONLY", True), ("os.O_RDWR", True), ("os.O_WRONLY | os.O_TRUNC", False), ("os.O_WRONLY | os.O_APPEND", False)],
+)
 def test_a_write_that_cannot_make_the_file_asks_for_it(
-    process: str, flags: str, root: pathlib.Path, stages: Stages
+    process: str, flags: str, is_used: bool, root: pathlib.Path, stages: Stages
 ) -> None:
-    """The stage fails where nothing is there, so it uses what somebody made before."""
+    """What it leaves of the old file counts. `cp` opens an old file with O_TRUNC, and makes one where none is there."""
     (root / "log.txt").write_text("")
     line = f"file = os.open('log.txt', {flags}); os.write(file, b'x'); os.close(file)"
     if process == "a started Python":
         (one,) = stages(f"import subprocess, sys; subprocess.run([sys.executable, '-c', {'import os; ' + line!r}], check=True)")
     else:
         (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
-    assert (one["left"], one["own_changed"]) == (["log.txt"], ["log.txt"])
+    assert (one["left"], one["own_changed"]) == (["log.txt"] if is_used else [], ["log.txt"])
+
+
+def test_stages_that_copy_to_the_same_file_do_not_use_it(root: pathlib.Path, stages: Stages) -> None:
+    """Else each of them would start again in each run, since the other one changed it."""
+    (root / "both.txt").write_text("of an earlier run")
+    line = "import subprocess; subprocess.run(['cp', '{}', 'both.txt'], check=True)"
+    for one in stages(*[line.format(name) for name in ("words.txt", "notes/one.txt", "words.txt")]):
+        assert "both.txt" not in one["left"] + one["files"] + one["links"], one
 
 
 @pytest.mark.parametrize("process", OF_THE_STAGE)
