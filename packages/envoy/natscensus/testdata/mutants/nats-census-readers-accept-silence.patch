@@ -1,0 +1,14 @@
+# nats-census-readers-accept-silence: a server that did not answer is left out, so its readers are missed and nothing says so.
+# package: ./natscensus/
+# must fail: TestAMissingAnswerIsNoEmptyResult
+--- a/packages/envoy/natscensus/readers.go
++++ b/packages/envoy/natscensus/readers.go
+@@ -245,7 +245,7 @@
+ 	missing := slices.DeleteFunc(slices.Clone(servers), func(name string) bool {
+ 		return slices.ContainsFunc(read, func(js jetStream) bool { return js.server == name })
+ 	})
+-	if len(missing) > 0 {
++	if len(missing) == len(servers) {
+ 		return nil, silent{fmt.Errorf("%w: no JSZ from %s of the declared %s", ErrPartial, quoted(missing), quoted(servers))}
+ 	}
+ 	return read, nil

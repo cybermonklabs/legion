@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -12,7 +13,10 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/awareness"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 )
 
 const limitRoom = "0c4b4f2e-9b1f-4f9a-9c3a-1f6a2b5d7e80"
@@ -222,6 +226,115 @@ func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing
 	}
 	if _, clients := awarenessClients(t, messages[2]); !slices.Equal(clients, []uint64{21}) {
 		t.Errorf("the client announced after one left reached ygo as %v, want client 21: a client that leaves gives its place back", clients)
+	}
+}
+
+type oneRoomRelayHost struct {
+	closingRelayHost
+	aw *awareness.Awareness
+}
+
+func (h *oneRoomRelayHost) roomAwareness(string) (*awareness.Awareness, bool) { return h.aw, true }
+
+func (h *oneRoomRelayHost) injectAwareness(_ context.Context, _ string, update []byte) error {
+	return h.aw.ApplyUpdate(update, "the relay")
+}
+
+func TestADocumentSocketAnswersOnlyForItsPagesOwnClient(t *testing.T) {
+	t.Parallel()
+	const own, other uint64 = 41, 42
+	const state = `{"user":{"name":"someone"}}`
+	var (
+		greeting    = documentMessage(limitRoom, hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New()))
+		answer      = documentMessage(limitRoom, hocuspocusSync, []byte{ygsync.MsgSyncStep2, 0})
+		announced   = awarenessMessageOf(limitRoom, awarenessStates(own, 1, 1, state))
+		withAnEcho  = awarenessMessageOf(limitRoom, awarenessStates(own, 2, 2, state))
+		echo        = awarenessMessageOf(limitRoom, awarenessStates(other, 1, 2, state))
+		echoOfLeave = awarenessMessageOf(limitRoom, awarenessStates(other, 1, 2, "null"))
+	)
+	for _, test := range []struct {
+		name    string
+		shares  bool
+		sent    [][]byte
+		reach   [][]uint64
+		answers map[uint64]uint64
+	}{
+		{
+			name:    "a page that announces itself after its SyncStep1",
+			shares:  true,
+			sent:    [][]byte{greeting, announced, withAnEcho, echo, echoOfLeave},
+			reach:   [][]uint64{{own}, {own}},
+			answers: map[uint64]uint64{own: 2},
+		},
+		{
+			name:   "a page that has no state of its own and echoes another's",
+			shares: true,
+			sent:   [][]byte{greeting, answer, echo, echoOfLeave},
+			reach:  [][]uint64{{other}, {other}},
+		},
+		{
+			name:  "a page whose awareness ygo refuses",
+			sent:  [][]byte{greeting, announced},
+			reach: [][]uint64{{own}},
+		},
+		{
+			name:   "a page cannot claim the room's own client",
+			shares: true,
+			sent: [][]byte{
+				greeting,
+				awarenessMessageOf(limitRoom, awarenessStates(0, 1, 1, state)),
+				awarenessMessageOf(limitRoom, awarenessStates(0, 1, 2, "null")),
+			},
+			reach: [][]uint64{{}, {}},
+		},
+		{
+			name:   "a refused room client does not become the page's client",
+			shares: true,
+			sent: [][]byte{
+				greeting,
+				awarenessMessageOf(limitRoom, awarenessStates(0, 1, 1, state)),
+				greeting,
+				announced,
+			},
+			reach:   [][]uint64{{}, {own}},
+			answers: map[uint64]uint64{own: 1},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			host := &oneRoomRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 4)}, aw: awareness.New(0)}
+			relay := newAwarenessRelay(host)
+			relay.watchRoomAwareness(limitRoom, host.aw)
+			frames := make([][]byte, len(test.sent))
+			for i, message := range test.sent {
+				frames[i] = clientFrame(gws.BinaryMessage, true, message)
+			}
+			socket := socketSending(frames...)
+			socket.page = &pageAwareness{relay: relay, room: limitRoom, shares: test.shares}
+
+			var reached [][]uint64
+			for _, message := range filtered(t, socket) {
+				if _, kind, _, _ := documentMessageKind(message.payload); kind != hocuspocusAwareness {
+					continue
+				}
+				_, clients := awarenessClients(t, message)
+				reached = append(reached, clients)
+			}
+			if !slices.EqualFunc(reached, test.reach, slices.Equal[[]uint64]) {
+				t.Errorf("the socket's awareness messages reached ygo with clients %v, want %v", reached, test.reach)
+			}
+			if answers := relay.local[limitRoom]; !maps.Equal(answers, test.answers) {
+				t.Errorf("the relay answers for clients %v by clock, want %v", answers, test.answers)
+			}
+			if _, held := host.aw.GetStates()[0]; held {
+				t.Fatal("the page installed awareness for the room's own client")
+			}
+			socket.page.leave()
+			host.aw.RemoveExpired(0)
+			if states := host.aw.GetStates(); len(states) != 0 {
+				t.Fatalf("after the page left and silent clients expired, the room still holds %v", states)
+			}
+		})
 	}
 }
 

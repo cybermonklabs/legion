@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -113,12 +114,14 @@ var (
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer
-	// than 128 characters or is a name the token exchange refuses (exchange.ValidSession: not
-	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), refused before it is
-	// ever stored or forwarded to Envoy's wake. An unprintable character, such as the format
-	// character U+202E or U+200B, writes nothing visible and can change how a log viewer shows the
-	// name the refusal line records.
-	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix)
+	// than 128 characters, is a name the token exchange refuses (exchange.ValidSession: not
+	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), or is a name Envoy's
+	// listener refuses as the target of the broker's receipt (contracts.ServiceSendTarget: a '.',
+	// takeover, or a task subagent address), refused before it is ever stored or forwarded to
+	// Envoy's wake. An unprintable character, such as the format character U+202E or U+200B,
+	// writes nothing visible and can change how a log viewer shows the name the refusal line
+	// records.
+	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix + "; and " + contracts.ServiceSendTargetRule)
 	ErrActionSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
@@ -196,10 +199,11 @@ func IsRefusal(err error) bool {
 const maxSessionIDLength = 128
 
 // ValidSessionID reports whether sessionID is acceptable to store: empty (unset), or at most
-// maxSessionIDLength runes and a name the token exchange takes (exchange.ValidSession), so every
-// writer of a session name refuses the same names.
+// maxSessionIDLength runes, a name the token exchange takes (exchange.ValidSession), and a name
+// Envoy's listener takes as the target of the broker's receipt (contracts.ServiceSendTarget), the
+// rule an enrollment's session is held to too.
 func ValidSessionID(sessionID string) bool {
-	return sessionID == "" || (exchange.ValidSession(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
+	return sessionID == "" || (exchange.ValidSession(sessionID) && contracts.ServiceSendTarget(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
 }
 
 // DisplaySessionID is a stored session name as an answer or a log line shows it: as it is where
