@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -106,6 +107,9 @@ type ownerRig struct {
 	admission *Admission
 	engine    *workflow.Engine
 	mirrored  bool
+	// todoMoves is each issue's newest move back to todo in its own Dispatch event log, from the
+	// events this rig delivered: what the issue reconcile's read of that log proves.
+	todoMoves map[string]int64
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
@@ -181,6 +185,14 @@ func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	if recorded := maybeIssue(r.t, r.pool, fact.Key); recorded != nil && fact.TaskRootHistory == nil && recorded.TaskRootNeedsHistory(fact.Seq) {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
+	if move := fact.TodoMove(); fact.Status == "todo" && move > 0 {
+		if r.todoMoves == nil {
+			r.todoMoves = map[string]int64{}
+		}
+		r.todoMoves[fact.Key] = max(r.todoMoves[fact.Key], move)
+	} else if fact.Status != "todo" && (fact.StatusChanged || fact.StatusMoveSeq > 0) {
+		delete(r.todoMoves, fact.Key)
+	}
 	handlers := []intake.Handler{issueWorkerCustody{}}
 	if r.mirrored {
 		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
@@ -190,11 +202,60 @@ func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	}
 }
 
+// noticeAsTheIssueWorker applies Dispatch's issue.stopped notice of by's stop on key, carrying
+// by's own event sequence bySeq and the notice's own sequence seq in key's log, as the issue
+// worker applies it (daemon applyStopNotice): the workflow takes the stop, and the notice's
+// sequence then orders the hold against key's todos (issueWorkerHold).
+func (r *ownerRig) noticeAsTheIssueWorker(key, by string, bySeq, seq int64) {
+	r.t.Helper()
+	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("notice-%s-%s-%d-%d", key, by, bySeq, seq),
+		intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: seq}, r.engine, r.admission, issueWorkerHold{}); err != nil || result.Refusal != nil {
+		r.t.Fatalf("deliver Dispatch's notice of the stop of %s on %s: refusal %+v, error %v", by, key, result.Refusal, err)
+	}
+}
+
+// issueWorkerHold is the issue worker's write after the workflow takes a stop notice (daemon
+// applyStopNotice): the notice's own sequence becomes the event that holds the issue
+// (record HoldStopSeq), so a todo older than the notice leaves the hold.
+type issueWorkerHold struct{}
+
+func (issueWorkerHold) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	stop, ok := fact.(intake.StopReached)
+	if !ok || stop.Seq <= 0 {
+		return intake.Result{}, nil
+	}
+	records := record.NewStore()
+	held, err := records.Issue(ctx, tx, stop.Issue)
+	if err != nil || held == nil {
+		return intake.Result{}, err
+	}
+	by := stop.By
+	if held.StoppedBy != stop.By {
+		if held.StoppedBy == "" || held.StopSeq == 0 {
+			return intake.Result{}, nil
+		}
+		by = held.StoppedBy
+	}
+	_, err = records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
+	return intake.Result{}, err
+}
+
+// rereadAsTheIssueReconcile delivers the listing of key that the issue reconcile builds when the
+// workflow leaves key to it (admit rereadStrandedChildren, workflow RereadOnCommit): the issue as
+// recorded, with the move back to todo its Dispatch event log proves (daemon listingProof).
+func (r *ownerRig) rereadAsTheIssueReconcile(key string) {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
+		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
+		LastSeq: recorded.LastDispatchSeq}, r.todoMoves[key])}, 1, 1, true)
+}
+
 // issueWorkerCustody is the issue worker's custody write ahead of the workflow (daemon
-// applyTaskLifecycle): an authorized move of a stopped issue back to todo that the record has not
-// passed clears the stop (workflow.TodoMoveClearsStop, record ResumeStopped), unless the event
-// that holds the issue is known and not earlier than the todo (record.Issue.TodoClearsHold). A hold
-// with no known event stands for one the issue's own log shows before the todo: Dispatch writes
+// applyTaskLifecycle): an authorized move of a stopped issue back to todo clears the stop
+// (workflow.TodoMoveClearsStop, record ResumeStopped), unless the event that holds the issue is
+// known and not earlier than the todo (record.Issue.TodoClearsHold). A hold with no known event
+// stands for one the issue's own log shows before the todo (daemon existingHoldOf): Dispatch writes
 // the stop's notice there when the stop reaches the issue.
 type issueWorkerCustody struct{}
 
@@ -205,7 +266,7 @@ func (issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	}
 	records := record.NewStore()
 	stored, err := records.Issue(ctx, tx, move.Key)
-	if err != nil || stored == nil || stored.StoppedBy == "" || !stored.Behind(move.Seq) || !workflow.TodoMoveClearsStop(*stored, move) ||
+	if err != nil || stored == nil || stored.StoppedBy == "" || !workflow.TodoMoveClearsStop(*stored, move) ||
 		stored.StopSeq != 0 && !stored.TodoClearsHold(move.Seq) {
 		return intake.Result{}, err
 	}
