@@ -33,8 +33,7 @@ export function PageDrawings({
     if (
       left.matches("[data-node-row]") &&
       target !== undefined &&
-      outline?.closest("[hidden]") === null &&
-      outline.querySelector(nodeRowSelectorOf(target)) === null
+      outline?.querySelector(nodeRowSelectorOf(target)) === null
     ) {
       return;
     }

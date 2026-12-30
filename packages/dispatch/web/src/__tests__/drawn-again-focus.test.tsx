@@ -331,51 +331,45 @@ test("a group the reader closed stays closed when the shell draws the page again
   ).toBe("false");
 });
 
-test("only the last of two drawings in one frame places a focus", async () => {
+test("a reader choosing a recipient filter cancels the pending Back focus restore", async () => {
   shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "person");
 
   const reader = userEvent.setup();
   await reader.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
-  const box = (await screen.findByRole("textbox", {
-    name: THREADS_WORDS.message_box,
-  })) as HTMLElement;
+  const box = await screen.findByRole("textbox", { name: THREADS_WORDS.message_box });
   const filter = await screen.findByRole("combobox", { name: THREADS_WORDS.chooser_filter });
   await waitFor(() => expect(document.activeElement).toBe(box));
 
-  // The frames are held so both drawings are waiting when the first runs. The reader is on the
-  // filter for the first drawing and on the box for the second; the stale first drawing must not
-  // be the one that places the focus.
-  const frames: FrameRequestCallback[] = [];
-  const queue = window.requestAnimationFrame;
-  const drop = window.cancelAnimationFrame;
-  window.requestAnimationFrame = ((run: FrameRequestCallback) =>
-    frames.push(run)) as typeof window.requestAnimationFrame;
-  window.cancelAnimationFrame = ((at: number) => {
-    frames[at - 1] = () => {};
-  }) as typeof window.cancelAnimationFrame;
+  const frames = new Map<number, FrameRequestCallback>();
+  let frame = 0;
+  const queue = spyOn(window, "requestAnimationFrame").mockImplementation((run) => {
+    frame += 1;
+    frames.set(frame, run);
+    return frame;
+  });
+  const drop = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
   try {
-    await act(async () => filter.focus());
-    await act(async () => steer.navigate?.("/people/alice"));
-    await act(async () => steer.navigate?.(-1));
-    await act(async () => box.focus());
-    await act(async () => steer.navigate?.("/people/alice"));
-    await act(async () => steer.navigate?.(-1));
+    await awayAndBack("/people/alice");
+    expect(screen.getByRole("textbox", { name: THREADS_WORDS.message_box })).toBe(box);
+    expect(screen.getByTestId("main-content").contains(filter)).toBe(true);
+    expect(document.activeElement).not.toBe(box);
+    expect(frames.size).toBeGreaterThan(0);
+
+    await reader.click(filter);
+    expect(document.activeElement).toBe(filter);
     await act(async () => {
-      for (const run of [...frames]) run(0);
+      for (const run of [...frames.values()]) run(0);
     });
+    expect(
+      document.activeElement,
+      "the pending Back restore took focus from the reader's recipient filter"
+    ).toBe(filter);
   } finally {
-    window.requestAnimationFrame = queue;
-    window.cancelAnimationFrame = drop;
+    drop.mockRestore();
+    queue.mockRestore();
   }
-  await act(nextFrame);
-  expect(
-    document.activeElement,
-    "a drawing before the last one placed the focus the reader had left"
-  ).not.toBe(filter);
-  expect(
-    document.activeElement,
-    "the last drawing did not restore the control the reader was on"
-  ).toBe(box);
 });
 
 test("a preset button the reader was on keeps the focus when the shell draws the page again", async () => {
