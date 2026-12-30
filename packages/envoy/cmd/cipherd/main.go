@@ -983,7 +983,7 @@ func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
 		wakes.Listener = &wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
 	}
 	if cfg.EnvoyWakeTokenFile != "" {
-		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		lane, err := wake.OpenLane(cfg.EnvoyWakeURLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 		if err != nil {
 			return nil, err
 		}
