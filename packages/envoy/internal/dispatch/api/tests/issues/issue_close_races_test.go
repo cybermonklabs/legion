@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -94,8 +96,9 @@ func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 
 type afterCloseSettlementDocs struct {
 	docs.API
-	after func()
-	once  sync.Once
+	after    func()
+	once     sync.Once
+	prepared bool
 }
 
 func (d *afterCloseSettlementDocs) SettleIssueDocuments(ctx context.Context, issueKey string) error {
@@ -104,6 +107,19 @@ func (d *afterCloseSettlementDocs) SettleIssueDocuments(ctx context.Context, iss
 		d.once.Do(d.after)
 	}
 	return err
+}
+
+func (d *afterCloseSettlementDocs) PrepareIssueClose(ctx context.Context, issueKey string, deferred []docs.CloseSnapshot) error {
+	err := d.API.PrepareIssueClose(ctx, issueKey, deferred)
+	d.prepared = err == nil
+	return err
+}
+
+func (d *afterCloseSettlementDocs) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
+	if d.prepared && d.after != nil {
+		d.once.Do(d.after)
+	}
+	return d.API.Join(ctx, tx)
 }
 
 func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t *testing.T) {

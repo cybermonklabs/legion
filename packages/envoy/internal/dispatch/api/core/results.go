@@ -93,6 +93,36 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
+	_, atCut := asof.CutFrom(ctx)
+	var ciAtCut []bool
+	if atCut {
+		ciAtCut = make([]bool, len(body.Checks))
+		for index := range body.Checks {
+			ciAtCut[index] = ValidCICheck(body.Checks[index], HasOrdinaryResult(body.Checks[index].Results))
+		}
+	}
+	given, err := s.HideUnseenResults(ctx, reader, body.Checks)
+	if err != nil {
+		return IssueCheckResults{}, nil, err
+	}
+	for index := range body.Checks {
+		check := &body.Checks[index]
+		if view.Standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.Standing {
+			keepStandingResults(check, given[check.BlockID])
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut[index])
+		}
+		if view.NoComparisons {
+			check.ComparedWith = check.ComparedWith[:0]
+			check.PassStands.Subjects = nil
+		}
+		for i := range check.Results {
+			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
+		}
+	}
 	return body, reader, nil
 }
 
@@ -129,11 +159,7 @@ func (s *Server) discoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
-	if err != nil {
-		return IssueCheckResults{}, nil, err
-	}
-	retracted, err := LoadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID)
+	recorded, retracted, err := resultsToJudge(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -186,25 +212,6 @@ func (s *Server) discoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
-	for index := range checks {
-		check := &checks[index]
-		ciAtCut := atCut && ValidCICheck(*check, HasOrdinaryResult(check.Results))
-		if view.Standing && atCut {
-			keepResultsThatMayStand(check)
-		} else if view.Standing {
-			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
-		}
-		if view.NoComparisons {
-			check.ComparedWith = check.ComparedWith[:0]
-			check.PassStands.Subjects = nil
-		}
-		for i := range check.Results {
-			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
-		}
-	}
 	body.Checks = checks
 	return body, reader, nil
 }
@@ -223,22 +230,24 @@ func ValidResultRunBranch(branch string) bool {
 	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
 }
 
-func keepStandingResults(check *displaymodel.CheckBlock) {
+func keepStandingResults(check *displaymodel.CheckBlock, given displaymodel.CheckPassStands) {
 	count := len(check.Results)
 	check.ResultCount = &count
 	if count < 2 {
 		return
 	}
 	keep := make(map[string]struct{})
-	for _, id := range check.PassStands.Results {
-		keep[id] = struct{}{}
-	}
-	for _, subject := range check.PassStands.Subjects {
-		for _, id := range subject.Results {
+	for _, stands := range [...]displaymodel.CheckPassStands{given, check.PassStands} {
+		for _, id := range stands.Results {
 			keep[id] = struct{}{}
 		}
-		if subject.CI != nil && subject.CI.Result != "" {
-			keep[subject.CI.Result] = struct{}{}
+		for _, subject := range stands.Subjects {
+			for _, id := range subject.Results {
+				keep[id] = struct{}{}
+			}
+			if subject.CI != nil && subject.CI.Result != "" {
+				keep[subject.CI.Result] = struct{}{}
+			}
 		}
 	}
 	if check.CI != nil {

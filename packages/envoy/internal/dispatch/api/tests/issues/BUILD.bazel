@@ -9,6 +9,7 @@ go_test(
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "chosen_label_trees_test.go",
+        "close_checks_hidden_results_test.go",
         "close_checks_test.go",
         "closed_issue_writes_test.go",
         "display_trees_routes_seed_test.go",

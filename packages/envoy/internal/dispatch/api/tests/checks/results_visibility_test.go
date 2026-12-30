@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -18,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
@@ -152,6 +156,39 @@ func TestACloseCreditsALivePullRequestToOneIssueForEveryReader(t *testing.T) {
 	}
 }
 
+type ciJobCheck struct {
+	rig             *testserver.PrivateProjectRig
+	listener        *apitest.ListenerBridgeFixture
+	owner, recorder string
+	check           displaymodel.CheckBlock
+}
+
+func newCIJobCheck(t *testing.T, conclusion string) ciJobCheck {
+	t.Helper()
+	c := ciJobCheck{listener: &apitest.ListenerBridgeFixture{}}
+	c.listener.Set(settledBridgeFixture(conclusion), true, nil)
+	c.rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{CiRecords: c.listener, StagedCI: true})
+	testserver.SeedMember(t, c.rig.Database, c.rig.Deps, "bob", "full", "")
+	testserver.SetDefaultRepository(t, c.rig.Handler, apitest.BrokerTestProject, apitest.MarksOwnRepo)
+	c.owner = c.rig.Issue(t, apitest.BrokerTestProject, "Owns the check", nil)
+	c.recorder = c.rig.Issue(t, apitest.PrivateTestProject, "Records a result of it", nil)
+	apitest.WriteHead(t, c.rig.Database, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", c.owner)
+	apitest.UploadDocument(t, c.rig.Handler, "/api/v1/issues/"+c.owner, "verification.md",
+		apitest.CiCheckBlock("k1", `negative_control="Make the fixture fail." ci_check="runme"`))
+	testserver.AwaitSettledDocuments(t, c.rig.Database)
+	c.check = apitest.CheckOf(t, apitest.ReadResults(t, c.rig.Handler, c.owner), "k1")
+	return c
+}
+
+func (c ciJobCheck) seedHiddenPass(t *testing.T, ciAbsent bool, superseded int16) {
+	t.Helper()
+	apitest.SeedExec(t, c.rig.Database, "the result of the other project's issue", `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+			role, commit_sha, commit_repo, verdict, negative_control, actor, ci_absent, ci_superseded)
+		values ($1, $2, $3, 'k1', $4, $5, 'tester', $6, $7, 'pass', 'The broken build failed.', '{"kind":"user","id":"alice"}', $8, $9)
+	`, c.recorder, c.owner, c.check.ArtifactID, c.check.Version, c.check.SHA256, apitest.HeadCommit, apitest.MarksOwnRepo, ciAbsent, superseded)
+}
+
 func TestAHiddenSupersededResultRefusesAnAgentResultToEverybody(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -164,26 +201,11 @@ func TestAHiddenSupersededResultRefusesAnAgentResultToEverybody(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener := &apitest.ListenerBridgeFixture{}
-			listener.Set(settledBridgeFixture(""), true, nil)
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
-			testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
-			testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.MarksOwnRepo)
-			owner := rig.Issue(t, apitest.BrokerTestProject, "Owns the check", nil)
-			recorder := rig.Issue(t, apitest.PrivateTestProject, "Records a result of it", nil)
-			apitest.WriteHead(t, rig.Database, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", owner)
-			apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+owner, "verification.md",
-				apitest.CiCheckBlock("k1", `negative_control="Make the fixture fail." ci_check="runme"`))
-			testserver.AwaitSettledDocuments(t, rig.Database)
-			check := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, owner), "k1")
-			apitest.SeedExec(t, rig.Database, "the result of the other project's issue", `
-				insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
-					role, commit_sha, commit_repo, verdict, negative_control, actor, ci_absent, ci_superseded)
-				values ($1, $2, $3, 'k1', $4, $5, 'tester', $6, $7, 'pass', 'The broken build failed.', '{"kind":"user","id":"alice"}', true, $8)
-			`, recorder, owner, check.ArtifactID, check.Version, check.SHA256, apitest.HeadCommit, apitest.MarksOwnRepo, row.superseded)
+			c := newCIJobCheck(t, "")
+			c.seedHiddenPass(t, true, row.superseded)
 			for _, private := range []bool{false, true} {
 				if private {
-					rig.MakePrivate(t)
+					c.rig.MakePrivate(t)
 				}
 				for _, version := range []string{"v1", "v2"} {
 					for _, write := range []struct {
@@ -194,19 +216,93 @@ func TestAHiddenSupersededResultRefusesAnAgentResultToEverybody(t *testing.T) {
 						if row.refusal != "" {
 							want = http.StatusConflict
 						}
-						path := "/api/" + version + "/issues/" + owner + "/results" + write.suffix
+						path := "/api/" + version + "/issues/" + c.owner + "/results" + write.suffix
 						for _, login := range []string{"bob", apitest.BrokerTestPerson} {
-							response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+							response := apitest.DispatchRequest(t, c.rig.Handler, http.MethodPost, path,
 								apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), login)
-							if response.Code != want || apitest.ResponseCode(t, response) != row.refusal || strings.Contains(response.Body.String(), recorder) {
+							if response.Code != want || apitest.ResponseCode(t, response) != row.refusal || strings.Contains(response.Body.String(), c.recorder) {
 								t.Fatalf("private=%t: POST %s as %s = %d %s, want %d %s without %s",
-									private, path, login, response.Code, response.Body, want, row.refusal, recorder)
+									private, path, login, response.Code, response.Body, want, row.refusal, c.recorder)
 							}
 						}
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestAHiddenResultTakesACheckFromItsCIJobForEverybody(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		recorded bool
+		refusal  string
+	}{
+		{"a result that did not wait for the job", true, ""},
+		{"no result", false, "CHECK_PROVED_BY_CI"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCIJobCheck(t, "success")
+			if row.recorded {
+				c.seedHiddenPass(t, false, int16(core.CiNeverSupersededForTest))
+			}
+			record := func(login, path string, taken int) {
+				t.Helper()
+				want := taken
+				if row.refusal != "" {
+					want = http.StatusConflict
+				}
+				response := apitest.DispatchRequest(t, c.rig.Handler, http.MethodPost, path,
+					apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), login)
+				if response.Code != want || apitest.ResponseCode(t, response) != row.refusal || strings.Contains(response.Body.String(), c.recorder) {
+					t.Errorf("POST %s as %s = %d %s, want %d %s without %s", path, login, response.Code, response.Body, want, row.refusal, c.recorder)
+				}
+			}
+			for _, private := range []bool{false, true} {
+				if private {
+					c.rig.MakePrivate(t)
+				}
+				for _, version := range []string{"v1", "v2"} {
+					for _, login := range []string{apitest.BrokerTestPerson, "bob"} {
+						record(login, "/api/"+version+"/issues/"+c.owner+"/results/dry-run", http.StatusOK)
+					}
+				}
+			}
+			record("bob", "/api/v1/issues/"+c.owner+"/results", http.StatusCreated)
+		})
+	}
+}
+
+func TestAHiddenResultThatCIReplacedDuringAReadLeavesTheCheckUnread(t *testing.T) {
+	t.Parallel()
+	c := newCIJobCheck(t, "")
+	results := "/api/v1/issues/" + c.owner + "/results"
+	testserver.EachHeadResult(t, c.rig.Handler, c.owner, "k1", "tester", "pass", apitest.HeadCommit)
+	c.rig.MakePrivate(t)
+	read := func(login string) (displaymodel.CheckBlock, string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, c.rig.Handler, http.MethodGet, results, nil, login)
+		apitest.RequireTaken(t, login+" reads the results", response, http.StatusOK)
+		return apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "k1"), response.Body.String()
+	}
+	if check, _ := read("bob"); check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
+		t.Fatalf("while no CI run replaced a result, k1 has CI %+v and stands %+v, want the pass to stand", check.CI, check.PassStands)
+	}
+	var once sync.Once
+	c.listener.BeforeRead = func(context.Context) {
+		once.Do(func() { c.seedHiddenPass(t, true, int16(core.CiSupersededFailureForTest)) })
+	}
+	for _, login := range []string{"bob", apitest.BrokerTestPerson} {
+		check, body := read(login)
+		if check.CI == nil || check.CI.State != model.CIStateUnread || !strings.Contains(check.CI.Detail, "superseded the agent's result") ||
+			check.PassStands.Answer != model.PassStandsUnknown {
+			t.Errorf("once a CI run replaced a hidden result, %s reads k1 with CI %+v and standing %+v, want its CI unread and unknown", login, check.CI, check.PassStands)
+		}
+		if login == "bob" && strings.Contains(body, c.recorder) {
+			t.Errorf("the read of a person outside the project names %s: %s", c.recorder, body)
+		}
 	}
 }
 

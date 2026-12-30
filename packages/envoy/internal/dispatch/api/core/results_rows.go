@@ -180,7 +180,7 @@ func (r *ciSupersessionReads) superseded(ctx context.Context, q Queryer, check *
 	}
 	if !r.loaded {
 		r.loaded = true
-		r.err = r.load(ctx, q)
+		r.err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error { return r.load(ctx, q) })
 	}
 	return r.marked[ciSupersessionKey{check.ArtifactID, check.BlockID, strings.ToLower(repo), sha}], r.err
 }

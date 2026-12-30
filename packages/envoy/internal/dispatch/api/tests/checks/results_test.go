@@ -336,16 +336,17 @@ func TestResultsStandingKeepsPassStands(t *testing.T) {
 			{ID: "dropped"},
 			{ID: "by-overall"},
 			{ID: "by-subject"},
+			{ID: "by-results-left"},
 		},
 	}
-	core.KeepStandingResultsForTest(&check)
+	core.KeepStandingResultsForTest(&check, displaymodel.CheckPassStands{Results: []string{"by-results-left"}})
 	var kept []string
 	for _, result := range check.Results {
 		kept = append(kept, result.ID)
 	}
-	want := []string{"newest", "newest-counted-retracted", "newest-standing", "newest-naming-commit", "newest-at-basis", "by-overall", "by-subject"}
-	if !slices.Equal(kept, want) || check.ResultCount == nil || *check.ResultCount != 8 {
-		t.Fatalf("kept %v, want %v and full count of eight", kept, want)
+	want := []string{"newest", "newest-counted-retracted", "newest-standing", "newest-naming-commit", "newest-at-basis", "by-overall", "by-subject", "by-results-left"}
+	if !slices.Equal(kept, want) || check.ResultCount == nil || *check.ResultCount != 9 {
+		t.Fatalf("kept %v, want %v and full count of nine", kept, want)
 	}
 }
 
@@ -387,7 +388,7 @@ func TestResultsStandingPropertyFixture(t *testing.T) {
 			check.Results = append(check.Results, result)
 		}
 		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
-		core.KeepStandingResultsForTest(&check)
+		core.KeepStandingResultsForTest(&check, displaymodel.CheckPassStands{})
 		for _, result := range check.Results {
 			row, err := strconv.Atoi(result.ID)
 			if err != nil {

@@ -82,6 +82,7 @@ go_test(
         "results_fixture_times_test.go",
         "results_head_rule_rig_test.go",
         "results_held_commits_test.go",
+        "results_hidden_states_test.go",
         "results_latency_test.go",
         "results_line_test.go",
         "results_linked_test.go",

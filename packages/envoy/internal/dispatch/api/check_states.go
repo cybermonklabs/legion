@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -559,6 +560,7 @@ type checkStateAt struct {
 	ciResult, ciLogURL, ciJobName string
 	version                       int
 	roles, results                []string
+	sources                       []contracts.DispatchCheckResultSource
 	failedCIRunIDs                []int64
 	deferred                      bool
 }
@@ -786,7 +788,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject core.CheckStateSubjec
 	state := core.SubjectState(own, basis, subject.Repo, read.Fallback, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
-		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
+		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results), sources: resultSources(own.Results, state.Results),
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
@@ -802,6 +804,17 @@ func stateAtSubject(check displaymodel.CheckBlock, subject core.CheckStateSubjec
 		}
 	}
 	return at
+}
+
+func resultSources(results []displaymodel.CheckResult, deciding []string) []contracts.DispatchCheckResultSource {
+	sources := make([]contracts.DispatchCheckResultSource, len(deciding))
+	for at, id := range deciding {
+		if index := slices.IndexFunc(results, func(result displaymodel.CheckResult) bool { return result.ID == id }); index >= 0 {
+			project, _ := contracts.IssueProject(results[index].IssueKey)
+			sources[at] = contracts.DispatchCheckResultSource{Project: project, Role: results[index].Role}
+		}
+	}
+	return sources
 }
 
 func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
@@ -1079,7 +1092,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}()
 	var began time.Time
 	var serial int64
-	var taskWorkflow bool
+	var taskWorkflow, mayHide bool
 	var part []model.Event
 	taskHeads := map[checkSetKey]bool{}
 	begin := func() error {
@@ -1097,7 +1110,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var stored int64
 		if err := tx.QueryRow(ctx, `
 			select coalesce((select serial from check_state_serials where issue_key = $1), 0),
-			       exists(select 1 from workflow_task_slots where issue_key = $1)`, issue).Scan(&stored, &taskWorkflow); err != nil {
+			       exists(select 1 from workflow_task_slots where issue_key = $1), `+store.MayHideSQL, issue).Scan(&stored, &taskWorkflow, &mayHide); err != nil {
 			return fmt.Errorf("read the check states serial and task workflow of %s: %w", issue, err)
 		}
 		if settled.parts > 0 {
@@ -1231,10 +1244,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			addedYes := setHeld && !held && state.state == model.PassStandsYes && !slices.Contains(setRow.checks, state.check)
 			check, version, answer := state.check, state.version, state.state
+			var sources []contracts.DispatchCheckResultSource
+			if mayHide {
+				sources = state.sources
+			}
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
-				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
+				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, ResultSources: sources, CICase: state.ciCase,
 				FailedCIRunIDs: state.failedCIRunIDs,
 				Quiet:          !wakeForRemoval && (backlog || nothingYet || addedYes),
 			}, storeNamedSet)

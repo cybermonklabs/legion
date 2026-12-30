@@ -210,7 +210,8 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 			return inputs, artifact, err
 		}
 	}
-	err = q.QueryRow(ctx, `
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select case when $2 then coalesce(
 		         (select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), '') else '' end,
 		       case when $2 then coalesce((select version::text || ':' || xmin::text from doc_updates
@@ -225,6 +226,7 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
 	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
+	})
 	return inputs, artifact, err
 }
 

@@ -763,7 +763,11 @@ func isCIResultCheck(ctx context.Context, q core.Queryer, check resolvedCheck) (
 	if !docs.CarriesCICheck(check.Attributes) {
 		return false, nil
 	}
-	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+	var rule string
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+		return err
+	})
 	return rule == "" && err == nil, err
 }
 

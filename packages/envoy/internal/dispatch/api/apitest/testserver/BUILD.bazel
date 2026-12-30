@@ -128,6 +128,7 @@ go_library(
         "going_withdrawn.go",
         "gone_subtree.go",
         "hidden_parent_values_rls.go",
+        "hidden_results.go",
         "id_prefix.go",
         "inbox_dismiss.go",
         "inbox_dismiss_race.go",

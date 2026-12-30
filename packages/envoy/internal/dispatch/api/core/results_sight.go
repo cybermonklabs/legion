@@ -23,6 +23,18 @@ func ResultIDsOf(results []displaymodel.CheckResult) []string {
 	return ids
 }
 
+func resultsToJudge(ctx context.Context, q store.Queryer, artifactID string) (recorded map[string][]displaymodel.CheckResult, retracted map[string]model.CheckResultRetracted, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		var err error
+		if recorded, err = LoadCheckResults(ctx, q, artifactID); err != nil {
+			return err
+		}
+		retracted, err = LoadCheckResultRetractions(ctx, q, artifactID)
+		return err
+	})
+	return recorded, retracted, err
+}
+
 // CheckResultsSeen is those of ids that q's caller sees. A result that Dispatch derives from a CI run has no row, and
 // everybody who sees its check sees it.
 func CheckResultsSeen(ctx context.Context, q store.Queryer, ids []string) (map[string]struct{}, error) {

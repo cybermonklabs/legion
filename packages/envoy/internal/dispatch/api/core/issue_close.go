@@ -671,11 +671,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return read, err
 	}
 	addressChecks(checks, artifact)
-	results, err := LoadCheckResults(ctx, pool, artifact.ID)
-	if err != nil {
-		return nil, err
-	}
-	retractions, err := LoadCheckResultRetractions(ctx, pool, artifact.ID)
+	results, retractions, err := resultsToJudge(ctx, pool, artifact.ID)
 	if err != nil {
 		return nil, err
 	}

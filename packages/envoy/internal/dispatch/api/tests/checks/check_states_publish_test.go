@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -45,6 +46,59 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", apitest.EachHeadH1)
 	apitest.WantEvents(t, "the tester's fail of k1 at H1", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
+}
+
+func TestAStoredStateNamesWhereItsResultsWereRecordedOnceAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	const other = "VAULT"
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
+	apitest.RequireTaken(t, "create the other project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": other, "name": other}, "alice"), http.StatusCreated)
+	child := apitest.CreatedIssue(t, "file an issue in it", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": other, "title": "Reviews the change", "parent": rig.Issue, "force": true}, "alice")).Key
+	record := func(number int, head string) map[string]contracts.DispatchCheckResultSource {
+		t.Helper()
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, number, head, "open", rig.Issue)
+		testserver.SettleOwed(t, rig)
+		return map[string]contracts.DispatchCheckResultSource{
+			testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", head): {Project: apitest.CiJobProject, Role: "tester"},
+			testserver.EachHeadResult(t, rig.Handler, child, "k1", "reviewer", "pass", head):   {Project: other, Role: "reviewer"},
+		}
+	}
+	settle := func(head string, recorded map[string]contracts.DispatchCheckResultSource) map[string]contracts.DispatchCheckResultSource {
+		t.Helper()
+		settled := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k1", head)
+		if len(settled) != 1 || settled[0].State() != model.PassStandsYes || len(settled[0].Payload.Results) != len(recorded) {
+			t.Fatalf("the passes of k1 at %s settle as %v, want one yes by both", head, apitest.EventLines(settled))
+		}
+		payload := settled[0].Payload
+		if len(payload.ResultSources) == 0 {
+			return nil
+		}
+		if len(payload.ResultSources) != len(payload.Results) {
+			t.Fatalf("the stored state names the sources %+v of the results %v, want one of each", payload.ResultSources, payload.Results)
+		}
+		named := map[string]contracts.DispatchCheckResultSource{}
+		for index, id := range payload.Results {
+			named[id] = payload.ResultSources[index]
+		}
+		return named
+	}
+	if named := settle(apitest.EachHeadH1, record(70, apitest.EachHeadH1)); named != nil {
+		t.Errorf("with every project public the stored state names the sources %+v, want none", named)
+	}
+	recorded := record(71, eachHeadH3)
+	testserver.MakeProjectPrivate(t, rig.Database, *api.ServerDepsForTest(rig.Served), other)
+	if named := settle(eachHeadH3, recorded); !maps.Equal(named, recorded) {
+		t.Errorf("with a private project the stored state names the sources %+v, want %+v", named, recorded)
+	}
+	for _, path := range []string{"/api/v1/issues/" + rig.Issue + "/events", "/api/v2/issues/" + rig.Issue + "/events"} {
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
+		if body := response.Body.String(); !strings.Contains(body, model.CheckStateChangedEventType) || strings.Contains(body, contracts.CheckResultSourcesField) {
+			t.Errorf("%s lacks the states, or tells where a result was recorded: %s", path, body)
+		}
+	}
 }
 
 func TestAPushShowsAFollowerNoCheckThatHoldsNoResult(t *testing.T) {
