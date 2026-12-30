@@ -513,7 +513,10 @@ function cellsOf(): Cell[] {
         id: `c7179-cold-long-history-miss${control ? "-every-get" : ""}`,
         judge: { kind: control ? "cold-history-control" : "cold-history" },
         plan: "cold-long-history-miss",
-        reads: [historyRead("merged31"), historyRead("merged31")],
+        reads: (["json", "v2"] as const).flatMap((form) => {
+          const read: ReadSpec = { ...historyRead("merged31"), form };
+          return [read, read];
+        }),
         server: "head",
       }
     );
@@ -4279,6 +4282,12 @@ async function coldHistoryRows(merge: string): Promise<Record<string, boolean>> 
   return JSON.parse(output) as Record<string, boolean>;
 }
 
+async function forgetColdHistoryRows(merge: string, commits: readonly string[]): Promise<void> {
+  await psql(databaseUrl, `
+    delete from commit_holds where repo = '${historyRepo}' and merge_sha = '${merge}'
+    and commit_sha in (${commits.map((commit) => `'${commit}'`).join(",")})`);
+}
+
 async function runColdHistoryReads(
   cell: Cell,
   stack: Stack,
@@ -4294,14 +4303,18 @@ async function runColdHistoryReads(
   await fixture(stack, "PATCH", `/__fixture/repos/${historyRepo}`, cold.seed);
   const problems: string[] = [];
   const notes: string[] = [];
-  const before = await coldHistoryRows(cold.merge);
-  if (before[cold.stored] !== true || cold.missing.some((commit) => commit in before)) {
-    problems.push(`before GET: expected only the pre-stored positive pair among the seven pairs, got ${JSON.stringify(before)}`);
-  }
   const reads: ReadRecord[] = [];
   const evidence = [];
-  for (const [index, spec] of cell.reads.entries()) {
-    const name = index === 0 ? "cold" : "warm";
+  const coldForms = new Set<Form>();
+  for (const spec of cell.reads) {
+    const isCold = !coldForms.has(spec.form);
+    const name = `${spec.form === "v2" ? "v2-" : ""}${isCold ? "cold" : "warm"}`;
+    if (isCold && coldForms.size > 0) await forgetColdHistoryRows(cold.merge, cold.missing);
+    coldForms.add(spec.form);
+    const before = await coldHistoryRows(cold.merge);
+    if (isCold && (before[cold.stored] !== true || cold.missing.some((commit) => commit in before))) {
+      problems.push(`before ${name}: expected only the pre-stored positive pair among the seven pairs, got ${JSON.stringify(before)}`);
+    }
     const start = statSync(capture).size;
     const countersBefore = await githubMetricsOf(stack, "results", `${name}.metrics-before.txt`);
     const [record] = await runReads(stack, manifest, provenance, [spec], name);
@@ -4312,14 +4325,14 @@ async function runColdHistoryReads(
       label, (countersAfter[label] ?? 0) - (countersBefore[label] ?? 0),
     ]));
     const sends = readFileSync(capture).subarray(start).toString("utf8").split("\n").filter(Boolean);
-    const expected = index === 0 ? cold.missing.map((commit) =>
+    const expected = isCold ? cold.missing.map((commit) =>
       `GET /repos/${historyRepo}/compare/${commit}...${cold.merge}?per_page=1&page=2`
     ) : [];
     const sendProblems = fixedComparisonSendProblems(sends, expected, historyRepo, historyInstallation);
     if (cell.judge.kind === "cold-history-control") {
       const storedSend = `GET /repos/${historyRepo}/compare/${cold.stored}...${cold.merge}?per_page=1&page=2`;
-      if (index === 0 && (sendProblems.length === 0 || !sends.includes(storedSend))) {
-        problems.push("every_get did not fail the cold assertion by comparing the already-stored pair");
+      if (isCold && (sendProblems.length === 0 || !sends.includes(storedSend))) {
+        problems.push(`${name}: every_get did not fail the cold assertion by comparing the already-stored pair`);
       }
       if (sends.length > 0 && sendProblems.length > 0) notes.push(`${name} send control: ${sendProblems.join("; ")}`);
     } else {
@@ -4334,8 +4347,9 @@ async function runColdHistoryReads(
     if (record.code !== 0 || record.wall_ms >= clientBoundMs || record.request?.log_id === undefined) {
       problems.push(`${name}: exit ${record.code} in ${record.wall_ms} ms with log_id ${record.request?.log_id ?? "missing"}`);
     }
-    const answer = answerOf(loadRead(stack.cell_dir, record));
-    if (answer === undefined) problems.push(`${name}: the packed client got no complete answer`);
+    const body = answerOf(loadRead(stack.cell_dir, record));
+    const answer = body !== undefined && record.form === "v2" ? { checks: objectOf(body).items ?? [] } : body;
+    if (answer === undefined) problems.push(`${name}: the read got no complete answer`);
     else {
       problems.push(...comparisonBasisProblems(answer, cold.bases).map((problem) => `${name}: ${problem}`));
       for (const check of checksOfAnswer(answer)) {
@@ -4352,7 +4366,7 @@ async function runColdHistoryReads(
       problems.push(`${name}: not all missing pairs are now positive rows in commit_holds`);
     }
     evidence.push({
-      after, countersAfter, countersBefore, delta, expected, name, sends, sendProblems,
+      after, before, countersAfter, countersBefore, delta, expected, name, sends, sendProblems,
       causes: causeLinesOf(serverLinesOf(stack.cell_dir), record.request?.log_id ?? ""),
       verdicts: checksOfAnswer(answer ?? null).map((check) => ({
         check: check.block_id, compared_with: check.compared_with, pass_stands: check.pass_stands,
@@ -4363,7 +4377,7 @@ async function runColdHistoryReads(
       wall_ms: record.wall_ms,
     });
   }
-  writeJson(join(stack.cell_dir, "comparison-miss.json"), { before, evidence, merge: cold.merge, missing: cold.missing, stored: cold.stored });
+  writeJson(join(stack.cell_dir, "comparison-miss.json"), { evidence, merge: cold.merge, missing: cold.missing, stored: cold.stored });
   return { notes, problems, reads };
 }
 
