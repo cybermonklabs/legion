@@ -520,6 +520,12 @@ impl Today {
         [(asker, question), (None, question)].into_iter().filter_map(|key| self.unlayered.get(&key))
     }
 
+    /// Whether it is known on what the answer rests that this asker gets. That it depends on who asks says nothing of that.
+    pub fn is_grounded(&self, asker: Option<AskerNo>, question: QuestionNo) -> bool {
+        self.layers_of(asker, question).any(|layer| !layer.found.by_asker)
+            || self.unlayered.contains_key(&(asker, question))
+    }
+
     /// The answer for this asker. What nobody found is not known.
     pub fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
         let found = match self.key(asker, question) {

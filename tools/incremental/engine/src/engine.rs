@@ -1210,6 +1210,66 @@ impl<'a> Engine<'a> {
         self.reads.compared()
     }
 
+    /// Those of these units, each of which ran in this run while others were still to end, whose record has an answer of the
+    /// plug-in to a question of its own that is another one now, or that it does not give now. The run of a unit can say such
+    /// an answer itself. Then nobody asked the plug-in for it, and nothing says on what it rests: neither the order of the
+    /// units counts it, nor [`Engine::sees_another`]. So the plug-in is asked now, once for all of these. An answer that says
+    /// on what it rests is known to both from then on, and is not asked for again.
+    ///
+    /// What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now. Where
+    /// `is_asked`, what [`Engine::flush`] just asked for serves, since only the store was written after that.
+    pub fn answered_otherwise(&mut self, units: &[Unit], is_asked: bool) -> Result<BTreeSet<String>> {
+        let facts = &self.store.facts;
+        let mut open = Vec::new();
+        for unit in units {
+            let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
+            let Some(record) = self.store.records(&unit.unit).first() else { continue };
+            let stands = record.standpoint.filter(|note| unit.standpoint.as_ref() == Some(facts.question(*note)));
+            let is_open = |note: &NoteNo| {
+                let Note { question, answer, .. } = facts.notes.get(*note);
+                *answer != Answer::Unknown
+                    && matches!(facts.questions.get(*question), Question::Own(..))
+                    && !self.today.is_grounded(asker, *question)
+            };
+            let notes = record.notes.iter().flat_map(|list| list.iter()).filter(|note| is_open(note));
+            open.extend(notes.map(|note| (unit, asker, stands, *note)));
+        }
+        if open.is_empty() || self.plugin.is_none() {
+            return Ok(BTreeSet::new());
+        }
+        let notes = open.iter().flat_map(|(.., stands, note)| stands.iter().chain([note]));
+        let all: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
+        self.begin_looks()?;
+        if !is_asked {
+            self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
+        }
+        self.find(None, &all.into_iter().collect::<Vec<_>>())?;
+        let (mut otherwise, mut of_askers) = (BTreeSet::new(), Vec::new());
+        for (unit, asker, stands, note) in open {
+            let state = |note| self.state(self.store.facts.notes.get(note));
+            match (state(note), asker) {
+                (State::Holds, _) => {}
+                // Its asker sees what it saw.
+                (State::SameForAll, Some(_)) if stands.is_some_and(|note| state(note) == State::Holds) => {}
+                (State::SameForAll | State::Depends, Some(asker)) => of_askers.push((unit, asker, note)),
+                _ => drop(otherwise.insert(unit.unit.clone())),
+            }
+        }
+        let mut asks: BTreeMap<AskerNo, BTreeSet<QuestionNo>> = BTreeMap::new();
+        for (_, asker, note) in &of_askers {
+            asks.entry(*asker).or_default().insert(self.store.facts.notes.get(*note).question);
+        }
+        let asks: Vec<_> = asks.into_iter().map(|(asker, all)| (asker, all.into_iter().collect())).collect();
+        let (today, mut from) = self.sources();
+        today.find_many(&mut from, &asks)?;
+        let is_another = |(_, asker, note): &(&Unit, AskerNo, NoteNo)| {
+            let note = self.store.facts.notes.get(*note);
+            !holds(&note.answer, self.answer(Some(*asker), note.question))
+        };
+        otherwise.extend(of_askers.into_iter().filter(is_another).map(|(unit, ..)| unit.unit.clone()));
+        Ok(otherwise)
+    }
+
     /// Whether this unit may have seen something else than what is there now at some path where one of these others makes
     /// something, by the record that it was kept for or that its run made. What an answer of the plug-in rests on counts too:
     /// where that answer is no layer ([`Today::unlayered`]), it counts as another one if it rests on such a path at all.
@@ -3094,7 +3154,7 @@ impl<'a> Engine<'a> {
             };
             self.keep_later(record);
         }
-        if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush() } else { Ok(()) }
+        if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush().map(drop) } else { Ok(()) }
     }
 
     /// The known questions of the plug-in for this unit, and its standpoint, each with what was found before it ran.
@@ -3483,10 +3543,11 @@ impl<'a> Engine<'a> {
         answer.ok_or_else(|| Error::new(format!("{} came without its answer, and the engine has none", text(question))))
     }
 
-    /// Writes the records that wait.
-    pub fn flush(&mut self) -> Result<()> {
+    /// Writes the records that wait. True where the plug-in was asked for the answers for all before that: what it said is
+    /// from after all that ended by now.
+    pub fn flush(&mut self) -> Result<bool> {
         let mut records = std::mem::take(&mut self.pending);
-        let added = if self.plugin.is_some() { self.add_for_all(&mut records) } else { Ok(()) };
+        let added = if self.plugin.is_some() { self.add_for_all(&mut records) } else { Ok(false) };
         self.pending = records;
         self.write()?;
         added
@@ -3537,8 +3598,8 @@ impl<'a> Engine<'a> {
     /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out where
     /// the unit needs one now that was not settled before it was decided, as after an edit since the units were listed. What it
     /// needs now says what it needed then only if its run would ask the same now, so it is also left out of a record of which
-    /// anything else is not surely the same. The asker is then asked the next time.
-    fn add_for_all(&mut self, records: &mut [Record]) -> Result<()> {
+    /// anything else is not surely the same. The asker is then asked the next time. True where the plug-in was asked.
+    fn add_for_all(&mut self, records: &mut [Record]) -> Result<bool> {
         let lacks = |record: &&mut Record| record.standpoint.is_some() && record.of.is_none();
         let mut records: Vec<&mut Record> = records.iter_mut().filter(lacks).collect();
         let facts = &self.store.facts;
@@ -3551,7 +3612,7 @@ impl<'a> Engine<'a> {
         let mut questions: Vec<QuestionNo> = questions.collect::<Set<_>>().into_iter().collect();
         questions.sort_unstable();
         let has_own = questions.iter().any(|question| matches!(facts.questions.get(*question), Question::Own(..)));
-        let Some(at) = self.pending_at.filter(|_| has_own) else { return Ok(()) };
+        let Some(at) = self.pending_at.filter(|_| has_own) else { return Ok(false) };
         let listed = self.number(Question::Units(None));
         // What the plug-in says now is compared with the project as it is after that. A look from before it, as one for a unit
         // that was decided since these ran, says nothing of an edit between the two.
@@ -3577,7 +3638,7 @@ impl<'a> Engine<'a> {
                 with.entry(list.as_ptr()).or_insert_with(|| with_for_all(&self.today, &mut self.store.facts, list));
             *list = with.clone();
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Whether this note is what is found now. For one that depends on the asker that is known where what it rests on is the
