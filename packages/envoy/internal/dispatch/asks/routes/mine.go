@@ -198,11 +198,16 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	answers, err := h.myAnswers(r, person, asks.Page{Limit: limit, Offset: offset}, filters)
+	page := asks.Page{Limit: limit, Offset: offset}
+	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
+	if err == nil {
+		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
+	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	answers := h.myAnswers(r, said, total, page)
 	if len(answers.Rows) == 0 {
 		answers.Total = 0
 	}
@@ -215,11 +220,13 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 	if !ok {
 		return
 	}
-	answers, err := h.myAnswers(r, person, asks.Page(query.PageQuery), ownhistory.Filters{})
+	page := asks.Page(query.PageQuery)
+	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, ownhistory.Filters{}, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	answers := h.myAnswers(r, said, total, page)
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
 	for index := range answers.Rows {
 		items[index] = answers.Rows[index].MyAnswerItem
@@ -227,18 +234,14 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }
 
-func (h *Routes) myAnswers(r *http.Request, person model.Actor, page asks.Page, filters ownhistory.Filters) (displaymodel.MyAnswersResponse, error) {
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
-	if err != nil {
-		return displaymodel.MyAnswersResponse{}, err
-	}
+func (h *Routes) myAnswers(r *http.Request, said []asks.Said, total int, page asks.Page) displaymodel.MyAnswersResponse {
 	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
 	response := displaymodel.MyAnswersResponse{Rows: make([]displaymodel.MyAnswerRow, len(said)), Total: total, Limit: page.Limit, Offset: page.Offset}
 	for index, one := range said {
 		fillMyAnswer(&response.Rows[index], one, reader)
 	}
 	reader.Resolve()
-	return response, nil
+	return response
 }
 
 func fillMyAnswer(row *displaymodel.MyAnswerRow, said asks.Said, reader *texttrees.Reader) {
