@@ -41,6 +41,7 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_AZURE_EMBED_KEY_FILE":         "the copy gives its stub embedder's throwaway key as DISPATCH_AZURE_EMBED_KEY from the run's Secret",
 	"NATS_SERVICE_TOKEN_FILE":               "the copy's NATS runs without auth",
 	"NATS_NKEY_SEED_FILE":                   "the copy's NATS runs without auth",
+	"ENVOY_STREAMS_OPERATOR_MADE":           "production's stack sets no streamsOperatorMade (" + agentInfraNow + "dispatch/stacktransforms.go:48), so production renders none and the server's default applies, in production and in the copy alike",
 	"ENVOY_NATS_SOCKS5_PROXY":               "the copy's NATS is a Service of its own namespace, reached through no proxy",
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "production's stack sets no queue cap, so production renders none",
 	"DISPATCH_MERGE_WINDOW_CI_GATE":         "production's stack sets no mergeWindowCIGateRepos, so production renders none",
@@ -769,7 +770,6 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE": {"", whyNewer},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":     {"", whyNewer},
 	"DISPATCH_ISSUE_STREAM_BOUND":               {"", whyNewer},
-	"ENVOY_STREAMS_OPERATOR_MADE":               {"", "production's stack sets no streamsOperatorMade (" + agentInfraNow + "dispatch/stacktransforms.go:48), so production renders none and the server's default applies, in production and in the copy alike"},
 	"DISPATCH_MERGE_WRITER":                     {"", whyNewer + "; this build does not read its value"},
 
 	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"", whyNamedNowhere},

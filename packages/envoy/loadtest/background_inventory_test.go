@@ -20,11 +20,16 @@ import (
 
 const serverCommand = "../cmd/dispatch"
 
+// loopsOfManyStarts are the loops of which one function starts several of a kind: a connection's
+// keepers, and the two queues of log lines.
+var loopsOfManyStarts = []string{"NATS connection upkeep", "log lines"}
+
 // serverStartLoops names the loop of each start of background work in the server's package that is
 // no job of its job table.
 var serverStartLoops = map[string]string{
 	"startLines: eventline.Start":                           "event lines",
 	"startAccessLines: accesslog.NewLines":                  "access lines",
+	"startLogLines: accesslog.NewLines":                     "log lines",
 	"startRepackCluster: server.Wait":                       "repack check",
 	"startPprof: server.Close":                              "pprof",
 	"startPprof: server.Serve":                              "pprof",
@@ -244,7 +249,7 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 		started[loop] = append(started[loop], s.At)
 	}
 	for key, at := range byKey {
-		if len(at) > 1 && serverStartLoops[key] != "NATS connection upkeep" {
+		if len(at) > 1 && !slices.Contains(loopsOfManyStarts, serverStartLoops[key]) {
 			t.Errorf("%s starts at %v: one key for two starts, which the inventory cannot tell apart", key, at)
 		}
 	}
