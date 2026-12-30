@@ -338,7 +338,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 		}
 	}
 	end()
-	if bare || !checked || !terminal || len(records) == 0 || found != len(records) {
+	if bare || !checked || len(records) == 0 || found != len(records) {
 		return nil, nil
 	}
 	return records, paths
