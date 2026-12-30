@@ -38,7 +38,7 @@ func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 	rig.PrivateConversations(t)
 	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A post of alice's private conversation"))
 	var block string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select block_id from item_blocks where comment_id = $1`, post).Scan(&block); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select block_id from comment_blocks where comment_id = $1`, post).Scan(&block); err != nil {
 		t.Fatalf("read the post's block: %v", err)
 	}
 	for _, route := range []struct{ version, collection, field, blockField, refusal string }{
