@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The worker image carries the label `org.cybermonklabs.envoy.role-rules` with the value 2, which says that its daemon sends a refused message again under a new key, reads its stored notices, and sends to roles through the role service where `role_service` is set. `legion version --role-rules` prints the value, and the image's build fails where the two differ.
+time: 2026-12-30T22:00:00.000000Z
+custom:
+  Issue: INFRA-8526
