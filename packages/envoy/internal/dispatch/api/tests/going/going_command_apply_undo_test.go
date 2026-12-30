@@ -3,7 +3,6 @@
 package going_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -31,23 +29,7 @@ import (
 
 func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 	t.Helper()
-	return newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
-}
-
-func newHeaderCommandWitnessWithOptions(t *testing.T, options testserver.TestServerOptions) testserver.CommandWitness {
-	t.Helper()
-	mux, db, _, served := testserver.NewRegisteredTestServer(t, options)
-	return headerCommandWitness(mux, db, served, t.Context())
-}
-
-func headerCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) testserver.CommandWitness {
-	asPerson := func(login string) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-	return testserver.CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
+	return testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
 }
 
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
@@ -232,6 +214,13 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments})
 		apitest.RequireAgentCode(t, err, agentwire.CodeRowSkipped)
 		w.Unchanged(t, before)
+		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
+		told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan
+		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
+			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
+			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
+		}
 	})
 }
 
@@ -389,14 +378,14 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 	}
 }
 
-// A process carries out at most goingCallSlots rows at once. Behind one busy issue each holds one
+// A process carries out at most GoingCallSlots rows at once. Behind one busy issue each holds one
 // connection while its write waits, one more stands in line for the lock, and none is held once
 // every row waits for its next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
 	const rows, runsPerPerson = api.GoingCallSlotsForTest + 4, 3
 	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * api.GoingCallSlotsForTest })
-	w := newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
 	first := testserver.SeedCommandDocument(t, w)
@@ -512,7 +501,7 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	t.Parallel()
 	pauses := clocktest.New(time.Now())
-	f := testserver.SeedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
+	f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
 	registry := metrics.New()
 	f.Db.Pool.RegisterTurnMetrics(registry)
 	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
