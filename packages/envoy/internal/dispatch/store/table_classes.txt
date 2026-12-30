@@ -25,6 +25,7 @@ agent_activity_fill server content
 agent_read_tokens none issues
 agent_roster owned content
 agent_roster_state none content
+agent_sessions owned content
 agent_tokens server issues
 answer_agreements project content
 applied_deliveries server repositories
