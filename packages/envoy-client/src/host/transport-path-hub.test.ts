@@ -322,6 +322,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
       given,
       delivers,
       drops: () => connection?.reconnect(),
+      closes: () => connection?.close(),
       shows: (count: number) =>
         until(`${count} tokens to be shown`, () => shown.length >= count || dials >= 60),
       isToldOfTheList: () =>
@@ -425,6 +426,60 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
       expect(told).toEqual(["down", "up", "down", "rights end", "rights"]);
       await delivers("under the new rights");
       expect(session.shown).toEqual(["token-1", "token-2"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("zz review: a connection that closed whole is signed in anew with the admitted token, once refused never again", async () => {
+    const session = await admittedSession(
+      listedToken("token-2", "projects", rightsTo("ACME", "OPS"))
+    );
+    try {
+      await session.closes();
+      await until("the library to be told what follows the close", () => session.told.length >= 4);
+      expect(session.told).toEqual(["down", "up", "down", "up"]);
+      expect(session.shown).toEqual(["token-1", "token-1"]);
+      await session.delivers("after the close");
+      session.admits.clear();
+      await session.closes();
+      await session.shows(5);
+      expect(session.shown.slice(0, 5)).toEqual([
+        "token-1",
+        "token-1",
+        "token-1",
+        "token-2",
+        "token-2",
+      ]);
+      expect(session.shown.filter((token) => token === "token-1")).toHaveLength(3);
+      session.admits.add("token-2");
+      await until("the session to stand under the new list", () => session.told.at(-1) !== "down" && session.told.at(-1) !== "rights end");
+      await session.delivers("under the new list");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("zz review: a drop while the hub still refuses the new list brings the admitted token back, and the two do not take turns", async () => {
+    const session = await admittedSession(
+      listedToken("token-2", "projects", rightsTo("ACME", "OPS"))
+    );
+    try {
+      session.first.renewsAt = 0;
+      session.renewal.resolve();
+      await session.drops();
+      await session.shows(3);
+      await Bun.sleep(3_000);
+      const before = [...session.shown];
+      console.log("zz shown before", JSON.stringify(before), JSON.stringify(session.told));
+      await session.closes();
+      await Bun.sleep(4_000);
+      console.log("zz shown after", JSON.stringify(session.shown), JSON.stringify(session.told));
+      const turns = session.shown.filter((token, at) => at > 0 && token !== session.shown[at - 1]).length;
+      expect(turns).toBeLessThanOrEqual(5);
+      session.admits.add("token-2");
+      await until("the new list to stand", () => session.shown.at(-1) === "token-2" && session.told.at(-1) !== "down" && session.told.at(-1) !== "rights end");
+      await session.delivers("at the end");
     } finally {
       await session.close();
     }
