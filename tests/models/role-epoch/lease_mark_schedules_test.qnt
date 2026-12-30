@@ -3,11 +3,11 @@ module lease_mark_schedules_test {
   import lease_marks.* from "./lease_marks"
   import lease_mark_log.* from "./lease_mark_log"
   import lease_log.* from "./lease_log"
+  import lease_control_state.* from "./lease_control_state"
   import role_epoch_lease_steps.* from "./role_epoch_lease"
   import lease_replica.* from "./lease_replica"
   import lease_expiry.* from "./lease_expiry"
   import lease_retention.* from "./lease_retention"
-  import role_epoch.* from "./role_epoch"
 
   run markedHolderClaimAndReapTest = initMarkCase("suspend", 0)
     .then(applySuspend(1, 1, Set("a")))
@@ -61,9 +61,11 @@ module lease_mark_schedules_test {
       purge.outcome == { ...outcomeOf("purgeAdmission", "purged", clear.lease), project: "a", seq: 1, pub: 1 },
     }
   })
-  run minuteDrainsExpiryInDurableOrderTest = initMarkCase("markread", 14)
-    .then(markAdmit("a")).then(markCopy(1)).then(markIndex(1)).then(markStored(1, 0))
-    .then(expireMarkMail(1)).then(minutePass(0))
+  // Each step keeps the CONTROL state, as in the composed model, since the safety of a pass reads it.
+  run minuteDrainsExpiryInDurableOrderTest = all { initMarkCase("markread", 14), controls' = NO_CONTROLS }
+    .then(all { markAdmit("a"), controls' = controls }).then(all { markCopy(1), controls' = controls })
+    .then(all { markIndex(1), controls' = controls }).then(all { markStored(1, 0), controls' = controls })
+    .then(all { expireMarkMail(1), controls' = controls }).then(all { minutePass(0), controls' = controls })
     .expect(all {
       marks.witness.length() == 4,
       marks.witness[0].step == "passStart",
@@ -77,7 +79,8 @@ module lease_mark_schedules_test {
       marks.witness[3].lease.projects.get("a").slot == EMPTY_SLOT,
       bucket.records.keys().contains(1), minutePassSafety,
     })
-    .then(minutePass(0)).expect(bucket.records.keys().contains(1) and marks.witness.length() == 1 and minutePassSafety)
+    .then(all { minutePass(0), controls' = controls })
+    .expect(bucket.records.keys().contains(1) and marks.witness.length() == 1 and minutePassSafety)
   run minuteHoldsNoticeOnItsStartReadTest = initMarkCase("markread", 14).expect({
     val n = expiryFixture(now)
     val held = { ...n, bucket: { ...n.bucket, records: n.bucket.records.setBy(1, r => { ...r, state: "accepting" }) } }

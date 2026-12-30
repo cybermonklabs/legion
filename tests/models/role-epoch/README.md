@@ -52,7 +52,7 @@ Each admission record also keeps whether its first conditional decision to retur
 The Go replay supplies concrete times that put a semantic admission purge at least 72 hours after that first answer and runs the core's settlement and purge decisions.
 The model has no numeric wall clock for this horizon; the core's fake-store regressions prove refusal before the boundary and eligibility at the boundary.
 
-At `deep`, TLC gets today's claims, in `role_epoch.qnt` alone. It finds their four witnesses, but its search does not finish at the present bounds: after 30 minutes, at depth 9, it had 43 million states and had searched 6% of them. So it gives no result for the claims' properties and their faults, which only the samples check.
+At `deep`, TLC gets the [suspend mark's corpora](#suspend-marks-and-mark-reads) and today's claims, those of `role_epoch.qnt` alone. It finds the claims' four witnesses, but their search does not finish at the present bounds: after 30 minutes, at depth 9, it had 43 million states and had searched 6% of them. So it gives no result for the claims' properties and their faults, which only the samples check.
 The lease's properties, witnesses and faults are only sampled there, with 200,000 samples of 40 steps, so a pass is no proof for them.
 TLC could not finish a search of the lease, whose revisions, generations, tokens, nonces and activation ids rise without a limit.
 Each property runs in one leg, with its faults.
@@ -213,19 +213,19 @@ The four recipient-refusal faults:
 ## Suspend marks and mark reads
 
 The suspend-mark and mark-read corpora use the same lease, mailbox, admission records, epoch history and replica value as the baseline model.
-`lease_mark_log.qnt` holds the mark state, `lease_marks.qnt` the decisions and `lease_mark_schedules.qnt` the schedules and fairness.
-The properties are in `role_epoch_lease.qnt` with the other properties of the composed model.
+`lease_mark_log.qnt` holds the mark state, `lease_marks.qnt` the decisions, `lease_mark_safety.qnt` the safety properties, each a definition over the state that its caller passes, and `lease_mark_schedules.qnt` the schedules, the fairness and the progress properties.
 A trace takes one of 10 suspend-mark or 18 mark-read scenarios: a fixed run of 24 steps, after which only the minute pass, the soft claim's one retry, view catch-up and repair go on.
-The focus modules `role_epoch_lease_suspend` and `role_epoch_lease_markread` start one corpus each, and `role_epoch_lease_marks_finite` starts either, for TLC.
+In the composed model, the focus modules `role_epoch_lease_suspend` and `role_epoch_lease_markread` start one corpus each, for the samples and the Go replay.
 The baseline focus list and sample draw do not include them.
 
-Modules that feed the TLA+ compiler reach each definition and state variable by one name.
-The composition therefore imports `role_epoch` and the mark modules unqualified, and the claims model's start, step and properties have names that do not clash with the composition's.
-The main and finite modules import the composed model as `S` and come after the focus modules in the compiler's order.
-Without this, the compiler gives one definition two copies and can lose the copy that a property names.
+[`lease_marks_finite.qnt`](lease_marks_finite.qnt) is what TLC searches.
+Its module `role_epoch_lease_marks_finite` starts either corpus and takes the corpora's steps alone.
+Its module `role_epoch_claims` is the model of `role_epoch.qnt` with nothing added, since `depths.<depth>.exhaustive` names one main file for all of its modules.
 
-The start uses `startLease`, while each step uses `apply`, because the TLA+ compiler rewrites start assignments as equations.
-Both assign all eight lease variables, and mark corpus starts and steps also initialize and preserve the independent CONTROL state.
+Quint turns a module into TLA+ only where each definition reaches it by one name, and where no local or parameter bears the name of a definition.
+So the finite module imports the files of its state and not the composed model, whose `lease_control.qnt` does not translate.
+A scenario's start assigns each variable itself, because the compiler rewrites a start's assignments as equations and refuses an action that the start shares with a step.
+The corpora's starts and steps also initialize and preserve the independent CONTROL state.
 
 The supplied project set belongs to the mark that stands.
 It is an approved model input, not a choice of runtime entitlement authority.
@@ -257,8 +257,11 @@ The temporal properties assume weak fairness on each replica's minute pass, view
 `P1b` and `P3` state their formula for each message, binding and N.
 The schedule phase stops at 24, retries and writebacks are bounded, wakes and debts are sets, and a minute replaces its bounded witness instead of appending to it across calls.
 
-The six safety properties are `temporal` as `always` of a state predicate in the main and finite modules, so that TLC checks them there with the other three and the baseline's exhaustive module stays as it is.
-The manifest's `marks` leg at `ci`, and its `suspend-marks` and `mark-reads` legs at `deep`, retain the nine properties and the sixteen faults; `minutePassSafety` adds the baseline-state checks to both exhaustive depths.
+The six safety properties are `temporal` as `always` of a state predicate in the main and finite modules, so that TLC checks them there with the other three and the claims' exhaustive search stays as it is.
+The manifest's `marks` leg at `ci`, and its `suspend-marks` and `mark-reads` legs at `deep`, check the nine properties, their sixteen faults and `minutePassSafety`.
+The search ends: the correct model has 940 distinct states, at a depth of 29.
+At `ci`, `exhaustive.properties` names those ten alone, so the claims are only sampled there, as without the corpora.
+`minutePassSafety` is the claims' three, the lease's thirty-five and CONTROL's ten safety properties at each outer state and at each durable state that a minute pass went through, by the same definitions that the composed model checks.
 
 `TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItSuspendMarks` and `TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItMarkReads` check the safety properties in Go on every state of 200 traces, that the traces reach every scenario and that each reaches its last step, and that each safety fault gives a trace that breaks its property.
 TLC alone decides `P1b`, `P3`, `P5` and their faults, since a finite trace shows no liveness.
@@ -270,10 +273,9 @@ It compares actual owner-lane message identities, bodies, missing and extra outp
 Timed wake re-stores are expected from qualified model mail and the unchanged mapped step times; they are never learned from actual output.
 Each minute transition composes the baseline marker, notice, atomic slot-clear/settlement and eligible admission-purge helpers once over the pass's initial listing and start reads.
 The ordered witness retains each intermediate full lease-world state; the replay snapshots the real stores after each durable operation, including lost acknowledgements and unchanged attempts.
-The baseline safety predicates apply at outer states and each witness state, with `minutePassSafety` checked at both exhaustive depths.
+The Go checks apply the baseline safety properties at outer states and each witness state too.
 First-answer retention is separate from copy age: the replay checks the model's horizon against the first committed authorized answer time.
 The replay does not advance time to make a purge eligible.
-The minute witness and its controls require execution on the integrated source; this description claims no passing replay.
 
 The forward and page-bound faults:
 
@@ -302,7 +304,7 @@ The twelve CONTROL faults:
 Each holding case runs its focus module with `modelreplay.Quint` at seed `0x7348`, with 200 traces and samples of 30 steps, and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect whose pair is below the pair its request read is refused and commits nothing, whatever the destination stored) and that the traces reach the witnesses and rules that focus names; each witness and rule is named by a focus.
 A group of faults applies each fault to a copy of this directory, has Quint search the fault's focus at that seed for a violation of the fault's property, stopping at the first, and requires that trace to break the property in Go.
 `epochCodeAgrees` is the tests whose names begin with [`TestTheRoleEpochCodeFollowsTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go): the claims' replay, two groups of lease foci, four groups of schedules, and the CONTROL focus and its schedules ([`lease_control_schedules.qnt`](lease_control_schedules.qnt)), which replay the traces against the code and compare the state after each step with the model's.
-All are in the go_test `//packages/envoy/modelreplay/roleepoch:roleepoch_test`, whose 33 public shard targets run the `go-tests` leg of the manifest entry's `ci` depth; the model target `//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch` runs its `quint` leg, the typecheck, the Quint tests, the simulation and the planted faults, with the pinned Quint.
+All are in the go_test `//packages/envoy/modelreplay/roleepoch:roleepoch_test`, whose 39 public shard targets run the `go-tests` leg of the manifest entry's `ci` depth; the model target `//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch` runs its `quint` leg, the typecheck, the Quint tests, the simulation and the planted faults, with the pinned Quint.
 Install the pinned Quint tools as described in [Tools](../README.md#tools), then run from `packages/envoy`:
 
 ```sh
@@ -323,4 +325,5 @@ Of the baseline lease concerns it leaves out:
 - A pending slot whose send has neither record nor copy, and a race on the atomic clear of a slot and its record: no trace reaches the first, and the clear is one step.
 - The sweep watermark, and a lease value per generation: a move carries the latest lease, and a resumed move reads only the last pair granted at its generation.
 - The outcome of the host's own steps, such as a native admission or a local stop, and the time a copy ages, which the replay takes as given: no decision of the core makes them.
+
 The protocol excludes an outside rollback of the object together with a loss of the lease bucket, so a trace has at most one of them, and a bucket is recreated only while the object serves.

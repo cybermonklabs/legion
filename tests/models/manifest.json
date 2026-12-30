@@ -41,61 +41,61 @@
         { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
         { "name": "noFormerHolderAtAnEnvoyRouteAfterTheAnswer", "kind": "hold" },
         { "name": "epochNeverRepeatsOrFalls", "kind": "hold" },
-        { "name": "leaseEpochNeverRepeatsOrFalls", "kind": "hold" },
-        { "name": "firstLeaseExceedsLegacy", "kind": "hold" },
-        { "name": "oneServingSide", "kind": "hold" },
-        { "name": "formerHolderNeverMovesProgress", "kind": "hold" },
-        { "name": "progressOnlyForSeenProjects", "kind": "hold" },
-        { "name": "oneDecisionPerMessage", "kind": "hold" },
-        { "name": "everyDecisionReachesSender", "kind": "hold" },
-        { "name": "toldDecisionNeverMadeAgain", "kind": "hold" },
-        { "name": "answeredWritesSurvive", "kind": "hold" },
-        { "name": "staleWritesMissCurrentGeneration", "kind": "hold" },
-        { "name": "servesOnlyACompleteGeneration", "kind": "hold" },
-        { "name": "noCreditPastUndecidedCopy", "kind": "hold" },
-        { "name": "noExpiryPastUndecidedCopy", "kind": "hold" },
-        { "name": "handledRisesOnlyByReceipt", "kind": "hold" },
-        { "name": "gapsKeepDurableEvidence", "kind": "hold" },
-        { "name": "protectedOriginalsKept", "kind": "hold" },
-        { "name": "lossMarkersUseCurrentCoordinates", "kind": "hold" },
-        { "name": "gapBeforeLaterMail", "kind": "hold" },
-        { "name": "decidedCopyNeverData", "kind": "hold" },
-        { "name": "everyRetainedCopyHasRecord", "kind": "hold" },
-        { "name": "hostSeesWidenedCoverage", "kind": "hold" },
-        { "name": "retentionStaysBounded", "kind": "hold" },
-        { "name": "continuationCompletesWithinItsPages", "kind": "hold" },
-        { "name": "sendAnswerIsStored", "kind": "hold" },
-        { "name": "refusalPassesOnlyAfterDeadLetter", "kind": "hold" },
-        { "name": "refusalEarnsNoCredit", "kind": "hold" },
-        { "name": "noAuthorityAfterExpiry", "kind": "hold" },
-        { "name": "knownUnreadIsTrue", "kind": "hold" },
-        { "name": "exposureCoversLiveAttempts", "kind": "hold" },
-        { "name": "cancellationProvesNoAttempt", "kind": "hold" },
-        { "name": "cancelledNeverAdmitted", "kind": "hold" },
-        { "name": "validClaimAuthorized", "kind": "hold" },
-        { "name": "noticeKeepsFrozenReadState", "kind": "hold" },
-        { "name": "activationGrantsNothingUntilCommit", "kind": "hold" },
-        { "name": "suspendMarkClaims", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "suspendMarkWakes", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P0", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P1a", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P1b", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P2", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P3", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P4", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "P5", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "minutePassSafety", "kind": "hold", "temporal": true, "stage": "exhaustive" },
-        { "name": "forwardRecordIsExact", "kind": "hold" },
-        { "name": "controlActsAtMostOnce", "kind": "hold" },
-        { "name": "controlClaimsHaveOneWinner", "kind": "hold" },
-        { "name": "controlKnownResultReplays", "kind": "hold" },
-        { "name": "controlUncertainNeverRunsAgain", "kind": "hold" },
-        { "name": "controlOnlyTheWinnerResolves", "kind": "hold" },
-        { "name": "controlReuseHasNoEffect", "kind": "hold" },
-        { "name": "controlNoStartUnderActivation", "kind": "hold" },
-        { "name": "controlHeadCountsOperations", "kind": "hold" },
-        { "name": "controlMoveDecidesEachOpenId", "kind": "hold" },
-        { "name": "controlClosesWhatItDecided", "kind": "hold" },
+        { "name": "leaseEpochNeverRepeatsOrFalls", "kind": "hold", "stage": "simulate" },
+        { "name": "firstLeaseExceedsLegacy", "kind": "hold", "stage": "simulate" },
+        { "name": "oneServingSide", "kind": "hold", "stage": "simulate" },
+        { "name": "formerHolderNeverMovesProgress", "kind": "hold", "stage": "simulate" },
+        { "name": "progressOnlyForSeenProjects", "kind": "hold", "stage": "simulate" },
+        { "name": "oneDecisionPerMessage", "kind": "hold", "stage": "simulate" },
+        { "name": "everyDecisionReachesSender", "kind": "hold", "stage": "simulate" },
+        { "name": "toldDecisionNeverMadeAgain", "kind": "hold", "stage": "simulate" },
+        { "name": "answeredWritesSurvive", "kind": "hold", "stage": "simulate" },
+        { "name": "staleWritesMissCurrentGeneration", "kind": "hold", "stage": "simulate" },
+        { "name": "servesOnlyACompleteGeneration", "kind": "hold", "stage": "simulate" },
+        { "name": "noCreditPastUndecidedCopy", "kind": "hold", "stage": "simulate" },
+        { "name": "noExpiryPastUndecidedCopy", "kind": "hold", "stage": "simulate" },
+        { "name": "handledRisesOnlyByReceipt", "kind": "hold", "stage": "simulate" },
+        { "name": "gapsKeepDurableEvidence", "kind": "hold", "stage": "simulate" },
+        { "name": "protectedOriginalsKept", "kind": "hold", "stage": "simulate" },
+        { "name": "lossMarkersUseCurrentCoordinates", "kind": "hold", "stage": "simulate" },
+        { "name": "gapBeforeLaterMail", "kind": "hold", "stage": "simulate" },
+        { "name": "decidedCopyNeverData", "kind": "hold", "stage": "simulate" },
+        { "name": "everyRetainedCopyHasRecord", "kind": "hold", "stage": "simulate" },
+        { "name": "hostSeesWidenedCoverage", "kind": "hold", "stage": "simulate" },
+        { "name": "retentionStaysBounded", "kind": "hold", "stage": "simulate" },
+        { "name": "continuationCompletesWithinItsPages", "kind": "hold", "stage": "simulate" },
+        { "name": "sendAnswerIsStored", "kind": "hold", "stage": "simulate" },
+        { "name": "refusalPassesOnlyAfterDeadLetter", "kind": "hold", "stage": "simulate" },
+        { "name": "refusalEarnsNoCredit", "kind": "hold", "stage": "simulate" },
+        { "name": "noAuthorityAfterExpiry", "kind": "hold", "stage": "simulate" },
+        { "name": "knownUnreadIsTrue", "kind": "hold", "stage": "simulate" },
+        { "name": "exposureCoversLiveAttempts", "kind": "hold", "stage": "simulate" },
+        { "name": "cancellationProvesNoAttempt", "kind": "hold", "stage": "simulate" },
+        { "name": "cancelledNeverAdmitted", "kind": "hold", "stage": "simulate" },
+        { "name": "validClaimAuthorized", "kind": "hold", "stage": "simulate" },
+        { "name": "noticeKeepsFrozenReadState", "kind": "hold", "stage": "simulate" },
+        { "name": "activationGrantsNothingUntilCommit", "kind": "hold", "stage": "simulate" },
+        { "name": "suspendMarkClaims", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "suspendMarkWakes", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P0", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P1a", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P1b", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P2", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P3", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P4", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "P5", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "minutePassSafety", "kind": "hold", "temporal": true, "stage": "exhaustive", "timeout": "5m" },
+        { "name": "forwardRecordIsExact", "kind": "hold", "stage": "simulate" },
+        { "name": "controlActsAtMostOnce", "kind": "hold", "stage": "simulate" },
+        { "name": "controlClaimsHaveOneWinner", "kind": "hold", "stage": "simulate" },
+        { "name": "controlKnownResultReplays", "kind": "hold", "stage": "simulate" },
+        { "name": "controlUncertainNeverRunsAgain", "kind": "hold", "stage": "simulate" },
+        { "name": "controlOnlyTheWinnerResolves", "kind": "hold", "stage": "simulate" },
+        { "name": "controlReuseHasNoEffect", "kind": "hold", "stage": "simulate" },
+        { "name": "controlNoStartUnderActivation", "kind": "hold", "stage": "simulate" },
+        { "name": "controlHeadCountsOperations", "kind": "hold", "stage": "simulate" },
+        { "name": "controlMoveDecidesEachOpenId", "kind": "hold", "stage": "simulate" },
+        { "name": "controlClosesWhatItDecided", "kind": "hold", "stage": "simulate" },
         { "name": "holderChanged", "kind": "witness" },
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
@@ -421,82 +421,98 @@
         {
           "name": "soft-claim-takes-marked-holder",
           "patch": "tests/models/role-epoch/faults/soft-claim-takes-marked-holder.patch",
-          "violates": "suspendMarkClaims"
+          "violates": "suspendMarkClaims",
+          "timeout": "5m"
         },
         {
           "name": "reap-takes-marked-holder",
           "patch": "tests/models/role-epoch/faults/reap-takes-marked-holder.patch",
-          "violates": "suspendMarkClaims"
+          "violates": "suspendMarkClaims",
+          "timeout": "5m"
         },
         {
           "name": "mark-protects-after-end",
           "patch": "tests/models/role-epoch/faults/mark-protects-after-end.patch",
-          "violates": "suspendMarkClaims"
+          "violates": "suspendMarkClaims",
+          "timeout": "5m"
         },
         {
           "name": "wake-scoped-by-other-mark",
           "patch": "tests/models/role-epoch/faults/wake-scoped-by-other-mark.patch",
-          "violates": "suspendMarkWakes"
+          "violates": "suspendMarkWakes",
+          "timeout": "5m"
         },
         {
           "name": "same-n-retry-wakes-again",
           "patch": "tests/models/role-epoch/faults/same-n-retry-wakes-again.patch",
-          "violates": "suspendMarkWakes"
+          "violates": "suspendMarkWakes",
+          "timeout": "5m"
         },
         {
           "name": "lagging-lease-read",
           "patch": "tests/models/role-epoch/faults/lagging-lease-read.patch",
-          "violates": "P0"
+          "violates": "P0",
+          "timeout": "5m"
         },
         {
           "name": "stale-none-waits-fence",
           "patch": "tests/models/role-epoch/faults/stale-none-waits-fence.patch",
-          "violates": "P0"
+          "violates": "P0",
+          "timeout": "5m"
         },
         {
           "name": "wake-at-admission",
           "patch": "tests/models/role-epoch/faults/wake-at-admission.patch",
-          "violates": "P1a"
+          "violates": "P1a",
+          "timeout": "5m"
         },
         {
           "name": "missing-stream-as-no-mark",
           "patch": "tests/models/role-epoch/faults/missing-stream-as-no-mark.patch",
-          "violates": "P2"
+          "violates": "P2",
+          "timeout": "5m"
         },
         {
           "name": "withheld-wake-never-given",
           "patch": "tests/models/role-epoch/faults/withheld-wake-never-given.patch",
-          "violates": "P1b"
+          "violates": "P1b",
+          "timeout": "5m"
         },
         {
           "name": "soft-claim-on-unread-mark",
           "patch": "tests/models/role-epoch/faults/soft-claim-on-unread-mark.patch",
-          "violates": "P2"
+          "violates": "P2",
+          "timeout": "5m"
         },
         {
           "name": "soft-claim-on-stale-ended-mark",
           "patch": "tests/models/role-epoch/faults/soft-claim-on-stale-ended-mark.patch",
-          "violates": "P2"
+          "violates": "P2",
+          "timeout": "5m"
         },
         {
           "name": "wake-dropped-on-lagging-mark-read",
           "patch": "tests/models/role-epoch/faults/wake-dropped-on-lagging-mark-read.patch",
-          "violates": "P1b"
+          "violates": "P1b",
+          "timeout": "5m"
         },
         {
           "name": "role-taken-without-f-at-full-bucket",
           "patch": "tests/models/role-epoch/faults/role-taken-without-f-at-full-bucket.patch",
-          "violates": "P4"
+          "violates": "P4",
+          "timeout": "5m"
         },
         {
           "name": "role-taken-at-full-bucket",
           "patch": "tests/models/role-epoch/faults/role-taken-at-full-bucket.patch",
-          "violates": "P4"
+          "violates": "P4",
+          "timeout": "5m"
         },
         {
           "name": "takeover-stays-unavailable-after-room",
           "patch": "tests/models/role-epoch/faults/takeover-stays-unavailable-after-room.patch",
-          "violates": "P5"
+          "violates": "P5",
+          "timeout": "5m"
         },
         {
           "name": "prefixed-forward-changes-record",
@@ -584,9 +600,11 @@
           ],
           "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 },
           "exhaustive": {
+            "main": "lease_marks_finite.qnt",
+            "module": "role_epoch_claims",
+            "temporal_module": "role_epoch_lease_marks_finite",
             "workers": 1,
             "heap": "1G",
-            "temporal_module": "role_epoch_lease_marks_finite",
             "properties": ["suspendMarkClaims", "suspendMarkWakes", "P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "minutePassSafety"]
           }
         },
@@ -763,7 +781,13 @@
             }
           ],
           "simulate": { "samples": 200000, "steps": 40, "timeout": "60m" },
-          "exhaustive": { "workers": 2, "heap": "4G", "temporal_module": "role_epoch_lease_marks_finite" }
+          "exhaustive": {
+            "main": "lease_marks_finite.qnt",
+            "module": "role_epoch_claims",
+            "temporal_module": "role_epoch_lease_marks_finite",
+            "workers": 2,
+            "heap": "4G"
+          }
         }
       },
       "inputs": []

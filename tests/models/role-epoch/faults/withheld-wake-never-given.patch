@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -440,3 +440,3 @@
+@@ -351,3 +351,3 @@
      val canRead = markReadable(marks.log) and marks.views.get(r).kind == "leader"
 -    val minuteMarks = if (canRead) passWork(marks, lease) else marks
 +    val minuteMarks = if (canRead) { ...marks, settled: marks.settled.union(marks.withheld) } else marks

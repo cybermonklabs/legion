@@ -155,13 +155,13 @@ module lease_marks {
     val read = afterMarkRead(marks, r, e)
     val current = { ...mail, stage: "stored", storedAt: marks.phase + 1 }
     val owed = lease.holder == "s1" and marks.log.owner.state == "standing" and marks.log.owner.projects.contains(mail.project)
-    val stored = { ...read, mail: read.mail.set(pub, current), obligations: read.obligations.union(if (owed) Set(obligation(pub, marks.log.owner)) else Set()) }
+    val kept = { ...read, mail: read.mail.set(pub, current), obligations: read.obligations.union(if (owed) Set(obligation(pub, marks.log.owner)) else Set()) }
     val wakeMark = if (e.state == "standing") e.record else NO_SUSPEND
-    val wake = if (lease.holder == "s1" and wakeMark.state == "standing") wakeMail(stored, pub, wakeMark) else stored
-    val written = if (owed and not(woke(wake, obligation(pub, marks.log.owner)))) { ...wake, withheld: wake.withheld.union(Set(work("wake", pub, marks.log.owner))) } else wake
+    val wake = if (lease.holder == "s1" and wakeMark.state == "standing") wakeMail(kept, pub, wakeMark) else kept
+    val withheld = if (owed and not(woke(wake, obligation(pub, marks.log.owner)))) { ...wake, withheld: wake.withheld.union(Set(work("wake", pub, marks.log.owner))) } else wake
     all {
       mail.stage == "indexed",
-      markCommit({ ...written, last: { ...markEvent("markStored", "stored", r, e), pub: pub, project: mail.project, storeMark: if (e.taken) (if (e.state == "standing") e.record else NO_SUSPEND) else marks.log.record } }, {
+      markCommit({ ...withheld, last: { ...markEvent("markStored", "stored", r, e), pub: pub, project: mail.project, storeMark: if (e.taken) (if (e.state == "standing") e.record else NO_SUSPEND) else marks.log.record } }, {
         ...now, bucket: { ...bucket, seq: bucket.seq + 1, records: bucket.records.setBy(pub, record => { ...record, answered: true }) },
         ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: mail.seq, history: mailbox.history, generation: lease.pair.generation, project: mail.project }) },
         outcome: { ...outcomeOf("markStored", "stored", lease), pub: pub, seq: mail.seq, project: mail.project },
@@ -280,13 +280,13 @@ module lease_marks {
     val standing = m.log.record.state == "standing"
     val mark = m.log.record
     val visible = waitingMail(m, l, mark.projects).filter(pub => not(m.mail.get(pub).ignored))
-    val given = if (standing) visible.fold(m, (woken, pub) => wakeMail(woken, pub, mark)) else m
+    val waked = if (standing) visible.fold(m, (woken, pub) => wakeMail(woken, pub, mark)) else m
     val ended = m.withheld.filter(w => not(standing) or w.binding != mark.binding or w.n != mark.n or (w.kind == "answer" and visible != Set()) or (w.kind == "wake" and not(visible.contains(w.pub))))
     val answers = if (standing and visible == Set()) m.withheld.filter(w => w.kind == "answer" and w.binding == mark.binding and w.n == mark.n) else Set()
-    { ...given, settled: given.settled.union(ended).union(answers) }
+    { ...waked, settled: waked.settled.union(ended).union(answers) }
   }
-  pure def passState(n: Now, step: str, p: str, pub: int): PassWitness = {
-    step: step, project: p, pub: pub,
+  pure def passState(n: Now, name: str, p: str, pub: int): PassWitness = {
+    step: name, project: p, pub: pub,
     lease: n.lease, bucket: n.bucket, mailbox: n.mailbox, world: n.world, ledger: n.ledger,
     outcome: n.outcome, forward: n.forward,
     serving: n.replicas.serving, recovering: n.replicas.recovering, scanTarget: n.replicas.scan.target,
@@ -346,96 +346,6 @@ module lease_marks {
     if (leader) range(1, start.bucket.pubs + 1).foldl(drained, (acc, pub) =>
       if (start.bucket.records.keys().contains(pub) and start.replicas.marks.mail.keys().contains(pub)) passAdmission(acc, start, pub) else acc)
     else drained
-  }
-  def minuteBaselineSafe(w: PassWitness): bool = {
-    val l = w.lease
-    val b = w.bucket
-    val m = w.mailbox
-    val g = w.ledger
-    val o = w.outcome
-    val f = w.forward
-    val live = liveDecisions(g)
-    def state(p: str): Project = l.projects.get(p)
-    def owed(pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).owed
-    def attempts(pub: int): Set[Attempt] = w.world.attempts.keys().map(x => w.world.attempts.get(x)).filter(a => a.pub == pub)
-    val receipts = Set("receipt", "staleReceipt", "completeAttempt", "cancelReceipt", "scanPage")
-    all {
-      g.pairs.indices().forall(i => i == 0 or pairBelow(g.pairs[i - 1], g.pairs[i])),
-      (w.serving and l.state == "active" and g.pairs.length() > 0) implies l.pair == g.pairs[g.pairs.length() - 1],
-      l.state == "active" implies pairBelow(legacyPair(lastGiven(given.get(LEASE_ROLE))), l.pair),
-      not(l.state == "active" and w.world.listener == "open"),
-      (receipts.contains(o.name) and o.after > o.before) implies (o.who == o.holder and o.pair == o.leasePair),
-      (receipts.contains(o.name) and o.after > o.before) implies (SEES.keys().contains(o.who) and SEES.get(o.who).contains(o.project)),
-      live.forall(d => live.forall(e => e.pub != d.pub or e == d)),
-      live.forall(d => Set("expired", "lost", "refused").contains(d.kind) implies (
-        m.notices.exists(n => n.pub == d.pub and n.nonce == d.nonce) or
-        PROJECTS.exists(p => state(p).slot.pub == d.pub and state(p).slot.nonce == d.nonce) or owed(d.pub))),
-      b.records.keys().forall(pub => {
-        val told = noticesOf(m, pub, b.records.get(pub).original)
-        told.size() <= 1 and live.forall(d => d.pub != pub or told.forall(n => n.reason == d.kind))
-      }),
-      w.serving implies g.answered.forall(write => b.generations.keys().contains(b.stamp.gen) and b.generations.get(b.stamp.gen).writes.contains(write)),
-      (o.name == "attemptWrite" and o.result == "current") implies o.generation == w.world.object.generation,
-      w.serving implies all {
-        b.stamp.kind == "serving", b.generations.keys().contains(b.stamp.gen),
-        b.generations.get(b.stamp.gen).complete,
-        b.generations.get(b.stamp.gen).lease or not(b.generations.keys().exists(k => k < b.stamp.gen and b.generations.get(k).lease)),
-      },
-      PROJECTS.forall(p => dataOf(m, p).forall(s => s <= state(p).handled implies decidedPub(g, m.entries.get(s).pub))),
-      PROJECTS.forall(p => dataOf(m, p).forall(s => s <= state(p).floor implies decidedPub(g, m.entries.get(s).pub))),
-      o.after > o.before implies receipts.union(Set("refusalMove")).contains(o.name),
-      w.recovering or live.forall(d => not(Set("expired", "lost").contains(d.kind)) or {
-        val held = m.entries.keys().filter(s => m.entries.get(s).pub == d.pub and m.entries.get(s).project == d.project)
-        val pr = state(d.project)
-        val needed = pr.slot.pub != d.pub and not(owed(d.pub)) and held.exists(s => s > pr.handled)
-        needed implies held.exists(s => (m.entries.get(s).present and m.entries.get(s).kind != "data") or covers(pr.range, s))
-      }),
-      PROJECTS.forall(p => dataOf(m, p).forall(s => (s > state(p).handled and not(covers(state(p).range, s))) implies m.entries.get(s).present)),
-      m.entries.keys().forall(s => Set("bound", "loss").contains(m.entries.get(s).kind) implies m.entries.get(s).gapSeq == s),
-      live.forall(d => not(Set("expired", "lost").contains(d.kind)) or seqOf(m, d.pub) > 0 or
-        (b.records.keys().contains(d.pub) and b.records.get(d.pub).origin == "old_record") or
-        (b.records.keys().contains(d.pub) and b.records.get(d.pub).seq <= state(d.project).handled) or
-        m.entries.keys().forall(s => not(isData(m, s)) or m.entries.get(s).project != d.project or s <= m.base or
-          m.entries.keys().exists(t => t < s and m.entries.get(t).kind != "data" and m.entries.get(t).pub == d.pub))),
-      not(o.name == "deliver" and o.result == "data" and o.decided),
-      w.recovering or m.entries.keys().forall(s => not(isData(m, s)) or not(m.entries.get(s).present) or b.records.keys().contains(m.entries.get(s).pub) or decidedPub(g, m.entries.get(s).pub)),
-      PROJECTS.forall(p => {
-        val desc = state(p).range
-        not(desc.through > 0 and w.world.host.ranges.contains(desc.identity)) or
-          1.to(MAX_SEQ).forall(s => not(covers(desc, s)) or w.world.host.ranges.exists(r => r.from < s and s <= r.through))
-      }),
-      m.entries.keys().forall(s => {
-        val e = m.entries.get(s)
-        e.age < 3 or not(e.present) or covers(state(e.project).range, s)
-      }),
-      if (w.scanTarget > 0) g.pages < g.span else g.pages <= g.span,
-      (Set("publish", "publishDuplicate", "writeIndex", "retrySend").contains(o.name) and o.result == "stored") implies all {
-        decidedPub(g, o.pub) or (hasEntry(m, o.seq) and m.entries.get(o.seq).kind != "marker" and m.entries.get(o.seq).pub == o.pub),
-        o.generation == l.pair.generation,
-      },
-      live.forall(d => d.kind != "refused" or seqOf(m, d.pub) == 0 or seqOf(m, d.pub) > state(d.project).handled or m.deadLetters.exists(x => x.pub == d.pub)),
-      live.forall(d => d.kind != "refused" or not(live.exists(e => e.pub == d.pub and e.kind == "handled"))),
-      (Set("inputClaim", "replayClaim").contains(o.name) and o.result == "authorized") implies not(o.covered),
-      live.forall(d => d.readState != "unread" or (attempts(d.pub).forall(a => a.state == "ended") and not(w.world.exposed.contains(seqOf(m, d.pub))))),
-      w.world.attempts.keys().forall(x => {
-        val a = w.world.attempts.get(x)
-        val pr = state(a.project)
-        val bound = if (pr.owner.attempt == x) max2(pr.exposed, pr.uncertain) else pr.uncertain
-        a.state == "ended" or a.seq <= pr.handled or a.seq <= bound or recordUncertain(b, a.pub)
-      }),
-      live.forall(d => d.kind != "cancelled" or attempts(d.pub).forall(a => a.state == "ended")),
-      live.forall(d => d.kind != "cancelled" or attempts(d.pub).forall(a => a.state != "admitted")),
-      (o.name == "inputClaim" and o.valid) implies o.result == "authorized",
-      m.notices.forall(n => g.decisions.exists(d => d.pub == n.pub and d.nonce == n.nonce and d.readState == n.readState)),
-      l.state != "active" implies (l.holder == "" and l.pair == NO_PAIR),
-      f.count == f.sends.keys().filter(pub => f.sends.get(pub).form == "legacy" and f.sends.get(pub).state == "accepting").size(),
-      f.barrier == maxOf(f.observed.filter(x => f.sends.get(x.pub).form == "legacy" and f.sends.get(x.pub).state == "stored").map(x => x.at)),
-    }
-  }
-  val minutePassSafety = all {
-    minuteBaselineSafe(passState(now, "endpoint", "", 0)),
-    marks.witness.indices().forall(i =>
-      marks.witness[i].world.object.generation == world.object.generation and minuteBaselineSafe(marks.witness[i])),
   }
   action minutePass(r: int): bool = {
     val canRead = markReadable(marks.log) and marks.views.get(r).kind == "leader"

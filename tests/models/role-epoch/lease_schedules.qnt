@@ -21,7 +21,7 @@ module lease_schedules {
 
   // A schedule starts from today's claims and the lease state start. It assigns no focus: its
   // steps are named, so no focus chooses among them.
-  action startAt(start: Now): bool = all { R::claimsInit, apply(start) }
+  action startAt(start: Now): bool = all { R::init, apply(start) }
 
   // The request of a step called name, which answers answer where the model takes it.
   pure def asked(name: str, answer: str): Outcome = { ...NO_OUTCOME, name: name, result: answer }

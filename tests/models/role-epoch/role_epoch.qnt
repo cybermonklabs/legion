@@ -106,7 +106,7 @@ module role_epoch {
     raises' = raises,
   }
 
-  action claimsInit = all {
+  action init = all {
     store' = ROLES.mapBy(_ => NOTHING),
     backup' = ROLES.mapBy(_ => NOTHING),
     clock' = 0,
@@ -368,7 +368,7 @@ module role_epoch {
     }
   }
 
-  action claimsNext = any {
+  action step = any {
     nondet role = ROLES.oneOf()
     nondet session = SESSIONS.oneOf()
     nondet process = PROCESSES.union(Set(NO_PROCESS)).oneOf()
@@ -396,11 +396,6 @@ module role_epoch {
   // The properties are vals: `quint run` checks each declared invariant by itself, and a planted
   // fault's run must still write its traces, which TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt
   // reads. `models run` names each property to Quint itself.
-  //
-  // The start, the step and the properties of this module carry names of their own because the
-  // composition imports the module unqualified, beside a step and properties of its own. Quint's
-  // compiler to TLA+ copies a definition once for each name it is reached by and then loses one of
-  // the copies, so no module that it compiles may reach a definition by two names.
 
   // Each of the claims' three is a pure definition over the state that its caller passes, and the property
   // of that name reads this model's state.
@@ -429,19 +424,19 @@ module role_epoch {
   val epochNeverRepeatsOrFalls = claimsEpochNeverRepeatsOrFalls(given, phase, store)
 
   // A role passed from one holder to another.
-  observation claimsHolderChanged = ROLES.exists(r =>
+  observation holderChanged = ROLES.exists(r =>
     tuples(answered.get(r), answered.get(r)).exists(((a, b)) => a.session != b.session or a.process != b.process)
   )
 
   // A raise lifted a restored claim from an epoch below one given before it.
-  observation claimsRestoredAndRaised = ROLES.exists(r =>
+  observation restoredAndRaised = ROLES.exists(r =>
     raises.get(r).exists(x => given.get(r).indices().exists(i => x.from < given.get(r)[i] and given.get(r)[i] < x.to))
   )
 
   // The destination still stores the former holder's epoch, the former holder's request read the
   // new epoch from Envoy, no effect of the new epoch has committed there, and the commit of the
   // former holder's effect is refused.
-  observation claimsRefusedByTheEpochItRead = {
+  observation refusedByTheEpochItRead = {
     val q = lastCommit.request
     all {
       lastCommit.result == "refused",
@@ -454,7 +449,7 @@ module role_epoch {
   // The gap the properties allow: a former holder's effect commits at a destination after Envoy
   // answered the new claim, in a request that read Envoy before that claim landed and before the
   // new holder's first effect committed there.
-  observation claimsFormerHolderCommitsInsideOneRead = {
+  observation formerHolderCommitsInsideOneRead = {
     val q = lastCommit.request
     all {
       lastCommit.result == "committed",
@@ -464,14 +459,14 @@ module role_epoch {
     }
   }
 
-  def holdsEverywhere: bool = claimsNoFormerHolderAfterTheNewHoldersFirstCommit and claimsNoFormerHolderAtAnEnvoyRouteAfterTheAnswer and claimsEpochNeverRepeatsOrFalls
+  def holdsEverywhere: bool = noFormerHolderAfterTheNewHoldersFirstCommit and noFormerHolderAtAnEnvoyRouteAfterTheAnswer and epochNeverRepeatsOrFalls
 
   pure val S1_EPOCH_1: Holder = { session: "s1", process: "p1", generation: 0, epoch: 1, tenure: 1 }
   pure val S2_EPOCH_2: Holder = { session: "s2", process: "p1", generation: 0, epoch: 2, tenure: 2 }
 
   // A renewal, a presence write, a read and a hand-back mark keep the epoch; an adoption raises it.
   run keepsAndRaisesTest =
-    claimsInit
+    init
       .then(claim("r1", "s1", "p1"))
       .then(renew("r1"))
       .then(writePresence("s1"))
@@ -485,24 +480,24 @@ module role_epoch {
   // s1's effect commits at Dispatch at epoch 1; s2's claim lands at epoch 2; s1's next request
   // reads epoch 2, and Dispatch refuses its effect though it stores epoch 1.
   run refusedByTheEpochItReadTest =
-    claimsInit
+    init
       .then(claim("r1", "s1", "p1"))
       .then(destinationRead("dispatch", "r1", S1_EPOCH_1))
       .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: legacyPair(1) }))
       .then(claim("r1", "s2", "p1"))
       .then(destinationRead("dispatch", "r1", S1_EPOCH_1))
       .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: legacyPair(2) }))
-      .expect(claimsRefusedByTheEpochItRead and claimsHolderChanged and holdsEverywhere)
+      .expect(refusedByTheEpochItRead and holderChanged and holdsEverywhere)
 
   // s1's request reads epoch 1 before s2's claim lands, and its effect commits after Envoy
   // answered s2. Once s2's effect commits, s1's next effect is refused.
   run formerHolderCommitsInsideOneReadTest =
-    claimsInit
+    init
       .then(claim("r1", "s1", "p1"))
       .then(destinationRead("daemon", "r1", S1_EPOCH_1))
       .then(claim("r1", "s2", "p1"))
       .then(destinationCommit("daemon", "r1", { holder: S1_EPOCH_1, read: legacyPair(1) }))
-      .expect(claimsFormerHolderCommitsInsideOneRead and holdsEverywhere)
+      .expect(formerHolderCommitsInsideOneRead and holdsEverywhere)
       .then(destinationRead("daemon", "r1", S2_EPOCH_2))
       .then(destinationCommit("daemon", "r1", { holder: S2_EPOCH_2, read: legacyPair(2) }))
       .then(destinationRead("daemon", "r1", S1_EPOCH_1))
@@ -511,7 +506,7 @@ module role_epoch {
 
   // An Envoy route refuses the former holder's effect and commits the new holder's.
   run envoyRouteTest =
-    claimsInit
+    init
       .then(claim("r1", "s1", "p1"))
       .then(claim("r1", "s2", "p1"))
       .then(routeEffect("r1", S1_EPOCH_1))
@@ -520,12 +515,12 @@ module role_epoch {
 
   // A restore brings back s1's claim at epoch 1 after s2 got epoch 2; the raise gives it epoch 3.
   run restoredAndRaisedTest =
-    claimsInit
+    init
       .then(claim("r1", "s1", "p1"))
       .then(copyStore)
       .then(claim("r1", "s2", "p1"))
       .then(restore)
       .expect(phase == RESTORED and store.get("r1").epoch == 1)
       .then(raiseEpochs)
-      .expect(claimsRestoredAndRaised and store.get("r1").epoch == 3 and given.get("r1") == [1, 2, 3] and holdsEverywhere)
+      .expect(restoredAndRaised and store.get("r1").epoch == 3 and given.get("r1") == [1, 2, 3] and holdsEverywhere)
 }

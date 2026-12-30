@@ -50,19 +50,6 @@ module lease_replica {
     forward' = n.forward,
   }
 
-  // The start assigns every lease variable. Quint turns these assignments into equations for TLA+,
-  // so the start cannot use apply, which steps use.
-  action startLease(n: Now): bool = all {
-    lease' = n.lease,
-    bucket' = n.bucket,
-    mailbox' = n.mailbox,
-    world' = n.world,
-    ledger' = n.ledger,
-    outcome' = n.outcome,
-    replicas' = n.replicas,
-    forward' = n.forward,
-  }
-
   action keepClaims: bool = all {
     store' = store,
     backup' = backup,
