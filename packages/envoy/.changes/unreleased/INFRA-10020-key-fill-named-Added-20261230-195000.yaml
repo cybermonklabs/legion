@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-dispatch key-fill named` looks for stored rows whose keys lack the project of an item that the row names. It reads every table that stores keys and asks no list of sources, so it also finds a source that the key fill leaves out. It writes nothing. It exits 0 only when it read every table to its end and found no such row, and 4 while the key fill has not ended.
+time: 2026-12-30T19:50:00Z
+custom:
+  Issue: INFRA-10020

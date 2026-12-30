@@ -1065,6 +1065,13 @@ Nobody can start the fill again while the reason stands, because the table refus
 Whoever has repaired the cause clears the stop with `envoy-dispatch key-fill clear-stop --stop '<the text of stopped_because>' --repair '<what was repaired>'`, and then starts the fill as in step 3 below; `last_repair` keeps both texts.
 The command refuses a text that is not the stop that stands.
 
+Once the fill has ended, `envoy-dispatch key-fill named` looks for wrong keys in a second way (`Store.SearchKeysByNames`).
+The fill and its count of wrong rows both ask `RowSecurityClasses` where a row's projects come from, so neither finds a source that the classes leave out.
+The command asks no list: it reads every table that stores keys, finds in each row the items that its columns, texts and JSON name, and says where the row's keys lack the project of one.
+It exits 0 only when it read every table to its end and found no such row, 4 while the fill has not ended, 2 for an unknown word, and 1 otherwise.
+It writes nothing, and names the tables in which no row names an item of another project, because it says nothing about them.
+`row_key_names_rules.go` lists the places where a row may lack such a project, each with the rule that allows it.
+
 An agent session that wrote before it had a row in `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
 Only a broker's token of exactly one project notes a project on an entry, so the entry proves what a use of that token would.
 `target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.

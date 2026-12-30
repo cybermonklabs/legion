@@ -404,8 +404,13 @@ func (s *Store) KeyFillStepsEnded(ctx context.Context) (ended bool, err error) {
 // and no class-declared stored-key repair mark remains. A watch that has ended does not count as a pause here, because
 // whoever watches the fill leaves once it is done.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
-	left, err := keyFillsLeft(ctx, s.Pool)
+	left, err := s.KeyFillsLeft(ctx)
 	return err == nil && len(left) == 0, err
+}
+
+// KeyFillsLeft says in words what KeyFillsDone still waits for.
+func (s *Store) KeyFillsLeft(ctx context.Context) ([]string, error) {
+	return keyFillsLeft(ctx, s.Pool)
 }
 
 func keyFillSteps() []string {

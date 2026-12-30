@@ -10,7 +10,11 @@ import (
 
 const keyFillUsage = "key-fill: clear the stop of a key fill that stopped itself, once its cause is repaired, with " +
 	"`envoy-dispatch key-fill clear-stop --stop <the text of key_fill_control.stopped_because> --repair <what was repaired>`; " +
-	"the fill stays paused until `update key_fill_control set paused = false`"
+	"the fill stays paused until `update key_fill_control set paused = false`; " +
+	"or, once the fill has ended, look for rows whose keys lack the project of an item that they name, with `envoy-dispatch key-fill named`"
+
+// keyFillNotYet is the exit code of a refusal before anything was judged: a roll-out, a held lock, or a step to walk first.
+const keyFillNotYet = 4
 
 func keyFill(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("key-fill", flag.ContinueOnError)
@@ -18,6 +22,9 @@ func keyFill(ctx context.Context, args []string, databaseURL string, stdout, std
 	flags.Usage = func() { fmt.Fprintln(stderr, keyFillUsage) }
 	stop := flags.String("stop", "", "the text of key_fill_control.stopped_because")
 	repair := flags.String("repair", "", "what was repaired")
+	if len(args) == 1 && args[0] == "named" {
+		return keyFillNamed(ctx, databaseURL, stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "clear-stop" {
 		flags.Usage()
 		return 2

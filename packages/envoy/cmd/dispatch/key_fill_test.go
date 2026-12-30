@@ -44,3 +44,42 @@ func TestKeyFillCommandClearsTheStopThatItNames(t *testing.T) {
 	}
 	run(1, "the key fill has no stop", "clear-stop", "--stop", stop, "--repair", "again")
 }
+
+func TestKeyFillCommandNamesRowsThatLackTheProjectOfAnItem(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	run := func(when string, want int, says ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := runSubcommand(t.Context(), []string{"key-fill", "named"}, env, &stdout, &stderr)
+		for _, said := range says {
+			if code != want || !strings.Contains(stdout.String()+stderr.String(), said) {
+				t.Errorf("%s: exit %d with %q%q, want %d and %q", when, code, stdout.String(), stderr.String(), want, said)
+			}
+		}
+	}
+	if err := database.NameKeyFillSteps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	exec(`update key_fills set started_at = null, done_at = null`)
+	run("before the fill has ended", keyFillNotYet, "nothing was searched, because the key fill of ")
+
+	exec(`update key_fill_control set paused = false`)
+	exec(`update key_fills set started_at = now(), done_at = now()`)
+	run("with nothing to read", 1, "no table holds a row, so nothing is proven")
+	exec(`insert into projects (key, name) values ('ALPHA', 'Alpha'), ('BETA', 'Beta')`)
+	exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+		select p.key || '-1', p.key, 1, 'Work', 'todo', '{"kind":"user","id":"alice"}', 'm' from projects p where p.key in ('ALPHA', 'BETA')`)
+	exec(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('issue', 'ALPHA-1', 'issue', 'BETA-1', 'mentions')`)
+	run("with whole keys", 0, "refs: 1 rows read", "1 of them one of another project than their own", "0 places with wrong keys, 0 tables not read to their end")
+
+	exec(`begin; set local session_replication_role = replica; update refs set target_project_keys = '{}'; commit`)
+	run("with a row that lacks a project", 1, "WRONG refs ", "to_id (issue): 1 rows lack the project of what they name there, such as ", "which lacks BETA", "1 places with wrong keys")
+}
