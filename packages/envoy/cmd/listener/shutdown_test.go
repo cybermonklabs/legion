@@ -330,9 +330,14 @@ type listenerProcess struct {
 
 func (p *listenerProcess) list(t *testing.T, path string) (int, string) {
 	t.Helper()
+	return p.callAsReader(t, http.MethodGet, path, "")
+}
+
+func (p *listenerProcess) callAsReader(t *testing.T, method, path, body string) (int, string) {
+	t.Helper()
 	ctx, cancel := callContext(t)
 	defer cancel()
-	request := listenerRequest(t, ctx, p.port, http.MethodGet, path, "")
+	request := listenerRequest(t, ctx, p.port, method, path, body)
 	if p.reader != "" {
 		request.Header.Set("Authorization", "Bearer "+p.reader)
 	}

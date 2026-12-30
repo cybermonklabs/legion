@@ -470,7 +470,7 @@ func (r *aloneRig) awaitOutput(t *testing.T) {
 func (l *aloneListener) awaitOutput(t *testing.T) {
 	t.Helper()
 	marker := "ses_output_" + id.New()
-	status, body := callListener(t, l.port, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"`+marker+`","topics":["notifications.team.`+marker+`"]}`)
+	status, body := l.callAsReader(t, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"`+marker+`","topics":["notifications.team.`+marker+`"]}`)
 	testwait.Until(t, fmt.Sprintf("listener %s's line for the unsubscribe of %s, answered %d %s", l.name, marker, status, body), func() (int, bool) {
 		lines := countRecords(l.listenerProcess, "listener unsubscribe", func(record map[string]any) bool {
 			return record["session_id"] == marker
