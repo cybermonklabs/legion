@@ -215,11 +215,12 @@ type Config struct {
 	// deployment's tokens and not the other's, which nothing in a token names otherwise: its holder
 	// signs the URL its DPoP proof names. List every resource server that reads the entry's
 	// tokens, since a Dispatch and the Envoy listener its sessions call each introspect them. Among
-	// those accounts the word nats names this broker's own NATS auth service (NATSAuthReaderWord),
-	// which introspects a session's token as the reader NATSAuthReader: a token whose entry binds it
-	// to accounts that leave nats out is refused at the hub, as it is answered not live to a listed
-	// caller its entry does not name, and the refusal is logged the same way. An entry the setting
-	// names no account for mints tokens every listed caller and the auth service read back, as
+	// those accounts the word nats names the NATS auth service of the broker's hub
+	// (NATSAuthReaderWord), whichever copy runs it, so a copy without BROKER_NATS_URLS takes the word
+	// too. That service introspects a session's token as the reader NATSAuthReader: a token whose entry
+	// binds it to accounts that leave nats out is refused at the hub, as it is answered not live to a
+	// listed caller its entry does not name, and the refusal is logged the same way. An entry the
+	// setting names no account for mints tokens every listed caller and the auth service read back, as
 	// before the setting, and a workflow's token, a person's sign-in and a machine login's own
 	// token are bound to no account. A token records its binding when it is minted, so a change
 	// reaches the tokens minted after it, every earlier one ending within
@@ -227,8 +228,8 @@ type Config struct {
 	// nor checks one: the binding holds once every replica runs this build. The boot refuses,
 	// naming the entry: an entry of another form; an account no exchange entry lists; an API account
 	// BROKER_API_ACCOUNTS does not list, or lists under a name that reads no token back
-	// (access-review); nats on a broker that runs no NATS auth service (BROKER_NATS_URLS unset);
-	// an account bound twice; and an API account, or nats, named twice for one account.
+	// (access-review); an account bound twice; and an API account, or nats, named twice for one
+	// account.
 	// Introspectors is keyed by the account whose tokens it binds, each answering the listed
 	// accounts that read them back, in the order given. Unset, no token is bound.
 	Introspectors map[identity.Account][]identity.Account
@@ -2071,18 +2072,6 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 	return bindings, nil
 }
 
-func natsAuthBindingRefusal(setting string, bindings map[identity.Account][]identity.Account, nats NATSCallout) error {
-	if nats.Enabled() {
-		return nil
-	}
-	for _, account := range slices.SortedFunc(maps.Keys(bindings), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
-		if slices.Contains(bindings[account], NATSAuthReader()) {
-			return fmt.Errorf("%s binds the tokens of %s to %s, the NATS auth service, and this broker runs none (BROKER_NATS_URLS is unset): set the auth service's settings, or take %s out of the entry", setting, account.Address, NATSAuthReaderWord, NATSAuthReaderWord)
-		}
-	}
-	return nil
-}
-
 func introspectorAccount(setting, text, account string) (identity.Account, error) {
 	parsed, err := ParseAccount(setting, text, account)
 	if errors.Is(err, boot.ErrAccountForm) {
@@ -3350,9 +3339,6 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_HOLD_READERS")
 		}
 		callerKinds[reader.Kind] = true
-	}
-	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
-		return Config{}, err
 	}
 	for _, edge := range cfg.NATS.edgeEntries() {
 		callerKinds[edge.Account.Kind] = true
