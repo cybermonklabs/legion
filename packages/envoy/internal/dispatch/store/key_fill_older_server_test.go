@@ -122,6 +122,40 @@ func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T
 	contentWant(t, database, `select concat_ws(' ', paused, stopped_because like '%server_process_session_recording%', (select count(*) from guarded_parent where project_key is not null)) from key_fill_control`, "t t 0")
 }
 
+// TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed: a migration made the session's row, so the
+// session's first entry is younger than the row, and the server that stored the entry recorded no use.
+func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	fillClock(t, database)
+	fill := func() {
+		t.Helper()
+		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill()
+	for _, statement := range []string{
+		`insert into agent_sessions (id, person) values ('migrated', null), ('own', 'carol')`,
+		`insert into events (type, issue_key, seq, actor, payload, notify)
+			select 'issue.updated', 'KEYCASE-1', 2000 + row_number() over (), jsonb_build_object('kind', 'session', 'id', session, 'project', 'SEEDB'), '{}', false
+			from unnest(array['migrated', 'own']) session`,
+		`insert into asks (id, issue_key, author, question) values ('9f000000-0000-4000-8000-000000000004', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which store?')`,
+		`insert into definitions (person, ask_id, words, writer, agent_question, agent_answer, agent_answered_at)
+			values ('carol', '9f000000-0000-4000-8000-000000000004', '{store}', 'migrated', 'What is the store?', 'Words of the agent', now())`,
+	} {
+		contentExec(t, database, statement)
+	}
+	const answer = `select concat_ws(' ', target_project_keys @> '{SEEDB}') from definitions where writer = 'migrated'`
+	contentWant(t, database, answer, "f")
+	changeRow(t, database, stepsToBeginAgain(t))
+	fill()
+	contentWant(t, database, answer, "t")
+	contentWant(t, database, `select string_agg(concat_ws(' ', id, coalesce(person, 'nobody'), target_project_keys), ', ' order by id) from agent_sessions where id in ('migrated', 'own')`,
+		"migrated nobody {SEEDB}, own carol {SEEDB}")
+}
+
 func stepsToBeginAgain(t *testing.T) string {
 	t.Helper()
 	guide, err := os.ReadFile("README.md")

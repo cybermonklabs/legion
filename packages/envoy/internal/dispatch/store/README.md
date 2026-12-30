@@ -1124,7 +1124,9 @@ Run one at a time where the database has little room.
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
 A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
-The fill and the triggers also need the indexes `events_act_session` and `check_states_artifact`: `select indexrelid::regclass, indisvalid from pg_index where indexrelid in ('public.events_act_session'::regclass, 'public.check_states_artifact'::regclass);` has to show both as valid.
+The fill and the triggers also need the indexes `events_act_session`, `events_user_agent_session` and `check_states_artifact`: `select indexrelid::regclass, indisvalid from pg_index where indexrelid in ('public.events_act_session'::regclass, 'public.events_user_agent_session'::regclass, 'public.check_states_artifact'::regclass);` has to show all three as valid.
+A release leaves an index on a large table to a background job.
+Until that job has built `events_act_session`, each request of a session that has no row yet can take up to a second longer, whether or not the fill is paused.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
@@ -1139,7 +1141,8 @@ update key_fills set next_block = 0, stale = 0, done_at = null where table_name 
     'definitions_answer_author');
 ```
 
-Run it after the last such server has ended, and before `clear-stop` and `paused = false`.
+Run it after the last such server has ended, with the fill paused and `rest_until` in the past, and before `clear-stop` and `paused = false`.
+A worker that still rests between two batches could else end a later step before the steps that it reads from.
 The job looks for such steps every five minutes and sets `done_at` again as each one ends.
 The statement leaves `started_at`, because the triggers read from it that a table's fill has begun.
 A row that such a server wrote behind the fill has whole keys, and every other step passes over it:
@@ -1151,6 +1154,10 @@ A row that such a server wrote behind the fill has whole keys, and every other s
 - A row that only names a session gets its project from the session's own row, by trigger.
 
 A server that writes in a request's name needs no second run, also where it could not record the agent's session in time: the trigger takes the project from the request's own credential (`dispatch_viewer_project`), and a credential that is held to no single project gives the session none either.
+
+A server that records each use and writes without a viewer, as the owner of the tables, needs one more run.
+There `dispatch_viewer_project` gives nothing, so where the session's use could not be recorded in time, an agent's answer to a definition stays without its project, and no step passes over it again.
+Run the same statement after the last such server has ended, and before `envoy-dispatch row-security on`.
 
 A request records its session's use before it writes anything, because a row that names the session takes its project from that record.
 A session that the caller's token proves is recorded before the route's own checks.

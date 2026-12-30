@@ -165,17 +165,20 @@ const recordSessionUse = `
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
 
+// sessionEvents reads who wrote the entries of a block. An entry that is not older than its session's row counts only for
+// a project that the row lacks: a migration can name a session before a server that records no use stores its first entry.
 const sessionEvents = `
 	with named as (
-		select distinct writer.session, writer.project
+		select distinct writer.session, writer.project, (known.first_at <= e.created_at) is not true as earlier
 		from public.events e
 		cross join lateral (values
 			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project'),
 			(e.actor -> 'act' ->> 'session', null)
 		) writer (session, project)
+		left join public.agent_sessions known on known.id = writer.session
 		where e.ctid >= $1::tid and e.ctid < $2::tid
 			and writer.session <> '' and octet_length(writer.session) <= 1024
-			and not exists (select from public.agent_sessions known where known.id = writer.session and known.first_at <= e.created_at)
+			and ((known.first_at <= e.created_at) is not true or writer.project <> '' and not known.target_project_keys @> array[writer.project])
 	)`
 
 const newSessionsOfEvents = sessionEvents + `
@@ -183,14 +186,16 @@ const newSessionsOfEvents = sessionEvents + `
 	where not exists (select from public.agent_sessions held where held.id = named.session)`
 
 const sessionsOfEvents = sessionEvents + `, stored as (
-		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
+		select session, coalesce(array_agg(distinct project order by project) filter (where project <> ''), '{}') as projects, bool_or(earlier) as earlier
+		from named group by session
 	), stale as materialized (
 		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
-		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects
+		where held.id is null or stored.earlier and held.person is not null or not held.target_project_keys @> stored.projects
 	), written as (
 		insert into public.agent_sessions as held (id, target_project_keys)
 		select session, projects from stale
-		on conflict (id) do update set person = null,
+		on conflict (id) do update set
+			person = case when not exists (select from stale where stale.session = held.id and stale.earlier) then held.person end,
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed)
 		returning 1
 	)
