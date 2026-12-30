@@ -2456,7 +2456,14 @@ fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Se
         /// Most files are small, and to have so much memory anew for each costs more than to read it.
         static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     }
-    let mut to = to.map(File::create).transpose()?;
+    let create = |to: &Path| fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(to);
+    let mut to = to.map(create).transpose()?;
+    // Where the file system can, the copy shares the file's blocks; its digest is then read from the copy.
+    if let Some(copy) = &to
+        && clone(&from, copy)?
+    {
+        from = to.take().expect("the copy is there");
+    }
     let mut hash = Sha256::new();
     let mut part = PART.take();
     part.resize(1 << 17, 0);
@@ -2473,6 +2480,53 @@ fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Se
             to.write_all(&part[..size])?;
         }
     }
+}
+
+/// Whether the empty file `copy` now shares each block of `file` (FICLONE). Where it can't, `copy` stays empty: between two
+/// devices that a copy found to share no blocks, and where the call fails.
+#[cfg(target_os = "linux")]
+fn clone(file: &File, copy: &File) -> io::Result<bool> {
+    static SHARES: Mutex<BTreeMap<(u64, u64), bool>> = Mutex::new(BTreeMap::new());
+    clone_by(file, copy, &SHARES, |file, copy| {
+        // SAFETY: both descriptors are of files that the caller holds open.
+        match unsafe { libc::ioctl(copy, libc::FICLONE, file) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone(_: &File, _: &File) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// [`clone`] by `call`, which gets the two descriptors. What it found for a pair of devices is kept in `shares`: that the two
+/// share blocks, or an error that says that they can't, so that no copy between them asks again. Any other error is left to
+/// the copy that follows, which meets the same fault as a copy without this one.
+#[cfg(target_os = "linux")]
+fn clone_by(
+    file: &File,
+    copy: &File,
+    shares: &Mutex<BTreeMap<(u64, u64), bool>>,
+    call: impl FnOnce(i32, i32) -> io::Result<()>,
+) -> io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    let pair = (file.metadata()?.dev(), copy.metadata()?.dev());
+    if shares.lock().unwrap_or_else(PoisonError::into_inner).get(&pair) == Some(&false) {
+        return Ok(false);
+    }
+    let done = call(file.as_raw_fd(), copy.as_raw_fd());
+    let cannot = done.as_ref().err().and_then(io::Error::raw_os_error).is_some_and(|error| {
+        matches!(error, libc::EOPNOTSUPP | libc::EXDEV | libc::EINVAL | libc::ENOTTY | libc::ENOSYS | libc::EBADF)
+    });
+    if done.is_ok() || cannot {
+        shares.lock().unwrap_or_else(PoisonError::into_inner).insert(pair, done.is_ok());
+    }
+    if done.is_err() {
+        copy.set_len(0)?; // what a clone that failed half-way left
+    }
+    Ok(done.is_ok())
 }
 
 /// What a content is of.
@@ -3235,6 +3289,88 @@ mod tests {
             is_soon.then(|| [may("in"), may("late"), may("none")])
         });
         assert_eq!(tried, Some([Some(2), None, None]), "what changed just now can change again");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Where the two files can share blocks, `clone_by` says so and asks again the next time; where the call fails with an error
+    /// that says that they can't, it never asks again between those devices; any other error is asked again. Each failure
+    /// leaves the copy empty, also where the call wrote a part of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_asks_to_share_blocks_once_for_devices_that_cannot() {
+        let root = std::env::temp_dir().join(format!("incremental-clone-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("in"), "bytes of the store").unwrap();
+        let half_way = |error: i32| {
+            move |_: i32, copy: i32| {
+                fs::write(format!("/proc/self/fd/{copy}"), "bytes").unwrap();
+                Err(io::Error::from_raw_os_error(error))
+            }
+        };
+        let cannot = [libc::EOPNOTSUPP, libc::EXDEV, libc::EINVAL, libc::ENOTTY, libc::ENOSYS, libc::EBADF];
+        for (error, kept) in cannot.into_iter().map(|error| (error, true)).chain([(libc::EIO, false), (libc::EPERM, false)]) {
+            let shares = Mutex::new(BTreeMap::new());
+            let file = File::open(root.join("in")).unwrap();
+            let copy = File::create(root.join("copy")).unwrap();
+            assert!(!clone_by(&file, &copy, &shares, half_way(error)).unwrap());
+            assert_eq!(fs::read(root.join("copy")).unwrap(), b"", "{error}");
+            let mut asked = false;
+            let again = clone_by(&file, &copy, &shares, |_, _| {
+                asked = true;
+                Err(io::Error::from_raw_os_error(error))
+            });
+            assert_eq!((again.unwrap(), asked), (false, !kept), "{error}");
+            assert_eq!(shares.lock().unwrap().values().copied().collect::<Vec<_>>(), if kept { vec![false] } else { vec![] });
+        }
+        let shares = Mutex::new(BTreeMap::new());
+        let file = File::open(root.join("in")).unwrap();
+        let copy = File::create(root.join("copy")).unwrap();
+        let calls = Cell::new(0);
+        for _ in 0..2 {
+            let shared = clone_by(&file, &copy, &shares, |_, _| {
+                calls.set(calls.get() + 1);
+                Ok(())
+            });
+            assert!(shared.unwrap());
+        }
+        assert_eq!((calls.get(), shares.lock().unwrap().values().copied().collect::<Vec<_>>()), (2, vec![true]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A copy of a store's file gives its digest, and the copy holds its bytes, whether or not the file system shares blocks:
+    /// on one that can, the copy takes no new space where a write of the same bytes takes them, and a write to the copy leaves
+    /// the store's file as it was. With `INCREMENTAL_MUST_SHARE` set, a copy that shares no blocks fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_holds_the_bytes_of_its_digest_and_shares_blocks_where_it_can() {
+        let root = std::env::temp_dir().join(format!("incremental-copy-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let bytes: Vec<u8> = (0..16 << 20).map(|i: u32| (i % 251) as u8).collect();
+        let free = || {
+            let mut status = unsafe { std::mem::zeroed::<libc::statvfs>() };
+            let at = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::statvfs(at.as_ptr(), &mut status) }, 0);
+            status.f_bfree * status.f_frsize
+        };
+        let taken = |make: &dyn Fn(&Path), path: &Path| {
+            let before = free();
+            make(path);
+            File::open(path).unwrap().sync_all().unwrap();
+            before.saturating_sub(free())
+        };
+        let written = taken(&|path| fs::write(path, &bytes).unwrap(), &root.join("object"));
+        let got = Cell::new(String::new());
+        let copied = taken(&|path| got.set(copy(&root.join("object"), Some(path)).unwrap()), &root.join("copy"));
+        assert_eq!(got.take(), digest(&bytes));
+        assert_eq!(fs::read(root.join("copy")).unwrap(), bytes);
+        let shares = copied < 4 << 20;
+        eprintln!("a write took {written} bytes of the file system, the copy {copied}: it shares {}blocks", ["no ", ""][usize::from(shares)]);
+        assert!(written >= 12 << 20, "a write of 16 MiB took {written} bytes: the file system's count says nothing");
+        if std::env::var_os("INCREMENTAL_MUST_SHARE").is_some() {
+            assert!(shares, "the copy took {copied} bytes where it must share the blocks");
+        }
+        fs::OpenOptions::new().write(true).open(root.join("copy")).unwrap().write_all(b"another").unwrap();
+        assert_eq!(fs::read(root.join("object")).unwrap(), bytes);
         fs::remove_dir_all(&root).unwrap();
     }
 }
