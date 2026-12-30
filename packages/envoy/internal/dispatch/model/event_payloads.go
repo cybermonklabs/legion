@@ -18,6 +18,13 @@ var payloadDeclarations = map[string]payloadDeclaration{}
 type EventPayload[T any] struct{ kind string }
 
 func declareEventPayload[T any](kind string) EventPayload[T] {
+	return declareEventPayloadRead(kind, func(raw []byte) (payload T, err error) {
+		err = json.Unmarshal(raw, &payload)
+		return payload, err
+	})
+}
+
+func declareEventPayloadRead[T any](kind string, read func(raw []byte) (T, error)) EventPayload[T] {
 	if _, exists := payloadDeclarations[kind]; exists {
 		panic("duplicate event payload declaration: " + kind)
 	}
@@ -26,8 +33,8 @@ func declareEventPayload[T any](kind string) EventPayload[T] {
 			if data := bytes.TrimSpace(raw); len(data) == 0 || data[0] != '{' {
 				return nil, fmt.Errorf("%s payload is not an object", kind)
 			}
-			var payload T
-			if err := json.Unmarshal(raw, &payload); err != nil {
+			payload, err := read(raw)
+			if err != nil {
 				return nil, err
 			}
 			return storedEventPayload{raw: json.RawMessage(raw), value: payload}, nil
@@ -133,8 +140,19 @@ func StoredPayloadMembers(payload any) map[string]json.RawMessage {
 	return fields
 }
 
-// SortedMembers is a stored JSON value with the members of each object in the order of their names, as
-// encoding/json writes a map, and each number as it is stored.
+// SetStoredMember writes value under name into a payload's JSON object.
+func SetStoredMember(members map[string]json.RawMessage, name string, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode the payload member %s: %w", name, err)
+	}
+	members[name] = encoded
+	return nil
+}
+
+// SortedMembers is a stored JSON value with the members of each object in the order of RFC 8785, which
+// differs from the order encoding/json writes a map in only for a name outside Unicode's basic plane, and
+// with each number as it is stored.
 func SortedMembers(stored []byte) (json.RawMessage, error) {
 	sorted := jsontext.Value(stored).Clone()
 	if err := sorted.Format(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true), jsontext.ReorderRawObjects(true)); err != nil {

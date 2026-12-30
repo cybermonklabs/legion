@@ -118,14 +118,16 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			var topics []string
 			for _, item := range sentOfEvent(t, rig, event.ID) {
 				topics = append(topics, item.Topic)
-				var sent model.Event
+				var sent struct {
+					Type    string                                `json:"type"`
+					Payload model.SubscriptionRemovedEventPayload `json:"payload"`
+				}
 				if err := json.Unmarshal([]byte(item.Payload), &sent); err != nil {
 					t.Fatalf("decode the message on %s: %v", item.Topic, err)
 				}
-				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
-					model.StoredPayloadString(sent.Payload, "session_id") != "planner" {
+				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" || sent.Payload.SessionID != "planner" {
 					t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
-						item.Topic, item.EventID, sent.Type, model.StoredPayloadString(sent.Payload, "session_id"), event.ID)
+						item.Topic, item.EventID, sent.Type, sent.Payload.SessionID, event.ID)
 				}
 			}
 			slices.Sort(topics)

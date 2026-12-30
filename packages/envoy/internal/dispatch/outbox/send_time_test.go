@@ -508,21 +508,21 @@ func timeAPassOverStoredEvents(t *testing.T) {
 	alice, daemon := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "legion-daemon:TT"}
 	guide := seedDocument(t, database, nil, "guide", alice)
 	message := func() model.Event {
-		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: map[string]any{"id": uuid.NewString()}}
+		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString()}}}
 	}
 	written := appendEvents(t, database, rig.broker,
 		message(),
-		model.Event{ArtifactID: &guide, Type: "artifact.version", Actor: alice, Payload: map[string]any{"artifact_id": guide}},
-		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: map[string]any{}},
+		model.Event{ArtifactID: &guide, Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{ArtifactID: guide}},
+		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: model.ProjectUpdatedEventPayload{}},
 		model.Event{Type: model.PlanRecordedEventType, Actor: daemon, Payload: model.PlanRecordedEventPayload{
 			PlanRecord: model.PlanRecord{ID: recordPlanID, Issue: "T-1", Generation: 1, Source: "default",
 				Tasks: []model.PlanTask{{ID: "default", Steps: []string{"implement"}}}},
 			Changed: []string{"issue", "generation", "source", "tasks"},
 		}},
 		model.Event{IssueKey: new("T-1"), Type: report.TaskChangedEvent, Actor: daemon, Payload: report.TaskChanged{Task: "work"}},
-		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: map[string]any{
-			"repository": "acme/widgets", "number": 2, "state": "merged", "base": "main",
-			"head": strings.Repeat("b", 40), "merge": strings.Repeat("c", 40),
+		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: model.PullRequestFinalizedEventPayload{
+			Repository: "acme/widgets", Number: 2, State: "merged", Base: "main",
+			Head: strings.Repeat("b", 40), Merge: strings.Repeat("c", 40),
 		}},
 	)
 

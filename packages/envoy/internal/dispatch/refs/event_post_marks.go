@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,22 +36,13 @@ func EventPostOf(eventType string, payload []byte) (EventPost, bool) {
 	if !carriesBody {
 		return EventPost{}, false
 	}
-	id := eventPostID(eventType, payload)
-	return EventPost{Kind: kind, ID: id}, id != ""
-}
-
-func eventPostID(eventType string, payload []byte) string {
-	stored, err := model.DecodeEventPayload(eventType, payload)
-	if err != nil {
-		return model.StoredPayloadString(json.RawMessage(payload), "id")
+	var header struct {
+		ID string `json:"id"`
 	}
-	switch post := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
-	case model.CommentEventPayload:
-		return post.ID
-	case model.MessageEventPayload:
-		return post.ID
+	if err := json.Unmarshal(payload, &header); err != nil || header.ID == "" {
+		return EventPost{}, false
 	}
-	return ""
+	return EventPost{Kind: kind, ID: header.ID}, true
 }
 
 type EventPostMarks struct {
@@ -120,12 +112,9 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 	if err != nil {
 		return nil, fmt.Errorf("decode %s payload: %w", eventType, err)
 	}
+	var failures []error
 	set := func(name string, value any) {
-		member, failed := json.Marshal(value)
-		if failed != nil && err == nil {
-			err = fmt.Errorf("encode %s of a %s payload: %w", name, eventType, failed)
-		}
-		members[name] = member
+		failures = append(failures, model.SetStoredMember(members, name, value))
 	}
 	if marks.editedAt != nil {
 		set("edited_at", marks.editedAt)
@@ -142,8 +131,8 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 		set("deleted_at", marks.deletedAt)
 		set("deleted_by", marks.deletedBy)
 	}
-	if err != nil {
-		return nil, err
+	if err := errors.Join(failures...); err != nil {
+		return nil, fmt.Errorf("mark %s payload: %w", eventType, err)
 	}
 	encoded, err := json.Marshal(members)
 	if err != nil {

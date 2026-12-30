@@ -468,7 +468,7 @@ func Quiet(e model.Event) bool {
 		}
 	case "artifact.version":
 		added, err := model.ArtifactVersion.Payload(e)
-		return err != nil || !added.Version.Named
+		return err == nil && !added.Version.Named
 	}
 	return false
 }
