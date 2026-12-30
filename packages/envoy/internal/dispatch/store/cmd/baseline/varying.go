@@ -302,6 +302,7 @@ var guards = []guard{
 		statements: []string{"revoke execute on function public.dispatch_issue_inheritance(text[], timestamptz) from dispatch_app"},
 	},
 	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
+	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
 }
 
 var dumpedBlocks = []guard{

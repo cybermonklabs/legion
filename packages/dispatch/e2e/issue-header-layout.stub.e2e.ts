@@ -10,9 +10,14 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { routeLayoutSockets } from "./layout-sockets";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+const test = stubbed(async () => {
+  const seeded = await seedLayoutStress({ boundMs: expectTimeout });
+  await markIssuesRead([seeded.issue]);
+  return seeded;
+});
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 

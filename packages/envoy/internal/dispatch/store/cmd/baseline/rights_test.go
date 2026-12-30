@@ -393,6 +393,7 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 		"20261225194952_issue_inheritance_function.up.sql",
 		"20261228210345_dispatch_reader_task_workflow_columns.up.sql",
 		rightsJudge,
+		"20261230125920_one_process_maintenance.up.sql",
 	}
 	set, err := store.EmbeddedMigrations()
 	if err != nil {
