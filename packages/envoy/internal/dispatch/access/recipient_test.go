@@ -241,6 +241,18 @@ func waitUse(t *testing.T, database *store.Store, session, project string) {
 	}
 }
 
+func openUseGap(t *testing.T, database *store.Store) {
+	t.Helper()
+	waitInTx(t, database, func(tx pgx.Tx) error {
+		state, err := store.ReadSessionUseState(t.Context(), tx)
+		if err != nil {
+			return err
+		}
+		_, err = store.ObserveSessionUseFloor(t.Context(), tx, state.Broker+1, nil)
+		return err
+	})
+}
+
 func requireWaitCause(t *testing.T, database *store.Store, table, id, want string) {
 	t.Helper()
 	wait, err := store.SessionUseWaitSQL(table, "item")
@@ -440,14 +452,7 @@ func TestAWriterOfUnknownOriginReachesNoReceiverInARestoreGap(t *testing.T) {
 	t.Parallel()
 	database := seedAccess(t)
 	settleWaitSessions(t, database)
-	waitInTx(t, database, func(tx pgx.Tx) error {
-		state, err := store.ReadSessionUseState(t.Context(), tx)
-		if err != nil {
-			return err
-		}
-		_, err = store.ObserveSessionUseFloor(t.Context(), tx, state.Broker+1, nil)
-		return err
-	})
+	openUseGap(t, database)
 	message := waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+waitReader)
 	requireWaitCause(t, database, "messages", message, "uses")
 	requireRecipientReads(t, database, waitReaderOf(waitReader, alice), "messages", message, "", waitUndecided)
@@ -487,6 +492,14 @@ func TestARestoreThatClosesASessionEndsTheItemsThatStillWaitForIt(t *testing.T) 
 	requireListed(t, database, cookie(olga), "messages", messages[0], true)
 
 	later := waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+waitReader)
+	requireRecipientReads(t, database, reader, "messages", later, "", waitRefused)
+	for session, want := range map[string]string{waitUnknownWriter: waitRefused, waitUnsealedPeer: waitReads} {
+		received := waitMessage(t, database, waitPerson(carol), "session:"+session)
+		requireWaitCause(t, database, "messages", received, "origin")
+		requireRecipientReads(t, database, waitReaderOf(session, alice), "messages", received, "", want)
+	}
+	openUseGap(t, database)
+	requireWaitCause(t, database, "messages", later, "origin")
 	requireRecipientReads(t, database, reader, "messages", later, "", waitRefused)
 }
 

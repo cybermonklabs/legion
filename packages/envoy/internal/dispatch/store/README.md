@@ -1211,7 +1211,8 @@ What a session's own credential posts in a person's name takes the marks of that
 A stamp writes marks only while row security is on and something is or can become private (`session_use_judging`).
 A marked row names none of the projects that its session is already known to have used, so that its writer reads it whatever the present credential sees.
 The judgement of a receiving session adds them (`SessionUseKnownTargetsSQL`): it refuses the row to a session that may not read one that was used by the time of the row's words.
-An old account of the session, or a restore that closed it, only makes a project possible: that refuses a row where nothing but an origin is unknown, since the decision will count the project then.
+An old account of the session, or a restore that closed it, only makes a project possible: that refuses a row that waits for an origin alone, since the decision will count the project then.
+A session whose own uses are unknown still gets what was written to it, unless a use on record refuses it.
 
 `session_use_waiting` holds a line for each row and session that it waits for, with the reason: `uses`, `old` or `origin`.
 Two writers stamp a row again without a request:

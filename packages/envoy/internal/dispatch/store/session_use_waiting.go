@@ -67,7 +67,8 @@ func sessionUseClass(table string) (RowSecurityTable, error) {
 
 // SessionUseKnownTargetsSQL is the second projects of a stored row, with those that a session it waits for is known to have
 // used by the time of its words in place of the marks. A project that the session only counts as having used is among them
-// where nothing but an origin is unknown, since the decision will add it then. A null list stays null, and a null or
+// where the row waits for the session's origin alone, since the decision will add it then. The line of a receiving session
+// names the origin also while its uses are unknown, and then adds no such project. A null list stays null, and a null or
 // another reserved key stays in the list. A table that can hold no mark gives its own second projects, in the type of its
 // target column, and one without second projects gives an empty list. The statement needs the rights of the tables' owner.
 func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
@@ -83,7 +84,8 @@ func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 		targets := "t." + class.TargetColumn()
 		return "(select case when " + targets + " is not null then public.session_use_unmarked(" + targets + ") || array(select used.key from (" + lines +
 			") line cross join lateral public.session_use_facts(line.session_id) facts cross join lateral jsonb_each(facts.counted_times) used where used.key in (" + judgedProjectsSQL +
-			") and (public.session_use_waits(line.session_id, 'uses', line.since) = 'origin' or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
+			") and (line.waits = 'origin' and (not line.received or public.session_use_waits(line.session_id, 'uses', line.since) is distinct from 'uses')" +
+			" or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
 			" or line.written_at >= (used.value #>> '{}')::timestamptz)) end from (select " + alias + ".*) t)", nil
 	case class.HasTargets() && len(class.CustomKeyColumns) == 0:
 		return alias + "." + class.TargetColumn(), nil
@@ -130,11 +132,12 @@ func SessionUseClosedSQL(table, alias string) (string, error) {
 		") line cross join lateral public.session_use_facts(line.session_id) facts where facts.closed_at >= line.since) from (select " + alias + ".*) t)", nil
 }
 
-const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits, null::timestamptz as written_at where false"
+const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits, null::timestamptz as written_at, null::boolean as received where false"
 
 // sessionUseLines selects what row t of name waits for: its own lines, and those of each row whose second projects it
 // takes as they change. A row that copied words once has lines of its own for them. written_at is when the row's words of
-// that session were last written, and null where nobody can tell.
+// that session were last written, and null where nobody can tell. received says that the row holds no words of that session
+// but was written to it.
 func sessionUseLines(name string, path []string) (string, error) {
 	path = append(slices.Clone(path), name)
 	var lines []string
@@ -143,8 +146,9 @@ func sessionUseLines(name string, path []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		lines = append(lines, "select held.session_id, held.since, held.waits, (select case when bool_and(origin.written_at is not null) then max(origin.written_at) end from "+
-			origins+" origin where origin.session = held.session_id) as written_at from public.session_use_waiting held where held.source_table = '"+
+		lines = append(lines, "select held.session_id, held.since, held.waits, words.written_at, words.received from public.session_use_waiting held cross join lateral ("+
+			"select case when bool_and(origin.written_at is not null) then max(origin.written_at) end as written_at, coalesce(bool_and(origin.kind = '"+
+			string(RowSecuritySessionRecipient)+"'), false) as received from "+origins+" origin where origin.session = held.session_id) words where held.source_table = '"+
 			name+"' and held.row_key = "+sessionUseRowKeySQL(name, "t"))
 	}
 	for _, edge := range sessionUseSources(RowSecurityClasses[name].Targets) {
@@ -156,7 +160,7 @@ func sessionUseLines(name string, path []string) (string, error) {
 			return "", err
 		}
 		if above != noSessionUseLines {
-			lines = append(lines, "select above.session_id, above.since, above.waits, above.written_at from (select p.* from public."+edge.Table+" p where "+edge.On+
+			lines = append(lines, "select above.session_id, above.since, above.waits, above.written_at, above.received from (select p.* from public."+edge.Table+" p where "+edge.On+
 				") t cross join lateral ("+above+") above")
 		}
 	}
