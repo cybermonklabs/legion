@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -53,7 +53,7 @@ func storePersonalToken(t *testing.T, database *store.Store, table, owner string
 
 func personAccessAnswer(t *testing.T, person string, machineLogins, signIns, exchangeEntries, podOperatorMappings int) brokerAnswer {
 	t.Helper()
-	body, err := json.Marshal(wire.PersonAccessResponse{
+	body, err := json.Marshal(cipherwire.PersonAccessResponse{
 		Person: person, MachineLogins: machineLogins, SignIns: signIns,
 		ExchangeEntries: exchangeEntries, PodOperatorMappings: podOperatorMappings,
 	})

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -273,7 +273,7 @@ func (b *brokerStandIn) serve(w http.ResponseWriter, r *http.Request) {
 		access := b.access[person]
 		b.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(wire.PersonAccessResponse{
+		_ = json.NewEncoder(w).Encode(cipherwire.PersonAccessResponse{
 			Person: person, MachineLogins: access.MachineLogins, SignIns: access.SignIns,
 			ExchangeEntries: access.ExchangeEntries, PodOperatorMappings: access.PodOperatorMappings,
 		})

@@ -54,6 +54,13 @@ func patchCommand(t testing.TB, dir, program string, args ...string) *exec.Cmd {
 		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
 		"XDG_STATE_HOME="+filepath.Join(home, "state"),
 	)
+	telemetry := filepath.Join(home, "config", "go", "telemetry")
+	if err := os.MkdirAll(telemetry, 0o755); err != nil {
+		t.Fatalf("make the telemetry directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(telemetry, "mode"), []byte("off\n"), 0o644); err != nil {
+		t.Fatalf("write the telemetry mode: %v", err)
+	}
 	return cmd
 }
 

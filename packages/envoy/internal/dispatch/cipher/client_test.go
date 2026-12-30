@@ -17,8 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -51,7 +51,7 @@ func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httpt
 		captured.Path = r.URL.RequestURI()
 		captured.Auth = r.Header.Get("Authorization")
 		captured.Body = body
-		captured.Browser = r.Header.Values(wire.HeaderApproverBrowser)
+		captured.Browser = r.Header.Values(cipherwire.HeaderApproverBrowser)
 		write(w)
 	}))
 	return server, captured
@@ -262,7 +262,7 @@ func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 		{"a 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(row.retryAfter)
 			server, _ := serveCapturingAnswer(t, outage.Write)
 			defer server.Close()
 
@@ -430,7 +430,7 @@ func TestRevokeSignInSendsBearerPathAndThePerson(t *testing.T) {
 }
 
 func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
-	answerOf := func(answer wire.PersonAccessResponse) string {
+	answerOf := func(answer cipherwire.PersonAccessResponse) string {
 		t.Helper()
 		body, err := json.Marshal(answer)
 		if err != nil {
@@ -438,7 +438,7 @@ func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 		}
 		return string(body)
 	}
-	for _, answer := range []wire.PersonAccessResponse{
+	for _, answer := range []cipherwire.PersonAccessResponse{
 		{Person: "ada@example.com", MachineLogins: 1},
 		{Person: "ada@example.com", SignIns: 2},
 		{Person: "ada@example.com", ExchangeEntries: 3},
@@ -463,7 +463,7 @@ func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 		t.Error("PersonAccess{}.Any() = true, want false: a person with no count holds nothing at the broker")
 	}
 
-	server, _ := serveCapturing(t, http.StatusOK, answerOf(wire.PersonAccessResponse{Person: "ada@example.com", SignIns: 1}))
+	server, _ := serveCapturing(t, http.StatusOK, answerOf(cipherwire.PersonAccessResponse{Person: "ada@example.com", SignIns: 1}))
 	got, err := New(server.URL, tokenFile(t, "account-token")).PersonAccess(context.Background(), " Ada@Example.com")
 	server.Close()
 	if err != nil || got != (PersonAccess{SignIns: 1}) {
@@ -477,8 +477,8 @@ func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 		brokerStatus int
 	}{
 		{"a broker answering 404", http.StatusNotFound, "404 page not found", http.StatusNotFound},
-		{"a broker answering 203 for the person", http.StatusNonAuthoritativeInfo, answerOf(wire.PersonAccessResponse{Person: "ada@example.com"}), http.StatusNonAuthoritativeInfo},
-		{"a broker answering for another person", http.StatusOK, answerOf(wire.PersonAccessResponse{Person: "grace@example.com", MachineLogins: 1}), 0},
+		{"a broker answering 203 for the person", http.StatusNonAuthoritativeInfo, answerOf(cipherwire.PersonAccessResponse{Person: "ada@example.com"}), http.StatusNonAuthoritativeInfo},
+		{"a broker answering for another person", http.StatusOK, answerOf(cipherwire.PersonAccessResponse{Person: "grace@example.com", MachineLogins: 1}), 0},
 		{"a broker answering 200 naming the person and no count", http.StatusOK, `{"person":"ada@example.com"}`, 0},
 	} {
 		server, _ := serveCapturing(t, c.status, c.body)

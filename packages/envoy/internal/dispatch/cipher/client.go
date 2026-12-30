@@ -16,9 +16,9 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -100,7 +100,7 @@ func (c *Client) sendStatus(ctx context.Context, method, path string, body json.
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if browser {
-		request.Header.Set(wire.HeaderApproverBrowser, "true")
+		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
@@ -227,7 +227,7 @@ func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess,
 	if err != nil {
 		return PersonAccess{}, fmt.Errorf("agent-secrets: ask what %s holds that outlives the browser: %w", person, err)
 	}
-	answer := wire.PersonAccessResponse{MachineLogins: -1, SignIns: -1, ExchangeEntries: -1, PodOperatorMappings: -1}
+	answer := cipherwire.PersonAccessResponse{MachineLogins: -1, SignIns: -1, ExchangeEntries: -1, PodOperatorMappings: -1}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return PersonAccess{}, fmt.Errorf("agent-secrets: read what %s holds that outlives the browser: %w", person, err)
 	}
@@ -333,6 +333,6 @@ func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
 	}
 	return Capabilities{
 		DeviceGrant:    slices.Contains(document.GrantTypesSupported, deviceCodeGrant),
-		DispatchSignIn: slices.Contains(document.ScopesSupported, oauthwire.ScopeDispatch),
+		DispatchSignIn: slices.Contains(document.ScopesSupported, cipheroauth.ScopeDispatch),
 	}, nil
 }

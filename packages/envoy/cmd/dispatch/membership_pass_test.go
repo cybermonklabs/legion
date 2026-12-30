@@ -19,8 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -406,7 +406,7 @@ func TestMembershipPassRetriesAnUnstartedSignedOutCheck(t *testing.T) {
 					return
 				}
 				calls.Add(1)
-				if err := json.NewEncoder(w).Encode(wire.PersonAccessResponse{Person: person}); err != nil {
+				if err := json.NewEncoder(w).Encode(cipherwire.PersonAccessResponse{Person: person}); err != nil {
 					t.Errorf("write broker person-access answer: %v", err)
 				}
 			}))
