@@ -130,10 +130,11 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
-	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
+	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject, bus.DispatchRedeliverySubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">",
+		bus.DispatchRedeliveryReplyPrefix+">")
 	return built(grant)
 }
 
@@ -378,7 +379,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
+			entry == bus.DispatchRedeliverySubject:
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
@@ -649,10 +651,14 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">", bus.DispatchSessionAccessEdgeReplyPrefix+"*.>")
 	publish = append(publish, bus.DispatchSessionAccessSubject, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey)
+	publish = append(publish, bus.DispatchRedeliverySubject, bus.DispatchRedeliveryReplyPrefix+">")
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
-		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Publish: publish,
+		Subscribe: append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">",
+			bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">",
+			bus.PrivacyAnswerReplyPrefix+">", DispatchReplyPrefix(machineID)+".>",
+			bus.DispatchRedeliverySubject+" "+bus.DispatchRedeliveryQueue, bus.DispatchRedeliveryReplyPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

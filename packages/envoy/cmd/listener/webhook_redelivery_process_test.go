@@ -100,6 +100,14 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	if _, err := state.Put("gate", []byte(gate)); err != nil {
 		t.Fatalf("open the gate: %v", err)
 	}
+	testwait.Until(t, "the listener to try the open gate while Dispatch is unavailable", func() (string, bool) {
+		output := listener.Output.String()
+		return output, strings.Contains(output, "ask Dispatch about webhook redelivery")
+	})
+	if listings, requests := github.Listings(), github.Requests(); listings != 0 || len(requests) != 0 {
+		t.Fatalf("without a Dispatch answer the open gate allowed %d listings and requests %v, want none", listings, requests)
+	}
+	serveTestRedeliveryAdmission(t, conn)
 
 	recordKey := "guid." + failed.GUID
 	var record struct {
@@ -177,6 +185,22 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 }
 
 const sweepGateClosedLine = `"msg":"webhook redelivery gate closed: no Dispatch of the release that moved the sweep here holds the lease of the sweep Dispatch ran before, so this sweep sends GitHub nothing"`
+
+func serveTestRedeliveryAdmission(t *testing.T, conn *natsgo.Conn) {
+	t.Helper()
+	sub, err := conn.QueueSubscribe(bus.DispatchRedeliverySubject, bus.DispatchRedeliveryQueue, func(msg *natsgo.Msg) {
+		if err := msg.Respond([]byte(`{"ok":true}`)); err != nil {
+			t.Errorf("respond to a webhook redelivery request: %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("subscribe to webhook redelivery requests: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the webhook redelivery subscription: %v", err)
+	}
+}
 
 type sweepStart struct {
 	Msg         string  `json:"msg"`
@@ -260,6 +284,7 @@ func TestWebhookRedeliveryListenerSignsWithItsRotatedKeyFileWithoutARestart(t *t
 	if err != nil {
 		t.Fatalf("look up the redelivery bucket the listener made: %v", err)
 	}
+	serveTestRedeliveryAdmission(t, conn)
 	gate := fmt.Sprintf(`{"until":%q,"holder":"listener-test","epoch":1}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano))
 	if _, err := state.Put("gate", []byte(gate)); err != nil {
 		t.Fatalf("open the gate: %v", err)

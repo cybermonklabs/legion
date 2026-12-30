@@ -1032,7 +1032,7 @@ func TestASweepStopsAtItsListingPageCapAndTheNextFinishes(t *testing.T) {
 	}
 }
 
-func TestAReadyAnswerAndARecentFailureShareOneListingPage(t *testing.T) {
+func TestAMixedListingReadsAnAvailableAnswerWithinEventWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusOK })
@@ -1044,17 +1044,55 @@ func TestAReadyAnswerAndARecentFailureShareOneListingPage(t *testing.T) {
 	}
 	h.clock.Advance(time.Minute)
 	before := h.webhook.Listings()
-	if report := runSweep(t, sweeper); h.webhook.Listings()-before != 1 || outcome(report, old.GUID) == redeliver.Delivered {
-		t.Fatalf("inside the event wait: %+v after %d GETs, want the failure page alone without settling the answer", report, h.webhook.Listings()-before)
+	if report := runSweep(t, sweeper); h.webhook.Listings()-before != 1 || outcome(report, old.GUID) != redeliver.Delivered {
+		t.Fatalf("inside the event wait: %+v after %d GETs, want one mixed page and a settled answer", report, h.webhook.Listings()-before)
 	}
 	h.clock.Advance(time.Minute)
 	fresh := h.fail("guid-new-failure", http.StatusServiceUnavailable, time.Second)
 	before = h.webhook.Listings()
 	report := runSweep(t, sweeper)
-	if got := h.webhook.Listings() - before; got != 1 || !report.Complete || outcome(report, old.GUID) != redeliver.Delivered || outcome(report, fresh.GUID) != redeliver.Redelivered {
-		t.Fatalf("fallback pass used %d GitHub GETs and returned %+v; want one GET to settle %s and recover %s", got, report, old.GUID, fresh.GUID)
+	if got := h.webhook.Listings() - before; got != 1 || !report.Complete || outcome(report, fresh.GUID) != redeliver.Redelivered {
+		t.Fatalf("the next pass used %d GitHub GETs and returned %+v; want one GET to recover %s", got, report, fresh.GUID)
 	}
+	h.requireDelivered("the next pass", old.GUID)
 	if got, want := h.requests(), []int64{old.ID, fresh.ID}; !slices.Equal(got, want) {
 		t.Fatalf("redelivery requests %v, want %v", got, want)
 	}
+}
+
+func TestMixedRedeliveryHeadKeepsItsContinuation(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusOK })
+	failed := h.fail("guid-older-ok", http.StatusServiceUnavailable, time.Minute)
+	requested := h.clock.Now()
+	sweeper := h.sweeper()
+	sweeper.EventWait = 2 * redeliver.Interval
+	runSweep(t, sweeper)
+	h.clock.Advance(sweeper.EventWait)
+	h.deliverEvenly(110, "workflow_job", requested.Add(time.Second), h.clock.Now())
+	sweeper.MaxListingPages = 1
+
+	before := h.webhook.Listings()
+	if report := runSweep(t, sweeper); report.Complete || h.webhook.Listings()-before != 1 {
+		t.Fatalf("capped mixed pass returned %+v after %d GETs, want one GET and unfinished work", report, h.webhook.Listings()-before)
+	}
+	progress, held := h.readListing()
+	if !held || len(progress.Owed) != 1 || progress.Owed[0].Next == "" {
+		t.Fatalf("capped mixed pass left progress %+v, want one stored continuation", progress)
+	}
+	next, err := url.Parse(progress.Owed[0].Next)
+	if err != nil || next.Query().Get("status") != "" || next.Query().Get("cursor") == "" {
+		t.Fatalf("saved continuation %q (%v), want the mixed cursor", progress.Owed[0].Next, err)
+	}
+	h.clock.Advance(redeliver.Interval)
+	sweeper.MaxListingPages = 10
+	before = h.webhook.Listings()
+	report := runSweep(t, sweeper)
+	got := h.webhook.ListingCursors()[before:]
+	if !report.Complete || !slices.Equal(got, []string{"", next.Query().Get("cursor")}) {
+		t.Fatalf("resumed mixed pass returned %+v and read cursors %v, want the new head and the saved cursor once", report, got)
+	}
+	h.requireDelivered("the resumed mixed pass", failed.GUID)
+	h.requireAskedFor("three passes", failed)
 }

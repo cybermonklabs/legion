@@ -625,6 +625,7 @@ func LimitScope(scope string, err error) string {
 func (c *Client) recordRESTLimit(ctx context.Context, scope, endpoint string, limited *RateLimitError, primary bool) {
 	limitScope := LimitScope(scope, limited)
 	limited.Scope = limitScope
+	limited.appRESTLimit, limited.restPrimary = scope == AppScope, primary
 	if c.limits == nil || limitScope == "" {
 		return
 	}

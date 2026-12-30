@@ -195,19 +195,26 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // per failure) reads one limit as one failure however much of it has passed, and a new or
 // extended limit as a new failure. Anything that needs the remaining wait reads Wait.
 type RateLimitError struct {
-	Status     int
-	Wait       time.Duration
-	Until      time.Time
-	Body       string
-	Scope      string
-	Held       bool
-	Incomplete bool
-	Recorded   time.Time
-	wording    string
-	resource   string
-	reset      time.Time
-	retryAt    time.Time
-	readErr    error
+	Status       int
+	Wait         time.Duration
+	Until        time.Time
+	Body         string
+	Scope        string
+	Held         bool
+	Incomplete   bool
+	Recorded     time.Time
+	appRESTLimit bool
+	restPrimary  bool
+	wording      string
+	resource     string
+	reset        time.Time
+	retryAt      time.Time
+	readErr      error
+}
+
+// AppRESTLimit reports the classification of a refusal received from the authenticated REST API as the main App.
+func (e *RateLimitError) AppRESTLimit() (primary, ok bool) {
+	return e.restPrimary, e.appRESTLimit
 }
 
 // Unwrap returns the read error that ended an incomplete refusal.

@@ -298,14 +298,7 @@ func TestACompleteSweepWhoseCursorWriteLostStillWidens(t *testing.T) {
 	}
 }
 
-// While the look-back is widened, the newest attempts are listed back to the cursor less two
-// minutes (cursorOverlap), not 30 seconds below the judged attempt, so a failure GitHub logged a
-// minute below the judged attempt is listed, though the look-back would have ended the listing
-// above it: one the look-back missed. It is decided as any other and asked for once, counted in
-// late=, logged at WARN with lateness=1m0s and its outcome, and its request is counted under the
-// caller webhook_redelivery_late (redeliver.LateCaller). Such a failure needs more than widenAt,
-// so it moves the widening on a day from this sweep, without saying so again. The control, not
-// widened, lists back 30 seconds below the judged attempt and never reaches the failure.
+// The ordinary overlap discovers the late failure with or without a saved widening indicator.
 func TestAWidenedSweepFindsAFailureTheLookBackMissed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,21 +323,10 @@ func TestAWidenedSweepFindsAFailureTheLookBackMissed(t *testing.T) {
 			sweptAt := h.clock.Now()
 
 			runningSweep(h.sweeper())
-			if !tc.widened {
-				since := newest.DeliveredAt.Add(-redeliver.ListingLookback)
-				line := []string{" since=" + since.Format(time.RFC3339) + " ", " widened=false ", " late=0 "}
-				if got := h.logs.count("webhook redelivery sweep", line...); got != 1 {
-					t.Fatalf("the summary line carries %v %d times, want once:\n%s", line, got, h.logs)
-				}
-				if got := h.requests(); len(got) != 0 {
-					t.Fatalf("the sweep that was not widened asked GitHub for %v, want nothing: the look-back ends above the failure", got)
-				}
-				return
-			}
 			since := cursorAt.Add(-redeliver.CursorOverlap)
 			line := []string{
 				" since=" + since.Format(time.RFC3339) + " ", " redelivered=1 ",
-				" widened=true ", " late=1 ", " late_caught=0 ", " max_lateness=1m0s ", " complete=true",
+				fmt.Sprintf(" widened=%t ", tc.widened), " late=1 ", " late_caught=0 ", " max_lateness=1m0s ", " complete=true",
 			}
 			if got := h.logs.count("webhook redelivery sweep", line...); got != 1 {
 				t.Fatalf("the summary line carries %v %d times, want once:\n%s", line, got, h.logs)
@@ -364,8 +346,12 @@ func TestAWidenedSweepFindsAFailureTheLookBackMissed(t *testing.T) {
 			if until, want := h.readCursor().WidenedUntil, sweptAt.Add(24*time.Hour); !until.Equal(want) {
 				t.Fatalf("the cursor says the look-back is widened until %s, want %s, a day after the sweep that found the missed failure", until.Format(time.RFC3339), want.Format(time.RFC3339))
 			}
-			if got := h.logs.count(widenedLine); got != 0 {
-				t.Fatalf("a sweep already widened said it widened the look-back %d times, want none:\n%s", got, h.logs)
+			wantWidening := 1
+			if tc.widened {
+				wantWidening = 0
+			}
+			if got := h.logs.count(widenedLine); got != wantWidening {
+				t.Fatalf("the sweep logged widening %d times, want %d:\n%s", got, wantWidening, h.logs)
 			}
 		})
 	}

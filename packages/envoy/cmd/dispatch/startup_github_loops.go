@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -28,6 +29,7 @@ import (
 
 func (startup *startupState) startGitHubLoops() func() {
 	stopCIPolling := func() {}
+	stopRedelivery := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -107,6 +109,14 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
 	default:
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
+		authority := redeliveryAuthority{hook: boot.RedeliveryHook, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}
+		stop, err := bus.ServeDispatchRedelivery(context.WithoutCancel(ctx), natsClient, authority.handle)
+		if err != nil {
+			slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)
+			startup.exitBoot()
+			return stopCIPolling
+		}
+		stopRedelivery = stop
 		slog.Info("dispatch: carrying the webhook redelivery hold between the GitHub rate limits and the listener's bucket",
 			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
 		runner.startJob(jobRedeliveryHoldCarry, func() { duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass}) })
@@ -239,7 +249,10 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
-	return stopCIPolling
+	return func() {
+		stopRedelivery()
+		stopCIPolling()
+	}
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {

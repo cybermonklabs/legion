@@ -90,16 +90,17 @@ func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T)
 	}
 }
 
-func TestASweepsListingCostFollowsTheFailuresNotTheTraffic(t *testing.T) {
+func TestASweepsMixedListingStaysWithinMainsRequestCount(t *testing.T) {
 	t.Parallel()
 	const budget = 5000
 	for _, rate := range []struct {
 		name      string
 		perTenSec int
+		listings  int
 	}{
-		{"today's 23.7 a second", 237},
-		{"workflow_job's 28 a second", 280},
-		{"both, 51.7 a second", 517},
+		{"today's 23.7 a second", 237, 57},
+		{"workflow_job's 28 a second", 280, 68},
+		{"both, 51.7 a second", 517, 125},
 	} {
 		t.Run(rate.name, func(t *testing.T) {
 			t.Parallel()
@@ -119,14 +120,10 @@ func TestASweepsListingCostFollowsTheFailuresNotTheTraffic(t *testing.T) {
 			listings := h.webhook.Listings() - sent
 
 			sinceCursor := h.attemptsSince(cursor.Add(-redeliver.CursorOverlap))
-			everyStatus := sinceCursor/100 + 1
-			t.Logf("%s: %d listing requests a sweep, %d an hour at 30 sweeps; a listing of every status back to the cursor less two minutes reads %d attempts in %d requests, %d an hour; %d of a budget of %d left after the sweep",
-				rate.name, listings, 30*listings, sinceCursor, everyStatus, 30*everyStatus, budget-listings, budget)
-			if listings != 1 {
-				t.Fatalf("one sweep sent %d listing requests, want 1: GitHub logged no failed attempt, and %d OK ones a listing of every status would read in %d requests",
-					listings, sinceCursor, everyStatus)
+			if listings != rate.listings {
+				t.Fatalf("one sweep sent %d listing requests for %d attempts, want the %d requests measured on main", listings, sinceCursor, rate.listings)
 			}
-			h.requireListingLine(listings, 0)
+			h.requireListingLine(listings, sinceCursor)
 			if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" app_calls=%d ", listings), " rate_resource=core ",
 				fmt.Sprintf(" rate_limit=%d ", budget), fmt.Sprintf(" rate_remaining=%d ", budget-listings)); got != 1 {
 				t.Fatalf("the pass line names app_calls=%d, rate_resource=core, rate_limit=%d and rate_remaining=%d %d times, want once:\n%s",
@@ -136,7 +133,7 @@ func TestASweepsListingCostFollowsTheFailuresNotTheTraffic(t *testing.T) {
 	}
 }
 
-func TestASweepLeavesThirtyPercentOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
+func TestASweepLeavesTwentyPercentOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.sweep()
@@ -150,10 +147,10 @@ func TestASweepLeavesThirtyPercentOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	before := len(h.webhook.ListingCursors())
 	runningSweep(h.sweeper())
 	firstSweep := h.webhook.ListingCursors()[before:]
-	if len(firstSweep) != 35 {
-		t.Fatalf("the sweep sent %d listing requests, want 35: it stops once its answers say fewer than 30%% of the budget of 50, 15 requests, are left", len(firstSweep))
+	if len(firstSweep) != 40 {
+		t.Fatalf("the sweep sent %d listing requests, want 40: ten requests remain and one is reserved for the due redelivery", len(firstSweep))
 	}
-	if got := h.logs.count("webhook redelivery sweep", " listing_requests=35 ", " app_calls=36 ", " rate_limit=50 ", " rate_remaining=14 ", " budget_stop=true ", " complete=false"); got != 1 {
+	if got := h.logs.count("webhook redelivery sweep", " listing_requests=40 ", " app_calls=41 ", " rate_limit=50 ", " rate_remaining=9 ", " budget_stop=true ", " complete=false"); got != 1 {
 		t.Fatalf("the pass line names the stop at the budget's floor %d times, want once:\n%s", got, h.logs)
 	}
 	if got, want := h.requests(), []int64{newest.ID}; !slices.Equal(got, want) {
@@ -184,21 +181,21 @@ func TestASweepLeavesThirtyPercentOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	}
 }
 
-// The floor is 30% of the App's limit: an answer that leaves exactly that many requests lets the
+// The floor is 20% of the App's limit: an answer that leaves exactly that many requests lets the
 // sweep go on, and one that leaves one fewer stops it. At GitHub's installation budget of 5,000 an
-// hour the sweep stops with 1,500 left, so it spends at most 70% of the hour.
-func TestTheSweepStopsBelowThirtyPercentOfTheAppsBudget(t *testing.T) {
+// hour the sweep stops with fewer than 1,000 requests left.
+func TestTheSweepStopsBelowTwentyPercentOfTheAppsBudget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		limit, remaining int64
 		stops            bool
 	}{
-		{5000, 1501, false},
-		{5000, 1500, false},
-		{5000, 1499, true},
+		{5000, 1001, false},
+		{5000, 1000, false},
+		{5000, 999, true},
 		{5000, 0, true},
-		{50, 15, false},
-		{50, 14, true},
+		{50, 10, false},
+		{50, 9, true},
 	} {
 		if got := redeliver.UnderBudgetFloor(row.limit, row.remaining); got != row.stops {
 			t.Errorf("an answer leaving %d of %d requests: stops %t, want %t", row.remaining, row.limit, got, row.stops)

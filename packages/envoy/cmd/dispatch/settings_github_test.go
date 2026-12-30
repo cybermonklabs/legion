@@ -252,18 +252,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
-	"DISPATCH_REDELIVERY_HOOK": func(t *testing.T) {
-		t.Parallel()
-		if boot := resolveWith(t, nil); boot.RedeliveryHook != "" {
-			t.Errorf("unset: RedeliveryHook = %q, want the App hook's empty name", boot.RedeliveryHook)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": " other-app "}); boot.RedeliveryHook != "other-app" {
-			t.Errorf("RedeliveryHook = %q, want other-app", boot.RedeliveryHook)
-		}
-		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65), "guid"} {
-			refusedWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": value}, "DISPATCH_REDELIVERY_HOOK")
-		}
-	},
 })
 
 func loadApp(t *testing.T, values map[string]string) (string, string, error) {

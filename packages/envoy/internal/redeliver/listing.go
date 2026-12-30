@@ -44,16 +44,33 @@ const maxOwed = 4
 func keepOwed(owed []stretch) []stretch {
 	kept := make([]stretch, 0, len(owed))
 	for _, next := range owed {
-		if i := slices.IndexFunc(kept, func(k stretch) bool { return k.Next == next.Next }); i >= 0 {
+		key, _ := listingPageKey(next.Next)
+		if i := slices.IndexFunc(kept, func(k stretch) bool {
+			current, _ := listingPageKey(k.Next)
+			return current == key
+		}); i >= 0 {
 			kept[i] = merge(kept[i], next)
 			continue
 		}
 		kept = append(kept, next)
 	}
 	for len(kept) > maxOwed {
-		i := len(kept) - 3
-		kept[i] = merge(kept[i], kept[i+1])
-		kept = slices.Delete(kept, i+1, i+2)
+		merged := false
+		for i := len(kept) - 3; i >= 0 && !merged; i-- {
+			_, status := listingPageKey(kept[i].Next)
+			for j := i + 1; j < len(kept); j++ {
+				if _, other := listingPageKey(kept[j].Next); status != other {
+					continue
+				}
+				kept[i] = merge(kept[i], kept[j])
+				kept = slices.Delete(kept, j, j+1)
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			break
+		}
 	}
 	return kept
 }
@@ -69,38 +86,14 @@ func merge(a, b stretch) stretch {
 	return stretch{Next: a.Next, Bound: bound, Judged: judged}
 }
 
-func mergeAll(owed []stretch) stretch {
-	merged := owed[0]
-	for _, next := range owed[1:] {
-		merged = merge(merged, next)
-	}
-	return merged
-}
-
 type segment struct {
-	from    string
-	bound   time.Time
-	head    bool
-	stored  bool
-	answers bool
-	mixed   bool
-	judged  int64
-	late    *lateness
-}
-
-func mixedPage(link string) bool {
-	page, err := url.Parse(link)
-	return err == nil && page.Query().Get("cursor") != "" && page.Query().Get("status") == ""
-}
-
-func (s segment) status() githubapp.DeliveryStatus {
-	if s.mixed {
-		return ""
-	}
-	if s.answers {
-		return githubapp.Successes
-	}
-	return githubapp.Failures
+	from   string
+	bound  time.Time
+	head   bool
+	stored bool
+	owed   int
+	judged int64
+	late   *lateness
 }
 
 func (s segment) ends(attempt githubapp.Delivery) bool {
@@ -113,12 +106,10 @@ func (s segment) owedFrom(next string) stretch {
 
 const defaultDecisions = 10_000
 
-const defaultListingPages = 600
-
-const appBudgetFloorPercent = 30
+const appBudgetReserve = 5
 
 func budgetFloor(limit int64) int64 {
-	return limit * appBudgetFloorPercent / 100
+	return limit / appBudgetReserve
 }
 
 func underBudgetFloor(rate githubapp.RateHeaders) bool {
@@ -210,19 +201,16 @@ type sweepRun struct {
 	decided         map[string]bool
 	delivered       map[string]bool
 	progress, saved listingProgress
-	unfinished      bool
 	owed            []stretch
+	headOwed        stretch
 	oldestStarted   bool
 	headLast        string
+	headReadAt      time.Time
 	budgetUnknown   bool
 	judged          *judgedAttempt
 	answers         answerWindow
 	awaiting        map[string]awaitedRequest
-	answersRead     bool
-	answersStop     string
-	answersHeld     bool
-	mixedBound      time.Time
-	mixedHeadRead   bool
+	pages           map[string]listingPageRead
 }
 
 func (s *Sweeper) newRun(ctx context.Context) *sweepRun {
@@ -275,28 +263,10 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
-func (r *sweepRun) maxListingPages() int {
-	if r.s.MaxListingPages > 0 {
-		return r.s.MaxListingPages
-	}
-	return defaultListingPages
-}
-
-func (r *sweepRun) listingBudgetFloor(limit int64) int64 {
-	if r.manual {
-		return limit / 5
-	}
-	return budgetFloor(limit)
-}
-
 func (r *sweepRun) budgetHalted() bool {
 	rate := r.report.AppRate
-	floor := r.listingBudgetFloor(rate.Limit)
-	belowFloor := underBudgetFloor(rate)
-	if r.manual {
-		belowFloor = rate.HasRemaining && rate.Remaining < floor
-	}
-	if !belowFloor {
+	floor := budgetFloor(rate.Limit)
+	if !underBudgetFloor(rate) {
 		return false
 	}
 	if !r.report.BudgetStop {
@@ -335,15 +305,16 @@ func (s *Sweeper) holdForBudget(_ context.Context, until time.Time) {
 func (r *sweepRun) discoveryCapped() bool {
 	rate := r.report.AppRate
 	return !r.manual && len(r.queue)+len(r.decided) >= r.maxDecisions() ||
-		!r.dryRun && rate.HasRemaining && rate.Remaining-r.listingBudgetFloor(rate.Limit)+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
+		!r.dryRun && rate.HasRemaining && rate.Remaining-budgetFloor(rate.Limit)+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
 }
 
 func (r *sweepRun) atPageCap() bool {
-	return (!r.manual || r.s.MaxListingPages > 0) && r.report.ListingRequests >= r.maxListingPages()
+	return r.s.MaxListingPages > 0 && r.report.ListingRequests >= r.s.MaxListingPages
 }
 
 func (r *sweepRun) atBacklogShare(seg segment) bool {
-	return !r.manual && len(r.owed) > 0 && (seg.head || seg.answers) && r.report.ListingRequests >= max(1, r.maxListingPages()/2)
+	return !r.manual && seg.head && len(r.owed) > 0 && r.s.MaxListingPages > 0 &&
+		r.report.ListingRequests >= max(1, r.s.MaxListingPages/2)
 }
 
 func (r *sweepRun) resume(held listingProgress) {
@@ -363,158 +334,208 @@ func later(a, b time.Time) time.Time {
 }
 
 func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answersProgress) (bool, error) {
-	var listErr error
-	if r.s.EventWait > 0 {
-		r.awaiting = r.awaited(due)
+	r.awaiting = r.awaited(due)
+	r.takeUpAnswers(heldAnswers, head.bound)
+	defer func() {
+		pending := len(r.owed) > 0 || !r.headOwed.Bound.IsZero()
+		if pending {
+			r.report.Complete = false
+		}
+		r.answers = answerWindow{
+			scheduled: true,
+			newest:    !r.headReadAt.IsZero(),
+			at:        r.headReadAt,
+			pending:   r.s.MaxListingPages > 0 && pending,
+		}
+	}()
+	last := len(r.owed) - 1
+	if r.progress.OlderFirst && last >= 0 {
+		if limited, err := r.readOwedAt(last); limited || err != nil {
+			return limited, err
+		}
+		if last >= len(r.owed) {
+			last = -1
+		}
+	} else {
+		last = -1
 	}
-	if r.progress.OlderFirst && len(r.owed) > 0 {
-		limited, err := r.readOldest()
-		if limited {
-			return true, err
-		}
-		listErr = err
-	}
-	if listErr == nil {
-		if r.s.EventWait > 0 && !heldAnswers.owes() {
-			head.mixed = len(r.awaiting) > 0
-			pendingMixed := slices.ContainsFunc(r.owed, func(owed stretch) bool { return mixedPage(owed.Next) })
-			if head.mixed && !pendingMixed {
-				for _, request := range r.awaiting {
-					head.bound = earliest(head.bound, later(request.since.Add(-listingLookback), r.now.Add(-retention)))
-				}
-				if heldAnswers.held() {
-					head.bound = earliest(head.bound, later(heldAnswers.Top.Add(-listingLookback), r.now.Add(-retention)))
-				}
-				r.report.Since = earliest(r.report.Since, head.bound)
-			}
-		}
-		limited, err := r.read(head)
-		if limited {
-			return true, err
-		}
+	if limited, err := r.read(head); limited || err != nil {
 		if err != nil && !r.oldestStarted && len(r.owed) > 0 {
 			r.progress.OlderFirst = true
 		}
-		listErr = err
+		return limited, err
 	}
-	if head.mixed && listErr == nil {
-		if limited, err := r.readOwed(); limited || err != nil {
-			return limited, err
+	if r.s.MaxListingPages > 0 {
+		for i := len(r.owed) - 1; i >= 0; i-- {
+			if i == last {
+				continue
+			}
+			if limited, err := r.readOwedAt(i); limited || err != nil {
+				return limited, err
+			}
+		}
+		if !r.headOwed.Bound.IsZero() && !r.atPageCap() && !r.budgetHalted() && !r.discoveryCapped() {
+			head := r.headOwed
+			r.owed = append(r.owed, head)
+			r.headOwed = stretch{}
+			return r.read(segment{from: head.Next, bound: head.Bound, owed: len(r.owed) - 1, judged: head.Judged})
+		}
+	} else {
+		for i := 0; i < len(r.owed); {
+			if i == last {
+				break
+			}
+			count := len(r.owed)
+			if limited, err := r.readOwedAt(i); limited || err != nil {
+				return limited, err
+			}
+			if len(r.owed) == count {
+				i++
+			} else if last >= 0 {
+				last--
+			}
 		}
 	}
-	awaiting := r.awaited(due)
-	if len(awaiting) > 0 || heldAnswers.held() {
-		if limited, err := r.readAnswers(awaiting, heldAnswers, head.mixed); limited || err != nil {
-			return limited, errors.Join(listErr, err)
-		}
-	}
-	if listErr != nil || head.mixed {
-		return false, listErr
-	}
-	return r.readOwed()
+	return false, nil
 }
 
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
-	status := seg.status()
-	if r.manual {
-		status = ""
-	}
-	if seg.answers {
-		r.answersRead, r.answersStop = false, link
-	}
 	unfinished := false
+	fallback := seg.stored && link != ""
+	visited := make(map[string]bool)
 	for {
-		discoveryCapped := !seg.answers && r.discoveryCapped()
-		if r.budgetHalted() || r.atPageCap() || discoveryCapped || r.atBacklogShare(seg) {
-			r.report.Complete = false
-			if discoveryCapped && r.report.Resumed && len(r.owed) > 0 && !r.oldestStarted {
-				r.progress.OlderFirst = true
-			}
-			if seg.head && link != "" {
-				r.owed = keepOwed(append([]stretch{seg.owedFrom(link)}, r.owed...))
-			}
-			return false, nil
+		key, status := listingPageKey(link)
+		if visited[key] {
+			return false, r.listingFailed(seg, errors.New("the webhook delivery listing repeated a page link"))
 		}
-		if r.s.ListingPace > 0 && r.report.ListingRequests > 0 {
-			if err := r.s.clock().Sleep(r.ctx, r.s.ListingPace); err != nil {
-				return false, err
+		visited[key] = true
+		read, seen := r.pages[key]
+		if !seen {
+			discoveryCapped := r.discoveryCapped()
+			if r.budgetHalted() || r.atPageCap() || discoveryCapped {
+				r.report.Complete = false
+				if discoveryCapped && len(r.owed) > 0 && !r.oldestStarted {
+					r.progress.OlderFirst = true
+				}
+				return false, nil
 			}
-		}
-		if err := r.s.mayAsk(r.ctx); err != nil {
+			if r.atBacklogShare(seg) {
+				return false, nil
+			}
+			if r.s.ListingPace > 0 && r.report.ListingRequests > 0 {
+				if err := r.s.clock().Sleep(r.ctx, r.s.ListingPace); err != nil {
+					return false, err
+				}
+			}
+			if err := r.s.mayAsk(r.ctx); err != nil {
+				if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
+					return true, nil
+				}
+				return false, r.listingFailed(seg, err)
+			}
+			if !seg.head && !r.oldestStarted {
+				r.oldestStarted = true
+				r.progress.OlderFirst = !r.progress.OlderFirst
+			}
+			r.report.ListingRequests++
+			if status == githubapp.Successes {
+				r.report.AnswerRequests++
+			}
+			started := r.s.now()
+			page, err := r.s.GitHub.DeliveryPage(r.ctx, status, link)
 			if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 				return true, nil
 			}
-			return false, r.listingFailed(seg, err)
-		}
-		if !seg.head && !seg.answers {
-			r.oldestStarted = true
-			r.progress.OlderFirst = false
-		}
-		r.report.ListingRequests++
-		if seg.answers || seg.mixed {
-			r.report.AnswerRequests++
-		}
-		page, err := r.s.GitHub.DeliveryPage(r.ctx, status, link)
-		if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
-			return true, nil
-		}
-		if err != nil && seg.stored && link == seg.from && r.ctx.Err() == nil {
-			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
-				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
-			r.giveUp()
-			seg = segment{from: r.headLast, bound: r.owed[0].Bound, judged: r.owed[0].Judged, mixed: !r.manual && mixedPage(r.headLast)}
-			link, status = seg.from, seg.status()
-			if r.manual {
-				status = ""
+			if err != nil && fallback && r.ctx.Err() == nil {
+				r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
+					append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
+				link, fallback = r.headLast, false
+				continue
 			}
-			continue
-		}
-		if err != nil {
-			return false, r.listingFailed(seg, err)
-		}
-		if seg.head && link == "" {
-			for _, newest := range page.Attempts {
-				if seg.ends(newest) {
-					break
-				}
-				if r.manual || newest.StatusCode >= http.StatusBadRequest {
-					r.judged = &judgedAttempt{ID: newest.ID, DeliveredAt: newest.DeliveredAt}
-					break
+			if err != nil {
+				return false, r.listingFailed(seg, err)
+			}
+			if link == "" && r.headReadAt.IsZero() {
+				r.headReadAt = started
+			}
+			if seg.head && link == "" {
+				for _, newest := range page.Attempts {
+					if seg.ends(newest) {
+						break
+					}
+					if newest.Status != "OK" {
+						if r.judged == nil || newest.ID > r.judged.ID {
+							r.judged = &judgedAttempt{ID: newest.ID, DeliveredAt: newest.DeliveredAt}
+						}
+						break
+					}
 				}
 			}
+			read.page = page
 		}
-		reached, finished, limited, err := r.decidePage(page.Attempts, seg)
+		reached, finished, limited, err := r.readPage(key, read, seen, seg)
 		if limited || err != nil {
 			return limited, err
 		}
-		ended := reached || page.Next == ""
-		if seg.answers {
-			unfinished = unfinished || !finished
-			if !unfinished {
-				r.answersStop = page.Next
-			}
-			if ended {
-				r.answersRead = !unfinished
-			}
-		} else {
-			r.advance(seg, finished, page.Next, ended)
+		ended := reached || read.page.Next == ""
+		unfinished = unfinished || !finished
+		if !unfinished {
+			r.advance(seg, read.page.Next, ended)
 		}
 		if ended {
-			if seg.mixed && !r.unfinished {
-				r.mixedBound = earliest(r.mixedBound, seg.bound)
-				r.mixedHeadRead = r.mixedHeadRead || seg.head
-			}
 			if seg.head {
 				r.headLast = link
-				if r.manual && !r.unfinished {
+				if r.manual && !unfinished {
 					r.answers = answerWindow{newest: true, at: r.now, back: r.now, low: seg.bound}
 				}
 			}
 			return false, nil
 		}
-		link = page.Next
+		link, fallback = read.page.Next, false
 	}
+}
+
+type listingPageRead struct {
+	page     githubapp.DeliveryPage
+	last     githubapp.Delivery
+	finished bool
+}
+
+func listingPageKey(link string) (string, githubapp.DeliveryStatus) {
+	page, err := url.Parse(link)
+	if err != nil {
+		return link, ""
+	}
+	q := page.Query()
+	status := githubapp.DeliveryStatus(q.Get("status"))
+	if cursor := q.Get("cursor"); cursor != "" {
+		page.RawQuery = url.Values{"cursor": {cursor}, "status": {string(status)}}.Encode()
+	}
+	return page.String(), status
+}
+
+func (r *sweepRun) readPage(key string, read listingPageRead, seen bool, seg segment) (reached, finished, limited bool, err error) {
+	if seen && read.page.Attempts == nil {
+		return seg.ends(read.last), read.finished, false, nil
+	}
+	reached, finished, limited, err = r.decidePage(read.page.Attempts, seg)
+	if limited || err != nil {
+		return reached, finished, limited, err
+	}
+	if !reached {
+		if n := len(read.page.Attempts); n > 0 {
+			last := read.page.Attempts[n-1]
+			read.last = githubapp.Delivery{ID: last.ID, DeliveredAt: last.DeliveredAt}
+		}
+		read.page.Attempts = nil
+	}
+	read.finished = finished
+	if r.pages == nil {
+		r.pages = make(map[string]listingPageRead)
+	}
+	r.pages[key] = read
+	return reached, finished, false, nil
 }
 
 func (r *sweepRun) listingFailed(seg segment, err error) error {
@@ -523,10 +544,7 @@ func (r *sweepRun) listingFailed(seg segment, err error) error {
 
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
 	failed := map[string]int{}
-	var okHere map[string]bool
-	if r.manual {
-		okHere = make(map[string]bool)
-	}
+	okHere := make(map[string]bool)
 	var failures []deliveryCandidate
 	var redelivered []string
 	for _, attempt := range attempts {
@@ -538,17 +556,12 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		r.report.DeliveriesInWindow++
 		guid := attempt.GUID
 		if attempt.Status == "OK" {
-			if r.manual {
-				okHere[guid] = true
-			}
+			okHere[guid] = true
 			_, awaited := r.awaiting[guid]
 			if (attempt.Redelivery || awaited) && !r.delivered[guid] {
 				r.delivered[guid] = true
 				redelivered = append(redelivered, guid)
 			}
-			continue
-		}
-		if seg.mixed && !r.manual && attempt.StatusCode < http.StatusBadRequest {
 			continue
 		}
 		r.report.Listed++
@@ -692,18 +705,20 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if r.decided[open.guid] {
 			continue
 		}
-		if _, queued := r.queued[open.guid]; !queued && !r.canKey(open.guid) {
+		i, queued := r.queued[open.guid]
+		if !queued && !r.canKey(open.guid) {
 			continue
 		}
-		if _, queued := r.queued[open.guid]; queued {
-			continue
-		}
-		r.enqueue(deliveryCandidate{
+		candidate := deliveryCandidate{
 			attempt: open.record.Delivery,
 			first:   firstDeliveredAt(open.record, time.Time{}),
 			asked:   open.record.asked(),
 			ready:   !r.now.Before(r.s.attention(open.record)) && !r.now.Before(open.record.NextAttemptAt),
-		})
+		}
+		if queued && candidate.attempt.ID <= r.queue[i].attempt.ID {
+			candidate.ready = false
+		}
+		r.enqueue(candidate)
 	}
 	now := r.s.now()
 	expired := func(candidate deliveryCandidate) bool { return !now.Before(candidate.first.Add(retention)) }
@@ -817,68 +832,56 @@ func (s *Sweeper) openRedelivered(guid string, now time.Time) (githubapp.Deliver
 	return current.Delivery, true, nil
 }
 
-func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) {
-	if !finished {
-		r.unfinished = true
-	}
+func (r *sweepRun) advance(seg segment, next string, ended bool) {
 	if !seg.head {
-		if i := r.reading(); ended {
-			r.owed = slices.Delete(r.owed, i, i+1)
+		if ended {
+			r.owed = slices.Delete(r.owed, seg.owed, seg.owed+1)
 		} else {
-			r.owed[i].Next = next
+			r.owed[seg.owed].Next = next
 		}
-	}
-	if r.unfinished {
-		return
-	}
-	if !seg.head {
-		r.progress.Owed = slices.Clone(r.owed)
-		r.saveProgress()
+		r.syncProgress()
 		return
 	}
 	r.progress.At = r.now
 	if r.judged != nil {
 		r.progress.Judged = r.judged.ID
 	}
-	var rest []stretch
+	r.headOwed = stretch{}
 	if !ended {
-		rest = []stretch{seg.owedFrom(next)}
+		r.headOwed = seg.owedFrom(next)
 	}
-	r.progress.Owed = keepOwed(append(rest, r.owed...))
 	if ended && len(r.owed) == 0 {
+		r.progress.Owed = nil
 		return
 	}
-	r.saveProgress()
+	r.syncProgress()
 }
 
-func (r *sweepRun) giveUp() {
-	merged := mergeAll(r.owed)
-	merged.Next = r.headLast
-	r.owed = []stretch{merged}
-	if r.unfinished {
-		return
+func (r *sweepRun) syncProgress() {
+	owed := slices.Clone(r.owed)
+	if !r.headOwed.Bound.IsZero() {
+		owed = append([]stretch{r.headOwed}, owed...)
 	}
-	r.progress.Owed = []stretch{merged}
-	r.saveProgress()
+	r.progress.Owed = keepOwed(owed)
+	if len(r.progress.Owed) == 0 {
+		r.progress.OlderFirst = false
+	}
+	r.keepProgress()
 }
 
 func (r *sweepRun) readOwed() (limited bool, err error) {
-	for len(r.owed) > 0 {
-		n := len(r.owed)
-		limited, err := r.readOldest()
-		if limited || err != nil || len(r.owed) == n {
+	for i := len(r.owed) - 1; i >= 0; i-- {
+		if limited, err := r.readOwedAt(i); limited || err != nil {
 			return limited, err
 		}
 	}
 	return false, nil
 }
 
-func (r *sweepRun) readOldest() (bool, error) {
-	owed := r.owed[r.reading()]
-	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, judged: owed.Judged, mixed: !r.manual && mixedPage(owed.Next)})
+func (r *sweepRun) readOwedAt(i int) (bool, error) {
+	owed := r.owed[i]
+	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, owed: i, judged: owed.Judged})
 }
-
-func (r *sweepRun) reading() int { return len(r.owed) - 1 }
 
 func (r *sweepRun) keepProgress() {
 	if !r.progress.same(r.saved) {

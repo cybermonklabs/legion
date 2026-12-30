@@ -33,6 +33,7 @@ const leaseReleaseBound = 3 * time.Second
 type lease struct {
 	Holder string    `json:"holder"`
 	Until  time.Time `json:"until"`
+	Idle   bool      `json:"idle,omitempty"`
 }
 
 type lostLease struct {
@@ -44,19 +45,23 @@ func (e *lostLease) Error() string {
 	return "the webhook redelivery lease is " + e.holder + "'s until " + e.until.Format(time.RFC3339)
 }
 
-func (s *Sweeper) tryLease(ctx context.Context) (lease, bool, error) {
+func (s *Sweeper) tryLease(ctx context.Context, takeIdle bool) (lease, bool, error) {
 	type answer struct {
 		lease
 		held bool
 	}
 	got, err := overReconnects(s.state, connectionLost, func() (answer, error) {
-		current, held, err := s.leased(ctx)
+		current, held, err := s.acquireLease(ctx, takeIdle)
 		return answer{current, held}, err
 	})
 	return got.lease, got.held, err
 }
 
 func (s *Sweeper) leased(ctx context.Context) (lease, bool, error) {
+	return s.acquireLease(ctx, false)
+}
+
+func (s *Sweeper) acquireLease(ctx context.Context, takeIdle bool) (lease, bool, error) {
 	key := s.key(leaseKey)
 	var err error
 	for range stateWriteTries {
@@ -67,11 +72,11 @@ func (s *Sweeper) leased(ctx context.Context) (lease, bool, error) {
 		}
 		now := s.now()
 		mine := current.Holder == s.Holder
-		if !mine && now.Before(current.Until) {
+		if !mine && now.Before(current.Until) && !(takeIdle && current.Idle) {
 			s.sayLease(current, lease{})
 			return current, false, nil
 		}
-		if mine && !current.Until.Before(now.Add(LeaseFor-leaseRenewAfter)) {
+		if mine && !current.Idle && !current.Until.Before(now.Add(LeaseFor-leaseRenewAfter)) {
 			s.sayLease(current, current)
 			return current, true, nil
 		}
@@ -94,6 +99,32 @@ func (s *Sweeper) leased(ctx context.Context) (lease, bool, error) {
 		}
 	}
 	return lease{}, false, bucketErr(err)
+}
+
+// An operator can take the lease while the scheduled holder sleeps. Other scheduled
+// sweepers still wait. The holder clears Idle by compare-and-set before its next pass.
+func (s *Sweeper) markLeaseIdle(ctx context.Context) {
+	if s.Holder == "" || s.leaseSaid != s.Holder || ctx.Err() != nil {
+		return
+	}
+	bounded, cancel := context.WithTimeout(ctx, leaseReleaseBound)
+	defer cancel()
+	key := s.key(leaseKey)
+	current, revision, err := readLeaderState[lease](bounded, s.state.KeyValue, key, "lease")
+	if err == nil && (revision == 0 || current.Holder != s.Holder || current.Idle || !s.now().Before(current.Until)) {
+		return
+	}
+	if err == nil {
+		current.Idle = true
+		var data []byte
+		if data, err = json.Marshal(current); err == nil {
+			_, err = s.state.UpdateWithin(bounded, key, data, revision)
+		}
+	}
+	if err != nil && ctx.Err() == nil && !bus.IsCASConflict(err) {
+		s.Logger.Warn("webhook redelivery lease could not be made available to an operator",
+			append(s.hookAttrs(), "holder", s.Holder, "error", bucketErr(err))...)
+	}
 }
 
 func (s *Sweeper) releaseLease(ctx context.Context) {

@@ -1,10 +1,6 @@
 package redeliver
 
-import (
-	"encoding/json"
-	"slices"
-	"time"
-)
+import "time"
 
 const answersKey = "answers"
 
@@ -20,114 +16,37 @@ type answersStretch struct {
 	Bound time.Time `json:"bound"`
 }
 
-func (p answersProgress) held() bool { return !p.Top.IsZero() }
-
-func (p answersProgress) owes() bool { return len(p.Owed) > 0 }
-
 type answerWindow struct {
 	newest     bool
 	at         time.Time
 	back       time.Time
 	low        time.Time
 	manualOpen bool
+	scheduled  bool
+	pending    bool
 }
 
-func (w answerWindow) covers(requested time.Time) bool {
-	return w.newest && !requested.After(w.at.Add(-listingLookback))
+func (w answerWindow) coversRequest(since, requested, due, now, first time.Time) bool {
+	covered := w.newest && !requested.After(w.at.Add(-listingLookback))
+	if !w.scheduled {
+		return covered && (now.Before(due) || !w.back.IsZero() && !w.back.Before(due) && !w.low.After(since.Add(-listingLookback)))
+	}
+	if now.Before(due) {
+		return covered
+	}
+	return !requested.After(now) && (!w.pending || !now.Before(first.Add(retention-Interval)))
 }
 
-func (w answerWindow) reachedBack(since, due time.Time) bool {
-	return w.newest && !w.back.IsZero() && !w.back.Before(due) && !w.low.After(since.Add(-listingLookback))
-}
-
-type awaitedRequest struct {
-	since time.Time
-	due   bool
-}
+type awaitedRequest struct{}
 
 func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
-	awaiting := map[string]awaitedRequest{}
+	awaiting := make(map[string]awaitedRequest)
 	for _, open := range due {
-		since := open.record.awaitingSince(r.now)
-		if since.IsZero() || r.decided[open.guid] || r.s.EventWait > 0 && r.now.Before(r.s.attention(open.record)) {
-			continue
+		if !open.record.awaitingSince(r.now).IsZero() {
+			awaiting[open.guid] = awaitedRequest{}
 		}
-		if i, queued := r.queued[open.guid]; queued {
-			id := r.queue[i].attempt.ID
-			if id > open.record.Delivery.ID && !open.record.decidedFrom(id) {
-				continue
-			}
-		}
-		request := awaitedRequest{since: since, due: !r.now.Before(open.record.NextAttemptAt)}
-		if !request.due && open.record.unanswered() {
-			continue
-		}
-		awaiting[open.guid] = request
 	}
 	return awaiting
-}
-
-func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersProgress, mixed bool) (limited bool, err error) {
-	r.awaiting, r.answersHeld = awaiting, held.held()
-	if len(awaiting) == 0 {
-		r.saveAnswers(answersProgress{})
-		return false, nil
-	}
-	r.answers.at = r.s.now()
-	var oldest, back time.Time
-	for _, request := range awaiting {
-		oldest = earliest(oldest, request.since)
-		if request.due {
-			back = earliest(back, request.since)
-		}
-	}
-	floor := r.now.Add(-retention)
-	owed := slices.Clone(held.Owed)
-	newest := answersStretch{Bound: oldest.Add(-listingLookback)}
-	if held.held() {
-		newest.Bound = held.Top.Add(-listingLookback)
-	}
-	if held.owes() {
-		r.answers.back, r.answers.low = held.Back, held.Low
-	}
-	if r.answers.back.IsZero() && !back.IsZero() {
-		newest.Bound = earliest(newest.Bound, back.Add(-listingLookback))
-		r.answers.back, r.answers.low = r.answers.at, newest.Bound
-	}
-	if mixed {
-		if r.mixedHeadRead && !r.mixedBound.After(later(newest.Bound, floor)) {
-			r.answers.newest, r.answers.at = true, r.now
-			if !r.answers.back.IsZero() {
-				r.answers.back = r.now
-			}
-			r.saveAnswers(answersProgress{Top: r.now})
-		}
-		return false, nil
-	}
-	stretches := append(owed, newest)
-	stretches = keepAnswers(stretches)
-	for i, stretch := range stretches {
-		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true})
-		if i == len(stretches)-1 {
-			r.answers.newest = r.answersRead
-		}
-		if r.answersRead {
-			continue
-		}
-		if stretch.Next != "" && err != nil && !limited && r.answersStop == stretch.Next && r.ctx.Err() == nil {
-			r.s.Logger.Warn("webhook redelivery cannot take up the listing of OK attempts an earlier sweep left unfinished; the next sweep reads those answers from the newest OK attempts instead",
-				append(r.s.hookAttrs(), "bound", stretch.Bound.Format(time.RFC3339), "error", err)...)
-			r.saveAnswers(answersProgress{})
-			r.answers = answerWindow{}
-			r.report.Complete = false
-			return false, nil
-		}
-		left := append([]answersStretch{{Next: r.answersStop, Bound: stretch.Bound}}, stretches[i+1:]...)
-		r.saveAnswers(answersProgress{Top: r.answers.at, Back: r.answers.back, Low: r.answers.low, Owed: left})
-		return limited, err
-	}
-	r.saveAnswers(answersProgress{Top: r.answers.at})
-	return false, nil
 }
 
 func (s *Sweeper) readAnswersProgress() (answersProgress, error) {
@@ -135,36 +54,32 @@ func (s *Sweeper) readAnswersProgress() (answersProgress, error) {
 	return progress, err
 }
 
-func (r *sweepRun) saveAnswers(progress answersProgress) {
-	key := r.s.key(answersKey)
-	var err error
-	switch {
-	case progress.held():
-		var value []byte
-		if value, err = json.Marshal(progress); err == nil {
-			_, err = r.s.state.Put(key, value)
-		}
-		r.answersHeld = err == nil
-	case r.answersHeld:
-		if err = r.s.state.Delete(key); err == nil {
-			r.answersHeld = false
-		}
+func (r *sweepRun) takeUpAnswers(held answersProgress, headBound time.Time) {
+	if held.Top.IsZero() || len(held.Owed) > 0 && len(r.awaiting) == 0 {
+		return
 	}
-	if err != nil {
-		r.s.Logger.Warn("webhook redelivery answers progress not written; the next sweep reads again what this one read", "error", bucketErr(err))
-	}
-}
-
-func keepAnswers(stretches []answersStretch) []answersStretch {
-	kept := make([]answersStretch, 0, len(stretches))
-	for _, next := range stretches {
-		if i := slices.IndexFunc(kept, func(k answersStretch) bool { return k.Next == next.Next }); i >= 0 {
-			kept[i].Bound = earliest(kept[i].Bound, next.Bound)
+	for i := len(held.Owed) - 1; i >= 0; i-- {
+		owed := held.Owed[i]
+		if owed.Next == "" || owed.Bound.IsZero() {
 			continue
 		}
-		kept = append(kept, next)
+		r.owed = append(r.owed, stretch{Next: owed.Next, Bound: owed.Bound})
+		r.report.Since = earliest(r.report.Since, later(owed.Bound, r.now.Add(-retention)))
+		r.report.Resumed = true
 	}
-	return kept
+	if len(r.owed) > 0 {
+		r.owed = keepOwed(r.owed)
+		if !r.progress.held() {
+			r.progress.At = headBound.Add(cursorOverlap)
+		}
+		r.syncProgress()
+		if !r.progress.same(r.saved) {
+			return
+		}
+	}
+	if err := r.s.state.Delete(r.s.key(answersKey)); err != nil {
+		r.s.Logger.Warn("webhook redelivery could not remove the previous build's answers progress", "error", bucketErr(err))
+	}
 }
 
 func earliest(a, b time.Time) time.Time {

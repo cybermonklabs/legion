@@ -243,6 +243,7 @@ func (state *startupState) serve() {
 	var reads *gitHubReads
 	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
+			githubreads.WebhookRedelivery:  state.redeliveryGate != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 		}, ciReconcileActive: state.ciPollingActive.Load}

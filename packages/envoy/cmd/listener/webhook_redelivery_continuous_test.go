@@ -55,6 +55,7 @@ func continuousListenerCommand(t *testing.T, url string) (map[string]string, *gi
 	env, webhook := redeliveryCommandEnvironment(t, url)
 	env[webhookRedeliveryHookEnv] = "operator"
 	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	state, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
 	if err != nil {
 		t.Fatal(err)

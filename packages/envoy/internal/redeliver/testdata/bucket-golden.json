@@ -1,7 +1,4 @@
 {
-  "answers": {
-    "top": "2026-01-15T10:02:40Z"
-  },
   "backlog.guid.guid-closed-filler": {
     "attempts": 1,
     "delivered": true
@@ -11,17 +8,17 @@
   },
   "backlog.listing": {
     "at": "2026-01-15T10:06:40Z",
-    "judged": 3844000000000003638,
+    "judged": 3844000000000003621,
     "older_first": true,
     "owed": [
       {
         "bound": "2026-01-15T10:02:40Z",
-        "judged": 3844000000000001921,
-        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000001938&per_page=100&status=failure"
+        "judged": 3844000000000001904,
+        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000001921&per_page=100"
       },
       {
         "bound": "2026-01-12T10:04:40Z",
-        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000000221&per_page=100&status=failure"
+        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000000204&per_page=100"
       }
     ]
   },
@@ -30,7 +27,7 @@
     "indexed": true,
     "judged": {
       "delivered_at": "2026-01-15T10:00:45Z",
-      "id": 3844000000000000187
+      "id": 3844000000000000170
     },
     "measured": true
   },
@@ -38,9 +35,9 @@
     "attempts": 0,
     "awaiting": "2026-01-15T10:00:30Z",
     "delivery": {
-      "action": "submitted",
+      "action": "completed",
       "delivered_at": "2026-01-15T09:59:30Z",
-      "event": "pull_request_review",
+      "event": "workflow_job",
       "guid": "10000000-0000-4000-8000-000000000001",
       "id": 3844000000000000017,
       "redelivery": false,
@@ -82,7 +79,7 @@
       "delivered_at": "2026-01-15T10:00:45Z",
       "event": "pull_request_review",
       "guid": "30000000-0000-4000-8000-000000000003",
-      "id": 3844000000000000187,
+      "id": 3844000000000000170,
       "redelivery": false,
       "repository_id": 7,
       "status": "Invalid HTTP Response: 503",
@@ -92,7 +89,7 @@
     "in_flight": true,
     "pending": "pending.20260115.10.01.30000000-0000-4000-8000-000000000003",
     "refusals": 0,
-    "seen": 3844000000000000187
+    "seen": 3844000000000000170
   },
   "guid.40000000-0000-4000-8000-000000000004": {
     "attempts": 1,
@@ -144,7 +141,7 @@
       "delivered_at": "2026-01-15T10:02:35Z",
       "event": "pull_request_review",
       "guid": "60000000-0000-4000-8000-000000000006",
-      "id": 3844000000000000204,
+      "id": 3844000000000000187,
       "redelivery": false,
       "repository_id": 7,
       "status": "Invalid HTTP Response: 503",
@@ -153,7 +150,7 @@
     "first_delivered_at": "2026-01-15T10:02:35Z",
     "pending": "pending.20260115.10.03.60000000-0000-4000-8000-000000000006",
     "refusals": 0,
-    "seen": 3844000000000000204
+    "seen": 3844000000000000187
   },
   "guid.70000000-0000-4000-8000-000000000007": {
     "attempts": 1,
@@ -213,7 +210,7 @@
   },
   "listing": {
     "at": "2026-01-15T10:02:40Z",
-    "judged": 3844000000000000204
+    "judged": 3844000000000000187
   },
   "pending.20260115.10.01.30000000-0000-4000-8000-000000000003": "",
   "pending.20260115.10.02.10000000-0000-4000-8000-000000000001": "",

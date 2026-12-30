@@ -225,6 +225,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 
 func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, settler *redeliverySettler, client *bus.Client, replicas int, holder string, logger *logging.Logger) <-chan struct{} {
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
+	sweeper.Dispatch = client
 	sweeper.Holder = holder
 	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",
 		append([]slog.Attr{

@@ -68,6 +68,7 @@ type Webhook struct {
 	redeliver func(Attempt) int
 	refusals  map[int64]int
 	answers   map[int64]int
+	unlisted  map[int64]bool
 	limits    map[string]limit
 	requests  []int64
 	listings  int
@@ -91,6 +92,7 @@ func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliv
 		redeliver: redeliver,
 		refusals:  map[int64]int{},
 		answers:   map[int64]int{},
+		unlisted:  map[int64]bool{},
 		limits:    map[string]limit{},
 		now:       time.Now,
 	}
@@ -204,6 +206,13 @@ func (w *Webhook) AnswerAfterRedelivering(id int64, status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.answers[id] = status
+}
+
+// LeaveRedeliveryUnlisted accepts requests for id without adding their result to the listing.
+func (w *Webhook) LeaveRedeliveryUnlisted(id int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unlisted[id] = true
 }
 
 type limit struct {
@@ -424,7 +433,9 @@ func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 		code = redeliver(original)
 	}
 	w.mu.Lock()
-	w.recordLocked(original, action, repo, code, w.now(), true)
+	if !w.unlisted[id] {
+		w.recordLocked(original, action, repo, code, w.now(), true)
+	}
 	answer, lost := w.answers[id]
 	w.mu.Unlock()
 	if lost {

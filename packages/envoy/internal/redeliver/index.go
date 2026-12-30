@@ -45,22 +45,14 @@ func parsePendingKey(prefix, key string) (at time.Time, guid string, ok bool) {
 
 func (s *Sweeper) pendingPrefix() string { return s.key(pendingPrefix) }
 
-// attention is when record r next needs a sweep: its claim's end while it is in flight; while it
-// awaits the answer to its last request and no read has marked it unanswered, EventWait after that
-// request, by when the listener has closed it on the redelivered event in all but the cases the
-// read of GitHub's OK attempts is left for (Sweeper.EventWait), but no later than the deadline of
-// the next request's deadline (retryDeadline), so the wait never costs such a
-// delivery the last request decide left it room for; and otherwise its next request's time.
+// attention indexes a live claim at its end. An accepted request awaits the listener event
+// until EventWait or its next retry, whichever comes first.
 func (s *Sweeper) attention(r record) time.Time {
 	switch {
 	case r.InFlight:
 		return r.claimEndsAt()
 	case !r.Awaiting.IsZero() && !r.unanswered():
-		at := r.Awaiting.Add(s.EventWait)
-		if deadline, priority := retryDeadline(r.Delivery, firstDeliveredAt(r, time.Time{})); priority && deadline.Before(at) {
-			at = deadline
-		}
-		return at
+		return earliest(r.Awaiting.Add(s.EventWait), r.NextAttemptAt)
 	}
 	return r.NextAttemptAt
 }
@@ -121,7 +113,7 @@ func (s *Sweeper) scanIndex(filters []string) (keys []string, read int, err erro
 
 func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
 	prefix := s.pendingPrefix()
-	keys, read, err := s.scanIndex(pendingFilters(prefix, floor, now))
+	keys, read, err := s.scanIndex(pendingFilters(prefix, floor, now.Add(s.EventWait)))
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
 	}
@@ -143,7 +135,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 			}
 			continue
 		}
-		if seen[guid] {
+		if seen[guid] || at.After(minute(now)) && now.Before(s.attention(current)) {
 			continue
 		}
 		seen[guid] = true

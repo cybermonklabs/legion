@@ -17,7 +17,7 @@ func (s *Sweeper) RunUntilComplete(ctx context.Context, interval time.Duration) 
 	}
 	defer s.releaseLease(ctx)
 	for ctx.Err() == nil {
-		report, err := s.sweepAndReport(ctx)
+		report, err := s.sweepAndReport(ctx, true)
 		wait := jittered(interval)
 		switch {
 		case err == nil && report.Complete:

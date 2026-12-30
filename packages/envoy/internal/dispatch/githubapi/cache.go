@@ -169,7 +169,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	} else if element != nil {
 		upstreamFailure := answer.status/100 == 5
 		var failedErr error
-		if _, rateLimited := proxyRateLimit(err); rateLimited || githubapp.NoAnswer(err) {
+		if _, rateLimited := githubapp.AsRateLimit(err); rateLimited || githubapp.NoAnswer(err) {
 			failedErr = err
 		}
 		if !upstreamFailure && failedErr == nil {

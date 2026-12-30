@@ -125,6 +125,23 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.now().Before(current.Until) {
 		return &heldLimit{until: current.Until}
 	}
+	if err := s.redeliveryGate(ctx); err != nil {
+		return err
+	}
+	if s.Dispatch != nil {
+		answer, err := s.Dispatch.RequestDispatchRedelivery(ctx, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryAdmit, Hook: s.Hook})
+		if err != nil {
+			return err
+		}
+		if s.now().Before(answer.Until) {
+			return &heldLimit{until: answer.Until}
+		}
+		return s.redeliveryGate(ctx)
+	}
+	return nil
+}
+
+func (s *Sweeper) redeliveryGate(ctx context.Context) error {
 	if s.Gate {
 		gate, _, err := readLeaderState[GateState](ctx, s.state.KeyValue, s.key(gateKey), "gate")
 		if err != nil {
@@ -260,6 +277,14 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
 	} else {
 		s.reportHold(next, now, githubrate.CauseOwnBackoff, next.Strikes)
+	}
+	if primary, ok := limited.AppRESTLimit(); s.Dispatch != nil && ok {
+		_, err := s.Dispatch.RequestDispatchRedelivery(strikeCtx, bus.DispatchRedeliveryRequest{
+			Operation: bus.RedeliveryHold, Hook: s.Hook, Until: limited.Until, Primary: primary,
+		})
+		if err != nil {
+			s.Logger.Error("webhook redelivery App hold not recorded in Dispatch", append(s.hookAttrs(), "error", err)...)
+		}
 	}
 	return next
 }

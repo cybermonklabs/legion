@@ -1502,7 +1502,7 @@ func main() {
 	logger.Info("envoy-listener ready (NATS connected)")
 
 	if redelivery != nil {
-		kvLoopsDone = append(kvLoopsDone, startWebhookRedelivery(wakesCtx, redelivery, redeliverySettle, client, cfg.NATSReplicas, instance+"/"+id.New(), logger))
+		kvLoopsDone = append(kvLoopsDone, startWebhookRedelivery(passesCtx, redelivery, redeliverySettle, client, cfg.NATSReplicas, instance+"/"+id.New(), logger))
 	} else {
 		logger.Info(webhookRedeliveryEnv + " unset or off: the listener asks GitHub to redeliver no failed webhook delivery")
 	}

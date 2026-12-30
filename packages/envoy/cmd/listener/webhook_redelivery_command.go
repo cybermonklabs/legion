@@ -118,6 +118,7 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 	defer client.Close()
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger)
 	if *continuous {
+		sweeper.Dispatch = client
 		sweeper.Holder = redeliverWebhooksCommand + "/" + id.New()
 		if err := runRedeliveryContinuously(ctx, sweeper, client.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)

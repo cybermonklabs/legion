@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -220,6 +221,7 @@ func (r Report) expired() KindCounts {
 // client whose bucket Open opens, or returns false when its context ends.
 type Sweeper struct {
 	GitHub          GitHub
+	Dispatch        *bus.Client
 	Hook            string
 	Gate            bool
 	Holder          string
@@ -267,9 +269,10 @@ var jittered = func(interval time.Duration) time.Duration {
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	c := s.clock()
 	for {
-		if report, err := s.sweepAndReport(ctx); err == nil && report.Capped && !report.LeaseLost && !report.Gated && ctx.Err() == nil {
+		if report, err := s.sweepAndReport(ctx, false); err == nil && report.Capped && !report.LeaseLost && !report.Gated && ctx.Err() == nil {
 			continue
 		}
+		s.markLeaseIdle(ctx)
 		timer := c.NewTimer(jittered(interval))
 		select {
 		case <-ctx.Done():
@@ -304,9 +307,15 @@ func NewSweepsCounter(met *metrics.Registry) *metrics.Counter {
 	return counter
 }
 
-func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
+func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, error) {
 	started := s.now()
-	report, err := s.Sweep(ctx)
+	if s.Dispatch != nil {
+		caller := ctx
+		var attempt *githubreads.Attempt
+		ctx, attempt = githubreads.Begin(ctx, githubreads.WebhookRedelivery)
+		defer githubreads.Finish(caller, attempt, s.recordAttempt, s.Logger)
+	}
+	report, err := s.sweep(ctx, takeIdle)
 	if err != nil {
 		s.Sweeps.Inc([2]string{"result", "failed"})
 		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...),
@@ -351,6 +360,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
 	}
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
+		githubreads.NoteFailuref(ctx, "a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339))
 	}
 	if report.LeaseLost {
 		attrs = append(attrs, "lease_lost", true)
@@ -366,13 +376,24 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
 	return report, nil
 }
 
+func (s *Sweeper) recordAttempt(ctx context.Context, _ githubreads.Read, succeeded bool, cause string) error {
+	_, err := s.Dispatch.RequestDispatchRedelivery(ctx, bus.DispatchRedeliveryRequest{
+		Operation: bus.RedeliveryAttempt, Hook: s.Hook, Failed: !succeeded, Cause: cause,
+	})
+	return err
+}
+
 // Sweep discovers and indexes failures and reads back answers before spending the request budget.
 func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
+	return s.sweep(ctx, false)
+}
+
+func (s *Sweeper) sweep(ctx context.Context, takeIdle bool) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
 	}
 	if s.Holder != "" {
-		_, held, err := s.tryLease(ctx)
+		_, held, err := s.tryLease(ctx, takeIdle)
 		if err != nil {
 			return Report{}, err
 		}
@@ -408,13 +429,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		head.bound = later(held.At.Add(-cursorOverlap), now.Add(-retention))
 		head.judged = held.Judged
 	case cursor.Judged != nil:
-		head.bound = later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor)
-		head.judged = cursor.Judged.ID
 		if cursor.Measured {
-			head.late = &lateness{end: segment{bound: head.bound, judged: head.judged}, judgedAt: cursor.Judged.DeliveredAt}
+			head.late = &lateness{
+				end:      segment{bound: later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor), judged: cursor.Judged.ID},
+				judgedAt: cursor.Judged.DeliveredAt,
+			}
 		}
 		if now.Before(cursor.WidenedUntil) {
-			head.bound = floor
 			run.report.Widened = true
 		}
 	}
@@ -587,8 +608,7 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		switch {
 		case answeredFailed:
 			current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
-		case !outsideManualWindow && (!answers.covers(current.LastAttemptAt) ||
-			!now.Before(current.NextAttemptAt) && !answers.reachedBack(since, current.NextAttemptAt)):
+		case !outsideManualWindow && !answers.coversRequest(since, current.LastAttemptAt, current.NextAttemptAt, now, first):
 			decision.held = true
 			return decision, false, nil
 		case now.Before(current.NextAttemptAt):

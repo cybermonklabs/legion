@@ -1172,6 +1172,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		{Read: githubreads.CIReconcile, At: failedAt, Cause: "a read this process does not run"},
 	})
 	reads := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
+		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 		githubreads.DeliveryReconcile:  true,
 		githubreads.CIReconcile:        false,
@@ -1187,6 +1188,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		return answer
 	}
 	fromTheCopy := map[string]map[string]any{
+		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("failed", &failedAt, &cause),
 		"ci_reconcile":        entry("off", nil, nil),
@@ -1207,6 +1209,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: reads.runs}
 	_, health = probeGitHubReads(t, database, unloaded)
 	requireGitHubReads(t, "before the copy has loaded", health.GitHub, map[string]map[string]any{
+		"webhook_redelivery":  entry("unknown", nil, nil),
 		"architecture_import": entry("unknown", nil, nil),
 		"delivery_reconcile":  entry("unknown", nil, nil),
 		"ci_reconcile":        entry("off", nil, nil),

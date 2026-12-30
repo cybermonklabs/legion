@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -131,7 +130,7 @@ func TestAHolderThatLosesTheLeaseMidSweepSendsNoMoreRequests(t *testing.T) {
 			h.fail("guid-mid-sweep-first", http.StatusServiceUnavailable, time.Minute)
 			h.fail("guid-mid-sweep-second", http.StatusServiceUnavailable, 30*time.Second)
 			sweeper := h.holding("replica-a")
-			sweeper.GitHub = &afterFirstPage{GitHub: h.client, status: githubapp.Failures, then: func() {
+			sweeper.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
 				if !row.taken {
 					return
 				}

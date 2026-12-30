@@ -98,17 +98,18 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		switch attempt.GUID {
 		case goldenBackoffGUID:
 			return http.StatusServiceUnavailable
-		case goldenUnreadGUID, goldenSettledGUID:
+		case goldenSettledGUID:
 			return 0
 		}
 		return http.StatusOK
 	})
 
-	h.fail(goldenOpenGUID, http.StatusServiceUnavailable, time.Minute)
+	h.deliverAt(goldenOpenGUID, "workflow_job", http.StatusServiceUnavailable, goldenStart.Add(-time.Minute))
 	h.sweepAndDie(false)
 
 	h.clock.Set(goldenStart.Add(10 * time.Second))
-	h.fail(goldenUnreadGUID, http.StatusServiceUnavailable, time.Minute)
+	unread := h.fail(goldenUnreadGUID, http.StatusServiceUnavailable, time.Minute)
+	h.webhook.LeaveRedeliveryUnlisted(unread.ID)
 	expired := h.fail(goldenExpiredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenDeliveredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenBackoffGUID, http.StatusServiceUnavailable, time.Minute)
