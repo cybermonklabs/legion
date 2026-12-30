@@ -1,4 +1,5 @@
 import type { SessionMailCopy } from "@legion/contracts/envoy-native";
+import type { TopicChange } from "../client";
 import type { Call, EventOf, RunEvent } from "../events";
 import type { Truth } from "../judging";
 import { type Expected, expectedOf } from "../messages";
@@ -71,8 +72,10 @@ export class Facts {
 
   tick(): void {
     if (this.known === undefined) return;
-    const { lanes, refusals } = this.known;
-    for (const lane of [...Object.values(lanes), ...refusals.values()]) tick(lane, this.now());
+    const { lanes, refusals, connection } = this.known;
+    const isCut = connection === undefined;
+    for (const lane of [...Object.values(lanes), ...refusals.values()])
+      tick(lane, this.now(), isCut);
   }
 
   take(event: RunEvent): void {
@@ -148,6 +151,12 @@ export class Facts {
           } else recovery.isGone = true;
         }
         return;
+      case "save": {
+        const isNew = ({ id }: TopicChange) => !list.wishes.some(({ change }) => change.id === id);
+        const own = (event.save.news.changes ?? []).filter(isNew);
+        list.wishes.unshift(...own.map((change) => newWish(change, this.turn, now)));
+        return;
+      }
       case "live": {
         const faults = this.liveFaults(event);
         hearLive(known, event.read, faults, numberOf(event), this.gets);

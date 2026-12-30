@@ -5,6 +5,7 @@ import type { Facts } from "./facts";
 import type { Known } from "./known";
 import { atOf, changeOf } from "./known-list";
 import { LONGER } from "./lanes";
+import { same } from "./told";
 
 const AGAIN_MS = 5_000;
 const ELSEWHERE = "changed_elsewhere";
@@ -27,8 +28,11 @@ export class SaveState {
   readonly taken = new Map<string, TakenIn>();
   readonly told = new Map<string, Removal>();
   readonly owedRemovals = new Map<string, string>();
-  /** Removals that a heartbeat named before the first list of the start. A library may tell them once. */
-  readonly earlyRemovals = new Set<string>();
+  /**
+   * Removals that a heartbeat named before the first list of the start, or that a later answer names no more. A library
+   * may tell them once.
+   */
+  readonly mayTell = new Set<string>();
   readonly #adds = new Map<number, readonly string[]>();
   #before: readonly string[] | undefined;
   isAsking = false;
@@ -64,7 +68,12 @@ export class SaveState {
 
   isRemovalOpen(topic: string): boolean {
     const removal = this.told.get(topic);
-    return this.owedRemovals.has(topic) || (removal !== undefined && removal.savedAt === undefined);
+    const unsaved = (this.open ?? this.failed)?.news.takenOff ?? [];
+    return (
+      this.owedRemovals.has(topic) ||
+      (removal !== undefined && removal.savedAt === undefined) ||
+      unsaved.some((one) => one.topic === topic && one.reason !== ELSEWHERE)
+    );
   }
 
   take(event: RunEvent): void {
@@ -79,14 +88,17 @@ export class SaveState {
         this.isAsking = false;
         this.#takeTopics(known, event.topics === "not-known" ? [] : event.topics);
         return;
-      case "save":
+      case "save": {
+        const isRepeat = this.failed !== undefined && same(this.failed.news, event.save.news);
         this.open = event.save;
         for (const { topic, reason } of event.save.news.takenOff) {
           if (reason === ELSEWHERE) continue;
           this.owedRemovals.delete(topic);
-          if (!this.told.has(topic)) this.told.set(topic, { savedAt: undefined });
+          this.mayTell.delete(topic);
+          if (!isRepeat && !this.told.has(topic)) this.told.set(topic, { savedAt: undefined });
         }
         return;
+      }
       case "saved":
         this.open = undefined;
         this.failed = event.isSaved ? undefined : event.save;
@@ -106,7 +118,7 @@ export class SaveState {
   }
 
   #begin(): void {
-    for (const one of [this.taken, this.told, this.owedRemovals, this.earlyRemovals]) one.clear();
+    for (const one of [this.taken, this.told, this.owedRemovals, this.mayTell]) one.clear();
     this.isAsking = false;
     this.restored = [];
     this.hasRestored = false;
@@ -152,7 +164,7 @@ export class SaveState {
       const { mail } = answered.answer.result;
       if (mail?.state !== "known") return;
       if (list.lastAnswerAt === 0) {
-        for (const topic of [...mail.taken_off.values()].flat()) this.earlyRemovals.add(topic);
+        for (const topic of [...mail.taken_off.values()].flat()) this.mayTell.add(topic);
         return;
       }
       if (call.at < list.lastAnswerAt) return;
@@ -226,7 +238,10 @@ export class SaveState {
     for (const [topic, { savedAt }] of this.told) {
       if (!all.has(topic) && savedAt !== undefined && sentAt >= savedAt) this.told.delete(topic);
     }
-    for (const topic of this.owedRemovals.keys())
-      if (!all.has(topic)) this.owedRemovals.delete(topic);
+    for (const topic of this.owedRemovals.keys()) {
+      if (all.has(topic)) continue;
+      this.owedRemovals.delete(topic);
+      this.mayTell.add(topic);
+    }
   }
 }

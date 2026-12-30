@@ -113,7 +113,6 @@ export interface MailState {
 export interface Waiting {
   readonly change: TopicChange;
   readonly since: number;
-  laterUntil: number;
   /** A save that ends the change waits. */
   isSettled: boolean;
   isTold: boolean;
@@ -150,6 +149,8 @@ export interface ListState {
   readonly pastLogs: Set<string>;
   threshold: { readonly logId: string; readonly seq: bigint } | undefined;
   changes: Waiting[];
+  /** Until when the service wants to hear no more of a topic that it cannot judge now. */
+  readonly laterUntil: Map<string, number>;
   readonly words: Set<string>;
   readonly removals: Map<string, Removal>;
   recovery: Recovery | undefined;
@@ -170,6 +171,8 @@ export interface ListState {
   alone: string[];
   hasMark: boolean;
   isMarkOver: boolean;
+  /** The gaps of the pages of this connection, and of the last one until a new page comes. */
+  readonly markGaps: Set<string>;
   lastAnswerAt: number;
   readonly losses: Map<string, number>;
   saves: PendingSave[];

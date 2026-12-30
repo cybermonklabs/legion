@@ -101,6 +101,13 @@ export const BROKEN_CONNECTION: readonly BrokenClient[] = [
     isAlone: true,
   },
   {
+    statement: "stop",
+    half: "must not",
+    flaw: "ends while its sign-in is out",
+    script: "the session ends before any list is named",
+    isAlone: true,
+  },
+  {
     statement: "end for good",
     half: "must not",
     flaw: "answers a late heartbeat with its whole list",

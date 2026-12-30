@@ -72,6 +72,7 @@ function newList(start: ClientStart, now: number): ListState {
     pastLogs: new Set(),
     threshold: undefined,
     changes: start.changes.map((change) => waiting(change, now)),
+    laterUntil: new Map(),
     words: new Set(),
     removals: new Map(),
     recovery: undefined,
@@ -87,6 +88,7 @@ function newList(start: ClientStart, now: number): ListState {
     alone: [],
     hasMark: start.listWasAsked,
     isMarkOver: false,
+    markGaps: new Set(),
     lastAnswerAt: 0,
     losses: new Map(Object.entries(readLosses(start.projectRecord))),
     saves: [],
@@ -105,7 +107,7 @@ function readLosses(record: string | undefined): Record<string, number> {
 }
 
 export function waiting(change: TopicChange, now: number): Waiting {
-  return { change, since: now, laterUntil: 0, isSettled: false, isTold: false };
+  return { change, since: now, isSettled: false, isTold: false };
 }
 
 export function newClient(

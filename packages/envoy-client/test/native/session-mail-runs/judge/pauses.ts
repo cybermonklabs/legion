@@ -6,7 +6,7 @@ import { SESSION } from "../messages";
 import type { Due } from "./dues";
 import type { Facts } from "./facts";
 import { isSigningIn, isWaiting, type Known } from "./known";
-import { leastOf, type Trouble } from "./lanes";
+import { goesOn, leastOf, type Trouble } from "./lanes";
 import type { MakeRules } from "./rules";
 
 const PERIOD_MS = 90_000;
@@ -274,10 +274,11 @@ export const standstillRules: MakeRules = (facts, report, dues) => {
         if ("result" in answered.answer) unfit.delete(call.verb);
         if (answered.verb !== "heartbeat" || !("result" in answered.answer)) return;
         const { mail, mail_fault } = answered.answer.result;
-        if (mail?.state === "known") beat = undefined;
-        else if (mail !== undefined || mail_fault !== undefined) {
-          beat ??= { least: call.at, most: facts.now() };
-        }
+        const isLate = known.lanes.heartbeat.open?.id !== call.id;
+        if (mail?.state === "known")
+          beat = isLate && beat ? goesOn(undefined, beat.least) : undefined;
+        else if (mail !== undefined || mail_fault !== undefined)
+          beat = goesOn(beat, call.at, isLate ? undefined : facts.now());
         return;
       }
       case "tell":

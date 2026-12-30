@@ -34,7 +34,7 @@ export function checkTold(
   for (const { topic, reason } of news.takenOff) {
     if (reason === ELSEWHERE || isRepeat) continue;
     if (state.told.has(topic)) report("told", "must not", `${topic} is taken off a second time`);
-    else if (!state.owedRemovals.has(topic) && !state.earlyRemovals.has(topic)) {
+    else if (!state.owedRemovals.has(topic) && !state.mayTell.has(topic)) {
       report("told", "must not", `${topic} is told as taken off, and no answer says so`);
     }
   }

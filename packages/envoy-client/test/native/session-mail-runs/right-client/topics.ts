@@ -180,9 +180,8 @@ export function takeIn(
   const now = nowOf(client);
   const own = made.map((change) => waiting(change, now));
   list.changes = [...own, ...list.changes];
-  for (const one of list.changes) {
-    if (later.has(one.change.topic)) one.laterUntil = now + taken.laterMs;
-  }
+  if (taken.isStored) for (const topic of carried.added) list.laterUntil.delete(topic);
+  for (const topic of later) list.laterUntil.set(topic, now + taken.laterMs);
   const back = restored.filter(
     ({ topic, wasFollowed }) => wasFollowed || list.topics?.includes(topic)
   );

@@ -49,10 +49,10 @@ interface Next {
 const NOTHING = { isWhole: false, isPassive: false, add: [], remove: [], ids: [], words: [] };
 
 function newestWords(client: Client): Waiting[] {
-  const { changes, removals } = client.list;
+  const { changes, removals, laterUntil } = client.list;
   return changes.filter((one, i) => {
     const { topic, kind } = one.change;
-    if (one.isSettled || !hasCome(client, one.laterUntil)) return false;
+    if (one.isSettled || !hasCome(client, laterUntil.get(topic) ?? 0)) return false;
     if (changes.slice(i + 1).some((later) => later.change.topic === topic)) return false;
     const removal = removals.get(topic);
     return kind === "unfollow" || removal === undefined || removal.savedAt !== undefined;

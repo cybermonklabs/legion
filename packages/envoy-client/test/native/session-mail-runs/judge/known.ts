@@ -30,6 +30,8 @@ export interface OwedRefusal {
   readonly seq: number;
   readonly mailbox: string;
   readonly at: number;
+  /** What waited in the queue until its turn. */
+  readonly item?: Item;
   /** An answer came after its try was given up. A library may take it, or send the refusal again. */
   mayBeOver: boolean;
 }

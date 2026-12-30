@@ -11,6 +11,8 @@ const LEAST_WAIT_MS = 1_000;
 export interface Lane {
   open: Call | undefined;
   step: number;
+  /** Tries that went with their connection. A library may count them for its next pause, or not. */
+  cut: number;
   least: number;
   most: number;
   namedLeast: number;
@@ -33,6 +35,7 @@ export function newLane(): Lane {
   return {
     open: undefined,
     step: 0,
+    cut: 0,
     least: 0,
     most: 0,
     namedLeast: 0,
@@ -44,22 +47,32 @@ export function newLane(): Lane {
   };
 }
 
+/** A trouble goes on, or begins. One that a library may pass over has no latest beginning yet. */
+export function goesOn(
+  before: Trouble | undefined,
+  least: number,
+  most = Number.POSITIVE_INFINITY
+): Trouble {
+  const last = before?.most ?? Number.POSITIVE_INFINITY;
+  return { least: before?.least ?? least, most: Math.min(last, most) };
+}
+
 export function pauseOf(step: number): number {
   return PAUSES_MS[Math.min(step, PAUSES_MS.length - 1)] ?? 0;
 }
 
 function pauseFrom(lane: Lane, call: Call, at: number): void {
-  const pause = pauseOf(lane.step);
   lane.trouble ??= { least: call.at, most: at };
+  lane.least = at + pauseOf(lane.step - lane.cut);
+  lane.most = at + pauseOf(lane.step) * LONGER;
   lane.step += 1;
-  lane.least = at + pause;
-  lane.most = at + pause * LONGER;
 }
 
 /** A call without an answer is given up after its time, and its pause begins. */
-export function tick(lane: Lane, now: number): void {
+export function tick(lane: Lane, now: number, isCut: boolean): void {
   if (lane.open === undefined || now < lane.open.at + GIVEN_UP_MS) return;
   pauseFrom(lane, lane.open, lane.open.at + GIVEN_UP_MS);
+  if (isCut) lane.cut += 1;
   lane.open = undefined;
 }
 
@@ -77,6 +90,10 @@ export function mostOf(lane: Lane): number {
 }
 
 export function connectionStands(lane: Lane): void {
+  if (lane.open !== undefined) {
+    lane.step += 1;
+    lane.cut += 1;
+  }
   lane.open = undefined;
   lane.least = 0;
   lane.most = 0;
@@ -86,6 +103,7 @@ export function connectionStands(lane: Lane): void {
 export function answers(lane: Lane, call: Call): void {
   if (lane.open?.id === call.id) lane.open = undefined;
   lane.step = 0;
+  lane.cut = 0;
   lane.least = 0;
   lane.most = 0;
   lane.namedLeast = 0;

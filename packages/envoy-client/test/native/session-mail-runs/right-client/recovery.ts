@@ -205,13 +205,17 @@ function noList(client: Client, carried: Carried): void {
   });
 }
 
+/** Whether the host has yet to save a gap of the pages on which the end of the mark rests. */
+export function hasOpenMarkGap({ list, mail }: Client): boolean {
+  return [...list.markGaps].some((key) => !mail.gapsSaved.has(key));
+}
+
 /** Once a page was past the own gaps, and the host has saved each of these, the mark is over. */
 export function endMark(client: Client): void {
-  const { list, mail, flaw } = client;
+  const { list, flaw } = client;
   if (!list.hasMark || !list.isMarkOver || list.recovery !== undefined) return;
   if (flaw === "never ends the mark") return;
-  const isOpen = mail.gapHolds.some(({ key }) => !mail.gapsSaved.has(key));
-  if (isOpen && flaw !== "ends the mark with the first gap") return;
+  if (hasOpenMarkGap(client) && flaw !== "ends the mark with the first gap") return;
   if (list.saves.some(({ news }) => news.listAskIsOver)) return;
   saveLater(client, {
     news: newsOf({ listAskIsOver: true }),

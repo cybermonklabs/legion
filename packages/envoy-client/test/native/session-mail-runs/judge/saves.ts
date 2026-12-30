@@ -1,6 +1,7 @@
 import type { SessionListLacks } from "@legion/contracts/envoy-native";
 import type { SessionNews } from "../client";
 import type { Save } from "../events";
+import { gapKey } from "../host";
 import type { Due } from "./dues";
 import type { Facts } from "./facts";
 import type { Known, Wish } from "./known";
@@ -16,6 +17,7 @@ export const saveRules =
   (state: SaveState): MakeRules =>
   (facts, report, dues) => {
     let isPastGaps = false;
+    const marked = new Set<string>();
     let hasListAnswer = false;
     const lacks = new Set<string>();
 
@@ -62,6 +64,13 @@ export const saveRules =
       const { mail, list } = known;
       if (list.recovery !== undefined || !mail.hasPage) return false;
       return mail.gapHolds.every(({ key }) => mail.gapsSaved.has(key));
+    }
+
+    function mayMarkBeOver(): boolean {
+      const { known, truth } = facts;
+      if (known === undefined || !truth.host.listWasAsked || !isPastGaps) return false;
+      const { gapsSaved } = known.mail;
+      return known.list.recovery === undefined && [...marked].every((key) => gapsSaved.has(key));
     }
 
     const checkAnswered = (known: Known, news: SessionNews, taken: TakenIn | undefined): void => {
@@ -127,7 +136,7 @@ export const saveRules =
       if (news.listWasAsked && known.list.recovery === undefined) {
         report("the mark", "must not", "the mark is set, and no answer said that there is no list");
       }
-      if (news.listAskIsOver && !isMarkOver()) {
+      if (news.listAskIsOver && !isMarkOver() && !mayMarkBeOver()) {
         report(
           "the mark",
           "must not",
@@ -191,6 +200,7 @@ export const saveRules =
         const { savedList } = event.start;
         if (last?.list !== undefined && same(savedList?.at, last.list.at)) closeLacks(last);
         isPastGaps = false;
+        marked.clear();
         hasListAnswer = false;
       }
       if (known === undefined) return;
@@ -215,7 +225,10 @@ export const saveRules =
             hasListAnswer = true;
             const { result } = answered.answer;
             if (result.status === "changed" || result.status === "no_list") noteLacks(result.lacks);
-            if (result.status === "no_list") isPastGaps = false;
+            if (result.status === "no_list") {
+              isPastGaps = false;
+              marked.clear();
+            }
           }
           if (answered.verb !== "mail") return;
           const page = answered.answer.result;
@@ -227,6 +240,7 @@ export const saveRules =
           const isTaken =
             known.list.recovery === undefined && known.lanes.mail.open?.id === call.id;
           isPastGaps ||= isPast && isTaken;
+          if (isTaken) for (const gap of page.gaps) marked.add(gapKey(gap));
           return;
         }
         case "finish":

@@ -25,7 +25,8 @@ export function close(client: Client, kind: "stop" | "end", within: number | und
 
 function isWaiting(client: Client, closing: Closing): boolean {
   const { mail, lanes, list } = client;
-  if (closing.kind === "end" && list.starts.size > 0) return true;
+  const isHasty = client.flaw === "ends while its sign-in is out";
+  if (closing.kind === "end" && list.starts.size > 0 && !isHasty) return true;
   return (
     mail.open.size > 0 ||
     lanes.receipt.open !== undefined ||

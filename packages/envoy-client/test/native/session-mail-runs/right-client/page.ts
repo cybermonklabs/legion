@@ -23,6 +23,7 @@ import { isSigningIn } from "./list";
 import { newMailbox } from "./mailbox";
 import { placeFrom } from "./place";
 import { owesReceipt } from "./receipt";
+import { hasOpenMarkGap } from "./recovery";
 import type { Client, Place, Queued } from "./state";
 
 function reasonToRead(client: Client): ReadReason | undefined {
@@ -153,6 +154,8 @@ function takePage(client: Client, page: SessionMailPage, through: Place, read: S
     mail.rows = mail.rows.filter(({ messageId }) => mail.open.has(messageId));
     mail.throughs = [];
     mail.gapHolds = [];
+    if (hasOpenMarkGap(client)) client.list.isMarkOver = false;
+    client.list.markGaps.clear();
   }
   mail.hasPage = true;
   mail.isReset = false;
@@ -188,6 +191,7 @@ function queueGap(
     return;
   }
   mail.gapHolds.push({ key, seq });
+  client.list.markGaps.add(key);
   const isKnown = mail.open.has(key) || mail.queue.some((other) => other.key === key);
   if (!isKnown) mail.queue.push({ key, seq, from: "page", item: { kind: "gap", gap } });
 }

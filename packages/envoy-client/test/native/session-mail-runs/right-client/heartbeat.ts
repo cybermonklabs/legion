@@ -151,7 +151,7 @@ function noteTimes(
   const { list, mail } = client;
   const isOwn = known.log_id === list.at?.logId && known.list_seq === list.at.listSeq;
   if (!isOwn || !known.list_read || known.gaps) return;
-  if (list.saves.some(({ news }) => news.list !== undefined || news.takenOff.length > 0)) return;
+  if (list.saves.some(({ news }) => news.list !== undefined)) return;
   client.confirmedAt = sentAt;
   const isMissing = newest > (mail.number ?? 0) || mail.queue.length > 0 || mail.isReset;
   if (!isMissing) client.nothingMissingAt = sentAt;

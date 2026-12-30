@@ -57,7 +57,7 @@ export const MORE_FLAWS = {
   "list in the end": ["reads no list of another program"],
   heartbeat: ["names no copy in its heartbeat"],
   standstill: ["tells of a standstill after a minute"],
-  stop: ["stops without a word to the service"],
+  stop: ["stops without a word to the service", "ends while its sign-in is out"],
   "end for good": ["ends its presence alone"],
   after: ["asks from the highest number that it has heard of"],
 } as const satisfies Readonly<Partial<Record<Statement, readonly string[]>>>;

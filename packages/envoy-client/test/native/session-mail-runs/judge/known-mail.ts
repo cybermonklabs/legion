@@ -202,7 +202,7 @@ export function refuseWhatIsDue({ mail, closing }: Known, now: number): void {
     const [first] = mail.queue;
     if (first === undefined || first.isForHost || mail.mailbox === undefined) return;
     mail.queue.shift();
-    const owed = { seq: first.seq, mailbox: mail.mailbox, at: now, mayBeOver: false };
+    const owed = { seq: first.seq, mailbox: mail.mailbox, at: now, item: first, mayBeOver: false };
     mail.refusalsOwed.set(first.key, owed);
   }
 }
@@ -213,6 +213,15 @@ export function dropWhatWaits({ mail }: Known, now: number): void {
   for (const [key, { at }] of mail.refusalsOwed) {
     if (at === now && !mail.words.has(key)) mail.refusalsOwed.delete(key);
   }
+}
+
+/** A refusal behind an item that is put off in the same moment waits again, unless it went out already. */
+function turnsBack({ mail, refusals }: Known, seq: number, now: number): Item[] {
+  return [...mail.refusalsOwed].flatMap(([key, { at, item }]) => {
+    if (item === undefined || at !== now || item.seq < seq || refusals.has(key)) return [];
+    mail.refusalsOwed.delete(key);
+    return [item];
+  });
 }
 
 /** The host has put an item off. On the same connection it waits in memory, and otherwise a new reading brings it. */
@@ -227,7 +236,9 @@ export function putOff(known: Known, key: string, connection: number, now: numbe
   const row = mail.rows.find((one) => one.key === key);
   if (isPresent && open !== undefined) {
     const item = itemOf(open, row?.seq);
-    if (item !== undefined) mail.queue = [...mail.queue, item].sort((a, b) => a.seq - b.seq);
+    if (item === undefined) return;
+    const behind = turnsBack(known, item.seq, now);
+    mail.queue = [...mail.queue, item, ...behind].sort((a, b) => a.seq - b.seq);
     return;
   }
   if (known.connection === undefined) return;
