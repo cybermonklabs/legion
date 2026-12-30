@@ -309,7 +309,8 @@ func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(
 			defer cancel()
 			answer, err := service.ask(asked, []byte(`{}`))
 			took := err == nil && answer.status == http.StatusBadRequest
-			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders))
+			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders)) &&
+				len(logLines(logs.String(), subscribed)) >= wantSubscribed && len(logLines(logs.String(), refused)) >= wantRefused
 		})
 		testwait.Eventually(t, "/readyz to serve", func() bool { return readyOf(t, client) == passServing })
 		if got, denied := len(logLines(logs.String(), subscribed)), len(logLines(logs.String(), refused)); got != wantSubscribed || denied != wantRefused {

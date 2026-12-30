@@ -1288,35 +1288,26 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	return sub, nil
 }
 
+// DrainSubscription retires the registration for which Subscribe or SubscribeCore returned sub, so
+// that no recovery binds it again, and stops the subscription the registration holds, which a
+// recovery may have bound in place of sub. It waits for a bind of the registration in flight, and
+// leaves a later registration that replaced it, and the registration of every other subject, as
+// they are.
+//
+// It returns the subscription that is draining, for the caller to wait on, or nil where none is. A
+// JetStream subscription that loses its connection is unsubscribed, since JetStream delivers its
+// unread messages again. Core NATS does not, so a core subscription still hands its handler the
+// messages it holds after a reconnect.
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
-	if sub == nil {
+	active, transport := c.retire(sub)
+	if active == nil {
 		return nil, nil
 	}
-	c.subscriptionsMu.Lock()
-	subscription := &c.streamSubscription
-	if subscription.subscribed != sub {
-		subscription = nil
-		for _, core := range c.coreSubscriptions {
-			if core.subscribed == sub {
-				subscription = core
-				break
-			}
+	if transport == coreSubscription {
+		if err := active.Drain(); err != nil {
+			return nil, err
 		}
-		if subscription == nil {
-			c.subscriptionsMu.Unlock()
-			return nil, nil
-		}
-	}
-	c.awaitBindLocked(subscription)
-	if subscription.subscribed != sub {
-		c.subscriptionsMu.Unlock()
-		return nil, nil
-	}
-	active := subscription.active
-	*subscription = recoverableSubscription{transport: subscription.transport}
-	c.subscriptionsMu.Unlock()
-	if active == nil || !active.IsValid() {
-		return nil, nil
+		return active, nil
 	}
 	changed := c.ConnectionChanged()
 	conn := c.Connection()
@@ -1332,6 +1323,34 @@ func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, 
 	}
 	go c.watchDrain(active, conn, reconnects, changed)
 	return active, nil
+}
+
+func (c *Client) retire(sub *nats.Subscription) (*nats.Subscription, subscriptionTransport) {
+	if sub == nil {
+		return nil, 0
+	}
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	var subscription *recoverableSubscription
+	for registered := range c.subscriptions {
+		if registered.subscribed == sub {
+			subscription = registered
+			break
+		}
+	}
+	if subscription == nil {
+		return nil, 0
+	}
+	c.awaitBindLocked(subscription)
+	if subscription.subscribed != sub {
+		return nil, 0
+	}
+	active, transport := subscription.active, subscription.transport
+	*subscription = recoverableSubscription{transport: transport}
+	if !active.IsValid() {
+		return nil, 0
+	}
+	return active, transport
 }
 
 const drainWatchStep = 10 * time.Millisecond

@@ -225,7 +225,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 
 | `outcome`, `reason` | Meaning | What an operator does |
 | --- | --- | --- |
-| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, that listener's log says why (`role pass not subscribed`, `role pass refused`, `role pass stopped` while its NATS server asks for no credential, or `role pass not confirmed` while NATS has not answered whether the subscription stands). |
+| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, read `role pass not subscribed`, `role pass refused`, `role pass stopped` for an unguarded server, `role pass not confirmed` for an unanswered subscription, or `role pass interrupted` for an ended connection. A reconnect hook or an independent confirmation retry can confirm a new subscription on a guarded hub. A stopping listener also shows 0. |
 | `unavailable`, `no_answer` | No answer came in `native.RolePassWait`, or the connection was lost meanwhile. | Find the `publication_id` in the listeners' logs. Check the listener that took it, and NATS. |
 | `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |

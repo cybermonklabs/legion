@@ -55,11 +55,13 @@ _DISPATCH_ROLE_ROUTE = [
 
 # keep
 _ROLE_PASS_LIFETIME = [
+    "TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged",
     "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
     "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
-    "TestARefusalAfterAnUnansweredConfirmationIsLogged",
+    "TestAReconnectClearsTheSubscriptionGaugeWhileAnEarlierHookHasNotSucceeded",
     "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
     "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
+    "TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns",
     "TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers",
 ]
 

@@ -36,12 +36,14 @@ It reads the claims and the holder's session from their leaders, keeps the calle
 The questions have their own grant, log and gauge, `envoy_listener_role_question_subscribed`: a refused question subscription leaves a granted send subscription standing and the listener ready.
 Each reconnect ends the authority of both subscriptions, since a message that waited in one can have come over a server that asked for no credential.
 The listener makes each one anew after a reconnect to a server that asks for a credential, and confirms each on its own.
-Until then it answers a role send with `503` and a question as `unavailable`.
-A confirmation that gets no answer sets the subscription's gauge to 0 and keeps one retry loop, with a five-second pause and a ten-second bound shared by the NATS flush and its refusal callbacks.
+Each subscription's gauge is 0 from the end of its receiving connection until its replacement is confirmed, and after stopping begins.
+A confirmation that gets no answer keeps the gauge at 0 and keeps one retry loop, with a five-second pause and a ten-second bound shared by the NATS flush and its refusal callbacks.
 Stopping the listener cancels that loop.
+An earlier reconnect hook can delay a new subscription without changing the listener's ordinary readiness.
 At each sign-in, and before each hand-over, the listener checks that the server still asks for a credential.
 Where it does not, the listener answers hand-overs as unavailable and logs that they have stopped until a guarded connection returns.
-Shutdown waits for a subscription that is still being made, and retires each subscription's current handle, including one restored after a connection replacement, before waiting for admitted requests.
+At a stop, a subscription that is still being made admits no hand-over, while admitted requests and those that the current subscription already holds are answered.
+Shutdown waits for that installation, and retires each subscription's current handle, including one restored after a connection replacement, before waiting for admitted requests.
 Where that wait runs out of time, the listener admits no further hand-over.
 
 ## Core pieces
@@ -904,8 +906,8 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
-| `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
-| `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's questions who holds a role stands, 0 otherwise; independent of the sends subscription, and the log says why | maximum |
+| `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while NATS has confirmed the subscription for the role service's sends on the current receiving connection, 0 otherwise and once stopping begins, on every listener; the role-pass log explains a missing confirmation or ended connection | maximum |
+| `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while NATS has confirmed the subscription for the role service's questions who holds a role on the current receiving connection, 0 otherwise and once stopping begins; independent of the sends subscription, and the role-question log explains a missing confirmation or ended connection | maximum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |

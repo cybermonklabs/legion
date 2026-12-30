@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -13,12 +14,15 @@ import (
 func TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned(t *testing.T) {
 	t.Parallel()
 	onEachHandOver(t, func(t *testing.T, question bool) {
-		for _, oldValid := range []bool{true, false} {
-			name := "the old subscription was already replaced"
-			if oldValid {
-				name = "the old subscription was still valid"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, row := range []struct {
+			name                      string
+			replaced, bindsBeforeWait bool
+		}{
+			{name: "the old subscription was still valid"},
+			{name: "the old subscription was already replaced", replaced: true},
+			{name: "the replacement binds before the shutdown wait", bindsBeforeWait: true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				gate, latch := newPassHookGate(), newPassCallbackLatch()
 				rig := newPassLifetimeRig(t, question, latch, gate.hold)
@@ -38,39 +42,53 @@ func TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned(t *te
 					after <- sub
 					<-releaseAfter
 				}))
-				old := rig.pass.sub
-				rig.reconnect(t, guardedHub)
+				held, release := rig.holdAdmitted(t, passAdmittedRole)
+				service := rig.asRoleService(t, rig.guardedURL)
+				admitted := rig.startHandOver(t, service, passAdmittedRole, "admitted before the reconnect")
+				testwait.Receive(t, "the hand-over admitted before the reconnect to run", held)
+				old, oldClosed := rig.pass.sub, rig.pass.closed
+				rig.reconnectListener(t, true)
 				testwait.Receive(t, "the reconnect hooks to reach the gate", gate.entered)
 				gate.open()
 				testwait.Receive(t, "SubscribeCore to start registration", before)
 				var replacement *natsgo.Subscription
-				if oldValid {
-					if !old.IsValid() {
-						t.Fatal("the previous subscription was already invalid; the test proves nothing")
-					}
-				} else {
+				if row.replaced {
 					resumeBefore()
 					replacement = testwait.Receive(t, "the replacement to bind before SubscribeCore returns", after)
 					if old.IsValid() {
 						t.Fatal("the previous subscription was not retired; the test proves nothing")
 					}
+				} else if !old.IsValid() {
+					t.Fatal("the previous subscription was already invalid; the test proves nothing")
 				}
 				rig.pass.drain()
-				if oldValid {
-					testwait.Receive(t, "the previous subscription to close", rig.pass.closed)
+				testwait.Receive(t, "the previous subscription to close", oldClosed)
+				if row.bindsBeforeWait {
+					resumeBefore()
+					replacement = testwait.Receive(t, "the replacement to bind after the stop", after)
+				}
+				if replacement != nil {
+					const early = "a valid hand-over before the shutdown wait"
+					rig.requireTurnedAway(t, service, early)
+					rig.requireNothingServed(t, early)
+				}
+				release()
+				rig.requireEndedServed(t, admitted, passAdmittedRole, "the hand-over admitted before the reconnect")
+				if !rig.pass.running.wait(testwait.Context(t)) {
+					t.Fatal("the hand-over admitted before the reconnect still runs after its answer")
 				}
 				expired, cancel := context.WithCancel(context.Background())
 				cancel()
 				if rig.pass.await(expired) {
 					t.Fatal("shutdown finished while a replacement subscription's installation was still outstanding")
 				}
-				if oldValid {
+				if replacement == nil {
 					resumeBefore()
 					replacement = testwait.Receive(t, "the replacement to bind after its predecessor drained", after)
 				}
 				const late = "a valid hand-over after the installation wait expired"
-				rig.requireTurnedAway(t, rig.asRoleService(t, rig.guardedURL), late)
-				rig.requireNothingServed(t, late)
+				rig.requireTurnedAway(t, service, late)
+				rig.requireNothingServedBeside(t, 1, late)
 				if err := rig.deps.client.Connection().PublishRequest(rig.pass.subject, passLatchReply, []byte(`{}`)); err != nil {
 					t.Fatalf("hold the replacement subscription's callback: %v", err)
 				}
@@ -92,6 +110,60 @@ func TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned(t *te
 				}
 				rig.requireNoneTaken(t)
 			})
+		}
+	})
+}
+
+func TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns(t *testing.T) {
+	t.Parallel()
+	onEachHandOver(t, func(t *testing.T, question bool) {
+		gate, latch := newPassHookGate(), newPassCallbackLatch()
+		rig := newPassLifetimeRig(t, question, latch, gate.holdThenFail)
+		t.Cleanup(gate.open)
+		t.Cleanup(latch.open)
+		held, release := rig.holdAdmitted(t, passAdmittedRole)
+		rig.reconnectListener(t, true)
+		testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+		rig.pass.settle(rig.pass.subscribe)
+		if !rig.pass.stands.Load() {
+			t.Fatal("a confirmation while an earlier reconnect hook still runs is not shown; the test proves nothing")
+		}
+		sub, closed := rig.pass.sub, rig.pass.closed
+		service := rig.asRoleService(t, rig.guardedURL)
+		active := rig.startHandOver(t, service, passAdmittedRole, "admitted before the stop")
+		testwait.Receive(t, "the hand-over admitted before the stop to run", held)
+		conn := rig.deps.client.Connection()
+		if err := conn.PublishRequest(rig.pass.subject, passLatchReply, []byte(`{}`)); err != nil {
+			t.Fatalf("send the message that holds the callback: %v", err)
+		}
+		testwait.Receive(t, "the hand-over callback to be held", latch.entered)
+		queued := rig.startHandOver(t, service, passRole, "queued before the stop")
+		testwait.Eventually(t, "the held subscription to have received the hand-over", func() bool {
+			pending, _, err := sub.Pending()
+			return err == nil && pending == 2
+		})
+
+		rig.pass.drain()
+		if rig.pass.stands.Load() {
+			t.Fatal("a stopping listener still shows the subscription")
+		}
+		latch.open()
+		rig.requireEndedServed(t, queued, passRole, "the hand-over queued before the stop")
+		testwait.Receive(t, "the stopped subscription to close", closed)
+		gate.open()
+		testwait.Receive(t, "the recovery to restore subscriptions and run the earlier hook again", gate.entered)
+		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("flush the listener's subscriptions: %v", err)
+		}
+		late := rig.handOver(t, passRole, "sent after the stopped subscription closed")
+		if err := rig.serves(testwait.Context(t), service, late); !errors.Is(err, natsgo.ErrNoResponders) {
+			t.Fatalf("a hand-over after the stopped subscription closed ended with %v, want no listener to take it", err)
+		}
+
+		release()
+		rig.requireEndedServed(t, active, passAdmittedRole, "the hand-over admitted before the stop")
+		if !rig.pass.await(testwait.Context(t)) {
+			t.Fatal("shutdown did not finish once the hand-overs received before the stop were answered")
 		}
 	})
 }
