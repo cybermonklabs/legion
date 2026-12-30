@@ -21,7 +21,7 @@ const (
 )
 
 func openDocsReadDocuments(viewerParam string) string {
-	return `from artifacts a where ` + liveDocumentSQL("a") + ` and ` + access.DocumentClause("a", viewerParam)
+	return `from artifacts a where ` + liveDocumentSQL("a") + ` and ` + access.DocumentClause("a", viewerParam) + ` and ` + outsideProbeProjects("a.project_key")
 }
 
 func openDocsNearSizes(form versions.Form) string {
@@ -56,7 +56,8 @@ document) or an ask block, M × the reading's rows of them in order of their id,
 documents the size match leaves short. A document is in either only when Dispatch serves it live,
 neither deleted nor retired (a restored document is live), and the drive's agent bearer, the
 deployment's shared token, reads it: that token reads no private project's document, and the drive
-stops at the first size it cannot read. Each is one artifact id a line.`)
+stops at the first size it cannot read. No document of the probe projects is in either, since the
+drive edits what it opens. Each is one artifact id a line.`)
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")

@@ -188,6 +188,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partOutbox, &outboxRun, err)
 	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
 	attributionFound = keepOptionalJudgePart(unread, partAttribution, &attribution, err) && attributionFound
+	podClocks, clocksFound, clockErr := readStepFile[podClockRecord](filepath.Join(step, podClocksFile), "pod clocks", "a pod clock record", true)
+	if clockErr != nil {
+		podClocks.Errors = append(podClocks.Errors, clockErr.Error())
+		clocksFound = true
+	}
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -260,6 +265,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		FixturePreparation:    readStepFixturePreparation(step),
 		CopyFill:              readStepCopyFill(step),
 		RunnerMemory:          readStepRunnerMemory(step),
+		NATSMemory:            readStepNATSMemory(step, ws, we),
 		TreeFill:              treeFill,
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
@@ -298,6 +304,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)
 		j.AttributionPasses = &attribution
+	}
+	if clocksFound {
+		j.PodClocks = &podClocks
 	}
 	parts := slices.Clone(sum.Parts)
 	for _, part := range sortedKeys(unread) {
@@ -586,6 +595,9 @@ func loadFactsOf(meta metaFile, sum summary, doc mixDocument, ws, we time.Time) 
 		f.SessionsHeldReason = "the listener's live sessions were not read at the window's end: " + s.ActiveError
 	default:
 		f.SessionsHeldReason = "summary.json holds no reading of the listener's live sessions at the window's end"
+	}
+	if sum.Mix.Registered > 0 && sum.Mix.Registered < sum.Mix.Sessions {
+		f.RegisteredScheduled, f.SessionsListed = sum.Mix.Registered, sum.Sessions.Listed
 	}
 	for _, e := range sum.Mix.Entries {
 		f.Offered += e.Offered

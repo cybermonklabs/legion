@@ -123,7 +123,9 @@ _PART_CASES = (
 
 # gazelle:build_tags e2e
 # gazelle:exclude accept_test.go
+# gazelle:exclude lost_session_test.go
 # gazelle:exclude recovery_test.go
+# gazelle:exclude register_test.go
 # keep
 go_test(
     name = "loadtest_accept_recovery_test",
@@ -131,9 +133,16 @@ go_test(
     srcs = [
         "accept_test.go",
         "api_connections_test.go",
+        "lost_session_test.go",
         "recovery_test.go",
+        "register_test.go",
     ],
     embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/listenerclient",
+    ],
 )
 
 go_library(
@@ -171,6 +180,7 @@ go_library(
         "copy_largest.go",
         "copy_multiple.go",
         "copy_multiply.go",
+        "copy_parallel.go",
         "copy_private_ids.go",
         "copy_private_text.go",
         "copy_probe.go",
@@ -179,9 +189,8 @@ go_library(
         "copy_rules.go",
         "copy_scrub.go",
         "copy_search_items.go",
-        "copy_steps.go",
-        "copy_parallel.go",
         "copy_settle.go",
+        "copy_steps.go",
         "copy_texts.go",
         "copy_title_check.go",
         "copy_version_forms.go",
@@ -247,6 +256,7 @@ go_library(
         "mix_credentials_mint.go",
         "mix_doc_coupling.go",
         "mix_draws.go",
+        "mix_edit_steps.go",
         "mix_edits.go",
         "mix_fetch.go",
         "mix_line.go",
@@ -280,6 +290,9 @@ go_library(
         "pgwire.go",
         "phase_receipts.go",
         "plandocs.go",
+        "podclocks.go",
+        "podclocks_collect.go",
+        "podclocks_report.go",
         "podcpu.go",
         "pr_subscribers.go",
         "prheads.go",
@@ -346,6 +359,7 @@ go_library(
         "sender_transport.go",
         "server_latency.go",
         "sessions.go",
+        "sessions_listed.go",
         "sizing.go",
         "sse.go",
         "standins.go",
@@ -502,6 +516,15 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
+# gazelle:exclude podclocks_test.go
+# keep
+go_test(
+    name = "loadtest_pod_clocks_test",
+    size = "small",
+    srcs = ["podclocks_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 go_binary(
     name = "loadtest",
     embed = [":loadtest_lib"],
@@ -625,6 +648,7 @@ go_test(
         "run_test.go",
         "scrape_processes_test.go",
         "scrape_window_test.go",
+        "sessions_listed_test.go",
         "sizing_test.go",
         "step_log_test.go",
         "stubembed_test.go",
@@ -760,6 +784,7 @@ go_test(
 # gazelle:exclude copied_fixture_test.go
 # gazelle:exclude copy_fixture_test.go
 # gazelle:exclude copy_multiply_test.go
+# gazelle:exclude copy_newer_schema_test.go
 # gazelle:exclude copy_source_test.go
 # gazelle:exclude copy_test_target_test.go
 # gazelle:exclude version_delta_test.go
@@ -771,11 +796,12 @@ go_test(
         "copied_fixture_test.go",
         "copy_fixture_test.go",
         "copy_multiply_test.go",
+        "copy_newer_schema_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy/cmd/dispatch-seed"],
+    data = glob(["testdata/newer-schema/*"]) + ["//packages/envoy/cmd/dispatch-seed"],
     embed = [":loadtest_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
@@ -931,9 +957,9 @@ go_test(
         "copy_complete_test.go",
         "copy_guard_test.go",
         "copy_refusals_test.go",
-        "copy_texts_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "copy_texts_test.go",
         "testmain_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -975,24 +1001,49 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/loadtest/githubfake",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_unreadable_test",
+    size = "small",
+    of = "loadtest_copy_private_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestDeltaSearchFailureCannotRetainPrivateWords",
+            "TestPrivateUnreadableVersionClearsUnrecoverableDigests",
+            "TestPublicUnreadableSearchKeepsOnlyIndependentWords",
+            "TestUnreadableDeltaSearchClearsPrivateWordsAndCountsBothCauses",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # gazelle:exclude copy_census_test.go
@@ -1008,27 +1059,35 @@ go_test(
     name = "loadtest_copy_scrub_test",
     size = "small",
     srcs = [
+        "bootwork_named_test.go",
         "copy_census_test.go",
         "copy_checkpoint_test.go",
         "copy_dump_test.go",
         "copy_kept_test.go",
+        "copy_newer_schema_test.go",
         "copy_owned_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
         "copy_scrub_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "copy_tree_fill_test.go",
         "copyinv_open_checks_test.go",
         "testmain_test.go",
         "version_delta_test.go",
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+    ]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -1044,6 +1103,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -1059,8 +1119,10 @@ go_test(
 # gazelle:exclude bootwork_named_test.go
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_settle_test.go
+# gazelle:exclude copy_tree_fill_test.go
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude dump_write_test.go
+# gazelle:exclude restore_finish_test.go
 # gazelle:exclude restore_test.go
 # keep
 go_test(
@@ -1073,6 +1135,7 @@ go_test(
         "copy_settle_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "copy_tree_fill_test.go",
         "dump_write_test.go",
         "restore_finish_test.go",
         "restore_test.go",
@@ -1158,12 +1221,17 @@ go_test(
         "bootwork_named_test.go",
         "copy_compaction_test.go",
         "copy_largest_test.go",
+        "copy_newer_schema_test.go",
         "copy_rules_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_workflow_test.go",
         "testmain_test.go",
     ],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+    ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     tags = ["cpu:4"],
@@ -1206,6 +1274,7 @@ go_test(
     srcs = [
         "copy_event_ids_test.go",
         "copy_event_payloads_test.go",
+        "copy_newer_schema_test.go",
         "copy_payload_keys_test.go",
         "copy_scope_marks_test.go",
         "copy_source_test.go",
@@ -1215,7 +1284,10 @@ go_test(
         "copy_vectors_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+    ]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -1250,6 +1322,7 @@ go_test(
 # gazelle:exclude mix_doc_coupling_test.go
 # gazelle:exclude mix_doc_report_test.go
 # gazelle:exclude mix_draws_test.go
+# gazelle:exclude mix_edit_steps_test.go
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_phase_replicas_test.go
@@ -1257,6 +1330,8 @@ go_test(
 # gazelle:exclude mix_plan_messages_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_population_test.go
+# gazelle:exclude mix_reads_test.go
+# gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
@@ -1292,6 +1367,7 @@ go_test(
         "mix_doc_coupling_test.go",
         "mix_doc_report_test.go",
         "mix_draws_test.go",
+        "mix_edit_steps_test.go",
         "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
@@ -1300,6 +1376,8 @@ go_test(
         "mix_plan_messages_test.go",
         "mix_plan_test.go",
         "mix_population_test.go",
+        "mix_reads_test.go",
+        "mix_registered_test.go",
         "mix_replay_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
@@ -1378,6 +1456,7 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -1624,6 +1703,7 @@ go_test(
 # gazelle:exclude seedfinish_bootwork_test.go
 # gazelle:exclude seedfinish_test.go
 # gazelle:exclude seedfinish_totals_test.go
+# gazelle:exclude seedfinish_words_test.go
 # gazelle:exclude signin_e2e_test.go
 # gazelle:exclude standins_test.go
 # gazelle:exclude stubbroker_test.go
@@ -1954,6 +2034,22 @@ tool_harness_test(
     name = "stack_maintenance_test",
     size = "small",
     src = "stack-maintenance.test.sh",
+    args = ["prepared"],
+    data = [
+        ":cluster_harness_data",
+        ":common_scripts",
+        "//packages/envoy/internal/dispatch/store:all_files",
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+tool_harness_test(
+    name = "stack_maintenance_cluster_test",
+    size = "small",
+    src = "stack-maintenance.test.sh",
+    args = ["cluster"],
     data = [
         ":cluster_harness_data",
         ":common_scripts",

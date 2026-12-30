@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1078,9 +1079,10 @@ const (
 // both stored versions, as an older build stored them. A private document of plan tasks names a
 // pull request the store holds, one it does not, and prose; a public project's document names its
 // heads' branches and its issue's key. The store holds the open heads of both issues, one a fork's
-// by its claim, and the texts of three private heads. Before the copy at multiple 2 and, after it
-// and the head seed, on the copy's heads and its replica's, the test reads the checks
-// checkapply.DocOf(...).ChecksForPR applies to each head, taking a head's branch as the
+// by its claim, and the texts of three private heads. A person approved the private document's
+// first version, so the server reads its checks there and not in the newest. Before the copy at
+// multiple 2 and, after it and the head seed, on the copy's heads and its replica's, the test reads
+// the checks checkapply.DocOf(...).ChecksForPR applies to each head, taking a head's branch as the
 // before_merge readers do (pull_request_head_in_repo). Each copied version and replica applies at
 // each corresponding head the checks its source applied there. The repository only the private
 // documents name has one valid image in every version, replica and plan task, which no row holds,
@@ -1158,6 +1160,8 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body)
 			select repo, number, head_sha, head_ref, repo, base_ref, title, 'The quokka change.' from pull_request_heads
 			where repo = 'acme/quokkapriv' and number in (1, 2, 3)`,
+		`insert into artifact_reviews (artifact_id, version, state, kind, actor)
+			values ('` + verification + `', 1, 'approved', 'person', '{"kind":"user","id":"alice"}')`,
 		`update projects set visibility = 'private' where key = 'PREF'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -1348,4 +1352,391 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		compareCopyReferenceWidths(t, fmt.Sprintf("version %d of the private verification", number), sourceText[number], mustReadContextVersion(t, database, verification, number).Text)
 	}
 	compareCopyReferenceWidths(t, "the private plan tasks", sourceTasks, mustReadContextVersion(t, database, tasks, 1).Text)
+}
+
+func TestUnreadableDeltaSearchClearsPrivateWordsAndCountsBothCauses(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const marker = "QuokkaUnreadableSearchSentinel"
+	type source struct {
+		artifact, project, cause, search string
+		private                         bool
+	}
+	var sources []source
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		for _, fixture := range []struct {
+			project, cause string
+			private        bool
+		}{
+			{"VDPC", "XX001", true},
+			{"VDPE", "22021", true},
+			{"VDUC", "XX001", false},
+			{"VDUE", "22021", false},
+			{"VDRD", "", true},
+		} {
+			artifact := writeEditedSpec(t, ctx, handler, database.Pool, fixture.project, "é Shared opening line.", marker)
+			storeVersionAsDelta(t, ctx, database.Pool, artifact, 1)
+			var search string
+			if err := database.Pool.QueryRow(ctx, `select search::text from artifact_versions where artifact_id = $1::uuid and number = 1`, artifact).Scan(&search); err != nil {
+				t.Fatal(err)
+			}
+			var planted bool
+			if err := database.Pool.QueryRow(ctx, `select search @@ plainto_tsquery('english', $2) from artifact_versions where artifact_id = $1::uuid and number = 1`, artifact, marker).Scan(&planted); err != nil || !planted {
+				t.Fatalf("artifact_versions.search for document %s has no planted word: %v", artifact, err)
+			}
+			if fixture.cause != "" {
+				makeCopyDeltaUnreadable(t, database, artifact, fixture.cause)
+			}
+			if _, err := database.Pool.Exec(ctx, `insert into search_text_versions
+				(kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, spec_artifact_id, spec_version, search)
+				select 'issue', i.key, i.key, i.project_key, 0, 1000001, now(), i.title, 'row', $1::uuid, 1,
+					search_vector('', $2) from issues i where i.key = $3`,
+				artifact, marker, fixture.project+"-1"); err != nil {
+				t.Fatal(err)
+			}
+			if fixture.private {
+				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, fixture.project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sources = append(sources, source{artifact, fixture.project, fixture.cause, search, fixture.private})
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	opts := copyOptions{CopyID: "unreadable-search", Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: t.TempDir(), StopAfterSteps: 1}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("copy stopped after its scrub: %v", err)
+	}
+	check := func(replicated bool) {
+		t.Helper()
+		for _, source := range sources {
+			artifacts := []string{source.artifact}
+			if replicated {
+				artifacts = append(artifacts, replicaOf(t, ctx, database.Pool, source.artifact))
+			}
+			for _, artifact := range artifacts {
+				var search string
+				if err := database.Pool.QueryRow(ctx, `select search::text from artifact_versions where artifact_id = $1::uuid and number = 1`, artifact).Scan(&search); err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case !source.private:
+					if search != source.search {
+						t.Errorf("artifact_versions.search changed for public unreadable document %s", artifact)
+					}
+				case source.cause != "":
+					if search != "" {
+						t.Errorf("artifact_versions.search retains words for private unreadable document %s", artifact)
+					}
+				default:
+					var matches, oldWords bool
+					if err := database.Pool.QueryRow(ctx, `select search = search_vector('', search_document_text(`+versions.TextOf("t")+`)),
+						search @@ plainto_tsquery('english', $2) from artifact_versions t where artifact_id = $1::uuid and number = 1`,
+						artifact, marker).Scan(&matches, &oldWords); err != nil {
+						t.Fatal(err)
+					}
+					if !matches || oldWords || search == "" || search == source.search {
+						t.Errorf("artifact_versions.search does not hold the new readable private words for document %s", artifact)
+					}
+				}
+				var historical string
+				if err := database.Pool.QueryRow(ctx, `select search::text from search_text_versions where spec_artifact_id = $1::uuid and spec_version = 1 and event_seq = 1000001`, artifact).Scan(&historical); err != nil {
+					t.Fatal(err)
+				}
+				if source.cause != "" && (source.private || replicated) {
+					var bodyOnly bool
+					if err := database.Pool.QueryRow(ctx, `select search = issue_search_vector(id, body, null) from search_text_versions
+						where spec_artifact_id = $1::uuid and spec_version = 1 and event_seq = 1000001`, artifact).Scan(&bodyOnly); err != nil || !bodyOnly {
+						t.Errorf("search_text_versions.search does not hold only known body words for document %s: %v", artifact, err)
+					}
+				}
+			}
+		}
+	}
+	check(false)
+	record, err := (copyProgress{pool: database.Pool, copyID: opts.CopyID}).savedRecord(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Unreadable map[string]map[string]int64 `json:"unreadable_delta_versions"`
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, visibility := range []string{"private", "public"} {
+		for _, cause := range []string{"data_corrupted", "character_not_in_repertoire"} {
+			if saved.Unreadable[visibility][cause] != 1 {
+				t.Errorf("copy record unreadable_delta_versions.%s.%s = %d, want 1", visibility, cause, saved.Unreadable[visibility][cause])
+			}
+		}
+	}
+	meta, err := loadCopyTableMeta(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, _ := copyReplicatedTables(meta)
+	last := max(slices.Index(tables, "artifact_versions"), slices.Index(tables, "search_text_versions"))
+	if last < 0 {
+		t.Fatal("the multiply has no version or historical search table")
+	}
+	opts.StopAfterSteps = last + 1
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("copy stopped after its search replicas: %v", err)
+	}
+	check(true)
+	resumed, err := (copyProgress{pool: database.Pool, copyID: opts.CopyID}).savedRecord(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedRaw, err := json.Marshal(resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterResume struct {
+		Unreadable map[string]map[string]int64 `json:"unreadable_delta_versions"`
+	}
+	if err := json.Unmarshal(resumedRaw, &afterResume); err != nil {
+		t.Fatal(err)
+	}
+	for visibility, counts := range saved.Unreadable {
+		if !maps.Equal(counts, afterResume.Unreadable[visibility]) {
+			t.Errorf("copy record unreadable delta counts changed on resume for %s", visibility)
+		}
+	}
+}
+
+func makeCopyDeltaUnreadable(t *testing.T, database *store.Store, artifact, cause string) {
+	t.Helper()
+	ctx := t.Context()
+	var err error
+	switch cause {
+	case "XX001":
+		_, err = database.Pool.Exec(ctx, `update artifact_version_forms f
+			set delta = jsonb_set(f.delta, '{0}', '[0, 100000]')
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid and v.number = 1`, artifact)
+	case "22021":
+		_, err = database.Pool.Exec(ctx, `update artifact_version_forms f
+			set delta = jsonb_build_array(jsonb_build_array(position(convert_to('é', 'UTF8') in convert_to(b.markdown, 'UTF8')) - 1, 1)),
+				text_sha256 = sha256(decode('c3', 'hex')), text_length = 1
+			from artifact_versions v join artifact_versions b on b.artifact_id = v.artifact_id and b.number = 2
+			where v.id = f.version_id and v.artifact_id = $1::uuid and v.number = 1`, artifact)
+	default:
+		t.Fatalf("unsupported unreadable delta cause %s", cause)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := versions.Text(ctx, database.Pool, artifact, 1); !store.ReadSQLState(err).Is(cause) {
+		t.Fatalf("artifact_versions id for document %s reads with SQLSTATE %v, want %s", artifact, store.ReadSQLState(err), cause)
+	}
+}
+
+func TestPrivateUnreadableVersionClearsUnrecoverableDigests(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const marker = "QuokkaUnreadableDigestSentinel"
+	var artifact string
+	t.Run("write", func(t *testing.T) {
+		artifact = writeEditedSpec(t, ctx, newCopyTestServer(t, database), database.Pool, "VDIG",
+			":::check{#proof surface=\"cli\" run=\"check\"}\n"+marker+"\n:::", marker)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	original := storeVersionAsDelta(t, ctx, database.Pool, artifact, 1)
+	form := readDeltaForm(t, ctx, database.Pool, artifact, 1)
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, kind, actor)
+		values ($1::uuid, 1, 'approved', 'person', '{"kind":"user","id":"alice"}')`, artifact); err != nil {
+		t.Fatal(err)
+	}
+	makeCopyDeltaUnreadable(t, database, artifact, "XX001")
+	if _, err := database.Pool.Exec(ctx, `delete from document_block_texts where artifact_id = $1::uuid and version = 1`, artifact); err != nil {
+		t.Fatal(err)
+	}
+	const missingDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	for _, statement := range []string{
+		`update document_blocks set text_sha256 = $2 where artifact_id = $1::uuid`,
+		`insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at)
+			values ($1::uuid, 'proof', $2, 1, 'alice', now())`,
+		`insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+			check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
+			values ('VDIG-1', 'VDIG-1', $1::uuid, 'proof', 1, $2, 'tester',
+				'0000000000000000000000000000000000000001', 'pass', '{"kind":"user","id":"alice"}', '', '')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, artifact, missingDigest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	maps := copyVersionMaps{seed: 41}
+	_, reviews, err := maps.rewriteDocument(ctx, database.Pool, tx, artifact, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReviewSums(ctx, tx, reviews); err != nil {
+		t.Fatal(err)
+	}
+	var retained, unreadable bool
+	if err := tx.QueryRow(ctx, `select f.text_sha256 = $2, jsonb_typeof(f.delta) <> 'array'
+		from artifact_version_forms f where f.version_id = $1::uuid`, form.versionID, form.sum).Scan(&retained, &unreadable); err != nil {
+		t.Fatal(err)
+	}
+	if retained || !unreadable {
+		t.Errorf("artifact_version_forms.text_sha256 retains private digest or delta can become readable: version id %s", form.versionID)
+	}
+	var reviewCleared bool
+	if err := tx.QueryRow(ctx, `select content_sha256 <> $2 and content_sha256 is not null and content_sha256_source = 'insert'
+		from artifact_reviews where artifact_id = $1::uuid and version = 1`, artifact, textSum(original)).Scan(&reviewCleared); err != nil || !reviewCleared {
+		t.Errorf("artifact_reviews.content_sha256 for document %s was not replaced: %v", artifact, err)
+	}
+	for _, query := range []string{
+		`select count(*) from document_blocks where artifact_id = $1::uuid and not starts_with(text_sha256, 'unreadable:document_blocks:')`,
+		`select count(*) from decision_keeps where artifact_id = $1::uuid and not starts_with(text_sha256, 'unreadable:decision_keeps:')`,
+		`select count(*) from check_results where check_artifact_id = $1::uuid and not starts_with(check_sha256, 'unreadable:check_results:')`,
+	} {
+		var held int
+		if err := tx.QueryRow(ctx, query, artifact).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != 0 {
+			t.Errorf("private document %s retains %d unverifiable block digests", artifact, held)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := versions.Text(ctx, database.Pool, artifact, 1); !store.ReadSQLState(err).Is("XX001") {
+		t.Fatalf("private unreadable version %s became readable", form.versionID)
+	}
+	var matches bool
+	if err := database.Pool.QueryRow(ctx, `select artifact_version_text_sha256($1::uuid, 1) = encode(sha256(convert_to($2, 'UTF8')), 'hex')`, artifact, original).Scan(&matches); err != nil || matches {
+		t.Errorf("private unreadable version digest for document %s still matches old text: %v", artifact, err)
+	}
+	matched, _, err := versions.Match(ctx, database.Pool, artifact, original)
+	if err != nil || matched != nil {
+		t.Errorf("versions.Match accepted old private text for document %s: %v", artifact, err)
+	}
+	var enabled string
+	if err := database.Pool.QueryRow(ctx, `select tgenabled::text from pg_trigger
+		where tgrelid = 'artifact_reviews'::regclass and tgname = 'artifact_reviews_content_sha256_update'`).Scan(&enabled); err != nil || enabled != "O" {
+		t.Errorf("artifact_reviews hash trigger was not restored: mode=%s, %v", enabled, err)
+	}
+	tx, err = database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var reviewID string
+	if err := tx.QueryRow(ctx, `select id::text from artifact_reviews where artifact_id = $1::uuid and version = 1`, artifact).Scan(&reviewID); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReviewSums(ctx, tx, []copyReviewSum{{id: reviewID, sum: "invalid-digest"}}); err == nil {
+		t.Fatal("invalid artifact_reviews.content_sha256 was accepted")
+	}
+	if err := tx.QueryRow(ctx, `select tgenabled::text from pg_trigger
+		where tgrelid = 'artifact_reviews'::regclass and tgname = 'artifact_reviews_content_sha256_update'`).Scan(&enabled); err != nil || enabled != "O" {
+		t.Errorf("failed digest rewrite did not restore artifact_reviews hash trigger: mode=%s, %v", enabled, err)
+	}
+}
+
+func TestDeltaSearchFailureCannotRetainPrivateWords(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	var private, public string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		private = writeEditedSpec(t, ctx, handler, database.Pool, "VRAW", "Shared opening.", "QuokkaOldSearchSentinel")
+		public = writeEditedSpec(t, ctx, handler, database.Pool, "VKEEP", "Shared opening.", "QuokkaPublicSearchSentinel")
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	for _, artifact := range []string{private, public} {
+		storeVersionAsDelta(t, ctx, database.Pool, artifact, 1)
+		makeCopyDeltaUnreadable(t, database, artifact, "XX001")
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'VRAW'`); err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := database.Pool.QueryRow(ctx, `select row_to_json(v)::text from artifact_versions v where artifact_id = $1::uuid and number = 1`, public).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := rebuildPrivateDeltaSearch(ctx, database.Pool, []string{"VRAW"}); err != nil {
+		t.Fatal(err)
+	}
+	var search, after string
+	if err := database.Pool.QueryRow(ctx, `select search::text from artifact_versions where artifact_id = $1::uuid and number = 1`, private).Scan(&search); err != nil {
+		t.Fatal(err)
+	}
+	if search != "" {
+		t.Errorf("artifact_versions.search retains words for unreadable private document %s", private)
+	}
+	if err := database.Pool.QueryRow(ctx, `select row_to_json(v)::text from artifact_versions v where artifact_id = $1::uuid and number = 1`, public).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Errorf("artifact_versions row of public document %s changed during private search rebuilding", public)
+	}
+}
+
+func TestPublicUnreadableSearchKeepsOnlyIndependentWords(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	var privateName, independent string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		privateName = writeEditedSpec(t, ctx, handler, database.Pool, "VPUBN", "Shared opening.", "HIDDEN-1")
+		independent = writeEditedSpec(t, ctx, handler, database.Pool, "VPUBK", "Shared opening.", "IndependentPublicSentinel")
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	before := map[string]string{}
+	for _, artifact := range []string{privateName, independent} {
+		storeVersionAsDelta(t, ctx, database.Pool, artifact, 1)
+		makeCopyDeltaUnreadable(t, database, artifact, "XX001")
+		var row string
+		if err := database.Pool.QueryRow(ctx, `select row_to_json(v)::text from artifact_versions v where artifact_id = $1::uuid and number = 1`, artifact).Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		before[artifact] = row
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	mapping := copyVersionMaps{keys: []copyRename{{old: "HIDDEN", new: "MADEUP"}}}
+	if _, err := mapping.rewrite(ctx, database.Pool, tx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, artifact := range []string{privateName, independent} {
+		var row, search string
+		if err := tx.QueryRow(ctx, `select row_to_json(v)::text, search::text from artifact_versions v where artifact_id = $1::uuid and number = 1`, artifact).Scan(&row, &search); err != nil {
+			t.Fatal(err)
+		}
+		if artifact == independent && row != before[artifact] {
+			t.Errorf("independent public artifact_versions row changed for document %s", artifact)
+		}
+		if artifact == privateName && search != "" {
+			t.Errorf("artifact_versions.search retains replaced identity words for public unreadable document %s", artifact)
+		}
+	}
 }
