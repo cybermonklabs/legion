@@ -301,8 +301,12 @@ func (r *restartRig) leavesMessage(t *testing.T) uint64 {
 	t.Helper()
 	_, held := storeAs(t, r.relayRig, landedCreateSession, "held-")
 	pull := r.pullNow(t)
-	if _, err := pull.Next(testwait.Context(t)); err != nil {
-		t.Fatalf("take a message with no answer: %v", err)
+	for taken := uint64(0); taken != held; {
+		msg, err := pull.Next(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("take the messages up to %d with no answer: %v", held, err)
+		}
+		taken = msg.StreamSeq
 	}
 	pull.Stop()
 	testwait.Until(t, "the consumer to hold a message with no answer and no pull request", func() (string, bool) {

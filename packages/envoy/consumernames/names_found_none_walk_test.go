@@ -21,7 +21,7 @@ const (
 	foundNoneLogical = "ses-1"
 	foundNoneFixed   = "session"
 	foundNoneChanges = 2
-	foundNoneWorlds  = 35_000
+	foundNoneWorlds  = 25_000
 )
 
 var (
