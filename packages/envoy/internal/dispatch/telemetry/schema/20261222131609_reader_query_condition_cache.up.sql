@@ -6,3 +6,5 @@
 -- query_plan_join_swap_table. ADD SETTINGS keeps the roles' limits and may run again; the schema
 -- login holds ALTER ROLE on these two roles alone.
 ALTER ROLE legion_reader, legion_dispatch_reader ON CLUSTER events ADD SETTINGS use_query_condition_cache = 0;
+
+SELECT throwIf(1, 'planted: an old migration fails');
