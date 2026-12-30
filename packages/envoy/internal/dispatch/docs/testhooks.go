@@ -44,6 +44,21 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
+func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, err
+	}
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return nil, errDocUnloaded
+	}
+	if err := instance.catchUp.LockContext(ctx); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(instance.catchUp.Unlock), nil
+}
+
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
 // build's manifest names it.
 const UnknownElementForTest = "test_newer_block"

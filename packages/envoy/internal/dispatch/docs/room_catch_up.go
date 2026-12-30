@@ -180,7 +180,9 @@ func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crd
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	instance.catchUp.Lock()
+	if err := instance.catchUp.LockContext(ctx); err != nil {
+		return 0, fmt.Errorf("wait for another read of the document's stored updates past its room: %w", err)
+	}
 	defer instance.catchUp.Unlock()
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
@@ -239,7 +241,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
+	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
 		s.failRoom(room, err)
