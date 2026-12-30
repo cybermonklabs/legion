@@ -1040,8 +1040,14 @@ describe("the Dispatch command surface", () => {
       expect(run.outcome, run.call).toBe("error");
       expect(run.requests, run.call).toEqual([]);
       expect(run.text[0], run.call).toEndWith("1 problem");
-      expect(run.text.some((line) => line.startsWith("- Allowed flags: --")), run.call).toBe(true);
-      expect(run.text.some((line) => line.startsWith("- Example: dispatch ")), run.call).toBe(true);
+      expect(
+        run.text.some((line) => line.startsWith("- Allowed flags: --")),
+        run.call
+      ).toBe(true);
+      expect(
+        run.text.some((line) => line.startsWith("- Example: dispatch ")),
+        run.call
+      ).toBe(true);
     }
   });
 });

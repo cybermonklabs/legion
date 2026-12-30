@@ -107,7 +107,8 @@ describe.skipIf(!dispatchStackEnabled)("ask length and pinned uploads through Di
     expect(before.filter((row) => row.name.endsWith(".png"))).toMatchObject([
       { name: "existing.png", versions: [{ number: 1, mime: "image/png" }] },
     ]);
-    const listAsks = () => asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks?state=all`);
+    const listAsks = () =>
+      asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks?state=all`);
     const asksBefore = await listAsks();
     expect(asksBefore.map(({ question }) => question)).toContain(atLimit);
     const overLimit = `${atLimit}?`;

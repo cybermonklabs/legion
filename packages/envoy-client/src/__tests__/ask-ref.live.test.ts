@@ -14,16 +14,8 @@ import { dispatchStackEnabled } from "../../test/dispatch-stack";
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", () => {
-  const {
-    addRef,
-    asPerson,
-    ask,
-    cli,
-    createIssue,
-    editQuestionFile,
-    expectAsk,
-    runAs,
-  } = useAskRefStack(directories);
+  const { addRef, asPerson, ask, cli, createIssue, editQuestionFile, expectAsk, runAs } =
+    useAskRefStack(directories);
 
   test("question-file alone keeps the stored Ref line and its artifact edge", async () => {
     const { key } = await createIssue(PROJECT, "Keep a route reference");

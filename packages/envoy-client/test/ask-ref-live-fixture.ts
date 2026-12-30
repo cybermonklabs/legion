@@ -149,9 +149,9 @@ export function useAskRefStack(directories: ReturnType<typeof useDispatchCliDire
       const text = await accepted.text();
       expect(accepted.status, text).toBe(201);
       const { artifact, version } = JSON.parse(text) as ArtifactUploadResponse;
-      expect(
-        `dispatch://${artifact.issue_key}/artifact/${artifact.slug}@v${version.number}`
-      ).toBe(`${ref}@v2`);
+      expect(`dispatch://${artifact.issue_key}/artifact/${artifact.slug}@v${version.number}`).toBe(
+        `${ref}@v2`
+      );
       expect(await readArtifacts(key)).toEqual(
         before.map((row) =>
           row.name === name

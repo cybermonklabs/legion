@@ -73,10 +73,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
       JSON.stringify([{ op: "insert", after: "end", markdown }])
     );
     const row = await until("the specification opens its route-choice ask", async () => {
-      const rows = await asPerson<AskRead["ask"][]>(
-        "GET",
-        `/api/v1/issues/${key}/asks?state=all`
-      );
+      const rows = await asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks?state=all`);
       return rows.find((candidate) => candidate.block_id === "route-choice");
     });
     const ref = await addRef(key, FIRST_NAME);
