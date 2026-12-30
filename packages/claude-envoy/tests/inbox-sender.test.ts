@@ -62,7 +62,7 @@ test.each([
   ["with no record of its messages", unrecorded],
   ["that records its messages", recorded],
 ] as const)(
-  "the inbox of a session %s names a sender that calls itself a publisher by the message's source",
+  "the inbox of a session %s lists a sender that is a publisher's name, or none, by the message's source",
   async (_, open) => {
     const { delivery, close } = await open()
     const sent = [
@@ -70,6 +70,7 @@ test.each([
       { source_session: " GitHub" },
       { source: "slack", source_session: "dispatch" },
       { source: "agent", source_session: "legion-daemon:infra" },
+      { source: "" },
     ]
     try {
       for (const [index, sender] of sent.entries()) {
@@ -82,6 +83,7 @@ test.each([
       }
 
       expect(delivery.inbox().map(({ from }) => from)).toEqual([
+        "agent",
         "legion-daemon:infra",
         "slack",
         "agent",
