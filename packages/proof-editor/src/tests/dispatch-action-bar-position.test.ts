@@ -142,6 +142,10 @@ function createActionBarView(document: FakeDocument) {
   };
 }
 
+function isActionBar(element: FakeElement): boolean {
+  return element.className.split(" ").includes("dispatch-action-bar");
+}
+
 function installActionBarDom(coarse: boolean) {
   const previousWindow = (globalThis as { window?: unknown }).window;
   const previousDocument = (globalThis as { document?: unknown }).document;
@@ -188,10 +192,8 @@ function installActionBarDom(coarse: boolean) {
   return {
     document,
     view: primary.view,
-    actionBar: () =>
-      document.body.children.find((child) => child.className === "dispatch-action-bar"),
-    actionBars: () =>
-      document.body.children.filter((child) => child.className === "dispatch-action-bar"),
+    actionBar: () => document.body.children.find(isActionBar),
+    actionBars: () => document.body.children.filter(isActionBar),
     setSelection: primary.setSelection,
     createView: () => createActionBarView(document),
     pendingFrames: () => frames.size,

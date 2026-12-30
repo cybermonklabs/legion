@@ -369,6 +369,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The fork's `src/dispatch-popover-hook.ts` is not copied, `src/lib.css` omits the rules of the popover and of its strip on a phone, and `MarkAction` in `src/dispatch-marks.ts` omits the popover's acts.
     The selection bar is the only thing that the editor offers on selected words.
 
+99. The editor's styles on the scale and the roles of `@legion/design`.
+    `src/lib.css`, `src/outliner.css` and `src/nesting-room.css` take their text sizes, spaces, corners, colours and layers from that package's scale and roles, so a host of the editor loads its theme (`@legion/design/theme.css`).
+    `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*` and the variables of the provenance colours), and the fork's default colours and font: the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes.
+    The menus, the link address box, the selection bar and the outline handle stand on the layer of the package's popups (`--layer-popup`).
+    `src/dispatch-action-bar.ts` rounds the selection bar with the class `rounded-full`, since the theme has no variable for it.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

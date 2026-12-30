@@ -196,7 +196,7 @@ class ActionBarController {
     this.options = options;
     this.defines = options.onDefine !== undefined;
     this.bar = document.createElement("div");
-    this.bar.className = "dispatch-action-bar";
+    this.bar.className = "dispatch-action-bar rounded-full";
     this.bar.style.display = "none";
     this.bar.addEventListener("pointerdown", (event) => {
       event.preventDefault();
