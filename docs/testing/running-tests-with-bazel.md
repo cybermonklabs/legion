@@ -26,6 +26,11 @@ For every other tag in `gotags`, all targets share one build of each third-party
 `race` always reaches third-party packages.
 A package is third-party if its import path starts with none of that patch's `_MAIN_IMPORTPATHS`.
 Gazelle also leaves out a module's files that need a tag such as `pgquery_cgo`, unless a `go_deps.gazelle_override` in `MODULE.bazel` gives that module the directive `gazelle:build_tags <tag>`; no module has one today.
+
+The cipher and broker time-unit test binaries set a link-time string with `x_defs` instead of propagating a Go tag to their dependencies.
+Host Go builds select the same hook with `cipher_test_time_unit`, and the Bazel vet matrix keeps checking those tagged sources.
+The backoff test binary still uses `cipher_test_backoff` because it selects hooks in its Go dependencies.
+
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.

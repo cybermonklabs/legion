@@ -133,7 +133,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, clearLaunch); settled || err != nil {
 		return err
 	}
-	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed {
+	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
