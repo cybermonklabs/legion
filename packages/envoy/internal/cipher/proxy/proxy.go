@@ -135,12 +135,14 @@ type GrantSource interface {
 	AirlockRules() proxyrules.Rules
 	// AirlockHandoffLive waits for every writer that holds the row of a grant of grants, which
 	// maps each grant id to the enrollment that holds it, such as a revoke that has not committed,
-	// and reads that grant again: requests.ErrGrantNotLive unless each is still live and held by
-	// that enrollment (requests.Machine.AirlockHandoffLive). The handoff check asks it of the grant
-	// a request is handled for and of the grant its connection presented, after it reads the
-	// connection's grant again and before the credential goes out, so a revoke or an enrollment
-	// end that held either row by then refuses the request.
-	AirlockHandoffLive(ctx context.Context, grants map[string]string) error
+	// then checks the recipient again (verify), and then reads every grant again without waiting:
+	// verify's error, or requests.ErrGrantNotLive unless each grant is still live and held by
+	// that enrollment (requests.Machine.AirlockHandoffLive). The handoff check asks it once the
+	// transport holds the connection a request goes out on, of the grant the request is handled
+	// for and of the grant its connection presented, so a revoke or an enrollment end that held
+	// either row by then, and a recipient whose authority ended while it waited, refuse the
+	// request.
+	AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error
 }
 
 // Options is what a Server is built from.

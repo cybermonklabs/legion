@@ -1,165 +1,104 @@
 package proxy
 
 import (
-	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	fencedOtherName  = "HELD_OTHER_TOKEN"
-	fencedOtherValue = "the-real-other-held-token"
-)
-
-// managedGrants is a broker's request machine as the grant source of a managed Pod: every
-// connection it answers requires the Pod's proof, so each request runs the handoff check
-// against the machine's own reads.
-type managedGrants struct {
-	*countedGrants
-}
-
-func (g managedGrants) AirlockConnection(ctx context.Context, presented string) (requests.AirlockConnection, error) {
-	conn, err := g.countedGrants.AirlockConnection(ctx, presented)
-	conn.RequirePodProof = err == nil
-	return conn, err
-}
-
-// newManagedHeldBroker is newHeldBroker with a second shared secret, HELD_OTHER_TOKEN, behind the
-// same kind, and the machine behind the proxy as managedGrants.
-func newManagedHeldBroker(t *testing.T) *heldBroker {
-	t.Helper()
-	st := storetest.Open(t)
-	local := memory.New(
-		policytest.Proxied(policytest.Secret(heldName, policy.OwnerShared, policy.TierAgent, heldRealValue), heldKind),
-		policytest.Proxied(policytest.Secret(fencedOtherName, policy.OwnerShared, policy.TierAgent, fencedOtherValue), heldKind),
-	)
-	b := &heldBroker{st: st, local: local}
-	b.grants = &countedGrants{Machine: b.machine(t, policytest.BoundProfiled(t, local, st, heldFile))}
-	b.rig = newRig(t, Options{Grants: managedGrants{b.grants}})
-	b.enrollmentID, b.key = ciphertest.InsertSession(t, st.Pool, heldSession)
-	return b
-}
-
-// grantOf is a grant of name to the session, held behind the proxy by its own release: its id,
-// its proxy password and name's placeholder.
-func (b *heldBroker) grantOf(t *testing.T, name string) (grantID, password, held string) {
-	t.Helper()
-	signed, err := record.Sign(b.key, heldAudience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}}},
-		"call the service through the proxy", "", nil, time.Now())
-	if err != nil {
-		t.Fatalf("sign the request object: %v", err)
+// TestAHandoffWaitsAfterTheDialForARevokeOfItsGrant: a managed Pod's call while RevokeGrant
+// revokes the grant the call is handled for, or the grant whose password opened the connection
+// while the call is handled for another grant of the session. On a cold connection the revoke
+// takes the grant's row while the proxy dials the origin; on a warm one, before the call. Either
+// way it is held inside its transaction, and the call must wait behind it once the transport holds
+// the connection to the origin. A revoke that commits sends nothing to the origin and answers 407
+// GRANT_NOT_LIVE; one that rolls back lets the call reach the origin with the granted value. Each
+// runs against an origin that speaks HTTP/1.1 and one that speaks HTTP/2.
+func TestAHandoffWaitsAfterTheDialForARevokeOfItsGrant(t *testing.T) {
+	type revokeRow struct {
+		handled, warm, commit bool
 	}
-	request, err := b.grants.Create(t.Context(), fixturePrincipal(t, b.grants.Machine, b.enrollmentID), signed, "")
-	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
+	var rows []revokeRow
+	for _, handled := range []bool{false, true} {
+		for _, commit := range []bool{true, false} {
+			rows = append(rows, revokeRow{handled: handled, commit: commit})
+		}
 	}
-	release, err := b.grants.Values(t.Context(), *request.GrantID, b.enrollmentID, requests.ReleaseCall{})
-	if err != nil || release.Airlock == nil {
-		t.Fatalf("Values(%s) = %+v, %v; want it held behind the proxy", name, release, err)
-	}
-	return *request.GrantID, release.Airlock.ProxyPassword, placeholderOf(t, release.Airlock, name, requests.SlotValue)
-}
-
-// holdRevoke begins a revoke of grantID as RevokeGrant makes one: it holds the grant's row for
-// update and marks it revoked, and commits only when the row calls commit. It answers the backend
-// process of the revoke's transaction.
-func (b *heldBroker) holdRevoke(t *testing.T, grantID string) (pid int32, commit func()) {
-	t.Helper()
-	tx, err := b.st.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the revoke: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if err := tx.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the revoke's backend: %v", err)
-	}
-	if _, err := tx.Exec(t.Context(), `select 1 from grants g where g.id=$1 for update of g`, grantID); err != nil {
-		t.Fatalf("hold grant %s for update: %v", grantID, err)
-	}
-	if _, err := tx.Exec(t.Context(), `update grants set revoked_at=now(), revoked_by='handoff-fence-test' where id=$1 and revoked_at is null`, grantID); err != nil {
-		t.Fatalf("revoke grant %s: %v", grantID, err)
-	}
-	return pid, func() {
-		t.Helper()
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatalf("commit the revoke of %s: %v", grantID, err)
+	rows = append(rows, revokeRow{warm: true, commit: true}, revokeRow{warm: true})
+	for _, protocol := range []string{"http/1.1", "h2"} {
+		for _, row := range rows {
+			t.Run(fmt.Sprintf("%s origin, handled by another grant %t, warm %t, revoke commits %t", protocol, row.handled, row.warm, row.commit), func(t *testing.T) {
+				b := newHandoffBroker(t, &handoffGrants{managed: true}, protocol)
+				presented, password, held := b.grantOf(t, heldName)
+				value := heldRealValue
+				if row.handled {
+					_, _, held = b.grantOf(t, fencedOtherName)
+					value = fencedOtherValue
+				}
+				client := clientWithProxyProof(t, b.rig, listenForProxyProof(t, b.rig), password, fixturePodProof)
+				sentBefore := 0
+				if row.warm {
+					warm, _ := b.get(client, handoffTarget, "Authorization", "Bearer "+held)
+					if calls, _ := b.sent(value); warm.StatusCode != http.StatusOK || len(calls) != 1 || !calls[0].carried {
+						t.Fatalf("the warm-up answered %d and reached the origin with %+v; want it carried once with the granted value", warm.StatusCode, calls)
+					}
+					sentBefore = 1
+				}
+				outcome := b.pastAWriter(t, client, held, row.warm, func() (uint32, func()) { return b.revokeInside(t, presented, row.commit) })
+				status, code := http.StatusOK, ""
+				if row.commit {
+					status, code = http.StatusProxyAuthRequired, codeGrantNotLive
+				}
+				b.requireHandoff(t, outcome, sentBefore, protocol, value, status, code)
+			})
 		}
 	}
 }
 
-// TestAHandoffWaitsForARevokeThatHoldsTheGrantRow warms a managed Pod's grant on the proxy, begins
-// a revoke that holds the grant's row for update and has not committed, sends the next request,
-// and commits the revoke once the request has ended or waits on that row: the service receives
-// no request, and the command gets 407 GRANT_NOT_LIVE. The revoked grant is the one the request is
-// handled for, or the grant whose password opened the connection while the request is handled for
-// another grant of the session.
-func TestAHandoffWaitsForARevokeThatHoldsTheGrantRow(t *testing.T) {
+// TestAHandoffChecksAgainAfterItWaitsForABenignWriter: a call handled for one grant of the
+// session on a connection another grant opened, whose handoff waits after the dial behind a writer
+// that took the row of the grant that sorts second and changes nothing, while the call's authority
+// ends elsewhere: RevokeGrant revokes the grant that sorts first, which the wait checked before it
+// reached the writer's, and commits; the managed Pod is replaced; or the legacy owner's hard end
+// passes. Once the writer rolls back, the call must send nothing to the origin.
+func TestAHandoffChecksAgainAfterItWaitsForABenignWriter(t *testing.T) {
 	for _, row := range []struct {
-		name    string
-		handled bool
+		name   string
+		legacy bool
+		status int
+		code   string
 	}{
-		{"a revoke of the grant the request is handled for", false},
-		{"a revoke of the presented grant beside another handled grant", true},
+		{"a revoke of the grant checked before the wait", false, http.StatusProxyAuthRequired, codeGrantNotLive},
+		{"the managed Pod replaced during the wait", false, http.StatusForbidden, "MANAGED_POD_UNVERIFIED"},
+		{"the legacy owner's hard end during the wait", true, http.StatusProxyAuthRequired, codeGrantNotLive},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			b := newManagedHeldBroker(t)
-			presented, password, held := b.grantOf(t, heldName)
-			value := heldRealValue
-			if row.handled {
-				_, _, held = b.grantOf(t, fencedOtherName)
-				value = fencedOtherValue
+			grants := &handoffGrants{managed: !row.legacy}
+			b := newHandoffBroker(t, grants, "h2")
+			if row.legacy {
+				grants.until = b.clock.Now().Add(time.Second)
 			}
+			presented, password, _ := b.grantOf(t, heldName)
+			handled, _, held := b.grantOf(t, fencedOtherName)
+			ids := []string{presented, handled}
+			slices.Sort(ids)
 			client := clientWithProxyProof(t, b.rig, listenForProxyProof(t, b.rig), password, fixturePodProof)
-			target := "https://" + boundHost + "/v1/things"
-			warm, _ := b.get(client, target, "Authorization", "Bearer "+held)
-			seen := b.requests()
-			if warm.StatusCode != http.StatusOK || len(seen) != 1 || seen[0].Header.Get("Authorization") != "Bearer "+value {
-				t.Fatalf("the warm-up answered %d and reached the service %d times; want it carried once with the granted value", warm.StatusCode, len(seen))
-			}
-
-			revoker, commit := b.holdRevoke(t, presented)
-			done := b.callInBackground(client, http.MethodGet, target, "", "Authorization", "Bearer "+held)
-			var outcome called
-			ended := false
-			testwait.Until(t, "the call to end or to wait on the revoke's hold of the grant's row", func() (string, bool) {
-				select {
-				case outcome = <-done:
-					ended = true
-					return "the call ended", true
+			end := func() {
+				switch {
+				case row.legacy:
+					b.clock.Advance(time.Second)
+				case row.status == http.StatusForbidden:
+					grants.replaced.Store(true)
 				default:
+					if err := b.grants.RevokeGrant(t.Context(), ids[0], b.enrollmentID, nil); err != nil {
+						t.Fatalf("revoke the grant that sorts first: %v", err)
+					}
 				}
-				var waiting int
-				if err := b.st.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, revoker).Scan(&waiting); err != nil {
-					return err.Error(), false
-				}
-				return fmt.Sprintf("%d backends wait on the revoke", waiting), waiting > 0
-			})
-			commit()
-			if !ended {
-				outcome = testwait.Receive(t, "the call that waited on the revoke", done)
 			}
-			if outcome.err != nil {
-				t.Fatal(outcome.err)
-			}
-			if calls := b.requests()[len(seen):]; len(calls) != 0 {
-				t.Fatalf("the service received %d request(s), the first with the granted value: %t; want none once the revoke that held the grant's row committed",
-					len(calls), calls[0].Header.Get("Authorization") == "Bearer "+value)
-			}
-			if outcome.answer.StatusCode != http.StatusProxyAuthRequired || outcome.answer.Header.Get(codeHeader) != codeGrantNotLive || outcome.answer.Header.Get(forwardedHeader) != "false" {
-				t.Fatalf("the call answered %d %q with %s %q; want 407 %s with %s false",
-					outcome.answer.StatusCode, outcome.answer.Header.Get(codeHeader), forwardedHeader, outcome.answer.Header.Get(forwardedHeader), codeGrantNotLive, forwardedHeader)
-			}
+			outcome := b.pastAWriter(t, client, held, false, func() (uint32, func()) { return b.benignWriter(t, ids[1], end) })
+			b.requireHandoff(t, outcome, 0, "h2", fencedOtherValue, row.status, row.code)
 		})
 	}
 }

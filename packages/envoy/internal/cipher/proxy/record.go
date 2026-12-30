@@ -223,13 +223,14 @@ func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 	}))
 }
 
-// recheckedOnConnection is ctx with a trace that calls verify again once the transport holds a
+// recheckedOnConnection is ctx with a trace that calls verify once the transport holds a
 // connection for a request made under ctx (httptrace's GotConn): after the dial and the TLS
 // handshake, and before the transport writes any byte of the request on that connection, so a
-// recipient whose authority ended while the connection was set up is refused there. A refusal
-// ends the context with verify's error, which stops an HTTP/2 stream before its headers are
-// written, and closes a connection that carries the request alone, which an HTTP/1.1 request is
-// written on, so nothing of the request reaches the service.
+// recipient whose authority ended while the connection was set up is refused there. The
+// handoff's verify is its fence (handoff), which waits there for the writers of the request's
+// grants. A refusal ends the context with verify's error, which stops an HTTP/2 stream before
+// its headers are written, and closes a connection that carries the request alone, which an
+// HTTP/1.1 request is written on, so nothing of the request reaches the service.
 //
 // One window stays open: on a shared HTTP/2 connection the request can wait for the connection's
 // header lock (cc.reqHeaderMu, and the stream slot taken under it) after this check, while other
