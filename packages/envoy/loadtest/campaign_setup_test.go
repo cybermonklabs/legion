@@ -469,6 +469,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	c.dir, c.now = t.TempDir(), func() time.Time { return testCampaignSnapshot }
 	c.st.Config.Project, c.st.Config.DispatchImage, c.st.Config.Namespace = "example-project", "example.invalid/envoy@sha256:aa", "dispatch-scratch"
 	c.st.Config.PrewarmAt = campaignDuration(5 * time.Minute)
+	c.st.Config.PrepareArgs = []string{"--multiple", "10", "--private-projects", "ACME,BETA"}
 	c.st.Checks = &campaignChecks{BaseImage: "example.invalid/envoy@sha256:bb"}
 	ready := testCampaignSnapshot.Add(time.Hour)
 	d := &campaignDump{Index: 1, Copies: []*campaignCopy{
@@ -510,6 +511,9 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 		args, restarts, _, err := c.shapeArgs(d, campaignPlannedRun{Shape: tc.shape, Kind: kind, Fleet: c.table.Fleet.Name, Job: "r-" + tc.shape}, 1, nil, false)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.shape, err)
+		}
+		if got := argAfter(args, "--private-projects"); got != "ACME,BETA" {
+			t.Errorf("%s's run holds its copy to the private projects %q, want -prepare-args' ACME,BETA, which its copy was scrubbed with", tc.shape, got)
 		}
 		if got := pairs(args, "--production-env"); !maps.Equal(got, tc.want) {
 			t.Errorf("%s's run starts its servers with production's settings %v, want %v", tc.shape, got, tc.want)

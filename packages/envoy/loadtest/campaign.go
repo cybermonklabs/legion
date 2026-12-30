@@ -6904,7 +6904,8 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		args = append(args, map[bool]string{true: "--data-cache", false: "--no-data-cache"}[shape.DataCacheGB > 0])
 	}
 	args = append(args, c.toolArgs()...)
-	args = append(args, "--reuse-copy", c.path("dumps", strconv.Itoa(d.Index), "copies", prepared.Key, "copy.json"))
+	args = append(args, "--reuse-copy", c.path("dumps", strconv.Itoa(d.Index), "copies", prepared.Key, "copy.json"),
+		"--private-projects", argAfterFlag(cfg.PrepareArgs, "--private-projects"))
 	args = append(args, c.searchIndexArgs(d, prepared)...)
 	if shape.Case == shapeShared {
 		args = append(args, "--neighbour-profile", cfg.NeighbourProfile)
@@ -7774,8 +7775,8 @@ In order:
      run's 24 hours run from its copy's ready time, its copy.json's ready_at (n4-48's from the
      prepared copy's, its move taking no place): each run reuses the copy.json of the copy it clones
      (--reuse-copy, the A' copy's for an A' run, the prepared copy's for every other run, n4-48's
-     among them), whose times shape.json copies, and is given --start-by, that ready time plus 24
-     hours. Every run whose place
+     among them), whose times shape.json copies, holds that copy to -prepare-args' --private-projects,
+     and is given --start-by, that ready time plus 24 hours. Every run whose place
      frees in time for its clone and patch within its 24 hours (clone_fits) is queued and made once
      a place and its store's room free and its copy is ready, its args then (its instance's
      --delete-after counts from its create), whatever its planned prewarm; one that cannot be
