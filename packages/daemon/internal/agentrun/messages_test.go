@@ -136,6 +136,99 @@ func TestAMessageDuringATurnGoesIntoItOnce(t *testing.T) {
 	})
 }
 
+func TestAMessageWaitsForTheTurnOfAProgramWithoutSteering(t *testing.T) {
+	const promptRequired, ended = `{"outcome":"promptRequired"}`, `{"stopReason":"end_turn"}`
+	waits := func(v *viewer) string {
+		v.asked++
+		v.send(map[string]any{"id": v.asked, "method": legionacp.MethodSteering, "params": written(v, "m-81", "Use main.", nil)})
+		return fmt.Sprint(v.asked)
+	}
+	for name, tc := range map[string]struct {
+		ends agentruntest.Outcome
+		then func(r *rig, v *viewer, turn string)
+	}{
+		"which ends": {then: func(r *rig, v *viewer, _ string) {
+			asked := waits(v)
+			pass(30 * time.Minute)
+			v.ended(asked, "")
+			pass(31 * time.Minute)
+			v.ended(asked, promptRequired)
+			v.ended(v.prompt("m-81", "Use main."), ended)
+			v.saw("m-1: Do it., by ", "m-1 is saved", "answer "+asked, "m-81: Use main., by "+ana, "m-81 is saved", "answer "+fmt.Sprint(v.asked))
+			wantPrompts(r.t, r, "Do it.", "Use main.")
+		}},
+		"which a person stops": {then: func(r *rig, v *viewer, turn string) {
+			asked := waits(v)
+			pass(30 * time.Minute)
+			v.stop(turn)
+			pass(time.Hour)
+			v.ended(asked, promptRequired)
+			v.saw("m-1: Do it., by ", "m-1 is saved", "m-81 is dropped", "answer "+asked)
+			wantPrompts(r.t, r, "Do it.")
+		}},
+		"which fails, as each new try does": {
+			ends: agentruntest.Overloaded(),
+			then: func(r *rig, v *viewer, _ string) {
+				var answer json.RawMessage
+				for range 10 {
+					asked := waits(v)
+					pass(65 * time.Minute)
+					v.ended(asked, promptRequired)
+					asked = v.prompt("m-81", "Use main.")
+					pass(time.Minute)
+					if answer = v.answers[asked]; answer != nil {
+						break
+					}
+				}
+				if string(answer) != ended {
+					r.t.Fatalf("the message got the answer %q", answer)
+				}
+				pass(7 * 24 * time.Hour)
+				wantPrompts(r.t, r, "Do it.", "new try", "new try", "new try", "Use main.")
+			},
+		},
+		"while its client leaves and comes again": {then: func(r *rig, v *viewer, _ string) {
+			waits(v)
+			pass(10 * time.Minute)
+			_ = v.conn.Close()
+			pass(10 * time.Minute)
+			again := r.viewAs(ana, "write")
+			asked := waits(again)
+			pass(30 * time.Minute)
+			again.ended(asked, "")
+			pass(11 * time.Minute)
+			again.ended(asked, promptRequired)
+			again.ended(again.prompt("m-81", "Use main."), ended)
+			again.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+			pass(time.Hour)
+			wantPrompts(r.t, r, "Do it.", "Use main.")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Use main." {
+						return agentruntest.Outcome{}
+					}
+					select {
+					case <-time.After(time.Hour):
+						return tc.ends
+					case <-turn.Done():
+						return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+					}
+				}
+				r.launch()
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				tc.then(r, v, turn)
+			})
+		})
+	}
+}
+
 func TestAMessageWithoutATurnStartsOneAndAnswersAtItsEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
