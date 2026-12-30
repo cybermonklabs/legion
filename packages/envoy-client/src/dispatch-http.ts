@@ -1024,9 +1024,13 @@ function parsedJson(
   response: Response,
   text: string,
   credentials: Iterable<string>,
-  options: { readonly unkeyedWrite?: boolean; readonly checkCredentialEcho?: boolean } = {}
+  options: {
+    readonly unkeyedWrite?: boolean;
+    readonly checkCredentialEcho?: boolean;
+    readonly ignoreContentType?: boolean;
+  } = {}
 ): ParsedJson {
-  if (text === "" || !isJson(response)) return undefined;
+  if (text === "" || (!options.ignoreContentType && !isJson(response))) return undefined;
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -4305,9 +4309,9 @@ export class DispatchClient {
         await response.body?.cancel();
         return undefined;
       }
-      const receipt = parsedJson(response, await response.text(), [])?.value as
-        | RequestKeyReceived
-        | undefined;
+      const receipt = parsedJson(response, await response.text(), [], {
+        ignoreContentType: true,
+      })?.value as RequestKeyReceived | undefined;
       return receipt?.received;
     } catch {
       return undefined;
