@@ -17,6 +17,12 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The verifier brings in NATS server subject validation for the plugin and command.
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
+- `hubfile` is the one place that knows which `auth.conf` and `nats.conf` a clustered hub's servers run.
+  It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config`, as the kubelet writes it.
+  So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
+  It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
+  Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
+
 ## Component contracts
 
 - Resolve and validate inputs in a pure function, such as `host.resolveListener` or `gcp.newSettings`, before checking providers or registering resources.

@@ -1867,8 +1867,8 @@ that render, its callout clients reconnecting through the auth service; a change
 account, no step and no held marker: the step rides the callout annotation (above) and the held
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
-of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
-ConfigMap holds (`envoy-infra barrier-read` and `step-read`).
+of the StatefulSet's update revision, and that template to this digest of the `auth.conf` that the
+StatefulSet mounts (`envoy-infra barrier-read` and `step-read`).
 
 The held render is the fifth exception. The hub writes the annotation
 `envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's

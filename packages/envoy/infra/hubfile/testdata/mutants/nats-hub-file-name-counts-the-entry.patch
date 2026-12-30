@@ -1,0 +1,15 @@
+# nats-hub-file-name-counts-the-entry: the name holds the hash of the text with its entry, so it changes when it is written into the text.
+# package: ./infra/hubfile/
+# must fail: TestANameHoldsTheHashOfTheTextWithoutItsEntry
+--- a/packages/envoy/natslayout/file_entry.go
++++ b/packages/envoy/natslayout/file_entry.go
+@@ -88,7 +88,8 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	return read.hash(), nil
++	whole := sha256.Sum256(authConf)
++	return hex.EncodeToString(whole[:]), nil
+ }
+ 
+ // IsFileEntry is whether text has the form of an entry FileEntryKey: a ConfigMap's name, one space and

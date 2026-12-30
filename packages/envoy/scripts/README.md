@@ -1375,7 +1375,7 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`,
-`internal/cipherclient`, `natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+`internal/cipherclient`, `natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1838,7 +1838,8 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
   listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
-  key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
+  key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it. Where that ConfigMap is
+  not `<name>-config`, its name must be that and the hash of the file. The file is in the shape
   `infra/core`'s `Authorization.Render` writes, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or

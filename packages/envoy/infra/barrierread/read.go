@@ -27,11 +27,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -61,15 +61,14 @@ func (r Result) String() string {
 	return text
 }
 
-// Inputs are what a read reads: the hub's namespace, its ConfigMap holding auth.conf and its
-// StatefulSet; the further denies and sign-in rules that the caller rests on, each by the name that a
-// login level's record gives it (natslevel); for the barrier read, whether it also holds every static
-// user to the role-lease keys; and, for the step's read, the version of the envoy-infra plugin that
-// rendered the file in ExpectedRender, the auth.conf that the step's apply writes, and the floor, a full
-// commit of main that this release must be at or after.
+// Inputs are what a read reads: the hub's namespace and its StatefulSet; the further denies and sign-in
+// rules that the caller rests on, each by the name that a login level's record gives it (natslevel);
+// for the barrier read, whether it also holds every static user to the role-lease keys; and, for the
+// step's read, the version of the envoy-infra plugin that rendered the file in ExpectedRender, the
+// auth.conf that the step's apply writes, and the floor, a full commit of main that this release must
+// be at or after.
 type Inputs struct {
 	Namespace      string
-	HubConfigMap   string
 	HubStatefulSet string
 	Denies         []string
 	Rules          []string
@@ -82,10 +81,9 @@ type Inputs struct {
 // ErrNotFound is a Source's answer for a StatefulSet or a pod the namespace does not hold.
 var ErrNotFound = errors.New("not found")
 
-// Source reads the objects of a stack the reads judge: the hub's auth.conf from its ConfigMap, its
-// StatefulSet, a ControllerRevision of it and each of its pods by name.
+// Source reads the objects of a stack the reads judge: the hub's StatefulSet with the file that its pods
+// mount, a ControllerRevision of it and each of its pods by name.
 type Source interface {
-	AuthConf(ctx context.Context, namespace, configMap string) ([]byte, error)
 	StatefulSet(ctx context.Context, namespace, name string) (StatefulSet, error)
 	ControllerRevision(ctx context.Context, namespace, name string) (ControllerRevision, error)
 	Pod(ctx context.Context, namespace, name string) (Pod, error)
@@ -93,7 +91,7 @@ type Source interface {
 
 // StatefulSet is what the reads take of the hub's StatefulSet: its generation, the generation its
 // controller has observed, the servers it declares, Replicas of them from FirstOrdinal on, the
-// revision its pods roll onto, and the names of the ConfigMaps that its pod template mounts.
+// revision its pods roll onto, and the file that its pod template mounts.
 type StatefulSet struct {
 	UID                string
 	Generation         int64
@@ -101,7 +99,7 @@ type StatefulSet struct {
 	FirstOrdinal       int
 	Replicas           int
 	UpdateRevision     string
-	ConfigMaps         []string
+	File               hubfile.File
 }
 
 // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
@@ -144,25 +142,22 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 	if err != nil {
 		return Result{}, err
 	}
-	authConf, err := readAuthConf(ctx, src, in)
-	if err != nil {
-		return Result{}, err
-	}
+	authConf, object := []byte(sts.File.AuthConf), sts.File.ConfigMap
 	users, callout, err := core.ConfUsersAndCallout(authConf)
 	if err != nil {
-		return Result{}, invalidAuthConf(in, err)
+		return Result{}, invalidAuthConf(object, err)
 	}
 	if len(users) == 0 {
-		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: in.HubConfigMap,
+		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: object,
 			message: "the hub's auth.conf declares no user, in its authorization block or in any account, where every hub's render declares one"}
 	}
-	if err := condition1("the hub's auth.conf", in.HubConfigMap, users); err != nil {
+	if err := condition1("the hub's auth.conf", object, users); err != nil {
 		return Result{}, err
 	}
 	var keys []string
 	if in.RoleLeaseKeys {
 		keys = natsgrant.RoleLeaseKeys()
-		if err := roleLeaseCondition("the hub's auth.conf", in.HubConfigMap, keys, users); err != nil {
+		if err := roleLeaseCondition("the hub's auth.conf", object, keys, users); err != nil {
 			return Result{}, err
 		}
 	}
@@ -174,7 +169,7 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 		if err := checkServers(in, sts, reading, needed); err != nil {
 			return Result{}, err
 		}
-		if err := checkHubLevel(in, authConf, needed); err != nil {
+		if err := checkHubLevel(object, authConf, needed); err != nil {
 			return Result{}, err
 		}
 		if reading.Hold == nil || reading.Hold.Phase != heldPhase {
@@ -183,7 +178,7 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 			}
 		}
 	}
-	if err := condition3(ctx, src, in, sts, authConf, callout); err != nil {
+	if err := condition3(ctx, src, in, sts, callout); err != nil {
 		return Result{}, err
 	}
 	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
@@ -199,16 +194,13 @@ func (j judge) stepRead(ctx context.Context, src Source, rel Release, reading ce
 	if err != nil {
 		return Result{}, err
 	}
-	authConf, err := readAuthConf(ctx, src, in)
-	if err != nil {
-		return Result{}, err
-	}
+	authConf, object := []byte(sts.File.AuthConf), sts.File.ConfigMap
 	_, callout, err := core.ConfUsersAndCallout(authConf)
 	if err != nil {
-		return Result{}, invalidAuthConf(in, err)
+		return Result{}, invalidAuthConf(object, err)
 	}
 	if !callout {
-		return Result{}, &Refusal{Rule: RuleNoCallout, Object: in.HubConfigMap,
+		return Result{}, &Refusal{Rule: RuleNoCallout, Object: object,
 			message: "the hub runs no callout: a layout step places every client the callout admits, so it needs one"}
 	}
 	expected, err := checkExpectedRender(in.ExpectedRender)
@@ -256,26 +248,13 @@ func readHub(ctx context.Context, src Source, in Inputs) (StatefulSet, error) {
 	}
 	if err != nil {
 		return StatefulSet{}, &Refusal{Rule: RuleUnreadable, Object: in.HubStatefulSet, Err: err,
-			message: fmt.Sprintf("cannot read the hub's StatefulSet: %v", err)}
-	}
-	if !slices.Contains(sts.ConfigMaps, in.HubConfigMap) {
-		return StatefulSet{}, &Refusal{Rule: RuleConfigMapNotMounted, Object: in.HubConfigMap,
-			message: fmt.Sprintf("the pods of the StatefulSet %s mount no ConfigMap %s, so its auth.conf is not the hub's; they mount %q", in.HubStatefulSet, in.HubConfigMap, sts.ConfigMaps)}
+			message: fmt.Sprintf("cannot read the hub's StatefulSet and the file that it mounts: %v", err)}
 	}
 	return sts, nil
 }
 
-func readAuthConf(ctx context.Context, src Source, in Inputs) ([]byte, error) {
-	authConf, err := src.AuthConf(ctx, in.Namespace, in.HubConfigMap)
-	if err != nil {
-		return nil, &Refusal{Rule: RuleUnreadable, Object: in.HubConfigMap, Err: err,
-			message: fmt.Sprintf("cannot read the hub's auth.conf: %v", err)}
-	}
-	return authConf, nil
-}
-
-func invalidAuthConf(in Inputs, err error) error {
-	return &Refusal{Rule: RuleAuthConfInvalid, Object: in.HubConfigMap, Err: err,
+func invalidAuthConf(object string, err error) error {
+	return &Refusal{Rule: RuleAuthConfInvalid, Object: object, Err: err,
 		message: fmt.Sprintf("the hub's auth.conf: %v", err)}
 }
 
@@ -312,15 +291,15 @@ func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s) satisfies it", statefulSet)
 }
 
-func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool) error {
+func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, callout bool) error {
 	if sts.ObservedGeneration != sts.Generation {
 		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
 			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
 				in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)}
 	}
-	want, err := core.DenyRenderDigestOf(authConf)
+	want, err := core.DenyRenderDigestOf([]byte(sts.File.AuthConf))
 	if err != nil {
-		return invalidAuthConf(in, err)
+		return invalidAuthConf(sts.File.ConfigMap, err)
 	}
 	revision, err := src.ControllerRevision(ctx, in.Namespace, sts.UpdateRevision)
 	if err != nil {
@@ -333,9 +312,9 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
 	}
 	if _, asks := revision.TemplateAnnotations[core.AuthCalloutAnnotation]; asks && !callout {
-		return &Refusal{Rule: RuleCalloutNotInConfigMap, Object: in.HubConfigMap,
-			message: fmt.Sprintf("the auth.conf in the ConfigMap %s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this ConfigMap is not the one that they read",
-				in.HubConfigMap, sts.UpdateRevision, core.AuthCalloutAnnotation)}
+		return &Refusal{Rule: RuleCalloutNotInConfigMap, Object: sts.File.ConfigMap,
+			message: fmt.Sprintf("the auth.conf in the ConfigMap %s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this text is not the one that they run",
+				sts.File.ConfigMap, sts.UpdateRevision, core.AuthCalloutAnnotation)}
 	}
 	var missing []string
 	for _, name := range census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas) {
@@ -406,15 +385,15 @@ func checkRenderLevel(path string, render []byte, needed int) error {
 		message: fmt.Sprintf("the expected render %s sets %s, and the denies and rules of this read need level %d: its apply would let login services below that level sign clients in again", path, setLevel(level, set), needed)}
 }
 
-func checkHubLevel(in Inputs, authConf []byte, needed int) error {
+func checkHubLevel(object string, authConf []byte, needed int) error {
 	level, set, err := core.LoginLevelOf(authConf)
 	if err != nil {
-		return invalidAuthConf(in, err)
+		return invalidAuthConf(object, err)
 	}
 	if level >= needed {
 		return nil
 	}
-	return &Refusal{Rule: RuleAuthConfBelowLevel, Object: in.HubConfigMap,
+	return &Refusal{Rule: RuleAuthConfBelowLevel, Object: object,
 		message: fmt.Sprintf("the hub's auth.conf sets %s, and the denies and rules of this read need level %d: a server that restarts would let login services below that level sign clients in again: apply the hub with a loginLevel of at least %d", setLevel(level, set), needed, needed)}
 }
 

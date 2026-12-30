@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -304,8 +305,8 @@ func stringList(t *testing.T, v any) []string {
 	return out
 }
 
-// The read refuses a ConfigMap that it finds no volume of, so a chart that mounts the hub's file in
-// another form would make it refuse every hub.
+// The read finds the hub's file only by the volume that the chart mounts, so a chart that mounts it in
+// another form would make the read refuse every hub.
 func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
@@ -329,10 +330,7 @@ func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
 	require.NoError(t, err)
 	statefulSet, err := source.StatefulSet(testwait.Context(t), r.namespace, r.release)
 	require.NoError(t, err)
-	require.Contains(t, statefulSet.ConfigMaps, configMap)
-	authConf, err := source.AuthConf(testwait.Context(t), r.namespace, configMap)
-	require.NoError(t, err)
-	require.Equal(t, r.authConf, string(authConf))
+	require.Equal(t, hubfile.File{ConfigMap: configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, statefulSet.File)
 }
 
 // If this test fails because it is brittle, delete it.

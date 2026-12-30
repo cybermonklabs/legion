@@ -16,6 +16,7 @@ if [ "$(basename -- "$reader")" != legacy-subjects-gate-publishers.jq ] || [ ! -
   usage "$reader is not the reader legacy-subjects-gate-publishers.jq"
 fi
 lib=$(dirname -- "$reader")
+. "$lib/hub-file-name.sh"
 
 rows=(
   authorization-callout-before-timeout.golden
@@ -215,6 +216,30 @@ for level in 0 1; do
     "$(varied "authorization-login-level-$level.golden" "server_metadata: {\"envoy-login-level\": \"$level\"}" \
       "server_metadata: {\"envoy-login-level\": \"$level\", \"envoy-file\": \"$file e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}" | reading)"
 done
+
+echo "case: a ConfigMap's name holds the hash of the file without the file's own entry"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+named() {
+  cat >"$work/auth.conf"
+  hub_file_name example-nats "$work/auth.conf"
+}
+entry='"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"'
+for golden in authorization-first-hold.golden authorization-login-level-1.golden; do
+  want="example-nats-config-$(sha256sum <"${goldens[$golden]}" | cut -d' ' -f1)"
+  check "$golden without an entry is named by the hash of all of it" "$want" "$(named <"${goldens[$golden]}")"
+  check "$golden is named alike with a line of the entry alone" "$want" "$({
+    cat "${goldens[$golden]}"
+    echo "server_metadata: {$entry}"
+  } | named)"
+done
+want="example-nats-config-$(sha256sum <"${goldens[authorization-login-level-1.golden]}" | cut -d' ' -f1)"
+check "a level's file is named alike with the entry after its level" "$want" \
+  "$(varied authorization-login-level-1.golden "$metadata" "${metadata%\}}, $entry}" | named)"
+check "a level's file is named alike with the entry before its level" "$want" \
+  "$(varied authorization-login-level-1.golden "$metadata" "server_metadata: {$entry, ${metadata#*\{}" | named)"
+check "another text has another name" "" \
+  "$(varied authorization-login-level-1.golden "$metadata" "${metadata/1\"/2\"}" | named | grep -Fx "$want" || true)"
 
 echo "case: a render whose server_metadata line is not one level's, or one level's and one file's, is refused there"
 while IFS= read -r changed; do

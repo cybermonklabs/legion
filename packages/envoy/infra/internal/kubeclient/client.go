@@ -2,6 +2,7 @@ package kubeclient
 
 import (
 	"errors"
+	"net/url"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -21,6 +22,14 @@ func Config(kubeconfig string) (*rest.Config, error) {
 		return nil, errors.New("the kubeconfig's server address carries user information: give the user's credentials in its users entry")
 	}
 	return config, nil
+}
+
+func WithoutAddress(err error) error {
+	var request *url.Error
+	if errors.As(err, &request) {
+		return request.Err
+	}
+	return err
 }
 
 func Open(kubeconfig string) (kubernetes.Interface, error) {

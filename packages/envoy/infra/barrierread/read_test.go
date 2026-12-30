@@ -26,16 +26,29 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 	}
 }
 
-func TestTheReadsRefuseAConfigMapThatTheHubDoesNotMount(t *testing.T) {
+func TestTheReadsJudgeTheFileThatTheHubsTemplateNames(t *testing.T) {
+	hooked := strings.Replace(releaseRender(t), "auth_callout", "auth_hook", 1)
 	for name, read := range both {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
-			s.copyOf("configmap", hubConfigMap, "example-other-config")
-			s.setAuthConf(strings.Replace(releaseRender(t), "auth_callout", "auth_hook", 1))
-			s.in.HubConfigMap = "example-other-config"
+			own := s.mountOwnFile(releaseRender(t))
+			s.setAuthConf(hooked)
 			result, err := read(s)
-			requireRefused(t, result, err, Refusal{Rule: RuleConfigMapNotMounted, Object: "example-other-config"})
-			require.ErrorContains(t, err, hubConfigMap)
+			requirePassed(t, result, err)
+
+			set(s.object("configmap", hubConfigMap), nil, "data", "auth.conf")
+			result, err = read(s)
+			requirePassed(t, result, err)
+
+			s.remove("configmap", own)
+			result, err = read(s)
+			requireRefused(t, result, err, Refusal{Rule: RuleUnreadable, Object: hubStatefulSet})
+			require.ErrorContains(t, err, own)
+
+			s.setAuthConf(releaseRender(t))
+			own = s.mountOwnFile(hooked)
+			result, err = read(s)
+			requireRefused(t, result, err, Refusal{Rule: RuleAuthConfInvalid, Object: own})
 		})
 	}
 }
@@ -231,7 +244,7 @@ func TestTheReadRefusesWhenAReadFails(t *testing.T) {
 		name, read string
 		want       Refusal
 	}{
-		{"configmap", "configmap " + hubConfigMap, Refusal{Object: hubConfigMap}},
+		{"configmap", "configmap " + hubConfigMap, Refusal{Object: hubStatefulSet}},
 		{"statefulset", "statefulset " + hubStatefulSet, Refusal{Object: hubStatefulSet}},
 		{"controllerrevision", "controllerrevision " + updateRev, Refusal{Object: updateRev}},
 		{"pod", "pod example-nats-1", Refusal{Pods: []string{"example-nats-1"}}},
@@ -302,7 +315,7 @@ func TestTheReadsRefuseAnAuthHook(t *testing.T) {
 
 func TestTheReadRefusesAnAuthConfWithNoUser(t *testing.T) {
 	for _, row := range []struct{ name, authConf string }{
-		{"empty", ""}, {"empty-users-list", "authorization {\n  users: []\n}\n"}, {"callout-alone", calloutOnly}, {"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
+		{"empty", "# no user\n"}, {"empty-users-list", "authorization {\n  users: []\n}\n"}, {"callout-alone", calloutOnly}, {"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newStack(t, row.authConf, mainRender(t))
