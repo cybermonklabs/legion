@@ -222,7 +222,8 @@ func testShapeTable() map[string]any {
 		"ladders":            map[string]any{"shared": []any{"db-custom-96-638976"}, "alone": []any{"db-custom-64-425984", "db-custom-96-638976"}},
 		"ladder_disk_limits": map[string]any{"db-custom-64-425984": withLimits(map[string]any{}), "db-custom-96-638976": withLimits(map[string]any{})},
 		"fleet": map[string]any{"name": "sized", "args": []any{"--layout", "split", "--api-replicas", "4"}, "places": 6,
-			"larger": map[string]any{"name": "larger", "args": []any{"--layout", "split", "--api-replicas", "6", "--sql-proxy-cpu", "4"}, "places": 4}},
+			"differences": []any{"a worker has more CPUs than production's"},
+			"larger":      map[string]any{"name": "larger", "args": []any{"--layout", "split", "--api-replicas", "6", "--sql-proxy-cpu", "4"}, "places": 4}},
 	}
 }
 
@@ -1750,7 +1751,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
 		"-prewarm-duration", "20m", "-prewarm-at", "5m", "-harness-loadgen", filepath.Join(root, "loadgen"),
 		"-degraded-mark-evidence", file("request-lines.log", []byte(evidence)), "-rules-seed-dsn-file", file("seed.dsn", []byte("postgres://example.invalid/seed\n")),
-		"-named-changes", file("named-changes.json", []any{}), "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
+		"-named-changes", file("named-changes.json", []any{}), "-version-pass", "off", "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
 		"-neighbour-schema-args", file("neighbour-schema-args.json", []string{"-schema-at", testFullServerCommit}),
 		"-recall-launcher", "-recall-goarch", "amd64", "-recall-build-lock", filepath.Join(root, "build.lock"),
 		"-recall-root-issue", "EXAMPLE-1", "-issue", "EXAMPLE-2",

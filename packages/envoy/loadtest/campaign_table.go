@@ -75,10 +75,11 @@ type tableDerive struct {
 }
 
 type tableFleet struct {
-	Name   string      `json:"name"`
-	Args   []string    `json:"args"`
-	Places int         `json:"places"`
-	Larger *tableFleet `json:"larger,omitempty"`
+	Name        string      `json:"name"`
+	Args        []string    `json:"args"`
+	Places      int         `json:"places"`
+	Differences []string    `json:"differences,omitempty"`
+	Larger      *tableFleet `json:"larger,omitempty"`
 }
 
 const (
@@ -123,10 +124,11 @@ const (
 	tablePrewarmScopeEnv      = "DISPATCH_MEANING_PREWARM_SCOPE"
 	tablePrewarmSessionsEnv   = "DISPATCH_MEANING_PREWARM_SESSIONS"
 	tableVectorArmsEnv        = "DISPATCH_MEANING_VECTOR_ARMS"
+	tableVersionPassEnv       = "DISPATCH_VERSION_PASS"
 )
 
 var tableProductionEnv = []string{tableGaugeEnv, tableUpkeepTablesEnv, tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
-	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv}
+	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv, tableVersionPassEnv}
 
 func tierVCPUs(tier string) (int, bool) {
 	m := tableTierN.FindStringSubmatch(tier)

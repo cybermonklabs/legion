@@ -452,7 +452,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"ClickHouse event store", "applies the event store's ClickHouse migrations, retrying until they apply, and then keeps the store's copy of each project's visibility and repositories current at each project change and every minute " +
-		"(cmd/dispatch/startup_late_background.go's startEventStoreMigrations, cmd/dispatch/startup_event_store.go's runEventStore), only where ClickHouse is configured: production's stack has no event store, and the copy has none either"},
+		"(cmd/dispatch/startup_late_background.go's startEventStoreMigrations, cmd/dispatch/startup_event_store.go's runEventStore), only where ClickHouse is configured, as production's stack does and the copy does not: the read of every project that each production worker sends PostgreSQL for it is not in the load"},
 	{"search index build", "builds the search indexes the boot did not build and stops once every one is built (cmd/dispatch/startup_search_indexes.go's startSearchIndexBuild)"},
 	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/index_retirement.go's RunIndexRetirement): only a release that retires an index owes it work"},
 	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go's RunMeaningVectorIndexBuild): only a new project owes it a build"},
@@ -474,15 +474,12 @@ var backgroundOutLoops = []backgroundOut{
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go's startBootRepairs)"},
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go's RunJournalPrune): a row is owed only that long after its write, past any window"},
-	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored"},
-	{"merge window GitHub readiness repair", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
-		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +
-		"names no mode but off (cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
-		"where it runs, it reads again, at each wake, the GitHub readiness of the pull requests whose readiness was invalidated since its last read, under a lease of its own (internal/dispatch/delivery/window_github_readiness_repair.go's WindowReconcile.splitReadinessWake)"},
-	{"merge window GitHub readiness sweep", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
-		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +
-		"names no mode but off (cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
-		"where it runs, it reads each repository's GitHub readiness every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep)"},
+	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored, " +
+		"and in print, the copy's mode (cluster/standins.sh's MERGE_BOT_MODES_COPY), it takes no staging step"},
+	{"merge window GitHub readiness repair", "reads again, at each wake, the GitHub readiness of the merge window's pull requests whose readiness was invalidated since its last read, under a lease of its own " +
+		"(internal/dispatch/delivery/window_github_readiness_repair.go's WindowReconcile.splitReadinessWake); the GitHub events of the run make its work, and the next wake takes it"},
+	{"merge window GitHub readiness sweep", "reads the GitHub readiness of each of the merge window's repositories every 5 minutes, under a lease of its own " +
+		"(internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep); the copy's open heads set each sweep's work, and none stands between sweeps"},
 	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},
 	{"CI serving mode watch", "reads whether the CI lane serves event evidence (cievents.Serving) at its start and at each change of that selection, and runs the CI reconcile and CI verify while it serves none, " +
 		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},
