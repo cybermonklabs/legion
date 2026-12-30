@@ -1884,21 +1884,37 @@ go_test_part(
     ],
 )
 
+_EXPIRY_JOIN_PARTS = [
+    "listener_expiry_join_test_part_1",
+    "listener_expiry_join_test_part_2",
+]
+
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "listener_test",
+        args = [
+            "-test.parallel=1",
+            "-test.run",
+            anchored(_EXPIRY_JOIN[index::len(_EXPIRY_JOIN_PARTS)]),
+        ],
+        deadline = 60,
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for index, name in enumerate(_EXPIRY_JOIN_PARTS)
+]
+
+test_suite(
     name = "listener_expiry_join_test",
-    of = "listener_test",
-    args = [
-        "-test.parallel=1",
-        "-test.run",
-        anchored(_EXPIRY_JOIN),
-    ],
-    services = [],
-    shared = True,
-    tags = [
-        "cpu:4",
-        "resources:memory:5000",
-    ],
+    tests = [":" + name for name in _EXPIRY_JOIN_PARTS],
 )
 
 # keep

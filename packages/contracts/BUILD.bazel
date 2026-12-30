@@ -725,6 +725,16 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/native-session-grant.json",
+    ],
+    visibility = [
+        "//packages/envoy/nativeclient:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
         "fixtures/session-grant.json",
     ],
     visibility = [
