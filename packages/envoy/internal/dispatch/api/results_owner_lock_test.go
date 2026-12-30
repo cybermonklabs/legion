@@ -127,7 +127,8 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	reads := &heldResultStatements{
 		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: reads})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, tracer: reads})
+	otherProcess, _ := oneConnectionHandler(t, deps)
 	issue := createInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
 	path := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
@@ -137,7 +138,7 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	recording := startResultRequest(handler, request)
 	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
 
-	failed := recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	failed := recordResult(t, otherProcess, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
 	if failed.Code != http.StatusCreated {
 		t.Fatalf("record the failure before the waiting pass: %d %s", failed.Code, failed.Body.String())
 	}
@@ -243,7 +244,8 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 		stop: t.Context().Done(),
 		held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: reads})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, tracer: reads})
+	otherProcess, _ := oneConnectionHandler(t, deps)
 	issue := createInteractionIssue(t, handler, "RESP", "Unrelated saves during a pinned result", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -258,14 +260,14 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	}()
 
 	testwait.Receive(t, "the first result write to reach its owner lock", reads.held)
-	uploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nAn unrelated edit.\n")
+	uploadDocument(t, otherProcess, owner, "verification.md", siblingChecks+"\nAn unrelated edit.\n")
 	requireIndexedAt(t, database, document, 2)
 	reads.release <- struct{}{}
 	var response *httptest.ResponseRecorder
 	select {
 	case response = <-done:
 	case <-reads.held:
-		uploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nA second unrelated edit.\n")
+		uploadDocument(t, otherProcess, owner, "verification.md", siblingChecks+"\nA second unrelated edit.\n")
 		requireIndexedAt(t, database, document, 3)
 		reads.release <- struct{}{}
 		response = testwait.Receive(t, "the result after a second unrelated edit", done)
@@ -288,7 +290,8 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 		stop: t.Context().Done(),
 		held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{clock: clock, tracer: reads, deferBlockIndexBlocks: blockBound})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clock, tracer: reads, deferBlockIndexBlocks: blockBound})
+	otherProcess, _ := oneConnectionHandler(t, deps)
 	issue := createInteractionIssue(t, handler, "RESP", "Two edits need their index", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -304,9 +307,9 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	clock.Set(retryAt)
 	testwait.Receive(t, "the write to reach its owner lock after the wait", reads.held)
 
-	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+	uploadDocument(t, otherProcess, owner, "verification.md", siblingChecks)
 	requireIndexedAt(t, database, document, 3)
-	uploadDocument(t, handler, owner, "verification.md", large)
+	uploadDocument(t, otherProcess, owner, "verification.md", large)
 	if indexed := blockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
@@ -337,13 +340,14 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 		held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
 	}
 	const blockBound = 20
-	options := testServerOptions{tracer: reads, deferBlockIndexBlocks: blockBound}
+	options := testServerOptions{settle: time.Hour, tracer: reads, deferBlockIndexBlocks: blockBound}
 	var clock *resultRetryClock
 	if restoreBeforeRetry && deferIndex {
 		clock = newResultRetryClock()
 		options.clock = clock
 	}
-	handler, database, _ := newTestServer(t, options)
+	handler, database, deps := newTestServer(t, options)
+	otherProcess, _ := oneConnectionHandler(t, deps)
 	issue := createInteractionIssue(t, handler, "RESP", "Pinned result during an edit", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -359,20 +363,20 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	recorded := startResultRequest(handler, request)
 
 	testwait.Receive(t, "the result request to resolve the pin before the edit", reads.held)
-	uploadDocument(t, handler, owner, "verification.md", reworded)
+	uploadDocument(t, otherProcess, owner, "verification.md", reworded)
 	if deferIndex && !restoreBeforeRetry && blockIndexVersion(t, database, document) != nil {
 		t.Fatal("the edited version should still owe its block index")
 	}
 	if restoreBeforeRetry {
-		uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+		uploadDocument(t, otherProcess, owner, "verification.md", siblingChecks)
 	}
 	reads.release <- struct{}{}
 	wantStatus, wantCode := http.StatusBadRequest, "UNKNOWN_CHECK"
 	if restoreBeforeRetry {
 		testwait.Receive(t, "the retry to resolve the restored words", reads.held)
-		uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
+		uploadDocument(t, otherProcess, owner, "verification.md", siblingChecksReworded)
 		if deferIndex {
-			uploadDocument(t, handler, owner, "verification.md", siblingChecks+large)
+			uploadDocument(t, otherProcess, owner, "verification.md", siblingChecks+large)
 			wantStatus, wantCode = http.StatusConflict, "BLOCK_INDEX_OWED"
 		}
 		reads.release <- struct{}{}
@@ -415,7 +419,7 @@ func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 
 func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
-		if query.SQL == store.OwnerLockStatement {
+		if query.SQL == store.OwnerLockTryStatement {
 			h.hold(ctx)
 			break
 		}
