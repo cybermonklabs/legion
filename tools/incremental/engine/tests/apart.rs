@@ -14,7 +14,6 @@ use incremental::world::{World, never_open};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -40,11 +39,20 @@ fn lock(host: &File, kind: libc::c_int) {
     assert_eq!(unsafe { libc::fcntl(host.as_raw_fd(), libc::F_SETLK, &whole) }, 0);
 }
 
-/// Whether another process that wants to write to the file is refused.
+/// Whether another process that wants to write to the file is refused, because of a lock of this one. The kernel is asked, for
+/// a lock that would belong to the open file and not to the process: then those of this process count as another's. The list
+/// `/proc/locks` can miss a lock while other processes take and drop theirs.
 fn is_locked(host: &File) -> bool {
-    let (this, inode) = (format!(" {} ", std::process::id()), format!(":{} ", host.metadata().unwrap().ino()));
-    let locks = fs::read_to_string("/proc/locks").unwrap();
-    locks.lines().any(|line| line.contains("POSIX") && line.contains(&this) && line.contains(&inode))
+    let mut wants = libc::flock {
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+    };
+    // SAFETY: the descriptor is open, and what it reads and writes lives until the call returns.
+    assert_eq!(unsafe { libc::fcntl(host.as_raw_fd(), libc::F_OFD_GETLK, &raw mut wants) }, 0);
+    libc::c_int::from(wants.l_type) != libc::F_UNLCK && wants.l_pid.cast_unsigned() == std::process::id()
 }
 
 /// All ways in which the engine reads a file of the project.
