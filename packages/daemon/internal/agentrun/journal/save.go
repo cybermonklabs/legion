@@ -71,7 +71,7 @@ func (s *state) prove(message string, proof launcherwire.Proof, turn string, now
 
 func (s *state) drop(dropped bool) {
 	for id, m := range s.Messages {
-		m.Dropped = dropped && m.Proof == ""
+		m.Dropped = dropped
 		s.Messages[id] = m
 	}
 }
