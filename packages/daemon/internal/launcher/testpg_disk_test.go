@@ -1189,3 +1189,25 @@ func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
 		}
 	}
 }
+
+func TestPGDiskUnixSocketStartsInAPathWithSpaces(t *testing.T) {
+	t.Parallel()
+	r := newStoppedPGDiskRig(t)
+	r.cfg.RolesDir = filepath.Join(r.cfg.RolesDir, "with space")
+	r.dir = testPGDir(r.cfg.RolesDir)
+	if err := makeTestPGLog(r.cfg.RolesDir); err != nil {
+		t.Fatal(err)
+	}
+	r.unpackCluster(t, r.dir)
+	r.port = 5432
+	// libpq uses URI percent encoding for spaces in the socket path.
+	r.dsn = strings.ReplaceAll(r.databaseDSN("legion_test"), "+", "%20")
+	r.cfg.testPG.dsn = r.dsn
+	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun(r.cfg)); err != nil {
+		server, readErr := os.ReadFile(testPGLog(r.cfg.RolesDir))
+		t.Fatalf("ensure did not start PostgreSQL in %s: %v\n%s\nserver log (%v):\n%s", r.dir, err, r.log, readErr, server)
+	}
+	if got := query(t, "select current_database()", r.dsn); got != "legion_test" {
+		t.Errorf("the socket in %s served database %q, want legion_test", r.dir, got)
+	}
+}
