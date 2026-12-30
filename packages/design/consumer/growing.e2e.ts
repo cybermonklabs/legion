@@ -180,6 +180,33 @@ test("a growing text area whose container shows the focus draws no edge, face or
   expect((await drawn(page, field)).height).toBe(one + 2 * (one - 2));
 });
 
+test("a growing text area is exactly as high as its lines where its place takes the pad away, and in forced colours its outline stands where its place sets it", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const flush = page.getByRole("textbox", { name: "Notes as high as their lines" });
+  const line = await flush.evaluate((node) => Number.parseFloat(getComputedStyle(node).lineHeight));
+  expect(await drawn(page, flush)).toEqual({ height: line, scrolls: false });
+  await flush.fill("1\n2\n3");
+  expect(await drawn(page, flush)).toEqual({ height: 3 * line, scrolls: false });
+
+  await page.emulateMedia({ forcedColors: "active" });
+  expect(
+    await page.evaluate(() => matchMedia("(forced-colors: active)").matches),
+    "UNKNOWN: (forced-colors: active) does not match"
+  ).toBe(true);
+  const outline = async (name: string) => {
+    const field = page.getByRole("textbox", { name });
+    await field.focus();
+    return field.evaluate((node) => {
+      const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(node);
+      return `${outlineWidth} ${outlineStyle}, ${outlineOffset} outside`;
+    });
+  };
+  expect(await outline("Notes as high as their lines")).toBe("2px solid, -1px outside");
+  expect(await outline("Notes in a line of its own look")).toBe("2px solid, 2px outside");
+});
+
 test("a growing text area opens at the height of its draft, grows for text that the page sets, and shrinks when a paste takes lines away or the text is deleted", async ({
   page,
 }) => {

@@ -17,7 +17,7 @@ import {
 } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
-import { FIELD_STATES, topOfRow, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
+import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
 
 const PROJECT = "ACTS";
 
@@ -119,10 +119,6 @@ function rowOf(page: Page, id: string): Locator {
 
 function nodeRow(address: string): string {
   return address.replace(/^dispatch:\/\//, "");
-}
-
-async function topOf(row: Locator): Promise<number> {
-  return row.evaluate((element) => element.getBoundingClientRect().top);
 }
 
 async function watchTops(row: Locator): Promise<void> {
@@ -364,6 +360,12 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
       const later = await comment(key, `dispatch://${key}`, "A post after the question.");
       await ask(key, `dispatch://${key}/comment/${later}`, "And where do we meet?", OPTIONS);
+      await page.route("**/api/v1/asks/*/answer", (route) =>
+        route.fulfill({
+          json: { code: "ASK_INPUT", error: "Dispatch refused the answer" },
+          status: 400,
+        })
+      );
       await page.goto(`/issues/${key}/conversation?conversation=tree`);
       const above = rowOf(page, `comment/${post}`);
       const question = rowOf(page, `ask/${id}`);
@@ -372,7 +374,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       await expect(field).toBeVisible();
       await expect(below).toBeVisible();
       const drawn = await wordsPlace(field);
-      const [aboveTop, belowTop] = [await topOfRow(above), await topOfRow(below)];
+      const [aboveTop, belowTop] = [await topOf(above), await topOf(below)];
       expect(drawn, "the field is as high as one line of text").toMatchObject({
         height: line,
         line,
@@ -381,25 +383,22 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       await question.getByRole("radio", { name: "Other" }).click();
       await expect(field).toBeFocused();
       expect(await wordsPlace(field), "starting the answer moved the field").toEqual(drawn);
-      expect(await topOfRow(below), "starting the answer moved the row below").toBe(belowTop);
+      expect(await topOf(below), "starting the answer moved the row below").toBe(belowTop);
 
       const words = await writeUntilTwoLines(field);
       const grown = { ...drawn, height: drawn.height + line };
       expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
-      expect(await topOfRow(above), "the second line moved the row above").toBe(aboveTop);
-      expect(await topOfRow(below), "the row below went down by one line").toBe(belowTop + line);
+      expect(await topOf(above), "the second line moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
 
-      await page.route("**/api/v1/asks/*/answer", (route) =>
-        route.fulfill({
-          json: { code: "ASK_INPUT", error: "Dispatch refused the answer" },
-          status: 400,
-        })
-      );
       await field.press("Control+Enter");
       await expect(question.getByRole("alert")).toContainText("Could not save your answer.");
       await expect(field).toHaveValue(words);
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
-      expect(await topOfRow(above), "the refusal moved the row above").toBe(aboveTop);
+      expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the refusal's own line moves the row below").toBe(
+        belowTop + line + 24
+      );
 
       await page.unroute("**/api/v1/asks/*/answer");
       await field.press("Control+Enter");
@@ -409,8 +408,8 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect((await wordsPlace(answer)).height, "the answer is as high as its field").toBe(
         grown.height
       );
-      expect(await topOfRow(above), "sending moved the row above").toBe(aboveTop);
-      expect(await topOfRow(below), "sending moved the row below").toBe(belowTop + line);
+      expect(await topOf(above), "sending moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "sending moved the row below").toBe(belowTop + line);
     });
   });
 }

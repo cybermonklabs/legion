@@ -1,9 +1,9 @@
-import { expect, type Locator } from "./test";
+import type { Locator } from "./test";
 
 export const FIELD_STATES = [
-  { height: 1300, line: 22, touch: false, width: 1440 },
-  { height: 1300, line: 24, touch: true, width: 1024 },
-  { height: 1300, line: 24, touch: true, width: 390 },
+  { byline: 28, height: 1300, line: 22, touch: false, width: 1440 },
+  { byline: 28, height: 1300, line: 24, touch: true, width: 1024 },
+  { byline: 0, height: 1300, line: 24, touch: true, width: 390 },
 ] as const;
 
 const WORDS =
@@ -34,7 +34,7 @@ export async function wordsPlace(words: Locator): Promise<WordsPlace> {
   return { height: tenth(read.height), line: tenth(read.line), top: tenth(read.top) };
 }
 
-export async function topOfRow(row: Locator): Promise<number> {
+export async function topOf(row: Locator): Promise<number> {
   return tenth(await row.evaluate((element) => element.getBoundingClientRect().top));
 }
 
@@ -45,6 +45,5 @@ export async function writeUntilTwoLines(field: Locator): Promise<string> {
     await field.fill(words);
     if ((await wordsPlace(field)).height > one) return words;
   }
-  expect(null, "the words fill more than one line of the field").not.toBeNull();
-  return "";
+  throw new Error("the words never filled a second line");
 }

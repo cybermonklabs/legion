@@ -7,7 +7,7 @@ import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from 
 import { selectWords } from "./ask-card";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
-import { FIELD_STATES, topOfRow, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
+import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
 
 const PROJECT = "OUTL";
 
@@ -699,7 +699,7 @@ test.describe("with a finger", () => {
   });
 });
 
-for (const { height, line, touch, width } of FIELD_STATES) {
+for (const { byline, height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
@@ -710,30 +710,6 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       const key = await newIssue(`A line that stays put at ${width} px`);
       const first = await comment(key, `dispatch://${key}`, "A thought above the line.");
       const last = await comment(key, `dispatch://${key}`, "A thought below the line.");
-      await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      const above = rowOf(page, `comment/${first}`);
-      const below = rowOf(page, `comment/${last}`);
-      await expect(below).toBeVisible();
-      await above.click();
-      const aboveTop = await topOfRow(above);
-      const oneLine = (await wordsPlace(above.locator(".dispatch-markdown"))).height;
-
-      await above.press("Enter");
-      const row = page.locator("[data-tree-line]");
-      const field = row.getByRole("textbox", { name: "Row words" });
-      await expect(field).toBeFocused();
-      const open = await wordsPlace(field);
-      const belowTop = await topOfRow(below);
-      expect(open.line, "the height of a line of text").toBe(line);
-      expect(open.height, "the open line is as high as one line of a row").toBe(oneLine);
-      expect(await topOfRow(above), "opening the line moved the row above").toBe(aboveTop);
-
-      const words = await writeUntilTwoLines(field);
-      const grown = { ...open, height: open.height + line };
-      expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
-      expect(await topOfRow(above), "the second line moved the row above").toBe(aboveTop);
-      expect(await topOfRow(below), "the row below went down by one line").toBe(belowTop + line);
-
       await page.route("**/api/v2/issues/*/comments", (route) =>
         route.request().method() === "POST"
           ? route.fulfill({
@@ -742,12 +718,39 @@ for (const { height, line, touch, width } of FIELD_STATES) {
             })
           : route.fallback()
       );
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const above = rowOf(page, `comment/${first}`);
+      const below = rowOf(page, `comment/${last}`);
+      await expect(below).toBeVisible();
+      await above.click();
+      const aboveTop = await topOf(above);
+      const oneLine = (await wordsPlace(above.locator(".dispatch-markdown"))).height;
+
+      await above.press("Enter");
+      const row = page.locator("[data-tree-line]");
+      const field = row.getByRole("textbox", { name: "Row words" });
+      await expect(field).toBeFocused();
+      const open = await wordsPlace(field);
+      const belowTop = await topOf(below);
+      expect(open.line, "the height of a line of text").toBe(line);
+      expect(open.height, "the open line is as high as one line of a row").toBe(oneLine);
+      expect(await topOf(above), "opening the line moved the row above").toBe(aboveTop);
+
+      const words = await writeUntilTwoLines(field);
+      const grown = { ...open, height: open.height + line };
+      expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
+      expect(await topOf(above), "the second line moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
+
       await field.press("Escape");
       await expect(row.locator("[data-tree-unsaved]")).toHaveText("Dispatch refused the words");
       const refused = row.locator("[data-tree-words] > span").first();
       await expect(refused).toHaveText(words);
       expect(await wordsPlace(refused), "the refusal moved the words").toEqual(grown);
-      expect(await topOfRow(above), "the refusal moved the row above").toBe(aboveTop);
+      expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the refusal's own line moves the row below").toBe(
+        belowTop + line + 20
+      );
       await page.keyboard.press("Enter");
       await expect(field, "Enter opens the refused line again").toBeFocused();
       expect(await wordsPlace(field), "opening the line again moved the words").toEqual(grown);
@@ -758,7 +761,10 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       const saved = page.locator("[data-tree-row] .dispatch-markdown").filter({ hasText: words });
       await expect(saved).toHaveCount(1);
       expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
-      expect(await topOfRow(above), "the save moved the row above").toBe(aboveTop);
+      expect(await topOf(above), "the save moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the author and time under the words move the row below").toBe(
+        belowTop + line + byline
+      );
     });
   });
 }
