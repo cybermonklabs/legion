@@ -414,6 +414,19 @@ export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] a
 
 export type DeliveryAttemptState = (typeof DELIVERY_ATTEMPT_STATES)[number];
 
+/**
+ * How long after a delivery attempt opens Dispatch takes a session's accept of it as fresh. A
+ * later accept is refused (409 `ACCEPT_STALE`) for a connected-only message or a session switch,
+ * and otherwise unless the session proves it was handed the message within the last minute, so a
+ * session can still take a message as its own turn after this window. `scripts/gen-go.ts` emits
+ * this as `contracts.DeliveryAcceptWindowInterval`, which the server's accept reads. In the page
+ * that sent a person's steer or aside Send, once a stored read holds it, the agent live view keeps
+ * it below the session's streamed rows while no row carries it, until this window has passed since
+ * its latest delivery attempt opened, and then draws it at its stored place, where a reload or
+ * another page draws it at once; a row that carries it, late or not, takes it to that row.
+ */
+export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
+
 /** What a delivery receipt in the event log carries: an attempt that settled, never `pending`,
  *  because the sender that appends the receipt holds the attempt's claim and settles the row in
  *  the statement that appends it. */
@@ -458,7 +471,10 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
- * in `packages/envoy/internal/dispatch/api/core/request_keys.go`). Without a key, each `DELETE` of
+ * in `packages/envoy/internal/dispatch/api/core/request_keys.go`): most `POST` and `PATCH` routes,
+ * and most `PUT` and `DELETE` routes of `/api/v2`. `PUT /api/v2/issues/{key}/runs/{run}/reports`
+ * requires one. `PUT /api/v2/issues/{key}/plans/{id}` keeps none where its body names
+ * `previous_version`, so a repeat of that write runs again. Without a key, each `DELETE` of
  * a subscriber stores an unsubscribe request of its own, so a caller that repeats one
  * uses `/api/v2` and a key. On most of them, a repeat with the same key and the same request, once
  * the first has finished, is answered from the first's stored answer, with
@@ -469,10 +485,14 @@ export const REFERENCE_TARGETS_MAX = 256;
  * again - unless the first attempt's write committed, for which most routes answer
  * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
  * definition is answered that definition instead, without another model call.
+ * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
+ * the caller's read check as it stands now: where the caller cannot read the row, Dispatch answers
+ * as for a row that does not exist. A first answer that was given before its own request reached
+ * that check is replayed without it.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
  * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
  * receives the refusal again and never writes the handoff after a later settle. Keys belong to the
- * signed-in login that sent them and are kept at least `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a
+ * caller that sent them (`requestKeyLogin`) and are kept at least `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a
  * failed sync of a project's architecture sources imports what the first attempt did not, and is
  * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
  * rather than the stored body: `POST /api/v1/agents/{session_id}/messages`,
@@ -490,18 +510,32 @@ export const REFERENCE_TARGETS_MAX = 256;
  * resumed: read `changed`, then send the change under a new key. A repeat of a
  * `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that still stand,
  * and is never `409 IDEMPOTENCY_KEY_COMMITTED`. Where a first answer was a comment or an issue
- * message, eight routes answer its repeat with that post read afresh, under the first answer's
- * status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a
- * session's reply to a comment or a message. Any other stored success is not replayed once it holds
+ * message, these writes answer its repeat with that post read afresh, under the first answer's
+ * status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, a
+ * session's reply to a comment or a message, and on `/api/v2` the delete of a comment or a message.
+ * Any other stored success is not replayed once it holds
  * a comment or an issue message that is deleted (an object whose own id is the post, such as a
  * related-item hit with its snippet) or a document version a delete renamed: such a repeat is the
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed as it was. Without the header there
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * replay leaves out each issue that the caller may not read now, and the stored
+ * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
+ * or none for another credential. Without the header there
  * is no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * `/api/v2` accepts a bare key or an RFC 9651 String containing the same key alphabet.
+ * Replies echo this request's spelling; storage and fingerprints use the decoded text.
+ * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+/** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
+export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
+
+/** The caller's SHA-256 of the invocation's inputs, exactly 64 ASCII hex characters,
+ * preserved and compared byte-for-byte, including letter case. */
+export const DISPATCH_INVOCATION_DIGEST_HEADER = "Dispatch-Invocation-Digest";
 
 /** The response header (`?1`, a structured-field boolean) on an answer Dispatch replayed from
  *  the first request under the key rather than ran again. */
@@ -621,36 +655,40 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   keeps one copy and answers the repeat as a duplicate, which the attempt records as
  *   `duplicate`. Every live session is reached from that stored copy — by the relay of its own
  *   consumer — so the stream's check sits between the bus and each of them.
- * - Each host hands its agent at most one frame per such key inside this window, through
- *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
- *   stream's own window no longer holds. A frame the host answered with an error instead (under Oh
- *   My Pi, a BTW whose side turn failed) was never handed over, so the host releases its key,
- *   though the stream still suppresses a re-send under that key inside its window.
+ * - Each host hands its agent at most one frame per such key inside this window, which catches a
+ *   repeat the stream's own window no longer holds: an Oh My Pi session by the host records in its
+ *   journal (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code or Codex session by
+ *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`. A frame the host answered with an
+ *   error instead (under Oh My Pi, a BTW whose side turn failed) was never handed over, so it makes
+ *   no later frame a repeat, though the stream still suppresses a re-send under that key inside its
+ *   window.
  *
  * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
- * pi-envoy and claude-envoy, from the releases that carry `@legion/envoy-client/delivery-ledger`,
- * also keep a ledger of the frames their session was handed (pi-envoy in the session's transcript,
- * claude-envoy in a file per session id) and drop a repeat it holds after a restart, for 72 hours
- * and up to 20,000 frames; only a crash between the hand-over and the ledger write still lets that
- * Retry through. Older plugins still forget, and the dashboard cannot tell which one a session
- * runs. The stream stores a re-send of an attempt the session answered with an error no more than
- * any other repeat, so the session never receives it, and its attempt reads as a duplicate. The
- * dashboard therefore offers no same-mode Retry for such an attempt. For a targeted message it
- * points at a mode change, which is a new key for a person's or an agent's message, and for a
- * mention at a new comment. A Retry of a comment's mention
- * is an attempt with a key of its own in every mode, so it reaches the session again. And a host
- * keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a
- * key it was handed before that many later ones reaches the agent again. The limit is two and a
- * half times what the whole stream stored in one window when it was set, so a host reaches it only
+ * Two plugins remember past a restart. pi-envoy, from the releases that carry
+ * `@legion/envoy-client/host/records`, records each frame in the session's journal for as long as
+ * the conversation lasts, and drops a Retry for 72 hours after its agent saw the message, unless
+ * the words were corrected since. claude-envoy, from the releases that carry
+ * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
+ * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
+ * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot
+ * tell which one a session runs. The stream stores a re-send of an attempt the session answered
+ * with an error no more than any other repeat, so the session never receives it, and its attempt
+ * reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an attempt. For
+ * a targeted message it points at a mode change, which is a new key for a person's or an agent's
+ * message, and for a mention at a new comment. A Retry of a comment's mention is an attempt with a
+ * key of its own in every mode, so it reaches the session again. And `createDeliveryDedupe` keeps at
+ * most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a key that a
+ * host using it was handed before that many later ones reaches the agent again. The limit is two and
+ * a half times what the whole stream stored in one window when it was set, so a host reaches it only
  * once traffic grows past that or a producer floods a topic it follows.
  *
- * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
- * under a key of the caller's own form is recognised by the stream alone, so after this window it
- * is stored and delivered again. The dashboard makes the promise only inside the window, counted
- * from the latest attempt where there is one, and names the restart
+ * Past the window neither takes the key for a repeat, and a same-mode retry is a second delivery. A
+ * repeat under a key of the caller's own form is recognised by the stream alone, so after this
+ * window it is stored and delivered again. The dashboard makes the promise only inside the window,
+ * counted from the latest attempt where there is one, and names the restart
  * (`packages/dispatch/web/src/features/conversation/delivery.ts`).
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
@@ -926,8 +964,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
  * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * answer with no cut. Of the
- * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
+ * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut. Of
+ * the `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
  * and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
