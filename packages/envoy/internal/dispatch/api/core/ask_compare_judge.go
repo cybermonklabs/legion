@@ -43,8 +43,6 @@ func (j askCompareJudge) Settling(ctx context.Context, question compare.Question
 	return compare.Judgment{Named: settled.By, Model: cmp.Or(settled.Call.Served, settled.Call.Deployment), Prompt: settled.Prompt}, withoutReplyText(err)
 }
 
-// withoutReplyText is err for a log. A model call's failure can quote what the model or its provider
-// wrote, which can hold an address, a credential or a person's words.
 func withoutReplyText(err error) error {
 	var failed *reviewer.ModelError
 	if !errors.As(err, &failed) || failed.Err != nil {

@@ -156,8 +156,7 @@ type DepsInput struct {
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
-	RewriteDefine *core.RewriteDefine
-	// AskCompare is the model that compares a new question; nil is none. See Deps.AskCompare.
+	RewriteDefine            *core.RewriteDefine
 	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver

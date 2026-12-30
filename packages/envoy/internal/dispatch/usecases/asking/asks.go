@@ -42,8 +42,6 @@ type Server interface {
 	// and otherwise what the write is refused for.
 	HoldAsk(ctx context.Context, tx store.Tx, askID string, write AskWrite) (store.OwnerLock, error)
 
-	// Comparisons compares new asks with those that a person already answered. The run that id names
-	// is the one that its model's log line tells of.
 	Comparisons(id string) *compare.Comparisons
 
 	// RefuseDeleted refuses a write to an ask whose document was deleted. document may be nil.
@@ -119,8 +117,7 @@ type Written struct {
 	Events []model.Event
 	People []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
-	Advice *displaymodel.WriteAdvice
-	// Comparison is how a create left the record of the comparison before it, or nil.
+	Advice     *displaymodel.WriteAdvice
 	Comparison *compare.Tied
 }
 

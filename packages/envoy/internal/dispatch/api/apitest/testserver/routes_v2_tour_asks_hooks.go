@@ -45,14 +45,14 @@ func asksTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/ask-comparisons", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, Body: compared(uuid.NewString()), As: alice}
+				return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, Body: compared(uuid.NewString()), As: TourBearer("agent-token")}
 			},
 			Missing: issueMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/ask-comparisons", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"id": tour.Document(t)}, Body: compared(uuid.NewString()), As: alice}
+				return TourRequest{Path: map[string]string{"id": tour.Document(t)}, Body: compared(uuid.NewString()), As: TourBearer("agent-token")}
 			},
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound}},
 		},

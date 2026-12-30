@@ -51,8 +51,6 @@ func (a *Asks) Comparison(ctx context.Context, id, session string, viewer model.
 	return a.Server.Comparisons(id).Read(ctx, id, session, viewer)
 }
 
-// tieComparison records in tx what the create of the ask made of its comparison. A failure is logged and
-// takes back its own writes alone, since no comparison may cost a question.
 func (a *Asks) tieComparison(ctx context.Context, tx store.Tx, ask NewAsk, askID string, who model.Actor) *compare.Tied {
 	if !ask.Compared.Named() {
 		return nil
