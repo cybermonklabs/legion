@@ -1,6 +1,8 @@
 /** @stack real The keyboard preferences take effect across two signed-in browser tabs. */
 import type { Locator, Page } from "@playwright/test";
 
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -582,6 +584,17 @@ test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboar
   const other = await createIssue({ project: "CORE", title: "Mirror rollout" });
   await patchIssue(other.key, { priority: 1 });
   const remaining = await createAsk(other.key, { question: "Ship the mirror rollout?" }, asSession());
+  // The Inbox keeps the view a reader chooses (`web/src/features/inbox/remembered-view.ts`), so
+  // each host would open narrowed and sorted by the host before it. Each host here starts from the
+  // plain view: every page load first forgets the remembered one.
+  await page.addInitScript(
+    (prefix) => {
+      for (const key of Object.keys(window.localStorage)) {
+        if (key.startsWith(prefix)) window.localStorage.removeItem(key);
+      }
+    },
+    userPreferenceStorageKey("", "inbox.view")
+  );
   for (const host of ["page", "drawer", "phone", "folded band"]) {
     await test.step(host, async () => {
       await page.setViewportSize({ width: host === "phone" ? 390 : 1440, height: 900 });
