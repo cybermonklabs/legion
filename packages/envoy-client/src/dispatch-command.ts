@@ -207,21 +207,17 @@ function surfaceFor(tool: string): CommandSurface {
     (candidate) => candidate.name === tool
   );
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
-  const surface = surfaceOf(spec);
-  surfaces.set(tool, surface);
-  return surface;
-}
-
-function surfaceOf(spec: DispatchToolSpec): CommandSurface {
   const fields = fieldKinds(spec);
-  const positional = POSITIONAL_SURFACES[spec.name];
-  return {
+  const positional = POSITIONAL_SURFACES[tool];
+  const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
   };
+  surfaces.set(tool, surface);
+  return surface;
 }
 
 function textTwin(surface: CommandSurface, flag: string): string | undefined {
@@ -234,10 +230,6 @@ function textTwin(surface: CommandSurface, flag: string): string | undefined {
     if (other.field === entry.field && other.action === "file") return twin;
   }
   return undefined;
-}
-
-export function stdinPathTwin(spec: DispatchToolSpec, flag: string): string | undefined {
-  return textTwin(surfaceOf(spec), flag);
 }
 
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {

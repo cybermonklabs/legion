@@ -1,19 +1,11 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import {
-  type DispatchToolSpec,
-  dispatchToolSpecs,
-  type ToolArgumentsShape,
-} from "@legion/contracts";
+import { join } from "node:path";
+import { dispatchToolSpecs } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
-import {
-  commandFlags,
-  commandName,
-  type ParsedCommand,
-  parseCommand,
-  stdinPathTwin,
-} from "../dispatch-command";
+import { commandFlags, commandName, type ParsedCommand, parseCommand } from "../dispatch-command";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const noFiles = {
@@ -35,14 +27,7 @@ const LOCAL_FILE = { command: "artifact", flag: "--path" } as const;
 const prose =
   "Agents pass /dev/stdin to --question and the Inbox shows the path. Should dispatch ask refuse it?";
 
-function specNamed(name: string): DispatchToolSpec {
-  const spec = dispatchToolSpecs.find((candidate) => candidate.name === name);
-  if (spec === undefined) throw new Error(`missing ${name}`);
-  return spec;
-}
-
 interface Pair {
-  readonly spec: DispatchToolSpec;
   readonly command: string;
   readonly flag: string;
   readonly twin: string;
@@ -57,7 +42,7 @@ function namedPairs(): { readonly text: Pair[]; readonly json: Pair[] } {
     for (const flag of flags) {
       const twin = `${flag}-file`;
       if (!flags.includes(twin)) continue;
-      const pair = { spec, command, flag, twin };
+      const pair = { command, flag, twin };
       if (flag.endsWith("-json")) json.push(pair);
       else if (command !== LOCAL_FILE.command || flag !== LOCAL_FILE.flag) text.push(pair);
     }
@@ -100,12 +85,6 @@ describe("a text flag whose whole value is a stdin path", () => {
     }
   });
 
-  test("the rule finds each twin the parser declares", () => {
-    for (const pair of text) {
-      expect(stdinPathTwin(pair.spec, pair.flag), `${pair.command} ${pair.flag}`).toBe(pair.twin);
-    }
-  });
-
   test("the flag=value form is refused like the separate value", () => {
     for (const argv of [
       ["ask", "--question=/dev/stdin"],
@@ -125,29 +104,55 @@ describe("a text flag whose whole value is a stdin path", () => {
   });
 });
 
-describe("a planted spec", () => {
-  const ask = specNamed("dispatch_ask");
-  const planted: DispatchToolSpec = {
-    name: "dispatch_planted",
-    order: ask.order,
-    description: ask.description,
-    example: {},
-    arguments: (z) => {
-      const real = ask.arguments(z) as Record<string, unknown>;
-      return {
-        planted_note: real.question,
-        planted_shape: real.anchor,
-      } as ToolArgumentsShape;
-    },
-  };
-
-  test("its text field gets the rule through the file twin the parser declares for it", () => {
-    expect(stdinPathTwin(planted, "--planted-note")).toBe("--planted-note-file");
-  });
-
-  test("its JSON pair is left alone", () => {
-    expect(stdinPathTwin(planted, "--planted-shape-json")).toBeUndefined();
-    expect(stdinPathTwin(planted, "--planted-shape-json-file")).toBeUndefined();
+describe("a planted spec, parsed by the real parser in a fresh process", () => {
+  test("its text pair gets the rule and its JSON pair keeps the value", () => {
+    const argvs = [
+      ["planted", "--planted-note", "/dev/stdin"],
+      ["planted", "--planted-note", prose],
+      ["planted", "--planted-shape-json", "/dev/stdin"],
+      ["planted", "--planted-shape-json", '"/dev/stdin"'],
+    ];
+    const script = `
+      import { dispatchToolSpecs } from ${JSON.stringify(Bun.resolveSync("@legion/contracts", import.meta.dir))};
+      import { parseCommand } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-command.ts"))};
+      const ask = dispatchToolSpecs.find((spec) => spec.name === "dispatch_ask");
+      dispatchToolSpecs.push({
+        name: "dispatch_planted",
+        order: ask.order + 100000,
+        description: ask.description,
+        example: {},
+        arguments: (z) => {
+          const real = ask.arguments(z);
+          return { planted_note: real.question, planted_shape: real.anchor };
+        },
+      });
+      const noFiles = { readText: (path) => { throw new Error("unexpected read " + path); } };
+      process.stdout.write(JSON.stringify(${JSON.stringify(argvs)}.map((argv) => parseCommand(argv, noFiles))));
+    `;
+    const child = Bun.spawnSync([process.execPath, "-e", script], {
+      env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
+    });
+    expect(child.stderr.toString()).toBe("");
+    const [path, words, jsonPath, jsonText] = JSON.parse(
+      child.stdout.toString()
+    ) as ParsedCommand[];
+    expect(words).toEqual({
+      kind: "call",
+      tool: "dispatch_planted",
+      args: { planted_note: prose },
+      dryRun: false,
+    });
+    expect(path?.kind).toBe("refused");
+    expect(
+      problemsNaming(path as ParsedCommand, "/dev/stdin", "--planted-note-file -")
+    ).toHaveLength(1);
+    expect(problemsNaming(jsonPath as ParsedCommand, "--planted-shape-json-file -")).toEqual([]);
+    expect(jsonText).toEqual({
+      kind: "call",
+      tool: "dispatch_planted",
+      args: { planted_shape: "/dev/stdin" },
+      dryRun: false,
+    });
   });
 });
 
@@ -158,12 +163,10 @@ describe("values that still pass", () => {
     for (const pair of json) {
       const parsed = parseCommand([...pair.command.split(" "), pair.flag, "/dev/stdin"], noFiles);
       expect(problemsNaming(parsed, `${pair.twin} -`), label(pair, "/dev/stdin")).toEqual([]);
-      expect(stdinPathTwin(pair.spec, pair.flag), label(pair, "")).toBeUndefined();
     }
   });
 
   test("artifact --path still reads the file it names, stdin included", () => {
-    expect(stdinPathTwin(specNamed("dispatch_artifact"), LOCAL_FILE.flag)).toBeUndefined();
     expect(
       parseCommand(
         ["artifact", "--issue", "DSP-1", "--name", "notes", "--path", "/dev/stdin"],
