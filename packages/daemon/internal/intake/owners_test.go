@@ -88,6 +88,7 @@ func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
 	declared := loadFactTypes(t, dir, nil)
+	t.Logf("MEASURE declared fact types (%d): %v", len(declared), declared)
 	if len(declared) == 0 {
 		t.Fatal("UNKNOWN: the walk found no fact type in this package's sources")
 	}
