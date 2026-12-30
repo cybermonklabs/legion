@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -27,9 +28,9 @@ func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app 
 		return nil, nil
 	}
 	if len(gated) > 0 {
-		if failed := broker.Probe(ctx, apiBase, gated, []string{brokertokens.GITHUB_MERGE_WINDOW_LABEL}); len(failed) > 0 {
+		if err := neededProfile(ctx, broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, slog.Default()); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: the broker's %s profile does not serve the gated repositories: %w",
-				brokertokens.GITHUB_MERGE_WINDOW_LABEL, failed[brokertokens.GITHUB_MERGE_WINDOW_LABEL])
+				brokertokens.GITHUB_MERGE_WINDOW_LABEL, err)
 		}
 	}
 	gitHub, err := githubapp.New(app, apiBase, append(slices.Clip(options), githubapp.WithHTTPClient(broker.HTTPClient()))...)

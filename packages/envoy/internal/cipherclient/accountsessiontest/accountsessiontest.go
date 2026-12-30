@@ -92,6 +92,7 @@ type Rig struct {
 	trades       int
 	stall        chan struct{}
 	stalled      chan struct{}
+	outage       func(http.ResponseWriter)
 }
 
 type credential struct {
@@ -216,6 +217,16 @@ func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
 	return stalled, resume
 }
 
+func (r *Rig) StopAnswering(answer func(http.ResponseWriter)) (resume func()) {
+	set := func(answer func(http.ResponseWriter)) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.outage = answer
+	}
+	set(answer)
+	return func() { set(nil) }
+}
+
 func (r *Rig) EndSessions() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -321,6 +332,13 @@ func (r *Rig) serveIAM(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	outage := r.outage
+	r.mu.Unlock()
+	if outage != nil {
+		outage(w)
+		return
+	}
 	switch path := req.URL.Path; {
 	case req.Method == http.MethodGet && path == "/v1/settings":
 		writeJSON(w, http.StatusOK, map[string]string{"google_exchange_audience": Audience})

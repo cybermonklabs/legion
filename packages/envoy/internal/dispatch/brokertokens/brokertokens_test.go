@@ -210,6 +210,50 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 	require.ErrorContains(t, err, "carries no grant")
 }
 
+func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
+	const profile = brokertokens.GITHUB_MERGE_BOT_STAGE
+	gitHubAnswers := func(status int) func(*ciphertest.AccountSessionRig) {
+		return func(rig *ciphertest.AccountSessionRig) {
+			rig.Upstream("api.github.test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		}
+	}
+	for name, tc := range map[string]struct {
+		arrange func(*ciphertest.AccountSessionRig)
+		want    bool
+	}{
+		"the broker closes the connection": {func(rig *ciphertest.AccountSessionRig) {
+			rig.StopAnswering(func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
+		}, true},
+		"the broker answers 503": {func(rig *ciphertest.AccountSessionRig) {
+			rig.StopAnswering(func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+		}, true},
+		"the broker refuses the profile": {func(rig *ciphertest.AccountSessionRig) {
+			rig.Refuse(profile, "requester-not-listed")
+		}, false},
+		"GitHub answers 502": {gitHubAnswers(http.StatusBadGateway), true},
+		"GitHub answers 404": {gitHubAnswers(http.StatusNotFound), false},
+		"the proxy's authority is not known": {func(rig *ciphertest.AccountSessionRig) {
+			rig.CAFile = ciphertest.NewAccountSessionRig(t, brokertokens.Account).CAFile
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+			rig.GitHub("api.github.test")
+			tc.arrange(rig)
+			err := newClient(t, rig).Probe(t.Context(), "https://api.github.test", []string{"acme/widgets"}, []string{profile})[profile]
+			require.Error(t, err)
+			require.Equal(t, tc.want, brokertokens.Unanswered(err), "%v", err)
+		})
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.github.test/repos/acme/widgets", nil)
+	require.NoError(t, err)
+	_, err = newClient(t, ciphertest.NewAccountSessionRig(t, brokertokens.Account)).HTTPClient().Do(req)
+	require.ErrorContains(t, err, "carries no grant")
+	require.False(t, brokertokens.Unanswered(err), "a request the client itself refused")
+	require.False(t, brokertokens.Unanswered(nil))
+}
+
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
 	wrapper, ok := newClient(t, rig).HTTPClient().Transport.(*brokertokens.PolicyProxyTransport)

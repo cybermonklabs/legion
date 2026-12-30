@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Dispatch server whose secrets broker does not answer while it starts waits for the broker
+  instead of exiting. The start of the merge bot and of the merge window's labels asks the broker
+  for each profile that a repository's mode or gate needs. While the broker, its proxy or GitHub
+  gives no answer, or one with the status of an outage, the server logs `dispatch: the secrets
+  broker does not answer; the start waits and asks again` with the profile and the error, asks
+  again after a second and then at growing waits of up to a minute, and `/readyz` answers 503.
+  A refused profile still ends the start.
+time: 2026-12-30T17:38:00Z
+custom:
+    Issue: INFRA-9501
