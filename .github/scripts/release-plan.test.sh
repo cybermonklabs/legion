@@ -390,13 +390,12 @@ directory_placeholder_is_accepted_or_rejected() {
       cd "$work/run" &&
         env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
           NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
-          bash "$root/release-plan.sh" anchor-v plugins/anchor "$work/notes.md" --npm example -- plugins/anchor/ 2> "$work/error"
+          bash "$root/release-plan.sh" anchor-v plugins/anchor "$work/notes.md" --npm example "$@" -- plugins/anchor/ 2> "$work/error"
     ) || status=$?
   }
 
-  # Case 1: placeholder alone, no tags, npm E404 — plans with no fragments
   npm_latest=missing
-  anchor_plan
+  anchor_plan --content-decision unchanged
   [ "$status" -eq 0 ] || fail '.gitkeep alone must not cause an error'
   grep -q 'skip=true' <<< "$result" ||
     fail 'expected skip for untagged + E404 plugin with placeholder alone'

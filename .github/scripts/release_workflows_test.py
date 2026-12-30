@@ -2896,8 +2896,8 @@ esac
 
     def test_hash_tarball_propagates_errors_and_accepts_valid_archive(self):
         """hash_tarball must propagate failures from sha256sum, stat and
-        readlink, and produce a stable digest for a valid archive containing
-        regular files, symlinks and an executable."""
+        readlink and distinguish targets that differ only by a trailing
+        newline."""
         workspace = self.work / "hash-tarball"
         workspace.mkdir()
         pkg = workspace / "pkg"
@@ -2908,19 +2908,25 @@ esac
         (pkg / "run.sh").write_text("#!/bin/sh\nexit 0\n")
         (pkg / "run.sh").chmod(0o755)
 
-        tgz = workspace / "prev-with-link.tgz"
-        tar_tree = workspace / "tar-tree"
-        tar_tree.mkdir()
-        tar_pkg = tar_tree / "package"
-        tar_pkg.mkdir()
-        (tar_pkg / "package.json").write_text(
-            '{"name":"@test/hash-err","version":"1.0.0"}')
-        (tar_pkg / "index.js").write_text("module.exports = 1;\n")
-        (tar_pkg / "run.sh").write_text("#!/bin/sh\nexit 0\n")
-        (tar_pkg / "run.sh").chmod(0o755)
-        (tar_pkg / "link.js").symlink_to("index.js")
-        with tarfile.open(str(tgz), "w:gz") as tf:
-            tf.add(str(tar_pkg), arcname="package")
+        def make_prev_tgz(name, link_target):
+            tgz = workspace / name
+            tree = workspace / (name + ".d")
+            tree.mkdir(exist_ok=True)
+            p = tree / "package"
+            if p.exists():
+                shutil.rmtree(p)
+            p.mkdir()
+            (p / "package.json").write_text(
+                '{"name":"@test/hash-err","version":"1.0.0"}')
+            (p / "index.js").write_text("module.exports = 1;\n")
+            (p / "run.sh").write_text("#!/bin/sh\nexit 0\n")
+            (p / "run.sh").chmod(0o755)
+            os.symlink(link_target, str(p / "link.js"))
+            with tarfile.open(str(tgz), "w:gz") as tf:
+                tf.add(str(p), arcname="package")
+            return tgz
+
+        tgz = make_prev_tgz("prev.tgz", "index.js")
 
         with self.subTest("valid_archive"):
             result = subprocess.run(
@@ -2933,18 +2939,54 @@ esac
             self.assertIn(decision, ("unchanged", "changed"),
                           f"expected a decision, got: {result.stdout!r}")
 
+        hash_script = (
+            'set -euo pipefail\n'
+            'work=$(TMPDIR=/tmp mktemp -d)\n'
+            'trap \'rm -rf -- "$work"\' EXIT\n'
+            f'source <(sed -n "/^hash_tarball/,/^}}/p" {shlex.quote(str(SCRIPTS / "release-pack-decision.sh"))})\n'
+            'hash_tarball "$1"\n'
+        )
+        with self.subTest("trailing_newline_in_target"):
+            tgz_a = make_prev_tgz("link-no-nl.tgz", "file")
+            tgz_b = make_prev_tgz("link-with-nl.tgz", "file\n")
+            run_a = subprocess.run(
+                ["bash", "-c", hash_script, "_", str(tgz_a)],
+                capture_output=True, text=True)
+            run_b = subprocess.run(
+                ["bash", "-c", hash_script, "_", str(tgz_b)],
+                capture_output=True, text=True)
+            self.assertEqual(run_a.returncode, 0, run_a.stderr)
+            self.assertEqual(run_b.returncode, 0, run_b.stderr)
+            hash_a = run_a.stdout.strip()
+            hash_b = run_b.stdout.strip()
+            self.assertEqual(len(hash_a), 64,
+                             f"expected 64-char hex digest, got: {hash_a!r}")
+            self.assertNotEqual(hash_a, hash_b,
+                                "targets 'file' and 'file\\n' must hash differently")
+
         hex_digest = re.compile(r'[0-9a-f]{64}')
         shims = workspace / "shims"
         shims.mkdir(exist_ok=True)
-        for tool, msg in (("sha256sum", "sha256sum failed"),
-                          ("stat", "stat failed"),
-                          ("readlink", "readlink failed")):
+        real_bin = shutil.which("readlink")
+        for tool, msg, body in (
+            ("sha256sum", "sha256sum failed",
+             '#!/usr/bin/env bash\n'
+             'printf "injected sha256sum failure\\n" >&2\n'
+             'exit 1\n'),
+            ("stat", "stat failed",
+             '#!/usr/bin/env bash\n'
+             'printf "injected stat failure\\n" >&2\n'
+             'exit 1\n'),
+            ("readlink", "readlink failed",
+             '#!/usr/bin/env bash\n'
+             'for a in "$@"; do\n'
+             '  case "$a" in -z) printf "injected readlink failure\\n" >&2; exit 1 ;; esac\n'
+             'done\n'
+             f'exec {shlex.quote(real_bin)} "$@"\n'),
+        ):
             with self.subTest(f"forced_{tool}_failure"):
                 shim = shims / tool
-                shim.write_text(
-                    f'#!/usr/bin/env bash\n'
-                    f'printf "injected {tool} failure\\n" >&2\n'
-                    f'exit 1\n')
+                shim.write_text(body)
                 shim.chmod(0o755)
                 env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
                 result = subprocess.run(

@@ -102,13 +102,13 @@ hash_tarball() {
     return 1
   fi
   if [ -s "$links_file" ]; then
-    local link target
+    local link
     while IFS= read -r -d '' link; do
-      target=$(readlink "$link") || {
+      printf '%s\0' "$link" >> "$hash_data"
+      if ! readlink -z -- "$link" >> "$hash_data"; then
         printf 'release-pack-decision.sh: readlink failed on %s in %s\n' "$link" "$extract" >&2
         return 1
-      }
-      printf '%s -> %s\n' "$link" "$target" >> "$hash_data"
+      fi
     done < "$links_file"
   fi
   sha256sum < "$hash_data" | awk '{print $1}'
