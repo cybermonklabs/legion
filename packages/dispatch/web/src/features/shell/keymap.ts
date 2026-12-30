@@ -14,7 +14,8 @@ export type KeymapScope =
   | "agents"
   | "agent-live"
   | "answers"
-  | "ask";
+  | "ask"
+  | "tree";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
@@ -27,6 +28,7 @@ export interface KeyBinding {
   when?: () => boolean;
   inEditable?: boolean;
   fallback?: boolean;
+  help?: boolean;
   palette?: boolean;
   suppressRepeat?: boolean;
 }
@@ -268,9 +270,10 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
+  const panel = target.closest(IN_PANEL);
   if (
     takesText(target) ||
-    target.closest(IN_PANEL) !== null ||
+    (panel !== null && panel.getAttribute("aria-modal") !== "true") ||
     document.querySelector(WAITING_PANEL) !== null
   ) {
     return true;
@@ -354,6 +357,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
   const checkPrefixConflicts = (incoming: readonly Registration[]) => {
     const reportPrefixes = (candidate: Registration, other: Registration) => {
+      if (
+        candidate.scope !== other.scope &&
+        (candidate.binding.fallback === true || other.binding.fallback === true)
+      ) {
+        return;
+      }
       for (const chord of candidate.chords) {
         for (const otherChord of other.chords) {
           if (
@@ -522,6 +531,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     describe() {
       const described = new Map<string, KeyBindingDescription>();
       for (const { binding, scope } of registrations) {
+        if (binding.help === false) continue;
         const enabled = binding.when?.() !== false;
         const key = `${scope}\u0000${binding.id}`;
         const seen = described.get(key);

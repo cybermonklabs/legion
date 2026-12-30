@@ -4,16 +4,17 @@ gcp:Dispatch · Deployment and operations
 
 ## Inputs
 
-The schema requires `region` and `hostname` alone. Fourteen inputs that configure Dispatch itself
+The schema requires `region` and `hostname` alone. Sixteen inputs that configure Dispatch itself
 are optional in the schema, and the resolver is what requires them while `clusterOnly` is off.
 Three of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, and `natsUrl` —
 every deployment sets, and each missing one is refused by name as it always was. Of
 `natsSeedSecret` and `natsAudience`, the pods' NATS credential, every deployment sets exactly one,
 and with neither `natsSeedSecret` is refused by name, as `natsSeedSecret is required unless
-natsAudience is set` (below). The other nine are two groups, each set whole or left wholly unset:
+natsAudience is set` (below). The other eleven are two groups, each set whole or left wholly unset:
 the tailnet group `tailnetDnsName`, `tags`, `tailscaleImage`, `frontDoorToolsImage` and exactly one
 of `tailnetAuthKey` and `tailnetIdentity`, which builds the front door and serves Dispatch at its
-tailnet name, and the sign-in group `signInClientId`, `signInClientSecret` and `signInDomain`,
+tailnet name, and the sign-in group `signInClientId`, `signInClientSecret` (or
+`signInClientSecretName` and `signInClientSecretKey`) and `signInDomain`,
 which runs people's browser sign-in. With the tailnet group and `publicOrigin` unset the component
 is the sandbox (below). With the sign-in group unset Dispatch takes agent tokens alone and
 nobody signs in through a browser: no `DISPATCH_SIGNIN_*` variable is rendered, and the app refuses
@@ -30,7 +31,7 @@ A group set in part is refused by the per-input refusal, followed by a clause th
 input of that group still unset. For example, when only `tags` and the credential are missing:
 `(the tailnet inputs are set together or not at all; unset: tags,
 tailnetAuthKey or tailnetIdentity)`.
-The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
+The sixteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
 `iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
@@ -408,7 +409,8 @@ is refused without echoing it. It needs `publicOrigin`, the origin that load bal
 `signInDomain`, the Workspace domain whose accounts may use Dispatch, which Dispatch holds the
 token's `hd` claim to.
 The component refuses it beside the tailnet inputs, since the front door would serve Dispatch at its tailnet name too, where no request carries IAP's signed header.
-It refuses `signInClientId`, `signInClientSecret` and `signInWorkspaceDomains`, since IAP signs a
+It refuses `signInClientId`, `signInClientSecret`, `signInClientSecretName`,
+`signInClientSecretKey` and `signInWorkspaceDomains`, since IAP signs a
 person in and a browser reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
 `DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
 container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
@@ -522,7 +524,10 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (144), among them a shared pool of 48 (`store.sharedPoolSize`), the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (144), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
+An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 8 there.
+An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 2.
 The delivery hub and event stream relay open their listeners only while subscribed.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
@@ -698,7 +703,7 @@ Its fields:
 
 - `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
 
-- `roles`: each Deployment's budget, at least 1, for all of its pods together. Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
+- `roles`: each Deployment's budget, at least 1, for all of its pods together, and for the migrate Jobs that count with them (below). Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
   The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
   A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
 
@@ -728,23 +733,23 @@ An example deployment, whose instance has `max_connections` 800 with 3 reserved 
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
 This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 1008 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
-The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 48 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 58, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+The other Dispatch processes in this baseline are the migration runner's lock watch (1), the backend of each concurrent index build that runs on after its worker process stopped (3: the search index build, the meaning-vector index build and the owed index build, each kept to one at a time by the advisory key its backend holds), `versions` (1) and the operator's read login (2), which are 7 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 52, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 74 connections, the sum of shared 48, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8, compaction 2 and one dedicated room-sync sender.
+Use one conservative bound for each command's modes: 68 connections, the sum of shared 42, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8, compaction 2 and one dedicated room-sync sender.
 Reserve the sender even when a run sends no room notification.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 58, within the same 74 bound.
+The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 52, within the same 68 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 74 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 58`.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 68 }`; keep the same bound when using `--dry-run`.
+`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 52`.
 Neither starts a document service or a permanent listener.
-`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 56`, though each holds one connection for its one transaction.
+`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 50`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 7, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
 
 ```yaml
@@ -755,14 +760,15 @@ connectionBudget:
     server: 720 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: outlived-index-build, count: 3, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 58 }` or `- { kind: backfill-graph-store, count: 1, connections: 58 }` adds 58 to the account, and with both 116; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 52 }` or `- { kind: backfill-graph-store, count: 1, connections: 52 }` adds 52 to the account, and with both 104; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 58 on top;
-or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments) to the `requests` pool's peak that a measurement under the deployment's own load reads, while the `leases` pool stays at its entry's lease callers, its floor;
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 52 on top;
+or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak that a measurement under the deployment's own load reads, plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
 Keeping the daemons' pools within the 165 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
 
@@ -836,7 +842,10 @@ name before it registers a resource, and `clusterOnly` refuses both inputs by na
 
 ### Signing keys and agent tokens
 
-`signingKeyGenerations`, `[0]` by default, is the ordered key set `DISPATCH_SIGNING_KEY` holds:
+`signingKeyGenerations`, `[0]` by default, is the ordered key set `DISPATCH_SIGNING_KEY` holds
+where `signingKeys` is unset. Beside `signingKeys` it has no default and neither signs nor
+verifies: it only keeps replaced keys for one more update
+([Values in Secrets of your own](#values-in-secrets-of-your-own)). As the key set,
 the first generation in the list signs every new session cookie and seals every new refresh
 token, and every generation in it verifies a cookie and opens a seal. A generation names one
 generated key: generation 0 is the `RandomPassword` `<hostname>-signing-key`, the key a running
@@ -849,7 +858,7 @@ server refuses at its boot; each refusal is a `core.InputError` naming `signingK
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key).
 
-The component takes no input for the Web Push key.
+The component generates the Web Push key unless `pushKeySecretName` names one (below); `keepGeneratedPushKey: true` beside that name keeps the generated one for one more update.
 It generates 32 random bytes once per Dispatch deployment and stores them as unpadded base64url in `DISPATCH_PUSH_VAPID_KEY` in the Secret `<hostname>-dispatch`.
 Signing-key rotation does not replace the Web Push key.
 The Web Push key has a fixed length and no inputs that cause Pulumi to replace it.
@@ -874,6 +883,62 @@ turning it back generates a new token rather than the former one. An `envoyImage
 makes the setting optional (its `envoy-dispatch settings` marks the setting required), refuses to
 start with the input `false`, so the app's pods never start: set it `false` only with an
 `envoyImage` that carries that release. `clusterOnly` refuses the input by name.
+
+### Values in Secrets of your own
+
+Each of these plain inputs names a value in an existing Kubernetes Secret in the component's namespace, by the Secret's name and its key.
+The app's pods then read the value there and not in the component's Secret `<hostname>-dispatch`.
+The component refuses `<hostname>-dispatch` as such a name, since a value that you name leaves it.
+An external sync such as GKE SecretSync creates the Secrets, and the consumer orders the component after it with `DependsOn`; a pod starts once each Secret that it reads exists.
+Unset, the component renders what it rendered before these inputs existed.
+
+| Input | In place of | What the app's container reads |
+| --- | --- | --- |
+| `signingKeys` | `signingKeyGenerations` | `DISPATCH_SIGNING_KEY`: the keys in the list's order, the first of which signs |
+| `pushKeySecretName` and `pushKeySecretKey` | the generated Web Push key | `DISPATCH_PUSH_VAPID_KEY`: a 32-byte P-256 scalar in unpadded base64url |
+| `signInClientSecretName` and `signInClientSecretKey` | `signInClientSecret` | `DISPATCH_SIGNIN_CLIENT_SECRET` |
+
+An entry of `signingKeys` is `{secretName, secretKey}` or `{generation}`, a generation as `signingKeyGenerations` names it.
+The list holds one generation at most, since `<hostname>-dispatch` holds the generated keys as one value.
+Several entries render as numbered variables, such as `SIGNING_KEY_1`, which the setting joins with one space.
+Dispatch splits the joined value at each whitespace character and refuses an empty entry, so a value in a list ends with no line feed.
+Check that each Secret holds a value before you name it: Dispatch reads past an empty value at either end of the list, and the first two lists below would not show that it is missing.
+
+A running pod keeps the value that it started with, and the component does not see a value change inside a Secret of yours.
+Give each new value a Secret name of its own: the changed name rolls the pods, and a pod of the roll's old side can still restart with the old value.
+
+**Keep a replaced value for one more update.**
+An update changes `<hostname>-dispatch` before the migration Job and the roll.
+So a value that leaves it at once is missing for each pod from before the update whose container restarts in between, and that container cannot start.
+The old input beside the new one keeps the value there while no new pod reads it: `signingKeyGenerations` beside a `signingKeys` without a generation, `keepGeneratedPushKey: true` beside `pushKeySecretName`, and `signInClientSecret` beside `signInClientSecretName`.
+Leave the old input out in the next update, once every pod from before is gone. Each of the two updates rolls the app's pods.
+For the signing key this is step 3 of the four below, and never the first one.
+
+To move a running deployment's signing key without signing anyone out, apply these in turn, each once every server runs the one before.
+`<n>` is the generation that the deployment runs now: the entry of its `signingKeyGenerations`, or 0 where that was never set.
+Any other number drops the key that signs today and signs everyone out.
+A deployment that runs two generations finishes that rotation first.
+
+1. `signingKeys: [{generation: <n>}, {secretName, secretKey}]`, without `signingKeyGenerations`: every server still signs with the generated key and accepts the new one.
+
+2. `signingKeys: [{secretName, secretKey}, {generation: <n>}]`: every server signs with the new key.
+
+3. `signingKeys: [{secretName, secretKey}]` and `signingKeyGenerations: [<n>]`: no server accepts the generated key any more.
+   [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key) says how long to wait first.
+
+4. `signingKeys: [{secretName, secretKey}]`: the generated key is destroyed.
+
+`deletionProtection` protects the generated Web Push key, and Pulumi refuses to delete a protected resource.
+So it refuses an update that sets `pushKeySecretName` alone.
+The update with `keepGeneratedPushKey: true` beside it takes the protection off, and the next one, without `keepGeneratedPushKey`, deletes the key.
+A key other than the generated one ends every existing push subscription.
+
+`listenerSharedToken`, `true` by default, gives the listener the shared bearer token `<hostname>-listener-token` as `ENVOY_API_TOKEN`, and Dispatch the same token as `ENVOY_TOKEN`.
+`false` makes no such token and no Secret `<hostname>-listener`.
+The listener then admits only the service-account token that Dispatch presents, and a caller that sends the former token gets `401`.
+Pulumi deletes that Secret after the roll. With `replaceUnderHold` it doesn't wait for the roll, so set the two in different updates.
+
+`clusterOnly` refuses each input of this section by name.
 
 ### Pod resources and profiling
 
@@ -1445,7 +1510,11 @@ other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS su
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
 `databaseVersion` that is not `POSTGRES_17` or later, a negative `signingKeyGenerations` entry,
 which names no resource, or a repeated one, which would render the same key twice and which the
-server refuses at its boot, missing inputs, and nkey seeds in its own name and in plain inputs
+server refuses at its boot, a `signingKeys` with a second generation, with one beside
+`signingKeyGenerations`, with a negative one or a repeated entry, or with an entry that gives
+neither a generation nor a Secret or gives both, one half of a Secret's name and key without the
+other, a name in one of these that is not a DNS subdomain or is `<hostname>-dispatch`, a key that
+is no Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
 before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless
@@ -1471,7 +1540,8 @@ a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeco
 a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
-`signInClientId`, `signInClientSecret` or `signInWorkspaceDomains`, and, once it resolves, an
+`signInClientId`, `signInClientSecret`, `signInClientSecretName`, `signInClientSecretKey` or
+`signInWorkspaceDomains`, and, once it resolves, an
 `iapAudience` of another form than a backend service's, a `signInWorkspaceDomains` without the
 sign-in inputs or with an entry its paragraph's rule refuses, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
