@@ -29,8 +29,19 @@ export type NativeStep =
 
 export const oldPathNotice = (session: string): string => `old-path:${session}`;
 
-export const missingMailNotice = (recordLostAt: number): string =>
-  `mail-may-be-missing:${recordLostAt}`;
+const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
+
+const lostProjectsLine = (recordLostAt: number): string =>
+  `${missingMailNotice(recordLostAt)}:host`;
+
+export function lostProjectsNotice(
+  { noticeIds }: NativeSession,
+  recordLostAt: number
+): readonly Notice[] {
+  const id = lostProjectsLine(recordLostAt);
+  if (noticeIds.has(id) || noticeIds.has(missingMailNotice(recordLostAt))) return [];
+  return [{ id, text: sessionWords({ kind: "mail-may-be-missing" }, false) }];
+}
 
 const mayBeginEarlier = (
   { connectedAt, connectedAtUnsure, recordLostAt }: NativeSession,
@@ -113,11 +124,12 @@ function wordNotice(
     case "mail-may-be-missing": {
       const { since, until } = word;
       if (until !== undefined) return { id: `mail-may-be-missing:${since}:${until}`, text };
-      const { recordLostAt } = native;
-      const onLoss = recordLostAt === undefined ? undefined : missingMailNotice(recordLostAt);
-      if (onLoss !== undefined && hasProjectRecord && !native.noticeIds.has(onLoss))
-        return { id: onLoss, text };
-      return { id: newId(), text };
+      const { noticeIds, recordLostAt } = native;
+      if (recordLostAt === undefined) return { id: newId(), text };
+      const toldByHost = lostProjectsLine(recordLostAt);
+      if (noticeIds.has(toldByHost)) return { id: toldByHost, text };
+      const onLoss = missingMailNotice(recordLostAt);
+      return { id: hasProjectRecord && !noticeIds.has(onLoss) ? onLoss : newId(), text };
     }
     default:
       return { id: newId(), text };
@@ -128,6 +140,7 @@ function noticesOf(
   view: RecordView,
   saved: LedgerState | undefined,
   next: ReadonlySet<string> | undefined,
+  staysFollowed: (topic: string) => boolean,
   news: SessionNews,
   newId: () => string
 ): readonly Notice[] {
@@ -137,25 +150,31 @@ function noticesOf(
     notices.push({ id, text });
   };
   if (news.followsGone === true) add(FOLLOWS_GONE);
-  const tellRefusal = (refusal: SessionNews["refused"][number]): void => {
-    const about = `not-followed:${JSON.stringify(refusal.topic)}:`;
-    const change = [...native.changes.values()]
-      .reverse()
-      .find(({ id, topic }) => topic === refusal.topic && news.answered.includes(id));
-    if (saved !== undefined) add(refusedWords(refusal));
-    else if (change !== undefined || ![...native.noticeIds].some((id) => id.startsWith(about)))
-      add(refusedWords(refusal), `${about}${change?.id ?? ""}`);
-  };
-  const staysFollowed = (topic: string): boolean => next?.has(topic) === true;
-  for (const refusal of news.refused)
-    if (saved?.topics.includes(refusal.topic) !== false && !staysFollowed(refusal.topic))
-      tellRefusal(refusal);
+  const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
+  const aboutTopic = (topic: string): string => `not-followed:${JSON.stringify(topic)}:${move}:`;
+  const answered = new Map(
+    [...native.changes.values()]
+      .filter(({ id }) => news.answered.includes(id))
+      .map(({ id, topic }) => [topic, id])
+  );
+  for (const refusal of news.refused) {
+    const { topic } = refusal;
+    if (staysFollowed(topic)) continue;
+    const about = aboutTopic(topic);
+    const change = answered.get(topic);
+    const wasFollowed = saved?.topics.includes(topic);
+    if (change !== undefined) {
+      if (wasFollowed !== false) add(refusedWords(refusal), about + change);
+    } else if (wasFollowed === true) add(refusedWords(refusal), about + newId());
+    else if (![...native.noticeIds].some((id) => id.startsWith(about)))
+      add(refusedWords(refusal), about);
+  }
   const newest = newestChanges(view);
   for (const removal of news.takenOff) {
     const { topic, reason } = removal;
     const isOwnEnd = newest.get(topic)?.kind === "unfollow";
     if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
-      tellRefusal(removal);
+      add(refusedWords(removal), aboutTopic(topic) + newId());
   }
   for (const left of news.list?.leavesOut ?? [])
     if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
@@ -187,6 +206,12 @@ function noticesOf(
     add(leftOutWords(news.leftOut), `left-out:${news.leftOut.count}:${news.leftOut.since}`);
   for (const word of news.notices ?? [])
     notices.push(wordNotice(view, word, news.projectRecord !== undefined, newId));
+  const { recordLostAt } = native;
+  if (news.projectRecord !== undefined && recordLostAt !== undefined) {
+    const onLoss = missingMailNotice(recordLostAt);
+    if (!notices.some(({ id }) => id === onLoss))
+      notices.push(...lostProjectsNotice(native, recordLostAt));
+  }
   return notices;
 }
 
@@ -218,7 +243,8 @@ export function stepOfNews(
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
   const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
-  const ended = new Set([...news.refused, ...news.takenOff].map(({ topic }) => topic));
+  const takenOff = news.takenOff.filter(({ topic }) => list?.topics.includes(topic) !== true);
+  const ended = new Set([...news.refused, ...takenOff].map(({ topic }) => topic));
   for (const { topic } of unanswered) ended.delete(topic);
   const base = list?.topics ?? (news.followsGone === true ? [] : saved?.topics);
   const next =
@@ -228,7 +254,10 @@ export function stepOfNews(
           base.filter((topic) => !ended.has(topic)),
           unanswered
         );
-  const notices = noticesOf(view, saved, next, news, newId);
+  const waiting = new Map(unanswered.map(({ topic, kind }) => [topic, kind]));
+  const staysFollowed = (topic: string): boolean =>
+    next === undefined ? waiting.get(topic) === "follow" : next.has(topic);
+  const notices = noticesOf(view, saved, next, staysFollowed, { ...news, takenOff }, newId);
   const told = new Set(news.takenOn.map(({ topic }) => topic));
   const changes = unanswered
     .filter(({ topic, wasFollowed }) => wasFollowed === true && told.has(topic))

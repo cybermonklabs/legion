@@ -20,27 +20,36 @@ This package has no `AGENTS.md`.
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
   "Role mail" below says how it is divided.
-  Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
+  Nothing runs it yet: session mail's host side uses only the types of its `host.ts` and `clock.ts`.
+  So `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
   "Session mail host" below has the rules that a plugin keeps.
-  It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies only the mechanics that `SessionMailHarness` names.
+  It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies what differs between the programs (`SessionMailHarness`): it shows a line, takes one back, runs a command, and speaks to Dispatch.
+  Which messages are a person's is one rule for every plugin (`isPersonsTurn` in `src/delivery.ts`).
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   An append that got no answer is looked for in the store by its record id before it is tried again, since an older build applies each copy of a record and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   One place says whether the agent has a message: its row in the conversation, then an answer that is owed, then a saved end.
   A start, a repeat and a Stop all ask it.
   So a command whose card stood when a crash came before its answer is still answered, and a Stop never says of a message with a row that it did not run.
+  Where the line of a message would say that it may be a repeat, or that another session has handled it, a Stop says that it does not know whether the message ran.
   Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
   Mail of a session that this one replaced is read as that session's own, and a line says that it may be a repeat, except where this process ended that session itself.
   A command in such mail does not run, since Dispatch lets no session take an attempt of another: the host answers in its own session's name, as a follow-up without an outcome.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
   That line has the id of each of them, so a kill before the write shows none twice.
+  A line on topics that slept names those of the list that the library had when it asked for its mail, not what the agent changed since.
+  Where a corrected return of a project comes before the agent has read the first one, the host takes that line back.
+
+- A message or a loss that the harness rejects for a moment holds back the messages behind it, of the session's mail or of the same role: the host puts them off too, and the library gives all of them again in their order.
 
 - At a start the library gets back the saved list and the changes that have no answer yet.
   It always gets a time from which mail can be missing too: the last saved one at which Envoy confirmed the session's list, also without a saved list.
   Before any such time it is the one at which the host noticed that its record was lost, or else that at which the session first opened its mail: each can be too early, and never too late.
   The host saves that first time before it opens the mail, and does not open it while the save fails: a program that stopped before its first list would otherwise leave a later time to its next start.
+  The library also gets back the newest record of projects that the host saved, and `lost` only where the host has none.
+  If such a record stands when the host finds that its record of messages was lost, or is saved after that, the host itself tells once what may be missing.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
@@ -54,6 +63,8 @@ This package has no `AGENTS.md`.
   If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
   A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
+  A refusal that answers no change of this session, as of a topic that only Envoy's old path had, is told once for each move to this path; each removal is told.
+  A topic that one save names both in its list and as taken off stays followed, without a line, since a library may join several lists behind one save.
   Nothing opens it yet, so the package does not export it.
 
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
@@ -185,6 +196,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   For `oldestOpenStoredAt` only the last completion that knows the native path counts, and one without it says that none was open.
   A completion knows that path if it has `logStoredAt`, `messageId` or `oldestOpenStoredAt`.
   The relay, a takeover and an older build write none of the three, so their completions leave the old value, which can then only be too early.
+  An `owed` record follows the same rule, since the relay writes that kind too.
   For `listConfirmedAt` the newest one that any completion saved counts: the library has none from a restart until the first answer without a gap, and the one saved before is still true.
   A handled message shows that the session read its mailbox up to there, and not that its list still stood, since a direct message arrives without the list.
   So `missingSince` never goes past `listConfirmedAt`, and it takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
@@ -193,6 +205,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
   Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
   `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.
+  So the entry of a replaced session with that mark keeps the time also without a saved list, and the agent is told "since {time} or earlier": a line too many is better than a loss that nobody hears of.
   Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
 
@@ -483,7 +496,6 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
 
 - `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
-  Where it is true, a Stop says that it does not know whether the agent had the message.
 
 - `wasRead` is true on Claude Code only for a row that a request carried.
 

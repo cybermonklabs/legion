@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RoleRefuseRequest } from "@legion/contracts/envoy-native";
+import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
 import { z } from "zod";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
@@ -102,7 +102,7 @@ export type NoDisplayOutcome =
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
       readonly heldElsewhere?: true | undefined;
-      readonly refusal?: RoleRefuseRequest["reason"] | undefined;
+      readonly refusal?: SessionRefuseReason | undefined;
     }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =

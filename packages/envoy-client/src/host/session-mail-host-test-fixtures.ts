@@ -2,12 +2,7 @@ import { type Envelope, IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { bearerCredential } from "../bearer";
-import {
-  type DeliveryReplyArgs,
-  type DispatchDelivery,
-  postDeliveryReply,
-  type RenderInboundResult,
-} from "../delivery";
+import { type DeliveryReplyArgs, type DispatchDelivery, postDeliveryReply } from "../delivery";
 import { DispatchServiceError } from "../dispatch-http";
 import type {
   HostWord,
@@ -281,6 +276,7 @@ export class World {
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
+  readonly rejectsOnce = new Set<string>();
   wasRead = true;
   mayHaveSeen: boolean | Promise<boolean> = false;
   takesBack: "as it is" | "not-known" = "as it is";
@@ -529,6 +525,12 @@ export class Process {
         effect.reject(new NeverShownError("the harness cannot show it"));
         return;
       }
+      if (world.rejectsOnce.delete(text)) {
+        const error = new Error("the harness takes nothing now");
+        admitted.reject(error);
+        effect.reject(error);
+        return;
+      }
       state = "seen";
       world.read.push(text);
       const { row } = world.store.show(identity, true, world.timeline.now());
@@ -564,10 +566,6 @@ export class Process {
         return this.#place(identity, wordsOf(lines, startsTurn ? words : `(card) ${words}`));
       },
       note: ({ identity, text }) => this.#place(identity, text),
-      isPersonsTurn: (
-        rendered
-      ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } =>
-        rendered.delivery !== undefined && rendered.envelope?.source === "dispatch",
       isCommand: (text) => text.startsWith("!"),
       accept: async (delivery, signal) => {
         if (delivery.mode === "btw") return { kind: "card" };
@@ -636,7 +634,6 @@ export class Process {
       },
       mayHaveSeen: async () => world.mayHaveSeen,
       wasRead: async () => world.wasRead,
-      shownBeforeRecords: "it was shown before the update",
     };
   }
 }

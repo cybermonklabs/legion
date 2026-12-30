@@ -255,6 +255,8 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
 
 export const MAY_BE_A_REPEAT =
   "This may be a repeat: the session ended before it could tell whether you had this message.";
+export const SHOWN_BEFORE_UPDATE_REFUSAL =
+  "This message reached the agent's session before its plugin was updated, so it was not shown again. If the agent did not act on it, or you want it to act once more, send the words as a new message.";
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

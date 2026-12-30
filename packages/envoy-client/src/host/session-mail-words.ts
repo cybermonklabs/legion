@@ -36,12 +36,15 @@ const REFUSED_BECAUSE: Readonly<Record<string, string>> = {
   ci_not_yet: "Envoy's new path does not bring CI events yet",
   no_right: "this session may not follow it",
   list_full: "this session's list of topics is full",
+  not_taken_over:
+    "it was followed before, and Envoy did not take it over. Follow it again if you need it",
 };
 
 const NOT_BROUGHT: Readonly<Record<string, string>> = {
   private_projects: "messages of private projects that this session may not see",
   github_events: "GitHub's events",
-  no_project: "messages of no project (teams, Slack, meetings)",
+  no_project:
+    "messages outside this session's projects (another public project, teams, meetings, a Slack channel)",
   ci_events: "the CI events of a repository",
   direct_mail: "messages addressed to one session, to a role or to Envoy itself",
 };

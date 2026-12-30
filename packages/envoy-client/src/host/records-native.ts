@@ -266,13 +266,15 @@ export function replacedChain(
   { binding, native }: RecordView,
   path: SessionPath
 ): readonly ReplacedSession[] {
-  const { connectedAt, list } = native;
+  const { connectedAt, connectedAtUnsure, list } = native;
+  const mayHaveConnected =
+    list !== undefined || connectedAt === "not-known" || connectedAtUnsure === true;
   return [
     {
       session: binding.sessionId,
       path,
-      connectedAt: list === undefined && connectedAt !== "not-known" ? undefined : connectedAt,
-      connectedAtUnsure: native.connectedAtUnsure,
+      connectedAt: mayHaveConnected ? connectedAt : undefined,
+      connectedAtUnsure,
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,
