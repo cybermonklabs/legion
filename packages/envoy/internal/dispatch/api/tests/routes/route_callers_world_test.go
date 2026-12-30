@@ -236,6 +236,7 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
 	return testserver.TestServerOptions{
+		Register:                 registerGitHubRoutes,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -272,6 +273,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	return testserver.TestServerOptions{
+		Register:                 registerGitHubRoutes,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -464,7 +466,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(w.served)), deps)
+		served := registerGitHubRoutes(mux, (*api.ServerLifetimeForTest(w.served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps

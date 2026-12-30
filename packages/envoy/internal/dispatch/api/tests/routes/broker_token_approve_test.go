@@ -33,7 +33,7 @@ var credentialCreationRows = map[string][]string{
 }
 
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRigServing(t, registerGitHubRoutes)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.Broker.Says(token, apitest.SignInApproveAnswer(caller.Jkt))

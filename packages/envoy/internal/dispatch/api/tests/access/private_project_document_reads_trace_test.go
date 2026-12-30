@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -19,7 +20,7 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	answered := map[string]string{}
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range apptest.Table(false) {
 		of := testserver.DocumentPathOf(route)
 		if !api.ReadsDocumentByIDForTest(route, of) {
 			continue

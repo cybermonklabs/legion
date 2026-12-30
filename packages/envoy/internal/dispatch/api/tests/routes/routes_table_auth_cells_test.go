@@ -119,7 +119,7 @@ import (
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker), Register: registerGitHubRoutes})
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
@@ -212,7 +212,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range composedTable(false) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == routing.CallerNone {
