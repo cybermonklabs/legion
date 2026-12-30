@@ -91,14 +91,6 @@
         "hasDefault": true,
         "default": ""
       },
-      "link": {
-        "hasDefault": true,
-        "default": null
-      },
-      "linkTitle": {
-        "hasDefault": true,
-        "default": null
-      },
       "src": {
         "hasDefault": true,
         "default": ""

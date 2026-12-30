@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const (
-	MarkdownAnswersSchemaVersion   = 11
-	MarkdownAnswersSchemaCreatable = 8
-)
-
 // BeforeLinkedImagesSchemaVersion and BeforeLinkedImagesSchemaCreatable are the schema numbers of
 // the release before the image's link and link title, built from pmdoc/schema/blocks.json version
 // 25: what each of its processes registers, and what each of its pages presents on a document
@@ -23,6 +18,11 @@ const (
 const (
 	BeforeLinkedImagesSchemaVersion   = 25
 	BeforeLinkedImagesSchemaCreatable = 25
+)
+
+const (
+	MarkdownAnswersSchemaVersion   = 11
+	MarkdownAnswersSchemaCreatable = 8
 )
 
 func UseBlockSchema(t testing.TB, schema pmdoc.BlockSchema) {
