@@ -1326,6 +1326,20 @@ function PaletteDialog({
           ) : null}
           <div className={`shrink-0 border-t empty:hidden ${borderDefault}`}>
             {listed ? newIssue?.said : null}
+            {listed &&
+            searchText.length >= 2 &&
+            capabilityRead.isError &&
+            capability === undefined ? (
+              <div className="shrink-0 p-3" data-testid="search-capability-failed">
+                <QueryError
+                  message="Could not check whether the bar can ask or change things, so it only searches."
+                  onRetry={() => {
+                    void capabilityRead.refetch();
+                  }}
+                  retrying={capabilityRead.isFetching}
+                />
+              </div>
+            ) : null}
             {!listed || searchText === "" ? null : tooShort ? (
               <p className={barNoteClassName}>Type at least 2 characters</p>
             ) : tooLong ? (
