@@ -9,11 +9,13 @@ go_library(
         "private_projects.go",
         "rooms.go",
         "session_access.go",
+        "session_use_floor.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -26,6 +28,7 @@ go_test(
         "private_projects_test.go",
         "recorder_test.go",
         "rooms_test.go",
+        "session_use_floor_test.go",
     ],
     data = glob(["testdata/**"]),
     deps = [

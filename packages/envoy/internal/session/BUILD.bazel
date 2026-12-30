@@ -23,6 +23,7 @@ go_library(
         "session.go",
         "state.go",
         "testhooks.go",
+        "transcript_sources.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/session",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -100,6 +101,7 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
         "told_resume_gap_test.go",
+        "transcript_sources_test.go",
     ],
     deadline = 60,  # keep
     embed = [":session"],
@@ -122,7 +124,6 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
