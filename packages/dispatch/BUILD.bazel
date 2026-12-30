@@ -9,7 +9,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
+load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
@@ -119,6 +119,7 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/features/issue-threads",
         "web/src/features/push",
     ],
 )
@@ -309,6 +310,33 @@ bun_test(
     srcs = ["e2e/harness-listeners.test.ts"],
     bun_args = ["e2e/harness-listeners.test.ts"],
     data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "fake_github_helpers_test",
+    size = "small",
+    srcs = ["e2e/fake-github-helpers.test.ts"],
+    bun_args = ["e2e/fake-github-helpers.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "run_server_test",
+    size = "small",
+    srcs = ["e2e/run-server.test.ts"],
+    bun_args = ["e2e/run-server.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "harness_restart_test",
+    size = "small",
+    srcs = ["e2e/harness-restart.test.ts"],
+    bun_args = ["e2e/harness-restart.test.ts"],
+    data = _LANE_DATA + ["//scripts/e2e/lib:reads_dispatch"],
     script = "test:harness",
 )
 
@@ -550,6 +578,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-ids.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-listener-account-token",
         "e2e/fake-model.ts",
@@ -764,8 +793,8 @@ filegroup(
         ":web_dist",
         "//:go_work",
         "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
+        "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -800,6 +829,8 @@ _HOST_BROWSER_TOOLS = [
 ]
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
+
+_ENGINE_ALONE_SPEC = "e2e/heavy-bodies.e2e.ts"
 
 _STUB_ENGINE_SPEC = "e2e/stub-engines.stub.e2e.ts"
 
@@ -981,6 +1012,35 @@ _UTF8_LOCALE = {
 _PG_TEMPLATE_RUNFILE = {
     "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
 }
+
+bun_test(
+    name = "hookless_reset_test",
+    size = "small",
+    srcs = ["e2e/hookless-reset.test.ts"],
+    bun_args = ["e2e/hookless-reset.test.ts"],
+    data = _LANE_DATA + [
+        ":layout_postgres_template",
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//scripts/e2e/lib:reads_dispatch",
+    ],
+    deadline = 59,
+    env = _UTF8_LOCALE | _PG_TEMPLATE_RUNFILE | _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+    },
+    overlay = API_GENERATED,
+    script = "test:harness",
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = [
+        "postgresql_server",
+        "tar",
+    ],
+)
 
 [
     bun_script_test(
@@ -1229,7 +1289,10 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
+    data = _SEALED_BROWSER_DATA + [
+        _ENGINE_ALONE_SPEC,
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     overlay = API_GENERATED,
@@ -1262,7 +1325,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE,
     overlay = API_GENERATED,
@@ -1425,19 +1488,23 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
-_RELEASE_WEB_WALK_A = "every route renders with its page from Dispatch A and every asset from Dispatch B"
-
-_RELEASE_WEB_WALK_B = "every route renders with its page from Dispatch B and every asset from Dispatch A"
+_RELEASE_WEB_WALKS = {
+    "1_assets": "the visits that load every asset render with their page from Dispatch A",
+    "1_rest": "the visits that add no asset render with their page from Dispatch A",
+    "2_assets": "the visits that load every asset render with their page from Dispatch B",
+    "2_rest": "the visits that add no asset render with their page from Dispatch B",
+}
 
 _RELEASE_WEB_ROLL_TO_A = "a tab of (?:build B|the retention build R) loads each of its lazy files from build A"
 
 _RELEASE_WEB_PHASES = [
-    ("1", "--grep", _RELEASE_WEB_WALK_A),
-    ("2", "--grep", _RELEASE_WEB_WALK_B),
+    (phase, "--grep", walk)
+    for phase, walk in _RELEASE_WEB_WALKS.items()
+] + [
     (
         "3_roll_to_b",
         "--grep-invert",
-        _RELEASE_WEB_WALK_A + "|" + _RELEASE_WEB_WALK_B + "|" + _RELEASE_WEB_ROLL_TO_A,
+        "|".join(_RELEASE_WEB_WALKS.values() + [_RELEASE_WEB_ROLL_TO_A]),
     ),
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
 ]
@@ -1973,6 +2040,26 @@ test_suite(
     )],
 )
 
+e2e_population(
+    name = "e2e_population",
+    discovery = ["e2e_cross_build_roster"],
+    on_demand = {
+        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
+    },
+    specs = glob(["e2e/**/*.e2e.ts"]),
+)
+
+bun_test(
+    name = "spec_targets_test",
+    size = "small",
+    srcs = ["e2e/spec-targets.test.ts"],
+    bun_args = ["e2e/spec-targets.test.ts"],
+    data = [":e2e_population"],
+    install = False,
+    script = None,
+    tools = ["tar"],
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(
@@ -2114,6 +2201,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "fake_github_ids",
+    srcs = [
+        "e2e/fake-github-ids.ts",
+        "e2e/package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     ["e2e/fake-listener-account-token"],
     visibility = ["//scripts:__pkg__"],
@@ -2158,7 +2254,7 @@ exports_files(
         "e2e/fixtures/acme-1098-premortem.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 # keep

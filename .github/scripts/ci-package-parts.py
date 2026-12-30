@@ -16,7 +16,9 @@ PROGRAMS = ENVOY + '/cmd'
 CLIENT = 'packages/envoy-client'
 HOLD = INFRA + '/writerhold'
 API = ENVOY + '/internal/dispatch/api'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'vets', 'other'}
+BUS = ENVOY + '/internal/bus'
+TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'other'}
 
 
 def inside(package, root):
@@ -29,48 +31,66 @@ def plan(packages):
 
     dispatch = PROGRAMS + '/dispatch' in packages
     if WEB in packages and not touches(ENVOY):
+        if any(not inside(package, WEB) for package in packages):
+            return ['layout', 'web', 'other']
         return ['layout', 'other']
-    if not (WEB in packages or SCRIPTS in packages or
-            (dispatch and (touches(INFRA) or API in packages))):
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
+    mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
+    infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
+    mixed_listener = PROGRAMS + '/listener' in packages and (
+        CLIENT in packages and (infra_subpackage or plugins) or infra_subpackage and '' not in packages)
+    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
+            (dispatch and ('' in packages or touches(INFRA) or API in packages))):
+        if '' in packages and PROGRAMS + '/listener' in packages:
+            return ['tools', 'other']
         return []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])
     if SCRIPTS in packages:
         parts.append('scripts')
-    if any(package.startswith(INFRA + '/') for package in packages):
+    if infra_subpackage:
         parts.append('infra')
     if touches(HOLD) and any(inside(package, INFRA) and not inside(package, HOLD) for package in packages):
         parts.append('writer')
     if CLIENT in packages:
         parts.append('client')
-    if '' in packages or 'scripts' in packages:
+    if '' in packages or 'scripts' in packages or (dispatch and touches('packages/daemon')):
         parts.append('tools')
-        if 'packages/pi-envoy' in packages and 'packages/claude-envoy' in packages:
-            parts.append('plugins')
-    if (dispatch and API in packages) or ('tools' in parts and touches(PROGRAMS)):
+    if plugins and ('tools' in parts or mixed_listener):
+        parts.append('plugins')
+    server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
+    if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
-    if API in packages and packages.intersection({SCRIPTS, ENVOY + '/internal/bus', ENVOY + '/internal/dispatch/telemetry'}):
+    if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
         parts.append('api')
-    if dispatch and API in packages and ENVOY in packages:
+    if server and BUS in packages and TELEMETRY in packages:
+        parts.append('events')
+    if server and ENVOY in packages:
         parts.append('vets')
     return parts + ['other'] if parts else []
 
 
-def assign(label, parts):
+def assign(label, parts, *, separate_listener):
     package = label[2:].partition(':')[0]
-    if 'layout' in parts and label.startswith('//packages/dispatch:e2e_layout_shard_'):
+    if separate_listener and package == PROGRAMS + '/listener':
+        return 'api'
+    if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
+                                               '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
         return 'vets'
+    if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
+        return 'events'
     for name, root in [('web', WEB), ('scripts', SCRIPTS), ('writer', HOLD), ('infra', INFRA),
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
             return name
-    if 'tools' in parts and not inside(package, ENVOY):
+    if not inside(package, ENVOY):
         if 'plugins' in parts and inside(package, 'packages'):
             return 'plugins'
-        return 'tools'
+        if 'tools' in parts:
+            return 'tools'
     return 'other'
 
 
@@ -79,13 +99,15 @@ def divide(labels, parts):
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
+    separate_listener = ('programs' in parts and 'api' in parts and
+                         any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     buckets = {name: [] for name in parts}
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
                 any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
-        buckets[assign(label, parts)].append(label)
+        buckets[assign(label, parts, separate_listener=separate_listener)].append(label)
     return buckets
 
 

@@ -43,26 +43,13 @@ PUBLISH_ORDER = {
 
 KNOWN_FAILURES = {
     '//packages/claude-envoy:bun_test',
-    '//packages/claude-envoy:bun_test_codex_working_copy',
-    '//packages/contracts:check_go',
-    '//packages/daemon/cmd/legion:codex_child_shell_test',
     '//packages/daemon/internal/core/workflow:workflow_test',
-    '//packages/daemon/internal/intake:intake_source_walk_test',
-    '//packages/daemon/internal/runtime/sandbox:sandbox_retained_role_init_test',
-    '//packages/daemon/internal/runtime/sandbox:sandbox_test',
-    '//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_2',
     '//packages/dispatch:e2e_cross_build_previous_store',
-    '//packages/dispatch:stub_recordings_test',
     '//packages/envoy-client:bun_test_dispatch',
-    '//packages/envoy/checks/subject-order:subject_order_test',
-    '//packages/envoy/checks/subject-order:subject_order_testhooks_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
-    '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
     '//packages/pi-legion:bun_test_controller_p0_api_fields',
     '//scripts:bun_test_e2e_guide_links',
-    '//scripts:delivery_rank_admission_test',
-    '//scripts:delivery_rank_cross_project_test',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
     '//scripts:parent_waits_held_retry_test',
@@ -75,11 +62,7 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
     '//scripts:sub_architect_test',
-    '//scripts:verification_results_attribution_test',
-    '//scripts:verification_results_bases_test',
-    '//scripts:verification_results_quoted_evidence_test',
     '//scripts/e2e/lib:bun_test_start_settings_checkout',
-    '//scripts/e2e/lib:typecheck',
 }
 
 
