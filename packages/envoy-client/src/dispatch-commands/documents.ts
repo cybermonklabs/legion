@@ -36,6 +36,7 @@ import {
   optionalPrecondition,
   optionalString,
   type ReadingContext,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import {
@@ -44,7 +45,14 @@ import {
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
-import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
+import {
+  approvalLine,
+  documentPlaysPlan,
+  liveBlocks,
+  retiredLine,
+  type VersionApprovalReview,
+  versionApprovalLine,
+} from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
@@ -358,11 +366,18 @@ export async function docReadCommand(
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(
-    resolved.artifact,
-    typeof resolved.issue?.closed_at === "string",
-    resolved.retired === true
-  );
+  const approval =
+    version === undefined
+      ? approvalLine(
+          resolved.artifact,
+          typeof resolved.issue?.closed_at === "string",
+          resolved.retired === true
+        )
+      : versionApprovalLine(
+          version,
+          await recordedVersionReview(client, resolved, version, cut),
+          resolved.retired === true
+        );
   const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
     ...documentTrailer(
@@ -392,6 +407,49 @@ export async function docReadCommand(
           }
         : { issue: resolved.issue?.key },
   };
+}
+
+async function recordedVersionReview(
+  client: DispatchClient,
+  resolved: ResolvedArtifact,
+  version: number,
+  cut: AsOfRead | undefined
+): Promise<VersionApprovalReview | undefined> {
+  const { artifact, issue } = resolved;
+  if (cut === undefined) {
+    const reviews = await client.getArtifactReviews(artifact.id);
+    return reviews.find((review) => review.version === version);
+  }
+
+  const pageSize = 200;
+  let after = 0;
+  let review: VersionApprovalReview | undefined;
+  while (true) {
+    const page =
+      issue === undefined
+        ? await client.getArtifactEvents(artifact.id, after, pageSize, cut)
+        : await client.getIssueEvents(issue.key, after, pageSize, cut);
+    for (const event of page) {
+      if (
+        (event.type === "artifact.approved" || event.type === "artifact.changes_requested") &&
+        event.payload.artifact_id === artifact.id &&
+        event.payload.version === version
+      ) {
+        review = {
+          ...event.payload,
+          actor: event.actor,
+          created_at: event.created_at,
+          state: event.type === "artifact.approved" ? "approved" : "changes_requested",
+        };
+      }
+    }
+    const last = page.at(-1);
+    if (page.length < pageSize || last === undefined) return review;
+    if (last.seq <= after) {
+      throw new Error(`Document approval history returned no event after ${after}`);
+    }
+    after = last.seq;
+  }
 }
 
 const APPROVAL_REQUEST_OPEN_BLOCKS = {

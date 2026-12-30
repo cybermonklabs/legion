@@ -8860,6 +8860,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
         return response({ markdown: "Version three" });
       }
+      if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -8879,6 +8880,8 @@ describe("executeDispatchTool", () => {
       text: [
         "Version three",
         "",
+        "Approval: v3 was not approved",
+        "",
         "Open anchored threads:",
         "",
         "ask ask-1 · session session-1 · 2026-10-20T09:00:00Z",
@@ -8892,6 +8895,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
+      "/api/v1/artifacts/artifact-42/reviews",
     ]);
   });
 
@@ -9349,6 +9353,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/plan-9/versions/2") {
         return response({ markdown: "# Plan\n\nVersion two." });
       }
+      if (target.pathname === "/api/v1/artifacts/plan-9/reviews") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -9369,7 +9374,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(await read(2)).toEqual({
-      text: "# Plan\n\nVersion two.",
+      text: "# Plan\n\nVersion two.\n\nApproval: v2 was not approved",
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
@@ -9378,6 +9383,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
+      "/api/v1/artifacts/plan-9/reviews",
     ]);
   });
 
@@ -9722,6 +9728,7 @@ describe("executeDispatchTool", () => {
               ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-11-18T12:00:00Z" selected="[]" answer="Yes."}\nDrive?\n:::',
           });
         }
+        if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") return response([]);
         if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
         throw new Error(`unexpected request: ${target.pathname}`);
       };
@@ -12471,6 +12478,18 @@ describe("executeDispatchTool", () => {
           if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
             return response({ markdown: "# Spec", number: 3, sha256: hash });
           }
+          if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") {
+            return response([
+              {
+                version: 3,
+                state: state === "stale" ? "approved" : state,
+                actor: { kind: "user", id: "alice" },
+                created_at: "2026-11-01T12:00:00Z",
+                content_sha256: source === undefined ? null : hash,
+                content_sha256_source: source ?? null,
+              },
+            ]);
+          }
           if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
           throw new Error(`unexpected request: ${target.pathname}`);
         };
@@ -12488,7 +12507,9 @@ describe("executeDispatchTool", () => {
         const line = result.text.split("\n").find((row) => row.startsWith("Approval:"));
         if (source === undefined) {
           expect(line).not.toContain("content sha256:");
-          if (state === "approved") expect(line).toBe("Approval: approved v3 by alice");
+          if (state === "approved") {
+            expect(line).toBe("Approval: approved v3 by alice at 2026-11-01T12:00:00Z");
+          }
         } else {
           expect(line).toEndWith(
             `, content sha256:${hash}${source === "backfill" ? " (hashed after approval)" : ""}`
@@ -12556,15 +12577,15 @@ describe("executeDispatchTool", () => {
             ],
           });
         }
-        if (target.pathname === `/api/v1/artifacts/artifact-43/versions/${approval.version}`) {
-          return response({ markdown: "# Plan", number: approval.version, sha256: hash });
+        if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+          return response({ markdown: "# Plan", version: approval.latest_version });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
         throw new Error(`unexpected request: ${target.pathname}`);
       };
       const result = await executeDispatchTool({
         tool: "dispatch_doc_read",
-        args: { issue: "DSP-42", artifact: "plan.md", version: approval.version },
+        args: { issue: "DSP-42", artifact: "plan.md" },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -12611,8 +12632,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-43/versions/4") {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+      if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v1/references") return response(emptyGraph("artifact"));
@@ -12632,7 +12653,7 @@ describe("executeDispatchTool", () => {
 
     for (const result of [
       await run("dispatch_read", { issue: "DSP-42", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
     ]) {
       const line = result.text.split("\n").find((row) => row.startsWith("Approval:")) ?? "";
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12702,10 +12723,10 @@ describe("executeDispatchTool", () => {
         return response(projectPlan);
       }
       if (
-        target.pathname === "/api/v1/artifacts/artifact-43/versions/4" ||
-        target.pathname === "/api/v1/artifacts/artifact-91/versions/4"
+        target.pathname === "/api/v1/artifacts/artifact-43/text" ||
+        target.pathname === "/api/v1/artifacts/artifact-91/text"
       ) {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v1/artifacts/artifact-91/comments") return response([]);
@@ -12729,7 +12750,7 @@ describe("executeDispatchTool", () => {
 
     for (const result of [
       await run("dispatch_read", { issue: "DSP-42", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
     ]) {
       const line = approvalOf(result.text);
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12738,7 +12759,7 @@ describe("executeDispatchTool", () => {
     }
     for (const result of [
       await run("dispatch_read", { project: "DSP", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { project: "DSP", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { project: "DSP", artifact: "plan.md" }),
     ]) {
       const line = approvalOf(result.text);
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12809,8 +12830,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-43/versions/4") {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+      if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
@@ -12848,7 +12869,7 @@ describe("executeDispatchTool", () => {
         `Approval: approved v3 by plan review (${session}), changed since (now v4)`,
       ],
       [
-        await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+        await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
         `Approval: approved v3 by plan review (${session}), changed since (now v4)`,
       ],
       [
@@ -12961,6 +12982,96 @@ describe("executeDispatchTool", () => {
         `# Spec\n\nApproval: awaiting, waiting on ${waitingOn} (requested by session-1, ask ask-9)`
       );
     }
+  });
+
+  test("doc-read reports approval for the selected version while the live document awaits review", async () => {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const { pathname } = new URL(String(url));
+      if (pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          open_asks: [],
+          artifacts: [
+            {
+              id: "artifact-42",
+              slug: "spec",
+              name: "spec.md",
+              primary: true,
+              kind: "doc",
+              versions: [{ number: 10 }, { number: 11 }, { number: 12 }, { number: 13 }],
+              approval: {
+                state: "awaiting",
+                latest_version: 13,
+                version: 12,
+                by: { kind: "user", id: "alice" },
+                at: "2026-10-03T09:00:00Z",
+                ask_id: "ask-9",
+                requested_by: { kind: "session", id: "session-1" },
+                waiting_on: "human",
+              },
+            },
+          ],
+        });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/text") {
+        return response({ markdown: "# Current text", version: 13 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/10") {
+        return response({ markdown: "# Approved text", number: 10 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/11") {
+        return response({ markdown: "# Unreviewed text", number: 11 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/12") {
+        return response({ markdown: "# Approval carried forward", number: 12 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/reviews") {
+        return response([
+          {
+            artifact_id: "artifact-42",
+            version: 12,
+            state: "approved",
+            kind: "person",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-10-03T09:00:00Z",
+            carries_version: 10,
+          },
+          {
+            artifact_id: "artifact-42",
+            version: 10,
+            state: "approved",
+            kind: "person",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-10-01T12:30:00Z",
+          },
+        ]);
+      }
+      if (pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      throw new Error(`unexpected request: ${pathname}`);
+    };
+    const read = (version?: number) =>
+      executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { issue: "DSP-42", ...(version === undefined ? {} : { version }) },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      }).then((result) => result.text);
+
+    expect(await read()).toBe(
+      "# Current text\n\nApproval: awaiting, waiting on human (requested by session-1, ask ask-9)"
+    );
+    expect(await read(10)).toBe(
+      "# Approved text\n\nApproval: approved v10 by alice at 2026-10-01T12:30:00Z"
+    );
+    expect(await read(11)).toBe("# Unreviewed text\n\nApproval: v11 was not approved");
+    expect(await read(12)).toBe(
+      "# Approval carried forward\n\nApproval: approved v12 by alice, carried from v10 at 2026-10-03T09:00:00Z"
+    );
   });
 
   test("resolves a project artifact by its filename when the slug route 404s", async () => {
