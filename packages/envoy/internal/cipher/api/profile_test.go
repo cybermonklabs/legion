@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -107,59 +108,136 @@ func (s *profileServer) request(t *testing.T, name string, body map[string]any) 
 	return s.session(t, s.key, s.enrollmentID, http.MethodPost, "/v1/requests", body)
 }
 
-func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
-	t.Parallel()
-	tester := "WIDGETS_TEST_SESSION"
-	reviewer := "WIDGETS_REVIEW_SESSION"
-	profile := func(name, role, contents, maxGrant string) string {
-		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},"proxy":{"hosts":["api.github.com","uploads.github.com"],"headers":["Authorization"]},"maxGrant":%q}`, name, role, contents, maxGrant)
-	}
-	var machine *requests.Machine
-	var local *memory.Store
-	s := newTestServerWith(t, func(d *api.Deps) {
-		machine = d.Machine
-		local = d.Machine.Secrets.(*memory.Store)
-		local.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store,
-			policytest.ProfilesFile(profile(tester, "tester", "read", "5m500ms"), profile(reviewer, "reviewer", "write", "24h")), "legion-daemon")
+// roleSession is a broker serving the role profiles of a profiles file, from the sources it was
+// given, to one Legion pod whose role step its enrolling daemon sets. Its GitHub App minter
+// records each call, each of which is a GitHub request; its github-installations minter reads
+// the stored tokens and asks GitHub nothing.
+type roleSession struct {
+	*testServer
+	machine        *requests.Machine
+	local          *memory.Store
+	app            *gitHubAppFieldServer
+	id, daemon     string
+	key, daemonKey *ecdsa.PrivateKey
+}
+
+const roleInstallations = "ROLE_INSTALLATIONS"
+
+func roleProfile(name, source, role, contents, maxGrant string) string {
+	return fmt.Sprintf(`{"name":%q,"source":%q,"tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},"proxy":{"hosts":["api.github.com","uploads.github.com"],"headers":["Authorization"]},"maxGrant":%q}`, name, source, role, contents, maxGrant)
+}
+
+func roleSource(name, secretType string) memory.Secret {
+	return policytest.TypeSecret(name, policy.OwnerShared, policy.TierAgent, secretType, policytest.TypeValue(secretType))
+}
+
+func newRoleSession(t *testing.T, profiles string, sources ...memory.Secret) *roleSession {
+	t.Helper()
+	r := &roleSession{}
+	r.testServer = newTestServerWith(t, func(d *api.Deps) {
+		r.machine = d.Machine
+		r.local = d.Machine.Secrets.(*memory.Store)
+		for _, source := range sources {
+			r.local.Put(source)
+		}
+		cur := policytest.Roll(t, d.Machine.Policy, r.local, d.Machine.Store, profiles, "legion-daemon")
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: "legion-daemon"}
 		d.Machine.GitHubAppFieldRequesters = []string{"legion-daemon"}
 		d.Machine.GitHubAppFieldSecrets = []string{"APP_KEY"}
-		configureGitHubSessionTestAirlock(d)
+		r.app = configureGitHubSessionTestAirlock(d)
 	})
-	daemon, daemonKey := s.mintServiceLauncherCredential(t)
-	podUID, key := uuid.NewString(), newSigningKey(t)
-	status, body := s.launcher(t, daemonKey, daemon, http.MethodPost, "/v1/enrollments", map[string]any{
-		"kind": "pod", "runtime_id": podUID, "slot": "tester-g1", "thumbprint": thumbprintOf(t, key),
-		"pod_token": s.podToken(t, workerAccount, podUID), "claim": "legion-example-example-1-tester",
+	r.daemon, r.daemonKey = r.mintServiceLauncherCredential(t)
+	podUID := uuid.NewString()
+	r.key = newSigningKey(t)
+	status, body := r.launcher(t, r.daemonKey, r.daemon, http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "pod", "runtime_id": podUID, "slot": "tester-g1", "thumbprint": thumbprintOf(t, r.key),
+		"pod_token": r.podToken(t, workerAccount, podUID), "claim": "legion-example-example-1-tester",
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("enroll pod = %d %s, want 201", status, body)
 	}
-	id := decode[wireEnrolled](t, body).EnrollmentID
-	update := func(step, previous, role string, active bool) {
-		t.Helper()
-		body := map[string]any{"step": step, "previous_step": previous, "role": role, "active": active}
-		if status, got := s.launcher(t, daemonKey, daemon, http.MethodPut, "/v1/enrollments/"+id+"/github-role-step", body); status != http.StatusNoContent {
-			t.Fatalf("update GitHub role step = %d %s, want 204", status, got)
-		}
+	r.id = decode[wireEnrolled](t, body).EnrollmentID
+	return r
+}
+
+func (r *roleSession) update(t *testing.T, step, previous, role string, active bool) {
+	t.Helper()
+	body := map[string]any{"step": step, "previous_step": previous, "role": role, "active": active}
+	if status, got := r.launcher(t, r.daemonKey, r.daemon, http.MethodPut, "/v1/enrollments/"+r.id+"/github-role-step", body); status != http.StatusNoContent {
+		t.Fatalf("update GitHub role step = %d %s, want 204", status, got)
 	}
-	request := func(name string) (int, []byte) {
-		t.Helper()
-		return s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{
-			"request": signAgentSecretRequest(t, key, s.URL, "open the GitHub session socket", name),
-		})
+}
+
+func (r *roleSession) request(t *testing.T, name string) (int, []byte) {
+	t.Helper()
+	return r.session(t, r.key, r.id, http.MethodPost, "/v1/requests", map[string]any{
+		"request": signAgentSecretRequest(t, r.key, r.URL, "open the GitHub session socket", name),
+	})
+}
+
+func (r *roleSession) refuse(t *testing.T, name, code string) {
+	t.Helper()
+	if status, body := r.request(t, name); status != http.StatusForbidden || decode[wireError](t, body).Code != code {
+		t.Fatalf("request %s = %d %s, want 403 %s", name, status, body, code)
 	}
-	refuse := func(name, code string) {
-		t.Helper()
-		if status, body := request(name); status != http.StatusForbidden || decode[wireError](t, body).Code != code {
-			t.Fatalf("request %s = %d %s, want 403 %s", name, status, body, code)
-		}
+}
+
+// appCalls is how many tokens the GitHub App minter minted and how many metadata reads it
+// answered: GitHub's POST /app/installations/{id}/access_tokens and GET /app/installations.
+func (r *roleSession) appCalls() (minted, read int) {
+	r.app.mu.Lock()
+	defer r.app.mu.Unlock()
+	return len(r.app.minted), len(r.app.read)
+}
+
+// earlierGrant writes a live grant of the role profile name under step, and the placeholder its
+// release would have written, as a broker that served a role profile of any source wrote them,
+// and answers the grant and that placeholder, its proxy password.
+func (r *roleSession) earlierGrant(t *testing.T, name, step string) (grantID, password string) {
+	t.Helper()
+	set := r.machine.Policy.Get()
+	served := set.Secrets[name]
+	if served.Profile == nil || served.Profile.SessionPrincipal == nil {
+		t.Fatalf("the policy serves %s as %+v (refused: %+v), want a role profile", name, served, set.Refused)
 	}
+	kind, err := json.Marshal(map[string]any{"hosts": []string{"api.github.com", "uploads.github.com"}, "headers": []string{"Authorization"}, "sessionBound": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if password, err = placeholder.Mint(placeholder.Prefix); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.Pool.QueryRow(t.Context(), `with request as (
+			insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, decided_at, github_role_step)
+			values (gen_random_uuid(), $1::uuid, 'Use GitHub through the session socket', 'granted', $2, 300, now(), $3) returning id
+		), secret as (
+			insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind)
+			select id, $4, $5, $6, $7, $8::jsonb from request
+		), granted as (
+			insert into grants (id, request_id, enrollment_id, expires_at)
+			select gen_random_uuid(), id, $1::uuid, now() + interval '5 minutes' from request returning id
+		), held as (
+			insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
+			select $9, $10, id, $4, $11, now() + interval '5 minutes' from granted
+		)
+		select id from granted`,
+		r.id, set.Version, step, name, policy.Automatic, served.Source, served.ProfileDigest, string(kind),
+		placeholder.Hash(password), password, requests.GitHubSlot("acme")).Scan(&grantID); err != nil {
+		t.Fatalf("write the earlier grant of %s: %v", name, err)
+	}
+	return grantID, password
+}
+
+func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
+	t.Parallel()
+	tester := "WIDGETS_TEST_SESSION"
+	reviewer := "WIDGETS_REVIEW_SESSION"
+	r := newRoleSession(t, policytest.ProfilesFile(roleProfile(tester, roleInstallations, "tester", "read", "5m500ms"), roleProfile(reviewer, roleInstallations, "reviewer", "write", "24h")),
+		roleSource(roleInstallations, policy.TypeGitHubInstallations))
 	grant := func(profile string, lifetime time.Duration) string {
 		t.Helper()
-		status, body := request("GITHUB_SESSION")
+		status, body := r.request(t, "GITHUB_SESSION")
 		if status != http.StatusCreated && status != http.StatusOK {
 			t.Fatalf("request the GitHub session = %d %s, want grant", status, body)
 		}
@@ -167,11 +245,11 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		if created.GrantID == nil || created.State != "granted" {
 			t.Fatalf("role session request = %s, want granted", body)
 		}
-		if got := s.column(t, "select name from request_secrets where request_id=$1", created.RequestID); !reflect.DeepEqual(got, []string{profile}) {
+		if got := r.column(t, "select name from request_secrets where request_id=$1", created.RequestID); !reflect.DeepEqual(got, []string{profile}) {
 			t.Fatalf("selected profiles = %q, want [%s]", got, profile)
 		}
 		var grantedAt, expiresAt time.Time
-		if err := s.Store.Pool.QueryRow(t.Context(), `select created_at, expires_at from grants where id=$1`, *created.GrantID).
+		if err := r.Store.Pool.QueryRow(t.Context(), `select created_at, expires_at from grants where id=$1`, *created.GrantID).
 			Scan(&grantedAt, &expiresAt); err != nil {
 			t.Fatalf("read the %s grant's expiry: %v", profile, err)
 		}
@@ -182,32 +260,26 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	}
 	open := func(grantID, name string) string {
 		t.Helper()
-		return releasedGitHubSessionPlaceholder(t, s, machine, key, id, grantID, name)
+		return releasedGitHubSessionPlaceholder(t, r.testServer, r.machine, r.key, r.id, grantID, name)
 	}
 	requireClosed := func(password string) {
 		t.Helper()
-		if conn, err := machine.AirlockConnection(t.Context(), password); !errors.Is(err, requests.ErrGrantNotLive) {
+		if conn, err := r.machine.AirlockConnection(t.Context(), password); !errors.Is(err, requests.ErrGrantNotLive) {
 			t.Fatalf("previous GitHub session opened Airlock: %+v, %v; want GRANT_NOT_LIVE", conn, err)
 		}
 	}
-	refuse("GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
-	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{
-		"request":    signAgentSecretRequest(t, key, s.URL, "choose the legacy App profile", "APP_KEY"),
-		"github_app": map[string]any{"owner": "acme", "repositories": []string{"widgets"}},
-	}); status != http.StatusForbidden && status != http.StatusBadRequest {
-		t.Fatalf("legacy source selected a role profile = %d %s; want refusal", status, body)
-	}
-	update("N", "", "tester", true)
-	refuse(reviewer, "GITHUB_ROLE_STEP_REQUIRED")
-	refuse(tester, "GITHUB_ROLE_STEP_REQUIRED")
-	signed, err := record.Sign(key, s.URL, []record.AuthorizationDetail{{
+	r.refuse(t, "GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
+	r.update(t, "N", "", "tester", true)
+	r.refuse(t, reviewer, "GITHUB_ROLE_STEP_REQUIRED")
+	r.refuse(t, tester, "GITHUB_ROLE_STEP_REQUIRED")
+	signed, err := record.Sign(r.key, r.URL, []record.AuthorizationDetail{{
 		Type: record.KindAgentSecret, Identifier: "GITHUB_SESSION", Actions: []string{"inject"},
 		Locations: []string{"https://github.com/acme/widgets"},
 	}}, "open a targeted GitHub session", "", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusForbidden {
+	if status, body := r.session(t, r.key, r.id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusForbidden {
 		t.Fatalf("targeted session = %d %s, want refusal", status, body)
 	}
 	old := grant(tester, 5*time.Minute)
@@ -215,57 +287,100 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		t.Fatalf("the current step did not reuse its grant: %s, want %s", reused, old)
 	}
 	tooLong := 301
-	signed, err = record.Sign(key, s.URL, []record.AuthorizationDetail{{
+	signed, err = record.Sign(r.key, r.URL, []record.AuthorizationDetail{{
 		Type: record.KindAgentSecret, Identifier: "GITHUB_SESSION", Actions: []string{"inject"},
 	}}, "explicitly ask for a longer GitHub session", "", &tooLong, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusBadRequest ||
+	if status, body := r.session(t, r.key, r.id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusBadRequest ||
 		decode[wireError](t, body).Code != "GRANT_REQUIRES_LIFETIME" {
 		t.Fatalf("explicit 301-second request = %d %s, want 400 GRANT_REQUIRES_LIFETIME", status, body)
 	}
 	password := open(old, tester)
-	if grants, err := machine.ProxyGrantsOfEnrollment(t.Context(), id, "", []string{tester}); err != nil ||
+	values, _, err := r.machine.AirlockValues(t.Context(), old)
+	if err != nil || values[tester].Slots[requests.GitHubSlot("acme")] != "fixture-token-acme" {
+		t.Fatalf("the first call of the role grant = %+v, %v; want the token stored for acme", values, err)
+	}
+	if grants, err := r.machine.ProxyGrantsOfEnrollment(t.Context(), r.id, "", []string{tester}); err != nil ||
 		len(grants) != 1 || grants[0].GrantID != old {
 		t.Fatalf("live grant not discoverable through another Airlock connection: %v, %v", grants, err)
 	}
-	update("N+1", "N", "reviewer", true)
+	r.update(t, "N+1", "N", "reviewer", true)
 	requireClosed(password)
-	if grants, err := machine.ProxyGrantsOfEnrollment(t.Context(), id, "", []string{tester}); err != nil || len(grants) != 0 {
+	if grants, err := r.machine.ProxyGrantsOfEnrollment(t.Context(), r.id, "", []string{tester}); err != nil || len(grants) != 0 {
 		t.Fatalf("ended grant discovered through another Airlock connection: %v, %v", grants, err)
 	}
-	if status, body := s.session(t, key, id, http.MethodPost, "/v1/grants/"+old+"/values", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+	if status, body := r.session(t, r.key, r.id, http.MethodPost, "/v1/grants/"+old+"/values", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
 		t.Fatalf("release the previous role's grant = %d %s, want 403 GRANT_NOT_LIVE", status, body)
 	}
 	grant(reviewer, 12*time.Hour)
-	update("N+1", "", "", false)
-	refuse("GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
-	update("N+2", "N+1", "tester", true)
+	r.update(t, "N+1", "", "", false)
+	r.refuse(t, "GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
+	r.update(t, "N+2", "N+1", "tester", true)
 	currentGrant := grant(tester, 5*time.Minute)
 	if currentGrant == old {
 		t.Fatal("returning to a role reused its earlier grant")
 	}
 	currentPassword := open(currentGrant, tester)
-	local.Delete(policytest.ID("APP_KEY"))
-	if err := machine.Policy.Refresh(t.Context()); err != nil {
+	if minted, read := r.appCalls(); minted+read != 0 {
+		t.Fatalf("the role sessions asked the GitHub App minter for %d tokens and %d metadata reads, want none", minted, read)
+	}
+	r.local.Delete(policytest.ID(roleInstallations))
+	if err := r.machine.Policy.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	requireClosed(currentPassword)
-	if status, body := s.session(t, key, id, http.MethodPost, "/v1/grants/"+currentGrant+"/values", nil); status != http.StatusForbidden {
+	if status, body := r.session(t, r.key, r.id, http.MethodPost, "/v1/grants/"+currentGrant+"/values", nil); status != http.StatusForbidden {
 		t.Fatalf("release after its source vanished = %d %s, want refusal", status, body)
 	}
-	refuse("GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
-	path := "/v1/enrollments/" + id + "/github-role-step"
-	if status, body := s.launcher(t, daemonKey, daemon, http.MethodGet, path, nil); status != http.StatusOK {
+	r.refuse(t, "GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+	path := "/v1/enrollments/" + r.id + "/github-role-step"
+	if status, body := r.launcher(t, r.daemonKey, r.daemon, http.MethodGet, path, nil); status != http.StatusOK {
 		t.Fatalf("read the live enrollment's role = %d %s, want 200", status, body)
 	}
-	if _, err := s.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at = now() - interval '1 hour' where id=$1`, id); err != nil {
+	if _, err := r.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at = now() - interval '1 hour' where id=$1`, r.id); err != nil {
 		t.Fatal(err)
 	}
-	if status, body := s.launcher(t, daemonKey, daemon, http.MethodGet, path, nil); status != http.StatusGone ||
+	if status, body := r.launcher(t, r.daemonKey, r.daemon, http.MethodGet, path, nil); status != http.StatusGone ||
 		decode[wireError](t, body).Code != "GITHUB_ROLE_ENROLLMENT_ENDED" {
 		t.Fatalf("read the ended enrollment's role = %d %s, want 410 GITHUB_ROLE_ENROLLMENT_ENDED", status, body)
+	}
+}
+
+// TestAnAppKeyRoleProfileIsAbsentAndAsksGitHubNothing: a role profile of a GitHub App key is
+// refused GITHUB_SESSION_PROFILE_ABSENT, and a grant of it an earlier broker made is live at no
+// release, Airlock connection or first call, so neither asks the App minter anything.
+func TestAnAppKeyRoleProfileIsAbsentAndAsksGitHubNothing(t *testing.T) {
+	t.Parallel()
+	const tester = "WIDGETS_TEST_SESSION"
+	r := newRoleSession(t, policytest.ProfilesFile(roleProfile(tester, "APP_KEY", "tester", "read", "5m")),
+		roleSource("APP_KEY", policy.TypeGitHubApp))
+	r.update(t, "N", "", "tester", true)
+	if status, body := r.request(t, "GITHUB_SESSION"); status != http.StatusForbidden || decode[wireError](t, body).Code != "GITHUB_SESSION_PROFILE_ABSENT" {
+		t.Errorf("request the App key role's session = %d %s, want 403 GITHUB_SESSION_PROFILE_ABSENT", status, body)
+	}
+	grantID, password := r.earlierGrant(t, tester, "N")
+	if status, body := r.session(t, r.key, r.id, http.MethodPost, "/v1/grants/"+grantID+"/values", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Errorf("release the earlier App key role grant = %d %s, want 403 GRANT_NOT_LIVE", status, body)
+	}
+	if conn, err := r.machine.AirlockConnection(t.Context(), password); !errors.Is(err, requests.ErrGrantNotLive) {
+		t.Errorf("the earlier App key role grant opened Airlock: %+v, %v; want GRANT_NOT_LIVE", conn, err)
+	}
+	if grants, err := r.machine.ProxyGrantsOfEnrollment(t.Context(), r.id, "", []string{tester}); err != nil || len(grants) != 0 {
+		t.Errorf("the earlier App key role grant was found through another Airlock connection: %v, %v", grants, err)
+	}
+	if values, _, err := r.machine.AirlockValues(t.Context(), grantID); !errors.Is(err, requests.ErrGrantNotLive) {
+		t.Errorf("the earlier App key role grant's first call = %d values, %v; want GRANT_NOT_LIVE", len(values), err)
+	}
+	if minted, read := r.appCalls(); minted+read != 0 {
+		t.Errorf("the App key role asked the GitHub App minter for %d tokens and %d metadata reads, want none", minted, read)
+	}
+	if status, body := r.session(t, r.key, r.id, http.MethodPost, "/v1/requests", map[string]any{
+		"request":    signAgentSecretRequest(t, r.key, r.URL, "choose the legacy App profile", "APP_KEY"),
+		"github_app": map[string]any{"owner": "acme", "repositories": []string{"widgets"}},
+	}); status != http.StatusForbidden && status != http.StatusBadRequest {
+		t.Errorf("legacy source selected a role profile = %d %s; want refusal", status, body)
 	}
 }
 
@@ -297,10 +412,15 @@ func TestGitHubSessionPolicyRefusesMalformedOrAmbiguousRole(t *testing.T) {
 	}
 }
 
-func configureGitHubSessionTestAirlock(d *api.Deps) {
+func configureGitHubSessionTestAirlock(d *api.Deps) *gitHubAppFieldServer {
 	d.Machine.AirlockProxyURL, d.Machine.ProxyRoots = testProxyURL, func() string { return testCACertificate }
-	minter := &gitHubAppFieldServer{}
-	d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: minter.mint, Metadata: minter.metadata}}
+	app := &gitHubAppFieldServer{}
+	installations := secrets.GitHubInstallations{}
+	d.Machine.Minters = map[string]requests.TypeMinter{
+		policy.TypeGitHubApp:           {Mint: app.mint, Metadata: app.metadata},
+		policy.TypeGitHubInstallations: {Mint: installations.Mint, Metadata: installations.Metadata},
+	}
+	return app
 }
 
 func releasedGitHubSessionPlaceholder(t *testing.T, s *testServer, machine *requests.Machine, key *ecdsa.PrivateKey, id, grantID, name string) string {

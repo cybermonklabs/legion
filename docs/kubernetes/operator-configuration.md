@@ -623,8 +623,11 @@ each issue's pod (every role of it alike) and the image probe's.
 - **`runtime.kubernetes.agent_secrets.github_role_sessions`** routes managed `gh` calls from new role launches through the role's signed Cipher GitHub session.
   The default is `false`, so a daemon can deploy alongside a broker that serves enrollment and lacks the GitHub role-step route.
   Set it to `true` after the worker image supports GitHub role sessions, every broker replica serves the role-step route, and the profiles for every launched role are active.
+  Serve each role's profile from a `github-installations` secret, whose tokens Cipher's proxy carries without asking GitHub again.
+  Cipher refuses a role profile of a `github-app` or `github-app-kms` secret with `GITHUB_SESSION_PROFILE_ABSENT`, and a worker of that role keeps the GitHub route it uses with the setting `false`.
   A running worker keeps the setting from its own launch.
-  If Cipher is unreachable while the route is enabled, managed `gh` calls fail with a Cipher error.
+  Until a worker's first Cipher GitHub session is ready, its managed `gh` calls use the owner credential its launch provisioned, as with the setting `false`.
+  After that, if Cipher is unreachable, managed `gh` calls fail with a Cipher error.
 
 - For an off-cluster daemon, put a ServiceAccount token in `token_file`.
   Use a dedicated ServiceAccount that no running daemon uses and that `BROKER_SERVICE_LOGINS` lists for the service `launcher_service` names.

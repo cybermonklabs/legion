@@ -3,6 +3,7 @@ package requests
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -12,7 +13,11 @@ import (
 
 var ErrGitHubRoleStepRequired = errors.New("the enrolling daemon has not authorized this GitHub role step")
 
-// ErrGitHubSessionProfileAbsent means the role is live but has no GitHub profile.
+// ErrGitHubSessionProfileAbsent means Cipher serves the live role no GitHub session, so its worker
+// keeps the GitHub route it had without one: no profile names the role, or the role's profile is
+// served from a GitHub App key, whose release and first call would each ask GitHub for the App's
+// installations or a token. A role's session serves only a github-installations secret's tokens,
+// which a minter outside Cipher has already asked GitHub for.
 var ErrGitHubSessionProfileAbsent = errors.New("the active role has no GitHub session profile")
 
 type roleStepQuerier interface {
@@ -44,6 +49,9 @@ func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set
 		if name == "" {
 			return nil, "", ErrGitHubSessionProfileAbsent
 		}
+		if policy.ActsAsGitHubApp(set.Secrets[name].Type()) {
+			return nil, "", fmt.Errorf("%w: %s is served from a GitHub App key, and a role's session serves only %s tokens", ErrGitHubSessionProfileAbsent, name, policy.TypeGitHubInstallations)
+		}
 		if !isGitHubSessionProfile(set, name) {
 			return nil, "", ErrGitHubRoleStepRequired
 		}
@@ -63,7 +71,7 @@ func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set
 func isGitHubSessionProfile(set *policy.Set, name string) bool {
 	s := set.Secrets[name]
 	return s.Profile != nil && s.Profile.SessionPrincipal != nil && s.Profile.GitHub != nil &&
-		s.Proxy != "" && policy.ActsAsGitHubApp(s.Type()) &&
+		s.Proxy != "" && s.Type() == policy.TypeGitHubInstallations &&
 		s.Profile.GitHub.Value == "installations" && s.Profile.GitHub.Repositories == nil
 }
 

@@ -31,6 +31,8 @@ The three share one module, which pins their dependency versions, and one image;
   A worker in a terminal multiplexer enrolls its launch key through the daemon's launcher credential.
   Only the enrolling daemon can read or change the GitHub role step of an enrolled pod or pane.
   Cipher binds each GitHub session grant to its enrollment, role step and profile digest.
+  A GitHub session serves only a role profile of a `github-installations` secret, so neither its release nor its first call asks GitHub for anything, and its token never leaves Cipher.
+  Cipher refuses a role profile of a GitHub App key as absent, and its worker keeps the GitHub route it uses without a session.
   An ended enrollment and a refused launcher have distinct responses.
   The GitHub helper exits when the proxy refuses its current grant.
 

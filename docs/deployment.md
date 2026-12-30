@@ -67,6 +67,8 @@ That login must be allowed to request both Apps' broker secrets.
 A daemon started from a plain shell is no session: each `token_command` then fails with `NOT_A_SESSION` ([Troubleshooting](site/src/content/docs/broker/guides/troubleshooting.md)).
 
 For managed `gh` calls from new panes, set `LEGION_TMUX_GITHUB_BROKER_URL` to the Cipher origin after the broker serves the GitHub role-step route and the profiles for every role the daemon launches.
+Give each role's profile (a profile with `sessionPrincipal`) a `github-installations` source: Cipher's proxy then carries the pane's calls with the tokens that the source's minter already stored, and Cipher asks GitHub nothing more.
+Cipher refuses a role profile of a `github-app` or `github-app-kms` source `GITHUB_SESSION_PROFILE_ABSENT`, and that role's panes keep the token route they use without the URL.
 The daemon needs a supported machine identity.
 With the URL set, the daemon generates or loads its launcher key and logs its fingerprint at startup.
 Set Cipher's `BROKER_TMUX_LAUNCHER_THUMBPRINT` to that fingerprint before launching routed panes.
