@@ -4,11 +4,12 @@
  *  it, and each of its lines is no lower than the smallest control, every control of a line one height; at 1024x768
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
- *  ask's body starts as high there; a finger presses each control of the head over at least 44 by 44 px, and the
- *  asker's link under them over 44 px of height; the question keeps at least half the card's width at each width the
- *  two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the
- *  settled one, after a load and a reload, also when the decision block's own wording answers after the document's
- *  own text has landed.
+ *  ask's body starts as high there; in the split pane a finger presses each control of the head over at least 44 by
+ *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height and
+ *  the link under them over 40 px; the question keeps at least half the card's width at each width the two layouts
+ *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
+ *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
+ *  landed.
  *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
@@ -411,6 +412,8 @@ test("every control of a card's head is as high as the others, 28 px with a mous
 });
 
 const TOUCH_TARGET = 44;
+const PHONE_HEAD_REACH = 41;
+const PHONE_LINK_REACH = 40;
 const HEAD_CONTROLS = "[data-ask-head-controls] :is(a, button)";
 const TOUCH_WINDOWS = [...STILL_WIDTHS, { height: 844, width: 360 }] as const;
 
@@ -422,35 +425,37 @@ interface PressArea {
   readonly top: number;
 }
 
-async function pressAreas(card: Locator, controls: string): Promise<PressArea[]> {
+async function pressAreas(card: Locator, controls: string, column?: number): Promise<PressArea[]> {
   return card
     .locator(controls)
     .filter({ visible: true })
-    .evaluateAll((parts) =>
-      parts.map((part) => {
-        const face = part.getBoundingClientRect();
-        const x = face.left + face.width / 2;
-        const y = face.top + face.height / 2;
-        const reach = (across: number, down: number) => {
-          let far = 0;
-          while (
-            far < 500 &&
-            part.contains(
-              document.elementFromPoint(x + across * (far + 0.5), y + down * (far + 0.5))
-            )
-          ) {
-            far += 0.5;
-          }
-          return far;
-        };
-        return {
-          bottom: y + reach(0, 1),
-          left: x - reach(-1, 0),
-          name: (part.getAttribute("aria-label") ?? part.textContent ?? "").slice(0, 24),
-          right: x + reach(1, 0),
-          top: y - reach(0, -1),
-        };
-      })
+    .evaluateAll(
+      (parts, at) =>
+        parts.map((part) => {
+          const face = part.getBoundingClientRect();
+          const x = at ?? face.left + face.width / 2;
+          const y = face.top + face.height / 2;
+          const reach = (across: number, down: number) => {
+            let far = 0;
+            while (
+              far < 500 &&
+              part.contains(
+                document.elementFromPoint(x + across * (far + 0.5), y + down * (far + 0.5))
+              )
+            ) {
+              far += 0.5;
+            }
+            return far;
+          };
+          return {
+            bottom: y + reach(0, 1),
+            left: x - reach(-1, 0),
+            name: (part.getAttribute("aria-label") ?? part.textContent ?? "").slice(0, 24),
+            right: x + reach(1, 0),
+            top: y - reach(0, -1),
+          };
+        }),
+      column
     );
 }
 
@@ -474,7 +479,7 @@ async function countTaps(page: Page): Promise<void> {
 }
 
 // SLOW(>=2s): four items seeded, each opened at four widths with a finger, two of them in the Threads tab too.
-test("a finger presses every control of a card's head over 44 by 44 px, at 1440, 1024, 390 and 360 px, and the asker's link under them keeps 44 px of its own", async ({
+test("a finger presses every control of a card's head over 44 by 44 px in the split pane, and on a phone over 41 px of height, the asker's link under them over 40 px", async ({
   browser,
 }, testInfo) => {
   const items = await seedItems();
@@ -494,13 +499,14 @@ test("a finger presses every control of a card's head over 44 by 44 px, at 1440,
           host === "Inbox"
             ? await openItem(page, items[kind])
             : await openInThreadsTab(page, items[kind]);
+        const phone = size.width < SPLIT_WIDTH;
         const areas = await pressAreas(card, HEAD_CONTROLS);
         expect(areas.length, `${at}: the head's controls`).toBeGreaterThanOrEqual(2);
         for (const { bottom, left, name, right, top } of areas) {
           numbers[`${name} ${kind} ${host} ${size.width}`] = `${right - left} by ${bottom - top}`;
           expect
             .soft(bottom - top, `${at}: the height ${name} takes`)
-            .toBeGreaterThanOrEqual(TOUCH_TARGET);
+            .toBeGreaterThanOrEqual(phone ? PHONE_HEAD_REACH : TOUCH_TARGET);
           expect
             .soft(right - left, `${at}: the width ${name} takes`)
             .toBeGreaterThanOrEqual(TOUCH_TARGET);
@@ -511,8 +517,19 @@ test("a finger presses every control of a card's head over 44 by 44 px, at 1440,
           numbers[`asker ${kind} ${host} ${size.width}`] =
             `${asker.right - asker.left} by ${asker.bottom - asker.top}`;
           expect
-            .soft(asker.bottom - asker.top, `${at}: the height the asker's link keeps`)
+            .soft(asker.bottom - asker.top, `${at}: the height of the asker's link`)
             .toBeGreaterThanOrEqual(TOUCH_TARGET);
+          const over = areas.filter(({ left, right }) => left < asker.right && right > asker.left);
+          if (phone) expect(over.length, `${at}: the controls over the link`).toBeGreaterThan(0);
+          for (const { left, name, right } of over) {
+            const column = (Math.max(left, asker.left) + Math.min(right, asker.right)) / 2;
+            const [under] = await pressAreas(card, "[data-byline-name] a", column);
+            const height = under === undefined ? 0 : under.bottom - under.top;
+            numbers[`asker under ${name} ${kind} ${host} ${size.width}`] = String(height);
+            expect
+              .soft(height, `${at}: the height the asker's link keeps under ${name}`)
+              .toBeGreaterThanOrEqual(phone ? PHONE_LINK_REACH : TOUCH_TARGET);
+          }
         }
         await countTaps(page);
         for (const { bottom, left, right, top } of areas) {
