@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { writeLifecycleDispatchFixture } from "./fixtures/lifecycle-dispatch.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const downtimeTransport = new URL("./fixtures/downtime-transport.ts", import.meta.url).pathname;
@@ -23,25 +24,23 @@ test.each([false, true])(
       kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: "off" },
     });
     try {
-      for (const tool of ["dispatch", "envoy"]) {
-        writeFileSync(
-          join(directory, tool),
-          `#!/bin/sh
-if [ "\${1:-}" = comment ] && [ "\${2:-}" = --issue ] && [ "\${3:-}" = ALERTS-92 ]; then
-  cat >/dev/null
-  exit 0
-fi
-log="$PROXY_FIXTURE_${tool}"
-if [ "${tool}" = dispatch ] && [ "$PROXY_FAIL_FIRST_NOTICE" = 1 ] && [ ! -e "$log" ]; then
-  printf '%s\\n' "fixture refused first comment" > "$log"
-  exit 1
-fi
-printf '%s\\n' "$@" >> "$log"
-cat >> "$log"
+      writeLifecycleDispatchFixture(
+        directory,
+        `const log = process.env.PROXY_FIXTURE_dispatch;
+if (process.env.PROXY_FAIL_FIRST_NOTICE === "1" && !await Bun.file(log).exists()) {
+  await Bun.write(log, "fixture refused first comment\\n");
+  process.exit(1);
+}
+appendFileSync(log, process.argv.slice(2).join("\\n") + "\\n" + await Bun.stdin.text());`
+      );
+      writeFileSync(
+        join(directory, "envoy"),
+        `#!/bin/sh
+printf '%s\\n' "$@" >> "$PROXY_FIXTURE_envoy"
+cat >> "$PROXY_FIXTURE_envoy"
 `,
-          { mode: 0o700 }
-        );
-      }
+        { mode: 0o700 }
+      );
       writeFileSync(
         join(directory, "agent-secrets"),
         `#!/bin/sh
@@ -54,12 +53,22 @@ esac
       );
       function call(action: string, session: string = parent) {
         const result = Bun.spawnSync(
-          [process.execPath, "--preload", downtimeTransport, cli, action, "--config", configPath],
+          [
+            process.execPath,
+            "--no-env-file",
+            "--preload",
+            downtimeTransport,
+            cli,
+            action,
+            "--config",
+            configPath,
+          ],
           {
             env: {
-              ...process.env,
+              HOME: directory,
+              XDG_CONFIG_HOME: directory,
               OMP_SESSION_ID: session,
-              PATH: `${directory}:${process.env.PATH}`,
+              PATH: `${directory}:/usr/bin:/bin`,
               XDG_STATE_HOME: directory,
               ...attestDispatchFixture(directory, "http://127.0.0.1:32587"),
               OWNER_PROXY_DOWNTIME_ISSUE: "ALERTS-92",

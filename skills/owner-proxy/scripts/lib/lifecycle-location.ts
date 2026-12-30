@@ -92,21 +92,21 @@ export function readLedgerLocation(configPath?: string): string | undefined {
   return ledger;
 }
 
-export async function withLedgerLocationLock<T>(
-  configPath: string | undefined,
-  exclusive: boolean,
+async function withLock<T>(
+  path: string,
+  mode: string[],
+  conflict: string,
   action: () => T | Promise<T>
 ): Promise<T> {
-  const path = locationPath(configPath);
   if (!existsSync(dirname(path))) return action();
   const child = Bun.spawn(
     [
       "flock",
-      ...(exclusive ? ["--exclusive", "--nonblock"] : ["--shared", "--wait", "5"]),
+      ...mode,
       "--conflict-exit-code",
       "75",
       "--no-fork",
-      `${path}.lock`,
+      path,
       "sh",
       "-c",
       "printf 'locked\\n' && exec cat >/dev/null",
@@ -117,8 +117,7 @@ export async function withLedgerLocationLock<T>(
   const error = new Response(child.stderr).text();
   try {
     if ((await ready.read()).done) {
-      if ((await child.exited) === 75)
-        throw new Error("The ledger has an active writer or switch. Retry after it finishes");
+      if ((await child.exited) === 75) throw new Error(conflict);
       throw new Error((await error).trim() || "Could not lock the owner proxy ledger location");
     }
     return await action();
@@ -127,6 +126,31 @@ export async function withLedgerLocationLock<T>(
     ready.releaseLock();
     await child.exited;
   }
+}
+
+export async function withLedgerLocationLock<T>(
+  configPath: string | undefined,
+  exclusive: boolean,
+  action: () => T | Promise<T>
+): Promise<T> {
+  return withLock(
+    `${locationPath(configPath)}.lock`,
+    exclusive ? ["--exclusive", "--nonblock"] : ["--shared", "--wait", "5"],
+    "The ledger has an active writer or switch. Retry after it finishes",
+    action
+  );
+}
+
+export async function withLifecycleLock<T>(
+  configPath: string | undefined,
+  action: () => T | Promise<T>
+): Promise<T> {
+  return withLock(
+    `${locationPath(configPath)}.lifecycle.lock`,
+    ["--exclusive", "--wait", "30"],
+    "The owner proxy has another lifecycle command in progress. Retry after it finishes",
+    action
+  );
 }
 
 export function savedReportRoute(ref: string, receipt: ProxyEntry | undefined): ReportConfig {

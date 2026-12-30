@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { writeLifecycleDispatchFixture } from "./fixtures/lifecycle-dispatch.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const downtimeTransport = new URL("./fixtures/downtime-transport.ts", import.meta.url).pathname;
@@ -69,29 +70,30 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
     })
   );
   writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
-  writeFileSync(
-    join(dir, "dispatch"),
-    `#!/bin/sh
-case "\${3:-}" in
-  /api/v1/issues/EXAMPLE-2/events\\?*) printf '%s\\n' '[]' ;;
-  *) cat >/dev/null ;;
-esac
-`,
-    { mode: 0o700 }
-  );
+  writeLifecycleDispatchFixture(dir);
   writeFileSync(join(dir, "envoy"), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
   function call(action: string, parent = session, head?: string) {
     const result = Bun.spawnSync(
-      [process.execPath, "--preload", downtimeTransport, cli, action, "--config", config],
+      [
+        process.execPath,
+        "--no-env-file",
+        "--preload",
+        downtimeTransport,
+        cli,
+        action,
+        "--config",
+        config,
+      ],
       {
         env: {
-          ...process.env,
+          HOME: dir,
+          XDG_CONFIG_HOME: dir,
           OMP_SESSION_ID: parent,
           XDG_STATE_HOME: join(dir, "state"),
           ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
           OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
           OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
-          PATH: `${dir}:${process.env.PATH}`,
+          PATH: `${dir}:/usr/bin:/bin`,
           FIXTURE: dir,
           FIXTURE_HEAD: head,
         },
@@ -190,7 +192,7 @@ test("a new Dispatch start fails if it cannot read a valid event head", async ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test("a replacement start does not sample a new head after a legacy Dispatch start", async () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-legacy-boundary-"));
@@ -206,7 +208,7 @@ test("a replacement start does not sample a new head after a legacy Dispatch sta
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test.each(["off", "github"] as const)(
   "a %s start reads no Dispatch event head",

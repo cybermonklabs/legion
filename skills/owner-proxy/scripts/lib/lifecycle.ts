@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { readDispatchEventHead } from "../kinds/dispatch/source.ts";
 import { captureCommand } from "./commands.ts";
@@ -10,11 +11,22 @@ import {
   type ProxyConfig,
 } from "./config.ts";
 import { modeForGrantRequests } from "./config-mode.ts";
-import { newEntry } from "./entry.ts";
-import { ownerProxyRole, proxySession, reportUsingLedger } from "./failure-report.ts";
-import { type Ledger, LedgerConflictError, openLedger } from "./ledger.ts";
+import {
+  proveDowntime,
+  provenLegacyStop,
+  publishDowntime,
+  routeHeartbeat,
+} from "./downtime-request.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import {
+  ownerProxyRole,
+  proxySession,
+  type ReportConfig,
+  reportUsingLedger,
+} from "./failure-report.ts";
+import { runMonitoring, sendHeartbeat } from "./heartbeat.ts";
+import { type Ledger, LedgerConflictError, latestStopRequest, openLedger } from "./ledger.ts";
 import { requestGrants } from "./lifecycle-grants.ts";
-import { runStartHooks, runStopHooks } from "./lifecycle-hooks.ts";
 import {
   readLedgerLocation,
   requireCurrentLedger,
@@ -23,11 +35,15 @@ import {
   writeLedgerLocation,
 } from "./lifecycle-location.ts";
 import { readGrantProjectRepositories } from "./lifecycle-projects.ts";
-import { type LifecycleFields, lifecycleState, stopLifecycle } from "./lifecycle-state.ts";
+import {
+  type LifecycleFields,
+  lifecycleState,
+  stopLifecycle,
+  stopWork,
+} from "./lifecycle-state.ts";
 import { statusOf } from "./lifecycle-status.ts";
 import { pendingReports } from "./wake-reports.ts";
 
-export { registerStartHook, registerStopHook } from "./lifecycle-hooks.ts";
 export { readGrantProjectRepositories, readProjectRepositories } from "./lifecycle-projects.ts";
 export { lifecycleState, stopAction, stopWork } from "./lifecycle-state.ts";
 
@@ -48,6 +64,135 @@ function stopLedger(ledger: Ledger) {
   };
 }
 
+function downtimePublished(records: readonly ProxyEntry[], nonce: string) {
+  return records.some(
+    (entry) =>
+      entry.kind === "proxy" && entry.type === "report" && entry.downtime_published === nonce
+  );
+}
+
+async function publishAndRecord(
+  config: ReportConfig,
+  ledger: Ledger,
+  nonce: string,
+  stopId?: string
+) {
+  await publishDowntime(config.owner.github.toLowerCase(), nonce);
+  const session = proxySession();
+  await ledger.append(
+    newEntry({
+      type: "report",
+      kind: "proxy",
+      downtime_published: nonce,
+      downtime_legacy_stop_id: stopId,
+      session,
+      actor: session,
+    })
+  );
+}
+
+async function pulseRunningProxy(
+  config: ProxyConfig,
+  ledger: Ledger,
+  records: readonly ProxyEntry[],
+  start: ProxyEntry,
+  session: string,
+  now: number
+) {
+  const sessions = new Set([session, start.session]);
+  let nonce = typeof start.downtime_nonce === "string" ? start.downtime_nonce : undefined;
+  const ready = nonce !== undefined && downtimePublished(records, nonce);
+  const marker = await runMonitoring(config, "start", () => routeHeartbeat(config, sessions)).catch(
+    (error: unknown) => {
+      if (nonce && !ready) throw error;
+      console.error(String(error));
+      return undefined;
+    }
+  );
+  await sendHeartbeat(config, session, now);
+  if (ready) return;
+  if (!nonce && marker?.action === "start") nonce = marker.nonce;
+  if (!nonce && marker?.action === "stop") {
+    const hex = createHash("sha256").update(start.id).digest("hex");
+    nonce = hex.slice(0, 32).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
+  }
+  if (!nonce || downtimePublished(records, nonce)) return;
+  await runMonitoring(config, "start", async () => {
+    await proveDowntime(config, "start", nonce, sessions, marker);
+    await publishAndRecord(config, ledger, nonce);
+  });
+}
+
+async function finishOwnerStop(
+  config: ReportConfig,
+  ledger: Ledger,
+  records: readonly ProxyEntry[],
+  request: { entry: ProxyEntry; nonce: string; reason: string }
+) {
+  if (downtimePublished(records, request.nonce)) return stopWork(records);
+  return runMonitoring(config, "stop", async () => {
+    const sessions = new Set([proxySession(), request.entry.session]);
+    await proveDowntime(config, "stop", request.nonce, sessions);
+    const pending = await stopLifecycle(stopLedger(ledger), request.reason);
+    await publishAndRecord(config, ledger, request.nonce);
+    return pending;
+  });
+}
+
+export async function reconcileWakeLifecycle(
+  config: ProxyConfig,
+  ledger: Ledger,
+  records: ProxyEntry[],
+  session: string,
+  now: Date,
+  periodic: boolean
+) {
+  const { active, start, stop } = lifecycleState(records);
+  const request = latestStopRequest(records);
+  if (request) {
+    if (!periodic || downtimePublished(records, request.nonce)) return records;
+    try {
+      await finishOwnerStop(
+        savedReportRoute(config.ledger, request.entry),
+        ledger,
+        records,
+        request
+      );
+    } catch (error) {
+      console.error(String(error));
+      records = await ledger.readDays();
+      if (lifecycleState(records).active) {
+        try {
+          await sendHeartbeat(config, session, now.getTime(), true);
+        } catch (intakeError) {
+          console.error(String(intakeError));
+        }
+      }
+      return records;
+    }
+    return ledger.readDays();
+  }
+  try {
+    if (periodic && active && start) {
+      await pulseRunningProxy(config, ledger, records, start, session, now.getTime());
+    } else if (
+      periodic &&
+      !active &&
+      stop &&
+      typeof start?.downtime_nonce !== "string" &&
+      !records.some((entry) => entry.downtime_legacy_stop_id === stop.id)
+    ) {
+      await runMonitoring(config, "stop", async () => {
+        const nonce = await provenLegacyStop(config, stop, session);
+        if (nonce) await publishAndRecord(config, ledger, nonce, stop.id);
+      });
+    }
+  } catch (error) {
+    console.error(String(error));
+  }
+  return records;
+}
+
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
@@ -58,7 +203,13 @@ export async function runStart(args: string[], configPath?: string) {
   const session = proxySession();
   const role = ownerProxyRole(config);
   let start = prior;
-  if (!active || start?.session !== session || start.config_at !== config.changed_at) {
+  writeLedgerLocation(config.path, config.ledger);
+  if (
+    !active ||
+    latestStopRequest(records) ||
+    start?.session !== session ||
+    start.config_at !== config.changed_at
+  ) {
     const mode = (kind: Kind, project?: string) =>
       modeForGrantRequests(config, records, kind, project);
     const grants = await requestGrants(
@@ -93,6 +244,7 @@ export async function runStart(args: string[], configPath?: string) {
         grants,
         ...boundary,
         config_at: config.changed_at,
+        downtime_nonce: randomUUID(),
         graph_records: config.graph.recordsProject
           ? `dispatch://${config.graph.recordsProject}`
           : undefined,
@@ -104,8 +256,7 @@ export async function runStart(args: string[], configPath?: string) {
       })
     );
   }
-  writeLedgerLocation(config.path, config.ledger);
-  await runStartHooks(config);
+  await pulseRunningProxy(config, ledger, records, start, session, Date.now());
   return { started: start.id, role, grants: start.grants };
 }
 
@@ -116,6 +267,16 @@ export async function stopForConfigError(configPath: string | undefined, error: 
   const ledger = openLedger(ref);
   const records = await ledger.readDays();
   const state = lifecycleState(records);
+  const request = latestStopRequest(records);
+  if (request && !downtimePublished(records, request.nonce)) {
+    const pending = await finishOwnerStop(
+      savedReportRoute(ref, request.entry),
+      ledger,
+      records,
+      request
+    );
+    return { stopped: true, reason: request.reason, pending };
+  }
   const route =
     records.findLast(
       (record) => record.type === "ledger_switch" && record.start_id === state.start?.id
@@ -163,8 +324,37 @@ export async function runStop(args: string[], configPath?: string) {
   }
   const ref = readLedgerLocation(config.path) ?? config.ledger;
   const ledger = openLedger(ref);
-  const pending = await stopLifecycle(stopLedger(ledger), values.reason ?? "Owner requested stop");
-  await runStopHooks({ ...config, ledger: ref });
+  writeLedgerLocation(config.path, ref);
+  const records = await ledger.readDays();
+  let request = latestStopRequest(records);
+  if (!request) {
+    const session = proxySession();
+    const nonce = randomUUID();
+    const reason = values.reason ?? "Owner requested stop";
+    const { owner, report_to, report_project } = config;
+    const entry = await ledger.append(
+      newEntry({
+        type: "report",
+        kind: "proxy",
+        stop_nonce: nonce,
+        stop_reason: reason,
+        report_route: {
+          owner,
+          ...(report_to && { report_to }),
+          ...(report_project && { report_project }),
+        },
+        session,
+        actor: session,
+      })
+    );
+    request = { entry, nonce, reason };
+  }
+  const pending = await finishOwnerStop(
+    savedReportRoute(ref, request.entry),
+    ledger,
+    records,
+    request
+  );
   return { stopped: true, draining: pending.length > 0, pending };
 }
 

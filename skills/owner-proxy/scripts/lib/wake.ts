@@ -20,9 +20,17 @@ import { sendFailure } from "./failure-delivery.ts";
 import { deliverFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
-import { openLedger } from "./ledger.ts";
-import { readGrantProjectRepositories, stopForConfigError } from "./lifecycle.ts";
-import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
+import { latestStopRequest, openLedger } from "./ledger.ts";
+import {
+  readGrantProjectRepositories,
+  reconcileWakeLifecycle,
+  stopForConfigError,
+} from "./lifecycle.ts";
+import {
+  requireCurrentLedger,
+  requireReportDestination,
+  withLifecycleLock,
+} from "./lifecycle-location.ts";
 import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
@@ -98,22 +106,38 @@ export async function wakeCommand(args: string[], configPath?: string) {
   if (input !== undefined && input !== "-")
     throw new Error("Use --github-event-json - to read a GitHub delivery");
   const githubDelivery = input ? readDelivery(JSON.parse(await Bun.stdin.text())) : undefined;
-  let config: ProxyConfig;
-  try {
-    config = loadConfig(configPath);
-  } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    await stopForConfigError(configPath, error);
-    return { stopped: true, error: error.message };
-  }
-  await requireReportDestination(config);
-  const ledger = openLedger(requireCurrentLedger(config));
-  let records = await ledger.readDays();
-  const now = new Date();
-  const session =
-    process.env.OMP_SESSION_ID ??
-    process.env.ENVOY_SESSION_ID ??
-    process.env.CLAUDE_CODE_SESSION_ID;
+  const observation = await withLifecycleLock(configPath, async () => {
+    let config: ProxyConfig;
+    try {
+      config = loadConfig(configPath);
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      await stopForConfigError(configPath, error);
+      return { configError: error.message };
+    }
+    const ledger = openLedger(requireCurrentLedger(config));
+    let records = await ledger.readDays();
+    if (!latestStopRequest(records)) await requireReportDestination(config);
+    const now = new Date();
+    const session =
+      process.env.OMP_SESSION_ID ??
+      process.env.ENVOY_SESSION_ID ??
+      process.env.CLAUDE_CODE_SESSION_ID;
+    if (session) {
+      records = await reconcileWakeLifecycle(
+        config,
+        ledger,
+        records,
+        session,
+        now,
+        !githubDelivery
+      );
+    }
+    return { config, ledger, records, now, session };
+  });
+  if ("configError" in observation) return { stopped: true, error: observation.configError };
+  const { config, ledger, now, session } = observation;
+  let { records } = observation;
   const active = session ? { config, ledger, now, session } : undefined;
   const claimedGraphAsks = graphClaims(config, registeredKind("graph_items")?.source);
   let writes: Promise<unknown> = Promise.resolve();
@@ -136,11 +160,9 @@ export async function wakeCommand(args: string[], configPath?: string) {
       const scope = scopeSource(source, config, () => records, claimedGraphAsks, dispatchFallback);
       return scope ? [scope] : [];
     });
-  let sources = scopedSources();
+  const stopRequested = latestStopRequest(records) !== undefined;
+  let sources = stopRequested ? [] : scopedSources();
   const lifecycle = records.findLast(({ type }) => type === "start" || type === "stop");
-  if (active && !githubDelivery && lifecycle?.type === "start") {
-    for (const hook of wakeHooks) await hook.onPeriodicWake?.(active);
-  }
   if (
     active &&
     !githubDelivery &&
@@ -185,6 +207,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     dispatch: dispatchActive ? dispatchReplaySource(config, dispatchFallback) : undefined,
   };
   const result = await runWake(runtime);
+  if (stopRequested) result.stopped = true;
   if (active && result.wake && !githubDelivery && !result.stopped) {
     const latest = wakeHooks.some(({ scheduledWork }) => scheduledWork)
       ? await ledger.readDays()

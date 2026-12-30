@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { writeLifecycleDispatchFixture } from "./fixtures/lifecycle-dispatch.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const downtimeTransport = new URL("./fixtures/downtime-transport.ts", import.meta.url).pathname;
@@ -135,27 +136,28 @@ for (const [loss, kind, project] of [
         ])
       );
       writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
-      writeFileSync(
-        join(dir, "dispatch"),
-        `#!/bin/sh
-case "\${3:-}" in
-  /api/v1/issues/EXAMPLE-2/events\\?*) printf '%s\\n' '[]' ;;
-  *) cat >/dev/null ;;
-esac
-`,
-        { mode: 0o700 }
-      );
+      writeLifecycleDispatchFixture(dir);
       writeFileSync(join(dir, "envoy"), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
       async function invoke(action: string, phase: string) {
         const child = Bun.spawn(
-          [process.execPath, "--preload", downtimeTransport, cli, action, "--config", config],
+          [
+            process.execPath,
+            "--no-env-file",
+            "--preload",
+            downtimeTransport,
+            cli,
+            action,
+            "--config",
+            config,
+          ],
           {
             env: {
-              ...process.env,
+              HOME: dir,
+              XDG_CONFIG_HOME: dir,
               OMP_SESSION_ID: session,
               XDG_STATE_HOME: join(dir, "state"),
               ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
-              PATH: `${dir}:${process.env.PATH}`,
+              PATH: `${dir}:/usr/bin:/bin`,
               OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
               FIXTURE_SELF: self,
               FIXTURE_PHASE: phase,

@@ -81,7 +81,23 @@ function ordered(entries: ProxyEntry[]): ProxyEntry[] {
   return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }
 
+export function latestStopRequest(records: readonly ProxyEntry[]) {
+  const start = records.findLastIndex((entry) => entry.kind === "proxy" && entry.type === "start");
+  for (let index = records.length - 1; index > start; index--) {
+    const entry = records[index];
+    if (
+      entry?.kind === "proxy" &&
+      entry.type === "report" &&
+      typeof entry.stop_nonce === "string" &&
+      typeof entry.stop_reason === "string"
+    ) {
+      return { entry, nonce: entry.stop_nonce, reason: entry.stop_reason };
+    }
+  }
+}
+
 export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
+  if (latestStopRequest(entries)) return true;
   return (
     entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop"
   );

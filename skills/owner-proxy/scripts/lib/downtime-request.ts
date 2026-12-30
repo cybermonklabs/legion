@@ -1,21 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
-import type { ProxyConfig } from "./config.ts";
+import type { ProxyEntry } from "./entry.ts";
+import type { ReportConfig } from "./failure-report.ts";
 import { field } from "./json.ts";
 
 const metadata =
   "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
 const publish =
   "https://us-central1-pubsub.googleapis.com/v1/projects/theorem-agent-infra/topics/owner-proxy-downtime:publish";
-type Action = "start" | "stop";
-type Marker = { action: Action | "route"; nonce: string; reportTo: string };
+export type DowntimeAction = "start" | "stop";
+type Marker = {
+  action: DowntimeAction | "route";
+  nonce: string;
+  reportTo: string;
+  session: string;
+  createdAt: number;
+};
 const issueKey = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 const dispatchOptions = () => ({
   timeoutMs: 10_000,
   env: { ...process.env, DISPATCH_TOKEN_BROKER: "1" },
 });
 
-function lifecycleIssue(config: ProxyConfig): string {
+function lifecycleIssue(config: ReportConfig): string {
   const issue = process.env.OWNER_PROXY_DOWNTIME_ISSUE?.replace(/^dispatch:\/\//, "");
   if (!issue || !issueKey.test(issue)) {
     throw new Error("OWNER_PROXY_DOWNTIME_ISSUE must name a Dispatch issue");
@@ -30,7 +37,7 @@ function lifecycleIssue(config: ProxyConfig): string {
   return issue;
 }
 
-function reportDestination(config: ProxyConfig): string {
+function reportDestination(config: ReportConfig): string {
   const reportTo = config.report_to?.replace(/^dispatch:\/\//, "");
   if (reportTo !== undefined && !issueKey.test(reportTo)) {
     throw new Error("report_to must name a Dispatch issue");
@@ -42,28 +49,40 @@ async function writeMarker(
   issue: string,
   owner: string,
   action: Marker["action"],
-  reportTo: string
+  reportTo: string,
+  nonce: string,
+  sessions: ReadonlySet<string>
 ) {
-  const nonce = randomUUID();
   const marker = await captureCommand(
     ["dispatch", "comment", "--issue", issue, "--clear-mentions", "--body-file", "-"],
     { ...dispatchOptions(), stdin: `owner-proxy ${owner} ${action} ${nonce} ${reportTo}` }
   );
   if (marker.code !== 0) throw new Error(`Dispatch lifecycle marker exited ${marker.code}`);
-  return nonce;
+  const proof = await readLatestMarkers(
+    issue,
+    owner,
+    sessions,
+    action === "route" ? "route" : "lifecycle"
+  );
+  const verified = action === "route" ? proof.route : proof.lifecycle;
+  if (verified?.action !== action || verified.nonce !== nonce || verified.reportTo !== reportTo) {
+    throw new Error(`Dispatch did not show the proven ${action} marker`);
+  }
 }
 
 function readMarker(
   event: unknown,
   issue: string,
   owner: string,
-  session: string
+  sessions: ReadonlySet<string>
 ): Marker | undefined {
   if (field(event, "type") !== "comment.created" || field(event, "issue_key") !== issue) return;
   const actor = field(event, "actor");
+  const session = field(actor, "id");
   if (
     field(actor, "kind") !== "session" ||
-    field(actor, "id") !== session ||
+    typeof session !== "string" ||
+    !sessions.has(session) ||
     field(actor, "proven") !== true
   )
     return;
@@ -83,11 +102,23 @@ function readMarker(
     reportTo &&
     (action === "start" || action === "stop" || action === "route")
   ) {
-    return { action, nonce, reportTo };
+    const createdAt = field(event, "created_at");
+    return {
+      action,
+      nonce,
+      reportTo,
+      session,
+      createdAt: typeof createdAt === "string" ? Date.parse(createdAt) : NaN,
+    };
   }
 }
 
-async function readLatestMarkers(issue: string, owner: string, session: string) {
+async function readLatestMarkers(
+  issue: string,
+  owner: string,
+  sessions: ReadonlySet<string>,
+  target: "both" | "route" | "lifecycle" = "both"
+) {
   let route: Marker | undefined;
   let lifecycle: Marker | undefined;
   let before: number | undefined;
@@ -100,11 +131,13 @@ async function readLatestMarkers(issue: string, owner: string, session: string) 
     }, path);
     if (!Array.isArray(events)) throw new Error("Dispatch did not return an issue event list");
     for (const event of events) {
-      const marker = readMarker(event, issue, owner, session);
+      const marker = readMarker(event, issue, owner, sessions);
       if (!marker) continue;
-      route ??= marker;
-      if (marker.action !== "route") lifecycle ??= marker;
-      if (route && lifecycle) return { route, lifecycle };
+      if (marker.action === "route") route ??= marker;
+      else lifecycle ??= marker;
+      if ((lifecycle || target === "route") && (route || target === "lifecycle")) {
+        return { route, lifecycle };
+      }
     }
     if (events.length < limit) return { route, lifecycle };
     const next = field(events.at(-1), "seq");
@@ -120,23 +153,55 @@ async function readLatestMarkers(issue: string, owner: string, session: string) 
   }
 }
 
-export async function requestDowntime(config: ProxyConfig, action: Action) {
-  const issue = lifecycleIssue(config);
-  const owner = config.owner.github.toLowerCase();
-  const nonce = await writeMarker(issue, owner, action, reportDestination(config));
-  await publishDowntime(owner, nonce);
-}
-
-export async function refreshDowntime(config: ProxyConfig, session: string) {
+export async function routeHeartbeat(config: ReportConfig, sessions: ReadonlySet<string>) {
   const issue = lifecycleIssue(config);
   const owner = config.owner.github.toLowerCase();
   const reportTo = reportDestination(config);
-  const { lifecycle, route } = await readLatestMarkers(issue, owner, session);
-  if (route?.reportTo !== reportTo) await writeMarker(issue, owner, "route", reportTo);
-  if (lifecycle?.action === "start") await publishDowntime(owner, lifecycle.nonce);
+  const { route, lifecycle } = await readLatestMarkers(issue, owner, sessions);
+  if (route?.reportTo !== reportTo) {
+    await writeMarker(issue, owner, "route", reportTo, randomUUID(), sessions);
+  }
+  return lifecycle;
 }
 
-async function publishDowntime(owner: string, nonce: string) {
+export async function proveDowntime(
+  config: ReportConfig,
+  action: DowntimeAction,
+  nonce: string,
+  sessions: ReadonlySet<string>,
+  lifecycle?: Marker
+) {
+  const issue = lifecycleIssue(config);
+  const owner = config.owner.github.toLowerCase();
+  const latest =
+    lifecycle ?? (await readLatestMarkers(issue, owner, sessions, "lifecycle")).lifecycle;
+  if (latest?.action === action && latest.nonce === nonce) return;
+  await writeMarker(issue, owner, action, reportDestination(config), nonce, sessions);
+}
+
+export async function provenLegacyStop(
+  config: ReportConfig,
+  stop: Pick<ProxyEntry, "session" | "at">,
+  session: string
+) {
+  const issue = lifecycleIssue(config);
+  const owner = config.owner.github.toLowerCase();
+  const { lifecycle } = await readLatestMarkers(
+    issue,
+    owner,
+    new Set([session, stop.session]),
+    "lifecycle"
+  );
+  if (
+    lifecycle?.action === "stop" &&
+    lifecycle.session === stop.session &&
+    lifecycle.createdAt >= Date.parse(stop.at)
+  ) {
+    return lifecycle.nonce;
+  }
+}
+
+export async function publishDowntime(owner: string, nonce: string) {
   const identity = await fetch(metadata, {
     headers: { "Metadata-Flavor": "Google" },
     signal: AbortSignal.timeout(5_000),
