@@ -133,6 +133,8 @@ const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 
 var SearchPresentTextsForTest = searchPresentTexts
 
+var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
+
 var ShapedCommentShapeForTest = (*ShapedComment).Shape
 
 type SuccessorForTest = Successor
