@@ -163,7 +163,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
 		}
 	}
-	stopLease := s.keepGoingRunLeased(ctx, cancel, request.ID)
+	stopLease := s.keepGoingRunLeased(answering, cancel, request.ID)
 	defer stopLease()
 	hold := s.holdShortCard(answering, cancel, request)
 	if hold == nil {

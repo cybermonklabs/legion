@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type interactionCredential struct {
@@ -70,10 +71,11 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 
 func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	answerer := &heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
 	server := directServer(deps)
 	requireInteractionDeclared(t, database)
-	run, comment := requireARunIsReadByTheCredentialThatRecordedIt(t, handler, server, database)
+	run, comment := requireARunIsReadByTheCredentialThatRecordedIt(t, handler, server, database, answerer)
 	requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t, database, run, comment)
 	requireAProjectedRowIsWrittenInItsNodesTransaction(t, server, database)
 	requireTwoFrameWritersQueueAtTheRunsNode(t, server, database)
@@ -93,7 +95,7 @@ func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	}
 }
 
-func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.Handler, server *server, database *store.Store) (string, string) {
+func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.Handler, server *server, database *store.Store, answerer *heldWindowAnswerer) (string, string) {
 	ctx := context.Background()
 	pool := database.Pool
 	const words = "Which credential reads the run that wrote this comment?"
@@ -143,8 +145,8 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("ask under alice's personal token: status=%d body=%s", asked.Code, asked.Body.String())
 	}
 	run := decodeBody[askedRun](t, asked).ID
-	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
-	runLeaseAhead(t, database, run)
+	answering := testwait.Receive(t, "the model call of the run alice's token recorded, which holds it live", answerer.entered)
+	defer close(answering.reply)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
 	written := alice.request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "The comment alice's token wrote for its run.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},

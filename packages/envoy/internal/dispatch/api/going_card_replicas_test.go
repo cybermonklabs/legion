@@ -12,7 +12,7 @@ import (
 
 func TestShortCardCancellationStopsModelOnAnotherReplica(t *testing.T) {
 	t.Parallel()
-	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	model := &heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
 	first, _, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: model})
 	second := http.NewServeMux()
 	t.Cleanup(Register(second, t.Context(), deps).Wait)
@@ -45,7 +45,7 @@ func (h heldReplicaCard) Run(ctx context.Context, _ going.Request, _ func(going.
 func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T) {
 	t.Parallel()
 	old := heldReplicaCard{started: make(chan context.Context, 1), drain: make(chan struct{})}
-	fresh := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	fresh := &heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
 	first, db, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: old})
 	second := http.NewServeMux()
 	deps.Answerer = fresh

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -259,7 +260,8 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	t.Parallel()
 	requireOnlyTheFiveKindsTakeAuthor(t)
 
-	rig := newReasoningRig(t)
+	answerer := &heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	rig := newReasoningRigOn(t, testServerOptions{answerer: answerer})
 	ctx := context.Background()
 	const alice, bob = "alice", "bob"
 	resolver := directServer(Deps{Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token")})
@@ -384,7 +386,8 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, created("her run of the command bar", dispatchRequest(t, rig.handler, http.MethodPost,
 		"/api/v2/going-requests", map[string]any{"words": hiddenRunWords}, alice), http.StatusCreated))
-	runLeaseAhead(t, rig.database, run.ID)
+	answering := testwait.Receive(t, "the model call of her run, which holds it live", answerer.entered)
+	defer close(answering.reply)
 	comment := decodeBody[writtenRecord](t, created("a comment under her run's header", requestForRun(t, rig.handler, http.MethodPost,
 		"/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": runCommentBody}, alice, run.ID), http.StatusCreated)).ID
 	commentAddress := "dispatch://" + rig.issue + "/comment/" + comment

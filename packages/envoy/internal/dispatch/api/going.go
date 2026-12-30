@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const goingRequestColumns = `id::text, author, project, words, created_at, ends_at`
@@ -269,17 +270,28 @@ func (s *server) runLease() time.Duration {
 }
 
 var goingRunRenewal = `
-	update going_requests r set ends_at = now() + make_interval(secs => $2)
-	where r.id = $1::uuid and r.ends_at > now() and ` + graphstore.RunEndingSQL("r.id") + ` is null`
+	update going_requests r set ends_at = clock_timestamp() + make_interval(secs => $2)
+	where r.id = $1::uuid and r.ends_at > clock_timestamp() and ` + graphstore.RunEndingSQL("r.id") + ` is null`
 
 func renewGoingRun(ctx context.Context, pool *store.Pool, id string, lease time.Duration) (bool, error) {
-	renewed, err := pool.Exec(ctx, goingRunRenewal, id, lease.Seconds())
-	return renewed.RowsAffected() == 1, err
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select from going_requests where id = $1::uuid for no key update`, id); err != nil {
+		return false, err
+	}
+	renewed, err := tx.Exec(ctx, goingRunRenewal, id, lease.Seconds())
+	if err != nil {
+		return false, err
+	}
+	return renewed.RowsAffected() == 1, tx.Commit(ctx)
 }
 
 func (s *server) keepGoingRunLeased(ctx context.Context, cancel context.CancelCauseFunc, id string) func() {
 	lease := s.runLease()
-	renewing, stop := context.WithCancel(ctx)
+	renewing, stop := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -718,8 +718,9 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		w := newCommandWitness(t)
 		createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 		words, yes := w.childrenToRaise(t, 1)
+		child := yes[len(yes)-1]
 		var made atomic.Int64
-		scriptDecisions(t, w.server, &scriptedDecisions{yes: yes, seen: func([]byte) { made.Add(1) }})
+		scriptDecisions(t, w.server, &scriptedDecisions{yes: yes, picks: map[string]string{"priority:" + child: "2"}, seen: func([]byte) { made.Add(1) }})
 		w.server.deps.ChangeWriter = scriptedTitles("")
 		first := w.ask(t, goingRunInput{Words: words, Line: "do", Level: "fast"})
 		setRunCalls(t, w, runIDOf(first), fastCalls-1)
@@ -730,7 +731,6 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		}
 		next := w.ask(t, goingRunInput{Words: words, Line: "do", Level: "fast", Continues: runIDOf(first)})
 		plan := w.reaches(t, next, "waiting").Plan
-		child := yes[len(yes)-1]
 		if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Item != child || !strings.Contains(string(plan.Rows[0].After), "2") {
 			t.Fatalf("the run that Continue started planned %+v, want %s raised to priority 2", plan, child)
 		}
