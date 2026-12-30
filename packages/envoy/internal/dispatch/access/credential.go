@@ -13,9 +13,10 @@ import "slices"
 // included, and Restricted whether its list narrows every project it reaches or only the private
 // ones (CredentialCovers): a restricted member's list narrows every one, and so does a results
 // token's one project, the project of the CI run it was minted for (api's withinProjectScope).
+// Lost is whether it listed projects and may reach none of them any more.
 type Credential struct {
-	Listed, PersonSees          []string
-	Person, Browser, Restricted bool
+	Listed, PersonSees                []string
+	Person, Browser, Restricted, Lost bool
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's
@@ -27,9 +28,9 @@ type Credential struct {
 // it: a list decides only which private projects they reach. A restricted member's credential that
 // lists projects is covered for those alone, private or public: its list narrows what its person
 // sees further. One that lists none is covered as a full member's is, for the projects that are
-// not private. A results token's credential is covered for its one project alone, as a restricted
-// member's that lists that project is. A browser lists nothing and is its person, so it is covered
-// everywhere.
+// not private, but one that lost its whole list is covered for none. A results token's credential
+// is covered for its one project alone, as a restricted member's that lists that project is. A
+// browser lists nothing and is its person, so it is covered everywhere.
 //
 // It decides projects only. A write of the whole deployment is no project's, and a later slice
 // decides what a credential that lists projects may write of it: a list decides which private
@@ -54,7 +55,7 @@ func CredentialCovers(cred Credential, project string, private bool) bool {
 		return true
 	}
 	listed := slices.Contains(cred.Listed, project)
-	if cred.Restricted && len(cred.Listed) > 0 {
+	if cred.Restricted && (cred.Lost || len(cred.Listed) > 0) {
 		return listed
 	}
 	return !private || listed
