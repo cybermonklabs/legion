@@ -514,6 +514,9 @@ options is left and the box holds your text, **Answer** stays refused until you 
 change the text, so the edit never sends your answer in one press. If someone answered or closed
 the ask before you, the card says so and offers no retry.
 
+Where Dispatch refuses an answer, a question back or a reply for any other reason, the card gives
+Dispatch's reason with **Retry**, and keeps your pick and your text.
+
 ### The card's other actions
 
 The left half of one button is the card's action.
