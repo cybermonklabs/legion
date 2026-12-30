@@ -199,6 +199,8 @@ func createProofFixtures(routes []core.ApiRouteForTest) []createProofFixture {
 	fixtures = append(fixtures, importCreateProofFixtures()...)
 	fixtures = append(fixtures, statusCreateProofFixtures()...)
 	fixtures = append(fixtures, brokerCreateProofFixtures()...)
+	fixtures = append(fixtures, reachedCreateProofFixtures()...)
+	fixtures = append(fixtures, reversalCreateProofFixtures()...)
 	fixtures = append(fixtures, approvedCreateProofFixtures(fixtures)...)
 	for index := range fixtures {
 		fixture := &fixtures[index]

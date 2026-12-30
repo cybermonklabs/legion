@@ -43,8 +43,8 @@ func createProofOutage(t *testing.T, request testserver.TourRequest, first *http
 	if err := json.Unmarshal(encoded, &input); err != nil {
 		t.Fatal(err)
 	}
-	if answer.Project != request.Path["key"] || answer.Item != input.Item || answer.Issue == "" || answer.Ended {
-		t.Fatalf("outage ACK does not identify the requested open item: %+v", answer)
+	if answer.Project != request.Path["key"] || answer.Item != input.Item || answer.Issue == "" || answer.Ended != (input.Action == "end") {
+		t.Fatalf("outage ACK does not identify the requested item in the state that the request asks for: %+v", answer)
 	}
 	wantBody := fmt.Sprintf("Obligation %s of %s, episode %d, is in the outage.\n\nLast start error: %s", input.Kind, input.Subject, input.Episode, input.LastError)
 	for _, row := range created {
@@ -425,7 +425,7 @@ func createProofChangedOutage(t *testing.T, request testserver.TourRequest) test
 func TestKeyedOutageChangedBodiesRemainValid(t *testing.T) {
 	t.Parallel()
 	outages := slices.DeleteFunc(createProofFixtures(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))), func(fixture createProofFixture) bool {
-		return !strings.HasSuffix(fixture.Route, "/legion-outages")
+		return !strings.HasSuffix(fixture.Route, "/legion-outages") || strings.HasPrefix(fixture.Variant, createProofOutageEnds)
 	})
 	if len(outages) != 2 {
 		t.Fatalf("%d outage fixtures, want the opening join and the join of an open outage", len(outages))

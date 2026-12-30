@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,16 +133,22 @@ func continuationCreateProofFixtures() []createProofFixture {
 	for _, launch := range []struct {
 		variant, result, verdict string
 		stores                   map[string]int
+		based                    bool
 	}{
 		{variant: "rollback-started-worker"},
-		{"launch-with-its-report", "passed", "pass", map[string]int{"workflow_run_reports": 1}},
-		{"failed-test-of-a-delivered-input", "failed", "fail", map[string]int{"workflow_run_reports": 1, "workflow_task_attempt_inputs": 1, "workflow_task_defects": 1}},
-		{"failed-test-of-an-open-input", "failed", "fail", map[string]int{"workflow_run_reports": 1, "workflow_task_attempt_inputs": 1, "workflow_task_attempts": 2, "workflow_task_failure_rounds": 1}},
+		{variant: "launch-with-its-report", result: "passed", verdict: "pass", stores: map[string]int{"workflow_run_reports": 1}},
+		{variant: "failed-test-of-a-delivered-input", result: "failed", verdict: "fail",
+			stores: map[string]int{"workflow_run_reports": 1, "workflow_task_attempt_inputs": 1, "workflow_task_defects": 1}},
+		{variant: "failed-test-of-an-open-input", result: "failed", verdict: "fail",
+			stores: map[string]int{"workflow_run_reports": 1, "workflow_task_attempt_inputs": 1, "workflow_task_attempts": 2, "workflow_task_failure_rounds": 1}},
+		{variant: "failed-test-of-an-open-input-that-has-an-input", result: "failed", verdict: "fail", based: true,
+			stores: map[string]int{"workflow_run_reports": 1, "workflow_task_attempt_inputs": 2, "workflow_task_attempts": 2, "workflow_task_failure_rounds": 1}},
 	} {
+		var base string
 		stores := map[string]int{"workflow_task_import_continuations": 1, "workflow_task_attempts": 1, "workflow_run_launches": 1}
 		maps.Copy(stores, launch.stores)
 		fixtures = append(fixtures, createProofFixture{
-			Route: "PUT /api/v2/issues/{key}/workflow/import/continuation", Variant: launch.variant, Status: http.StatusOK, Stores: stores, Names: createProofGeneratedSlots(1),
+			Route: "PUT /api/v2/issues/{key}/workflow/import/continuation", Variant: launch.variant, Status: http.StatusOK, Stores: stores, Names: createProofSlotsOfInput(1, &base),
 			Setup: func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				f := testserver.NewTaskSettlementFixture(t)
 				rig, tour, issue := f.TaskWorkflowRig, f.RouteTour, f.Issue
@@ -157,9 +164,15 @@ func continuationCreateProofFixtures() []createProofFixture {
 					earlier = createProofImportedAttempt(issue.Key, uuid.NewString(), "join", team, f.Worker(t, "session-keyed-joiner").Token,
 						map[string]any{"verdict": "pass", "commit": apitest.TaskWorkflowHead, "pull_request": map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}})
 				}
+				attempts, tasks := []map[string]any{earlier}, []map[string]any{build, tester}
+				if launch.based {
+					base = uuid.NewString()
+					attempts = slices.Insert(attempts, 0, createProofImportedBase(t, f, base, team, earlier))
+					tasks = []map[string]any{apitest.GraphTask("base"), createProofJoinOf("base"), tester}
+				}
 				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-					"import_id": imported, "attempts": []map[string]any{earlier},
-					"plan": map[string]any{"id": plan, "source": "default", "generation": 1, "tasks": []map[string]any{build, tester}},
+					"import_id": imported, "attempts": attempts,
+					"plan": map[string]any{"id": plan, "source": "default", "generation": 1, "tasks": tasks},
 				}), imported, plan, 1)
 				worker := rig.Worker(t, "session-"+uuid.NewString())
 				const agent = "legion-leg-leg-1-tester"

@@ -126,10 +126,11 @@ var createProofBindings = map[string][]map[string]string{
 	},
 	"handoffs":                {{"id": "answer:id", "issue_key": "path:key"}, {"id": "answer:handoff_id", "issue_key": "path:key"}},
 	"design_gates":            {{"issue": "path:key", "step": "body:design_gates.*.step", "artifact_id": "body:design_gates.*.artifact_id"}},
-	"issue_component_members": {{"issue_key": "answer:key", "component_id": "body:components.ids.*"}, {"issue_key": "path:key", "component_id": "body:components.ids.*"}},
-	"issue_external_links":    {{"issue_key": "path:key", "url": "body:external_links.*.url"}, {"issue_key": "answer:key", "url": "answer:external_links.*.url"}},
+	"issue_component_members": {{"issue_key": "answer:key", "component_id": "body:components.ids.*"}, {"issue_key": "path:key", "component_id": "body:components.ids.*"}, {"issue_key": "named:item", "component_id": "named:target"}},
+	"issue_external_links":    {{"issue_key": "path:key", "url": "body:external_links.*.url"}, {"issue_key": "answer:key", "url": "answer:external_links.*.url"}, {"issue_key": "named:item", "url": "named:target"}},
 	"issue_links": {
 		{"issue_key": "answer:key", "kind": "=blocked_by", "target_key": "body:needs.*"}, {"issue_key": "path:key", "kind": "=blocked_by", "target_key": "body:needs.*"}, {"issue_key": "path:key", "kind": "=blocked_by", "target_key": "body:needs_add.*"},
+		{"issue_key": "named:item", "kind": "=blocked_by", "target_key": "named:target"},
 	},
 	"issue_role_holders": {
 		{"issue_key": "path:key", "role": "=implementer", "session": "named:implementer"},

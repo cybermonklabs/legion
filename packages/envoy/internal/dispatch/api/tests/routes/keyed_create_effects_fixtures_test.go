@@ -55,6 +55,19 @@ func createProofGeneratedSlots(generation int) func(*testing.T, *testserver.Rout
 	}
 }
 
+// createProofSlotsOfInput also names the input that a task started again keeps.
+func createProofSlotsOfInput(generation int, input *string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) map[string]string {
+	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) map[string]string {
+		names := createProofGeneratedSlots(generation)(t, tour, request)
+		names["input"] = *input
+		return names
+	}
+}
+
+func createProofJoinOf(input string) map[string]any {
+	return apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{input}})
+}
+
 func planEffectCreateProofFixtures() []createProofFixture {
 	const route = "PUT /api/v2/issues/{key}/plans/{id}"
 	const reason = "The remaining review is enough."
@@ -83,6 +96,39 @@ func planEffectCreateProofFixtures() []createProofFixture {
 			})
 		}
 	}
+	endsRound := func(variant string, based bool) createProofFixture {
+		var input string
+		fixture := createProofFixture{
+			Route: route, Variant: variant, Status: http.StatusOK,
+			Stores: map[string]int{"workflow_nodes": 1, "workflow_plan_cancellation_answers": 1, "workflow_task_attempts": 1,
+				"workflow_task_slots": 2, "messages": 1, "message_deliveries": 1, "delivery_intents": 1},
+			Names: createProofSlotsOfInput(2, &input), ExpectEvents: expect(stopped("owed")),
+			Setup: func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
+				kept := []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("failed")}
+				if based {
+					kept = []map[string]any{apitest.GraphTask("base"), createProofJoinOf("base"), apitest.ReviewOfJoin("failed")}
+				}
+				f := testserver.NewTaskSettlementFixture(t, append(slices.Clone(kept), apitest.ReviewOfJoin("owed"))...)
+				if based {
+					first := f.Worker(t, "session-keyed-base")
+					input = f.Take(t, "base", f.Team)
+					f.ReportFor(t, input, f.ConfirmAt(t, input, first, apitest.LifecycleNextHead), first,
+						report.Facts{Summary: "Implemented the base", Commit: apitest.LifecycleNextHead, Body: "{}"})
+				}
+				f.ReportJoin(t, f.Take(t, "join", f.Team), apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+				failed, owed := f.Take(t, "failed", f.Team), f.Take(t, "owed", f.Team)
+				reviewer := f.Worker(t, "session-keyed-reviewer")
+				binding := f.ConfirmAt(t, failed, reviewer, apitest.TaskWorkflowHead)
+				f.ConfirmAt(t, owed, f.Worker(t, apitest.TourRecipient), apitest.TaskWorkflowHead)
+				f.ReportReview(t, failed, binding, reviewer, "fail")
+				return plan(f.TaskWorkflowRig, cancelled("owed", kept...))
+			},
+		}
+		if based {
+			fixture.Stores["workflow_task_attempt_inputs"] = 1
+		}
+		return fixture
+	}
 	var waiting struct{ issue, role, need, selected string }
 	return []createProofFixture{
 		{
@@ -96,22 +142,8 @@ func planEffectCreateProofFixtures() []createProofFixture {
 				return plan(f.TaskWorkflowRig, cancelled("review", apitest.JoinedTask()))
 			},
 		},
-		{
-			Route: route, Variant: "ends-a-failure-round", Status: http.StatusOK,
-			Stores: map[string]int{"workflow_nodes": 1, "workflow_plan_cancellation_answers": 1, "workflow_task_attempts": 1,
-				"workflow_task_slots": 2, "messages": 1, "message_deliveries": 1, "delivery_intents": 1},
-			Names: createProofGeneratedSlots(2), ExpectEvents: expect(stopped("owed")),
-			Setup: func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
-				f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("failed"), apitest.ReviewOfJoin("owed"))
-				f.ReportJoin(t, f.Take(t, "join", f.Team), apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
-				failed, owed := f.Take(t, "failed", f.Team), f.Take(t, "owed", f.Team)
-				reviewer := f.Worker(t, "session-keyed-reviewer")
-				binding := f.ConfirmAt(t, failed, reviewer, apitest.TaskWorkflowHead)
-				f.ConfirmAt(t, owed, f.Worker(t, apitest.TourRecipient), apitest.TaskWorkflowHead)
-				f.ReportReview(t, failed, binding, reviewer, "fail")
-				return plan(f.TaskWorkflowRig, cancelled("owed", apitest.JoinedTask(), apitest.ReviewOfJoin("failed")))
-			},
-		},
+		endsRound("ends-a-failure-round", false),
+		endsRound("ends-a-failure-round-of-a-task-with-an-input", true),
 		{
 			Route: route, Variant: "names-a-pull-request", Status: http.StatusOK,
 			Stores:       map[string]int{"workflow_nodes": 1, "workflow_task_slots": 1, "workflow_task_pull_requests": 1},
@@ -313,6 +345,13 @@ func createProofImportedAttempt(issue, id, task, team, session string, facts map
 	return attempt
 }
 
+func createProofImportedBase(t *testing.T, f testserver.TaskSettlementFixture, id, team string, joined map[string]any) map[string]any {
+	t.Helper()
+	joined["inputs"] = []map[string]any{{"attempt": id, "attests": false}}
+	return createProofImportedAttempt(f.Issue.Key, id, "base", team, f.Worker(t, "session-keyed-base").Token,
+		map[string]any{"verdict": "pass", "commit": apitest.TaskWorkflowHead})
+}
+
 func importEffectCreateProofFixtures() []createProofFixture {
 	const route = "PUT /api/v2/issues/{key}/workflow/import"
 	fixtures := []createProofFixture{
@@ -357,17 +396,23 @@ func importEffectCreateProofFixtures() []createProofFixture {
 	}
 	for _, input := range []struct {
 		variant          string
-		delivered        bool
-		attempts         int
+		delivered, based bool
+		imported         int
 		defects, reopens int
 	}{
-		{variant: "report-fails-a-delivered-input", delivered: true, attempts: 2, defects: 1},
-		{variant: "report-fails-an-open-input", attempts: 3, reopens: 1},
+		{variant: "report-fails-a-delivered-input", delivered: true, imported: 2, defects: 1},
+		{variant: "report-fails-an-open-input", imported: 2, reopens: 1},
+		{variant: "report-fails-an-open-input-that-has-an-input", based: true, imported: 3, reopens: 1},
 	} {
+		var base string
+		inputs := input.imported - 1
+		if input.based {
+			inputs++
+		}
 		fixtures = append(fixtures, createProofFixture{
-			Route: route, Variant: input.variant, Status: http.StatusOK, Names: createProofGeneratedSlots(1),
-			Stores: map[string]int{"workflow_task_imports": 1, "workflow_nodes": 1, "workflow_task_slots": 4, "workflow_task_attempts": input.attempts,
-				"workflow_task_attempt_inputs": 1, "workflow_run_launches": 2, "workflow_run_reports": 2, "workflow_task_defects": input.defects, "workflow_task_failure_rounds": input.reopens},
+			Route: route, Variant: input.variant, Status: http.StatusOK, Names: createProofSlotsOfInput(1, &base),
+			Stores: map[string]int{"workflow_task_imports": 1, "workflow_nodes": 1, "workflow_task_slots": input.imported + 2, "workflow_task_attempts": input.imported + input.reopens,
+				"workflow_task_attempt_inputs": inputs, "workflow_run_launches": input.imported, "workflow_run_reports": input.imported, "workflow_task_defects": input.defects, "workflow_task_failure_rounds": input.reopens},
 			Setup: func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				f := testserver.NewTaskSettlementFixture(t)
 				if input.delivered {
@@ -379,10 +424,15 @@ func importEffectCreateProofFixtures() []createProofFixture {
 				failed := createProofImportedAttempt(f.Issue.Key, review, "review", team, f.Worker(t, "session-keyed-reviewer").Token,
 					map[string]any{"verdict": "fail", "commit": apitest.TaskWorkflowHead, "failed_tasks": []string{"join"}})
 				failed["inputs"] = []map[string]any{{"attempt": join, "attests": true}}
+				tasks, attempts := []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")}, []map[string]any{joined, failed}
+				if input.based {
+					base = uuid.NewString()
+					attempts = slices.Insert(attempts, 0, createProofImportedBase(t, f, base, team, joined))
+					tasks = []map[string]any{apitest.GraphTask("base"), createProofJoinOf("base"), apitest.ReviewOfJoin("review")}
+				}
 				return f.RouteTour, testserver.TourRequest{Path: map[string]string{"key": f.Issue.Key}, As: f.Daemon, Body: map[string]any{
-					"import_id": uuid.NewString(),
-					"plan":      map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1, "tasks": []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")}},
-					"attempts":  []map[string]any{joined, failed},
+					"import_id": uuid.NewString(), "attempts": attempts,
+					"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1, "tasks": tasks},
 				}}
 			},
 		})

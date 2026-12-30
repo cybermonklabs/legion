@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,44 +85,55 @@ type createProofEvidence struct {
 	EventProblems     []string           `json:"event_problems,omitempty"`
 }
 
-func everyKeyedCreateReplaysWithoutAnotherCreation(t *testing.T, registry []core.ApiRouteForTest) {
-	fixtures := createProofFixtures(registry)
-	if len(fixtures) == 0 {
-		t.Fatal("the full route registry supplied no create fixtures")
+// createProofPart sends the cases of the test that calls it: with n parts, part 1 takes the first case, the case n places later, and so on.
+func createProofPart(t *testing.T) {
+	t.Helper()
+	parts := createProofParts()
+	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("createProofParts does not list %s, so no case is its own", t.Name())
 	}
-	calls := createProofExcludedCalls(registry)
-	createProofCensus(t, registry, fixtures, calls)
-	fixtures = append(fixtures, calls...)
-	for bucket := range 4 {
-		t.Run(fmt.Sprintf("partition-%d", bucket), func(t *testing.T) {
-			t.Parallel()
-			tour := testserver.NewRouteTour(t)
-			for index, fixture := range fixtures {
-				if index%4 != bucket {
-					continue
-				}
-				t.Run(fixture.Route+"/"+fixture.Variant, func(t *testing.T) {
-					var fixtureTour *testserver.RouteTour
-					var request testserver.TourRequest
-					var broker *pgxpool.Pool
-					if fixture.SetupBroker != nil {
-						fixtureTour, request, broker = fixture.SetupBroker(t)
-					} else {
-						fixtureTour, request = fixture.Setup(t, tour)
-					}
-					route := createProofRoute(t, fixtureTour, fixture.Route)
-					if arm, union := createProofArm(t, route, request); union && arm != fixture.Arm {
-						t.Fatalf("the case is for the body %q and sends the body %q", fixture.Arm, arm)
-					}
-					if fixture.Excluded != "" {
-						createProofExcludedCall(t, fixtureTour, route, fixture, request, broker)
-						return
-					}
-					createProofScenario(t, fixtureTour, route, fixture, request, broker)
-				})
+	fixtures, calls := createProofCases(createProofRegistry(t))
+	tour := testserver.NewRouteTour(t)
+	for _, fixture := range createProofShare(slices.Concat(fixtures, calls), part, len(parts)) {
+		t.Run(fixture.Route+"/"+fixture.Variant, func(t *testing.T) {
+			var fixtureTour *testserver.RouteTour
+			var request testserver.TourRequest
+			var broker *pgxpool.Pool
+			if fixture.SetupBroker != nil {
+				fixtureTour, request, broker = fixture.SetupBroker(t)
+			} else {
+				fixtureTour, request = fixture.Setup(t, tour)
 			}
+			route := createProofRoute(t, fixtureTour, fixture.Route)
+			if arm, union := createProofArm(t, route, request); union && arm != fixture.Arm {
+				t.Fatalf("the case is for the body %q and sends the body %q", fixture.Arm, arm)
+			}
+			if fixture.Excluded != "" {
+				createProofExcludedCall(t, fixtureTour, route, fixture, request, broker)
+				return
+			}
+			createProofScenario(t, fixtureTour, route, fixture, request, broker)
 		})
 	}
+}
+
+func createProofRegistry(t *testing.T) []core.ApiRouteForTest {
+	t.Helper()
+	return api.ComposedRoutesForTest(composed(t, apptest.WithoutTestHooks()), nil)
+}
+
+// createProofCases gives the creates and the calls of the routes that create nothing, each in the same order at every run.
+func createProofCases(registry []core.ApiRouteForTest) (fixtures, calls []createProofFixture) {
+	return createProofFixtures(registry), createProofExcludedCalls(registry)
+}
+
+func createProofShare(cases []createProofFixture, part, parts int) []createProofFixture {
+	var share []createProofFixture
+	for at := part; at < len(cases); at += parts {
+		share = append(share, cases[at])
+	}
+	return share
 }
 
 func createProofRoute(t *testing.T, tour *testserver.RouteTour, name string) core.ApiRouteForTest {

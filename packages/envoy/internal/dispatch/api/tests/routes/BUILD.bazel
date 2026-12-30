@@ -53,9 +53,12 @@ go_test(
         "keyed_create_import_fixtures_test.go",
         "keyed_create_live_text_fixtures_test.go",
         "keyed_create_native_fixtures_test.go",
+        "keyed_create_parts_test.go",
         "keyed_create_proof_test.go",
+        "keyed_create_reached_fixtures_test.go",
         "keyed_create_relation_fixtures_test.go",
         "keyed_create_report_fixtures_test.go",
+        "keyed_create_reversal_fixtures_test.go",
         "keyed_create_state_test.go",
         "keyed_create_status_fixtures_test.go",
         "keyed_create_tables_test.go",
@@ -310,6 +313,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
     ],
 )
 

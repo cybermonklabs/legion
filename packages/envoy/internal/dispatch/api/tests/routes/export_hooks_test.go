@@ -30,9 +30,3 @@ func V2Refusals(t *testing.T, hooked []core.Route) {
 func EveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, hooked []core.Route) {
 	everyResolvingIDRouteAnswersTheNotFoundItNames(t, api.ComposedRoutesForTest(hooked, nil))
 }
-
-// EveryKeyedCreateReplaysWithoutAnotherCreation is
-// TestEveryKeyedCreateReplaysWithoutAnotherCreation's walk.
-func EveryKeyedCreateReplaysWithoutAnotherCreation(t *testing.T, served []core.Route) {
-	everyKeyedCreateReplaysWithoutAnotherCreation(t, api.ComposedRoutesForTest(served, nil))
-}
