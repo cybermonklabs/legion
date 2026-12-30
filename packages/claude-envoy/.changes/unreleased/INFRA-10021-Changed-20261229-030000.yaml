@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A Claude Code session that `legion claude-bridge` starts in a Legion pane, under tmux or in a pod,
+  now says `none` where it begins, and no longer `incomplete`: only the bridge writes into the
+  session's `--input-format stream-json`, and it writes a user's turns and control messages there.
+  The plugin knows the session by `LEGION_CLAUDE_BRIDGE_SESSION`, so with an older `legion`, which
+  does not set it, the session stays `incomplete`, as does another program's session with that
+  option.
+  Each start waits for the source file's data sync, including a start that reuses an entry
+  another hook just appended, before the host can write transcript words.
+time: 2026-12-29T03:00:00Z
+custom:
+  Issue: INFRA-10021
