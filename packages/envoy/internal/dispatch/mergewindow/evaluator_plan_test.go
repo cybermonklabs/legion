@@ -220,6 +220,80 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 	}
 }
 
+// A success that clears a failure posted at its head posts before the other new verdicts of its
+// installation, whatever its delivery rank, after two writes that keep their place: the merge-group
+// acknowledgements, by queue position, and each repository's holds that revoke a recorded pass,
+// just before that repository's first success. Among themselves the clearing successes keep the
+// rank order. Here o/r's clearing success has no Dispatch issue, so it ranks below o/r's new success
+// at place 10; a clearing success at a merge-group head keeps its queue position; and o/q's first
+// success is a clearing success, so o/q's revoking hold posts just before it.
+// Negative control: ordering the successes by delivery rank alone, as before, puts o/r's place 10
+// ahead of each clearing success, and the test fails.
+func TestEvaluatorPlansClearingSuccessesBeforeTheOtherNewVerdicts(t *testing.T) {
+	t.Parallel()
+	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
+		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
+	}
+	recorded := func(conclusion, head string) verdictRow {
+		return verdictRow{id: 7, conclusion: conclusion, title: conclusion + " of " + head, summary: summarySHA("the lines of " + head), confirmed: true}
+	}
+	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *publication {
+		creates, _, _, _, _ := planPosts(verdicts, rows, nil, nil)
+		return &publication{member: &member{repo: repo}, creates: creates}
+	}
+	first := planOf("o/r", map[string]verdictRow{
+		"c-clear-no-issue": recorded("failure", "c-clear-no-issue"),
+		"d-revoked":        recorded("success", "d-revoked"),
+		"z-group-clear":    recorded("failure", "z-group-clear"),
+	},
+		mergeGroupVerdict("a-group"),
+		verdict("b-10", "success", plannedRank("ACME", 10)),
+		verdict("c-clear-no-issue", "success", DeliveryRank{Known: true}),
+		verdict("d-revoked", "failure", plannedRank("ACME", 20)),
+		verdict("e-held", "failure", plannedRank("ACME", 5)),
+		mergeGroupVerdict("z-group-clear"),
+	)
+	first.snapshot.Queue = []QueueEntry{{Group: "z-group-clear", Position: 2}, {Group: "a-group", Position: 1}}
+	second := planOf("o/q", map[string]verdictRow{
+		"f-clear-30": recorded("failure", "f-clear-30"),
+		"h-revoked":  recorded("success", "h-revoked"),
+	},
+		verdict("f-clear-30", "success", plannedRank("ACME", 30)),
+		verdict("g-40", "success", plannedRank("ACME", 40)),
+		verdict("h-revoked", "failure", plannedRank("ACME", 50)),
+	)
+	third := planOf("o/s", map[string]verdictRow{"s-clear-60": recorded("failure", "s-clear-60")},
+		verdict("s-clear-60", "success", plannedRank("ACME", 60)),
+	)
+	want := []string{
+		"create failure o/r d-revoked",
+		"create success o/r a-group",
+		"create success o/r z-group-clear",
+		"create failure o/q h-revoked",
+		"create success o/q f-clear-30",
+		"create success o/s s-clear-60",
+		"create success o/r c-clear-no-issue",
+		"create success o/r b-10",
+		"create success o/q g-40",
+		"create failure o/r e-held",
+	}
+	for _, input := range []string{"forward_input", "reversed_input"} {
+		t.Run(input, func(t *testing.T) {
+			pubs := []*publication{first, second, third}
+			if input == "reversed_input" {
+				slices.Reverse(pubs)
+			}
+			var got []string
+			for _, p := range installationOrder(pubs) {
+				got = append(got, "create "+p.create.verdict.Conclusion+" "+p.publication.repo+" "+p.create.verdict.Head)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the installation's order is\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			}
+		})
+	}
+}
+
 func TestEvaluatorPostOrderKeepsCompareRank(t *testing.T) {
 	t.Parallel()
 	noIssue := DeliveryRank{Known: true}

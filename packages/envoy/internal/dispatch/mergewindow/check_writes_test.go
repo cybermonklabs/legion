@@ -118,6 +118,59 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	}
 }
 
+// When an installation's hour has fewer check writes left than its changes, a success that clears
+// a failure posted at the same head posts before every other new verdict, whatever the delivery
+// rank of its pull request. #1 has no Dispatch issue, so it ranks below every issue. While its code
+// owners are unread it is Not judged, and that failure posts. Then its code owners are read, which
+// turns its verdict to a success, and #2 opens at place 10 on the board with ci-ok failed, so its
+// new success holds nothing. With one write left the pass posts #1's success; the retry, once the
+// hour frees, posts #2's.
+// Negative control: ordering the creates by delivery rank alone, as before, posts #2's success in
+// the one write and leaves #1's failure standing, and the test fails.
+func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
+	w := &writes{h: h}
+	unranked, ranked := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	label := map[string]string{unranked: "#1 (no Dispatch issue)", ranked: "#2 (place 10)"}
+	noIssue := mergewindow.DeliveryRank{Known: true}
+	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	snapshot := func(prs ...mergewindow.PullRequest) mergewindow.Snapshot {
+		return mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
+			RequiredChecks: []string{"ci-ok"}, PullRequests: prs}
+	}
+	s := snapshot(pull(1, noIssue, atHead(unranked), codeOwnersUnread))
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	posts := func() []string {
+		var lines []string
+		for _, p := range w.since() {
+			line := p.Method + " " + p.Conclusion + " " + label[p.Head]
+			if p.Conclusion == "failure" {
+				line += " " + p.Title
+			}
+			lines = append(lines, line)
+		}
+		return lines
+	}
+	requirePosts := func(step string, want ...string) {
+		t.Helper()
+		if got := posts(); !slices.Equal(got, want) {
+			t.Fatalf("%s posted\n  %s\nwant\n  %s", step, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		}
+	}
+	h.Pass()
+	requirePosts("the pass while #1's code owners are unread", "POST failure #1 (no Dispatch issue) Not judged: #1 waits for its code owners")
+	s = snapshot(pull(1, noIssue, atHead(unranked)), pull(2, issueAt("ACME", 10), atHead(ranked), failedChecks))
+	spendHourBut(t, h, 1)
+	h.Pass()
+	requirePosts("the pass with one write left in the hour", "POST success #1 (no Dispatch issue)")
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	requirePosts("the retry once the hour frees", "POST success #2 (place 10)")
+}
+
 // unansweringWorker is a conflict worker that answers every request 503, so each question a pass
 // asks it stays unanswered.
 func unansweringWorker(t *testing.T) *conflicts.Client {
