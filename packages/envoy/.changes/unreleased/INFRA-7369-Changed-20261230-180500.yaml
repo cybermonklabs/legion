@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A `DISPATCH_POOL_SIZE_LEASES` above 0 now stops the boot of a Dispatch process whose
+  `DISPATCH_ROLES` leaves out `worker`, since only `worker` holds lease connections. `migrate` and
+  `gcp:Dispatch` refuse it too. Take the setting out of such an entry before you deploy this release.
+  A process that runs all roles opens up to 143 Postgres connections at its default pool sizes, one
+  fewer than before, and 51 of them are lease connections. To roll back past this release with split
+  roles, take the Deployments that run `api` back first, by hand, and then the others.
+time: 2026-12-30T18:05:00Z
+custom:
+  Issue: INFRA-7369
