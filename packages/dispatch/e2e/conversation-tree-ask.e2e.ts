@@ -163,3 +163,105 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
     )
     .toContain("The architect decides this one.");
 });
+
+/** Each row drawn, in order: its id, top and height. */
+async function rowBoxes(page: Page): Promise<readonly (readonly [string, number, number])[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((each) => {
+      const box = each.getBoundingClientRect();
+      return [each.getAttribute("data-tree-row") ?? each.id, box.top, box.height] as const;
+    })
+  );
+}
+
+/** Every row that stood before keeps its height and stands where it stood, but the rows after the
+    new one, which stand lower by just the room the new row takes. */
+async function movedOnlyByNewRow(
+  page: Page,
+  before: readonly (readonly [string, number, number])[],
+  shape: string
+): Promise<void> {
+  const after = await rowBoxes(page);
+  const known = new Set(before.map(([id]) => id));
+  const added = after.findIndex(([id]) => !known.has(id));
+  expect(added, `${shape}: a new row stands in the tree`).toBeGreaterThan(-1);
+  const [, top, height] = after[added] ?? ["", 0, 0];
+  const next = after[added + 1];
+  const room = next === undefined ? height : next[1] - top;
+  const wrong = after.flatMap(([id, now, tall], index) => {
+    const was = before.find(([each]) => each === id);
+    if (was === undefined) return [];
+    const wanted = index > added ? room : 0;
+    const moved = Math.round((now - was[1]) * 10) / 10;
+    const grew = Math.round((tall - was[2]) * 10) / 10;
+    return [
+      ...(Math.abs(moved - wanted) < 1 ? [] : [`${id} moved ${moved}, not ${wanted}`]),
+      ...(Math.abs(grew) < 1 ? [] : [`${id} grew ${grew}`]),
+    ];
+  });
+  expect(
+    wrong,
+    `${shape}: no row moved or grew but by the room of the new row, ${room} px`
+  ).toEqual([]);
+  expect(room - height, `${shape}: the new row takes no more room than its own row`).toBeLessThan(
+    12
+  );
+}
+
+for (const [width, height] of [
+  [800, 900],
+  [390, 844],
+] as const) {
+  // SLOW(>=2s): one page load; the person asks back, then the session replies.
+  test(`tree-ask-back-still at ${width} px: asking back and the reply move no row but by the new row's own height, and the by-line says asked back until the reply`, async ({
+    page,
+  }) => {
+    const { id, key } = await seeded(page, `Ask back at ${width} px`, [
+      "On leave",
+      "After a pause",
+    ]);
+    for (let at = 0; at < 6; at += 1) {
+      await comment(key, `dispatch://${key}`, `A row below the question, the ${at + 1} of them.`);
+    }
+    await page.setViewportSize({ height, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const question = rowOf(page, `ask/${id}`);
+    const state = question.locator("[data-tree-open-state]");
+    await expect(state).toHaveAttribute("data-tree-open-state", "unanswered");
+
+    const back = "Does a pause mean five seconds?";
+    await question.locator("[data-ask-answer]").fill(back);
+    await page.waitForTimeout(300);
+    const asked = await rowBoxes(page);
+    // With no option picked, an answer worded as a question makes Ask back the card's own button.
+    await question.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await expect(page.locator('[data-tree-row^="comment/"]').filter({ hasText: back })).toHaveCount(
+      1
+    );
+    await expect(state, "the by-line says the person asked back").toHaveAttribute(
+      "data-tree-open-state",
+      "asked-back"
+    );
+    await expect(state).toHaveText(/asked back$/u);
+    await page.waitForTimeout(300);
+    await movedOnlyByNewRow(page, asked, "asking back");
+
+    const reply = "Five seconds after the last key.";
+    const replied = await rowBoxes(page);
+    const sent = await send(
+      `/api/v1/issues/${key}/comments`,
+      { ask_id: id, body: reply },
+      "session"
+    );
+    expect(sent.ok, `the session's reply: ${await sent.clone().text()}`).toBe(true);
+    await expect(
+      page.locator('[data-tree-row^="comment/"]').filter({ hasText: reply })
+    ).toHaveCount(1);
+    await expect(state, "the by-line says unanswered again").toHaveAttribute(
+      "data-tree-open-state",
+      "unanswered"
+    );
+    await page.waitForTimeout(300);
+    await movedOnlyByNewRow(page, replied, "the session's reply");
+  });
+}

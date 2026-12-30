@@ -852,6 +852,7 @@ export function AskBody({
           ask={displayedAsk}
           handOn={menu.handOn}
           marks={marks}
+          quiet={outline}
           turnHolder={turnHolder}
           viewer={viewer}
         />

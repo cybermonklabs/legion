@@ -265,6 +265,32 @@ test("a question closed with no answer draws closed: Declined by who and when in
   });
 });
 
+test("an open question the person asked back on says asked back in its by-line, not unanswered, and its card draws no turn line", async () => {
+  const waiting = server();
+  await withTree(waiting, async ({ row }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await waitFor(() => expect(byOf(q2)).toContain(TREE_WORDS.unanswered));
+    expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
+      "unanswered"
+    );
+  });
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  await withTree(given, async ({ row }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await waitFor(() =>
+      expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
+        "asked-back"
+      )
+    );
+    expect(byOf(q2)).toContain(TREE_WORDS.askedBack);
+    expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    expect(within(q2).queryByTestId(`turn-${IDS.q2}`), "the card draws no turn line").toBeNull();
+  });
+});
+
 const EDIT_PAUSE_MS = 1100;
 
 test("Edit saves the words when the writer leaves the row, never after a pause, and Ctrl+Z puts the old words back", async () => {

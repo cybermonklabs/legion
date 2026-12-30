@@ -51,6 +51,8 @@ export const TREE_WORDS = {
   by: "by",
   treeLabel: "Conversation tree",
   unanswered: "unanswered",
+  /** An open question the person asked back on: it waits on the agent, not on the reader. */
+  askedBack: "asked back",
   waits: "waits for you",
   writeLabel: {
     accept: "Accept the proposal",
