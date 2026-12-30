@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -194,10 +195,6 @@ func keptNameOf(value []byte, reader keptReader) (keptName, bool) {
 	return keptName{kind: item.Kind, id: item.ID, reader: reader}, item.Kind != "" && item.ID != ""
 }
 
-func possibleDuplicateText(candidate model.DuplicateCandidate) string {
-	return fmt.Sprintf("possible duplicate of %s: %s", candidate.Key, candidate.Title)
-}
-
 var possibleDuplicateUnreadableText = fmt.Sprintf(
 	"possible duplicate of an issue the caller may no longer read: this request wrote nothing, so it may be sent again under a new %s",
 	contracts.IdempotencyKeyHeader)
@@ -234,7 +231,7 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 			text := possibleDuplicateUnreadableText
 			var candidate model.DuplicateCandidate
 			if first >= 0 && json.Unmarshal(stored[place.names[first].start:place.names[first].end], &candidate) == nil {
-				text = possibleDuplicateText(candidate)
+				text = core.PossibleDuplicateText(candidate)
 			}
 			encoded, _ := json.Marshal(text)
 			edits = append(edits, edit{place.text, encoded})
@@ -257,7 +254,7 @@ select named.place
        then named.kind = 'issue'
             and ` + refs.VisibleKind("issue", "named.id", "$5") + `
             and ` + access.IssueProjectClause("named.id", "$6") + `
-       else ` + refs.VisibleEnd(searchRowKinds, `case named.kind when 'document' then 'artifact' else named.kind end`, "named.id", false, "$4") + `
+       else ` + refs.VisibleEnd(core.SearchRowKinds, `case named.kind when 'document' then 'artifact' else named.kind end`, "named.id", false, "$4") + `
             and case named.kind
               when 'issue' then ` + access.IssueProjectClause("named.id", "$6") + `
               when 'document' then exists (select from artifacts a
@@ -277,27 +274,27 @@ select named.place
 // now, and whether the delete of an item it still holds ended it. One snapshot reads the caller's
 // access, the items and the deletes, so an item that the caller loses while they run is left out or
 // is not yet deleted: the answer never tells the caller of its delete.
-func (s *server) heldAnswerNow(r *http.Request, held heldRequestKey) (now heldRequestKey, ended bool, err error) {
+func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now core.HeldRequestKey, ended bool, err error) {
 	ctx := asof.WithoutCut(r.Context())
 	var places []keptPlace
-	if held.kept {
-		places = keptPlacesOf(held.response)
+	if held.Kept {
+		places = keptPlacesOf(held.Response)
 	}
 	if len(places) == 0 {
-		ended, err = answerEndedByDelete(ctx, s.deps.Store.Pool, held)
+		ended, err = answerEndedByDelete(ctx, s.Deps.Store.Pool, held)
 		return held, ended, err
 	}
-	caller, _, ok := admittedCallerOf(r)
+	caller, _, ok := core.AdmittedCallerOf(r)
 	if !ok {
-		return held, false, errNoAdmittedCaller
+		return held, false, core.ErrNoAdmittedCaller
 	}
-	err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
 		readable, err := readableKeptNames(ctx, tx, caller, places)
 		if err != nil {
 			return err
 		}
 		if slices.Contains(readable, false) {
-			held.response = answerLessNames(held.response, places, readable)
+			held.Response = answerLessNames(held.Response, places, readable)
 		}
 		ended, err = answerEndedByDelete(ctx, tx, held)
 		return err
