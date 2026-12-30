@@ -166,18 +166,22 @@ func TestDeliveryStateMappedTargetsHaveExactlyTheirUnpublishedQueue(t *testing.T
 
 func assertTaskQueueInvariant(t *testing.T, database *store.Store) {
 	t.Helper()
-	var equal bool
-	if err := database.Pool.QueryRow(t.Context(), `with expected as (
-		select e.id, e.issue_key as owner, e.created_at, s.next_attempt_at
-		from outbox_task_reconciliations r join events e on e.id = r.target_event_id and e.issue_key = r.target_issue
-		join event_delivery_state s on s.id = e.id
-		where e.type = 'workflow.task.dependency_changed' and e.payload->>'pending' = 'true' and s.published_at is null
-	)
-	select not exists (
-		select from expected e full join outbox_task_reconciliation_queue q using (id)
-		where e.id is null or q.id is null or (e.owner, e.created_at, e.next_attempt_at) is distinct from (q.owner, q.created_at, q.next_attempt_at)
-	)`).Scan(&equal); err != nil || !equal {
-		t.Fatalf("mapped unpublished targets and their queue differ over the whole table: equal=%t %v", equal, err)
+	var targets, queued, different int
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local enable_nestloop = off; set local enable_mergejoin = off`); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.Context(), `with expected as (
+			select e.id, e.issue_key as owner, e.created_at, s.next_attempt_at
+			from outbox_task_reconciliations r join events e on e.id = r.target_event_id and e.issue_key = r.target_issue
+			join event_delivery_state s on s.id = e.id
+			where e.type = 'workflow.task.dependency_changed' and e.payload->>'pending' = 'true' and s.published_at is null
+		)
+		select count(e.id), count(q.id), count(*) filter (where e.id is null or q.id is null or
+			(e.owner, e.created_at, e.next_attempt_at) is distinct from (q.owner, q.created_at, q.next_attempt_at))
+		from expected e full join outbox_task_reconciliation_queue q using (id)`).Scan(&targets, &queued, &different)
+	}); err != nil || different != 0 {
+		t.Fatalf("mapped unpublished targets and their queue differ over the whole table: %d targets, %d queued, %d of them differ: %v", targets, queued, different, err)
 	}
 }
 

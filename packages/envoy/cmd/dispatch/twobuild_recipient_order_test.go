@@ -1,8 +1,5 @@
 //go:build recipientorder && testhooks
 
-// This file also needs the tags multiprocess and twobuild. The build line leaves them out, because
-// //tools/tagged-tests refuses a line that names its tag beside any tag but testhooks.
-
 package main
 
 import (

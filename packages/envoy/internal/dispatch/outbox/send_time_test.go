@@ -150,7 +150,7 @@ func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func(string) {})
+		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func([]string) {})
 	}()
 	return done
 }

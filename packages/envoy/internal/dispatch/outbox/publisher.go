@@ -383,8 +383,9 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 // not due holds back its owner's later events only from the destinations it has neither reached
 // nor had refused, and from every key while one of them is the topic family. An event whose
 // recipient read failed holds them back too, from every session key its list neither names nor it
-// already reached or refused, until its retry. What an owner came to is written in one statement,
-// and what the owners left at the batch's end came to in one more (recordBatch).
+// already reached or refused, until its retry. What the owners that finished by one time came to is
+// written in one statement, and what the owners left at the batch's end came to in one more
+// (recordBatch).
 //
 // A failure is classified once every answer is in. A send that met a lost or replaced connection
 // (bus.ErrUnavailable) is no fault of its event, and its event is released with no attempt
@@ -449,9 +450,10 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // it sends it alone (chainSend.batchable). An event none of whose sends reached NATS, held back
 // behind a failed send or behind a fast batch's unanswered first message, still goes in a run.
 //
-// An owner is settled, recorded and released as soon as the last chain of its own has finished
-// (sendChains), so its next events and the owners this batch left behind are read while the rest
-// of the batch is still sending: a chain waiting for a role forward's acknowledgement then holds
+// An owner is settled, recorded and released once the last chain of its own has finished, in one
+// statement with every other owner whose last chain has finished by then (sendChains), so its next
+// events and the owners this batch left behind are read while the rest of the batch is still
+// sending: a chain waiting for a role forward's acknowledgement then holds
 // back its own owner's later events alone. An owner with a send that failed for the connection, one
 // with a send the hold's deadline fenced, one with a send the batch's stop left unmade or lost (a
 // refused send whose stand-in it left unmade among them), one with an intent's send launched ahead
@@ -461,12 +463,13 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // leave unrecorded, so it is settled once, there. Whichever way an owner settles, every lane the
 // read took is given back before the batch returns.
 //
-// What an owner's own settle came to is the batch's too: its published events are counted, and
+// What such a settle came to is the batch's too: its published events are counted, and
 // an event it released reports the batch blocked, so the scan stops after it (Outbox.scan,
 // batchResult.blocked). A release settled early is no different from one the final settle
-// writes - the event moved nowhere and is due again at once - so the owner it released keeps
+// writes - the event moved nowhere and is due again at once - so the owner of that event keeps
 // its lane to the batch's end, where the lanes of the final settle's owners go back as well,
-// rather than giving it back with the wake an owner settled early gives (lanes.releaseEarly).
+// rather than giving it back with the wake that the other owners of its statement give
+// (lanes.releaseEarly).
 // A batch that kept such a release to itself, or woke the scan on it, would have that scan read
 // the released events again at once, and again, for as long as the release repeats.
 func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, pending []pendingEvent, stopped bool) (batchResult, error) {
@@ -530,7 +533,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	settled := map[string]struct{}{}
 	var recordErr error
 	lostHold := false
-	// releasedEarly is a release an owner's own settle wrote (settleOwner), which blocks the
+	// releasedEarly is a release an early settle wrote (settleOwners), which blocks the
 	// batch as one the batch's final settle wrote does. A batch a send of which met the hold's
 	// deadline (result.fenced before the final settle) returns before the blocked flag is set;
 	// the scan stops on a fenced batch as it stops on a blocked one (Outbox.scan) and serve then
@@ -541,7 +544,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// settleAndRecord settles each due event of owned (settleEvent), defers the due events their
 	// owners' windows left unread (deferPastWindow) and writes what they all came to in one
 	// statement. Every event the batch settles goes through here once, so each is logged once:
-	// an owner settled as its own chains finish, and at the batch's end every event no owner's
+	// the owners whose chains have finished, together, and at the batch's end every event no early
 	// settle recorded. Nothing is written once a send met the publisher hold's deadline: the
 	// batch is then left unrecorded, as the fenced batch it is reported. The deadline passing
 	// while the batch waited for the answers to the sends it made under the hold stops nothing
@@ -555,7 +558,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		defer cancel()
 		var outcomes []outcome
 		var settled []*batchEvent
-		var done settlement
+		done := settlement{released: map[string]struct{}{}}
 		for _, event := range owned {
 			if !event.due {
 				outcomes = append(outcomes, outcome{
@@ -573,12 +576,14 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.unmarked = !event.marked
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
-			done.released = done.released || event.outcome.state == released
+			if event.outcome.state == released {
+				done.released[event.owner] = struct{}{}
+			}
 		}
 		if !stopped {
 			outcomes = append(outcomes, deferPastWindow(owned)...)
 		}
-		if done.released && !result.fenced && ctx.Err() == nil {
+		if len(done.released) != 0 && !result.fenced && ctx.Err() == nil {
 			slog.Error("dispatch outbox: NATS is unreachable, so the batch's released events wait for the next scan")
 		}
 		if result.fenced {
@@ -603,10 +608,18 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		}
 		return done, err
 	}
-	// settleOwner settles, records and releases owner as soon as the last chain of its own has
+	leftToBatchEnd := func(event *batchEvent) bool {
+		return slices.ContainsFunc(event.sends, func(send *chainSend) bool {
+			return send.connection || send.fenced || send.state == unsent || send.state == lost || send.launchedAhead
+		})
+	}
+	// settleOwners settles, records and releases, in one statement, the owners whose last chains have
 	// finished, leaving to the batch's end every owner whose sends the connection, the hold's
 	// deadline or the batch's stop decides (publishBatch), and every owner with an intent's relay
-	// launched ahead whose answer is still unread (chainSend.launchedAhead). A chain held behind a
+	// launched ahead whose answer is still unread (chainSend.launchedAhead); an owner left so holds
+	// none of the others back. One call has at most the batch's owners, so its statement writes no
+	// more events than the batch's final one can, and a statement that fails leaves each owner of it
+	// unrecorded, to be sent again under the same message ids. A chain held behind a
 	// send that did not settle stops such a relay before its listener send, but the relay may still
 	// be claiming, resolving, preparing or taking back what it wrote: a batch that read the owner
 	// once its lane went back could relay the same pending intent beside it, both carrying the
@@ -615,55 +628,59 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// What it writes is what the batch's final settle writes for the owners left to it, so what it
 	// came to reaches the batch's result the same way: its published events are counted, and a
 	// release of one of its events blocks the batch (releasedEarly), an event released here having
-	// moved no further than one released at the batch's end. Such an owner keeps its lane to the
-	// batch's end too, where the lanes go back with no wake: the scan stops after a blocked batch,
-	// and the wake an owner settled early gives would have it read the released events again at
-	// once.
-	settleOwner := func(owner string) {
+	// moved no further than one released at the batch's end. The owner of such an event, and no other
+	// owner of its statement, keeps its lane to the batch's end too, where the lanes go back with no
+	// wake: the scan stops after a blocked batch, and the wake given with the other lanes would
+	// otherwise have it read the released events again at once.
+	settleOwners := func(finished []string) {
 		if ctx.Err() != nil {
 			return
 		}
-		for _, event := range byOwner[owner] {
-			for _, send := range event.sends {
-				if send.connection || send.fenced || send.state == unsent || send.state == lost || send.launchedAhead {
-					return
-				}
+		var group []string
+		var owned []*batchEvent
+		for _, owner := range finished {
+			if slices.ContainsFunc(byOwner[owner], leftToBatchEnd) {
+				continue
 			}
+			settled[owner] = struct{}{}
+			group = append(group, owner)
+			owned = append(owned, byOwner[owner]...)
 		}
-		done, err := settleAndRecord(byOwner[owner], false)
-		settled[owner] = struct{}{}
-		releasedEarly = releasedEarly || done.released
+		if len(group) == 0 {
+			return
+		}
+		done, err := settleAndRecord(owned, false)
+		releasedEarly = releasedEarly || len(done.released) != 0
 		switch {
 		case err != nil:
 			recordErr = err
 		case !done.holds:
-			slog.Error("dispatch outbox: the publisher hold is no longer this process's, so the owner's back-offs and releases were not written",
-				"holder", holder, "owner", owner)
+			slog.Error("dispatch outbox: the publisher hold is no longer this process's, so the owners' back-offs and releases were not written",
+				"holder", holder, "owners", group)
 			lostHold = true
 		default:
 			result.published += done.published
-			if done.released {
-				// The batch is blocked, and the scan stops after it: this lane goes back at the
-				// batch's end with no wake, as every lane of the batch's final settle does
-				// (lanes.release), a wake here having the scan read at once what this settle
-				// just released.
-				return
+			var givenBack []string
+			for _, owner := range group {
+				if _, keeps := done.released[owner]; keeps {
+					continue
+				}
+				delete(lanesHeld, owner)
+				givenBack = append(givenBack, owner)
 			}
-			delete(lanesHeld, owner)
-			deps.lanes.releaseEarly(owner)
+			deps.lanes.releaseEarly(givenBack)
 		}
 	}
-	// An owner with no chain has no send to wait for, so it settles before the window opens.
+	// The owners with no chain have no send to wait for, so they settle before the window opens.
 	sending := map[string]struct{}{}
 	for _, c := range chains {
 		sending[c.owner] = struct{}{}
 	}
-	for _, owner := range owners {
-		if _, ok := sending[owner]; !ok {
-			settleOwner(owner)
-		}
-	}
-	sendChains(ctx, deps, hold, holder, window, chains, settleOwner)
+	settleOwners(slices.DeleteFunc(slices.Clone(owners), func(owner string) bool {
+		_, sends := sending[owner]
+		return sends
+	}))
+	sendChains(ctx, deps, hold, holder, window, chains, settleOwners)
 
 	connectionFailed, unavailable := false, false
 	// probeFailed is the answer of a keep whose handover already probed this window's connection
@@ -755,7 +772,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		lostHold = true
 	}
 	result.fenced = result.fenced || lostHold
-	result.blocked = stopped || done.released || releasedEarly
+	result.blocked = stopped || len(done.released) != 0 || releasedEarly
 	if recordErr != nil {
 		result.blocked = true
 		return result, recordErr
@@ -793,8 +810,8 @@ func connectionReplaced(changed <-chan struct{}) bool {
 // batchResult is what one batch (scanBatch) came to. sendable is how many of its events were due,
 // sent how many of them it sent at least one envelope of, from firstID to lastID, the first send no
 // earlier than started, and published how many it marked published. blocked is a batch after which
-// the scan stops: a row it could not read, an event any settle of it released - an owner's own as
-// its chains finish, or the batch's final one - or its record failed. fenced is a send of it
+// the scan stops: a row it could not read, an event any settle of it released - an early one as
+// owners' chains finish, or the batch's final one - or its record failed. fenced is a send of it
 // meeting the publisher hold's deadline, or its record finding the hold another's, and natsLost
 // a probe of its connection failing after its sends failed for the connection. noWake is that it
 // released the event of a send that met bus.ErrUnavailable, and its probe found the connection
@@ -814,13 +831,14 @@ type batchResult struct {
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of
-// its events it marked published, whether any of them was released - which blocks the batch
+// its events it marked published, the owners of those it released - any one of which blocks the batch
 // whichever settle it came from (batchResult.blocked) - and, when it wrote them, whether the
 // hold was still this process's. It wrote them unless the batch is fenced (result.fenced): a
 // batch a send of which met the publisher hold's deadline is left unrecorded.
 type settlement struct {
-	published       int
-	released, holds bool
+	published int
+	released  map[string]struct{}
+	holds     bool
 }
 
 type outcomeState string

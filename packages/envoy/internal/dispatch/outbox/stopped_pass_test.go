@@ -867,10 +867,10 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				if row.pausesProbe {
 					p.sender.probing = make(chan struct{})
 				}
-				settled := func(string) {}
+				settled := func([]string) {}
 				if row.pausesSettle {
 					p.handOn = make(chan struct{})
-					settled = func(string) { <-p.handOn }
+					settled = func([]string) { <-p.handOn }
 					defer p.handForwardOn()
 				}
 				chains := row.chains(p)
