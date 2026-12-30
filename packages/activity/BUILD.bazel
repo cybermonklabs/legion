@@ -2,8 +2,6 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
 
-# The read pool, its store lane and the service tests start worker processes and wait on their
-# restarts, so each runs as its own lane to keep every run inside a small test's 60 seconds.
 _POOL_TESTS = ["server/read-pool.test.ts"]
 
 _STORE_TESTS = ["server/read-pool-store.test.ts"]
@@ -16,8 +14,6 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
-# The first data set's warming state and the data age limit run as their own lane, to keep it and
-# the main lane each inside a small test's 60 seconds.
 _WARMING_TESTS = [
     "server/first-generation-service.test.ts",
     "server/first-generation-setup.test.ts",
@@ -27,6 +23,8 @@ _WARMING_TESTS = [
     "web/src/network-retry.test.ts",
     "web/src/warming.test.ts",
 ]
+
+_SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
 _TEST_PATTERNS = [
     "**/*.test.ts",
@@ -83,7 +81,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -110,7 +108,6 @@ _CONFIG = [
     "//packages/test-fixtures:srcs",
 ]
 
-# Each test lane holds only its own test files, so `bun test` runs those alone.
 _TEST_DATA = glob(
     _SOURCES,
     allow_empty = True,
@@ -122,6 +119,11 @@ _APP = glob(
     allow_empty = True,
     exclude = ["web/dist/**"],
 ) + _CONFIG
+
+_TYPECHECK_DATA = _APP + glob([
+    "perf/**",
+    "scripts/**",
+])
 
 bun_test(
     name = "bun_test",
@@ -161,6 +163,16 @@ bun_test(
     data = _TEST_DATA,
 )
 
+bun_test(
+    name = "bun_test_source_names",
+    size = "small",
+    srcs = _SOURCE_NAMES_TESTS,
+    bun_args = ["./" + path for path in _SOURCE_NAMES_TESTS],
+    data = [path for path in _TYPECHECK_DATA if path not in _SOURCE_NAMES_TESTS],
+    script = None,
+    tools = ["node"],
+)
+
 [
     bun_test(
         name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
@@ -175,7 +187,8 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _APP,
+    data = _TYPECHECK_DATA,
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
