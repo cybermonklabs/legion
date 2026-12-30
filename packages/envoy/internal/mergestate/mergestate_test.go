@@ -45,7 +45,7 @@ func pullRequestBody(action, state, base string) map[string]any {
 	}
 }
 
-func readRecord(t *testing.T, b *memBucket, p PullRequest) (Record, bool) {
+func readRecord(t testing.TB, b *memBucket, p PullRequest) (Record, bool) {
 	t.Helper()
 	value, _, err := b.Get(Key(p))
 	if err != nil {

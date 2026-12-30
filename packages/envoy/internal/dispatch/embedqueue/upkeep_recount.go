@@ -336,23 +336,32 @@ func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.Window
 	if err := lockRecountInputs(ctx, tx); err != nil {
 		return err
 	}
-	rows := make([]pendingRow, len(keys))
+	kinds, ids := make([]string, len(keys)), make([]string, len(keys))
 	for i, key := range keys {
-		rows[i] = pendingRow{kind: key.Kind, id: key.ID}
+		kinds[i], ids[i] = key.Kind, key.ID
 	}
-	kept, err := takeItemOwners(ctx, tx, rows)
+	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
 	if err != nil || len(kept) == 0 {
 		return err
 	}
-	kinds, ids, slots := make([]string, len(kept)), make([]string, len(kept)), make([]upkeep.Slot, len(kept))
-	for i, k := range kept {
-		kinds[i], ids[i], slots[i] = rows[k].kind, rows[k].id, upkeep.ItemSlot(rows[k].kind, rows[k].id)
-	}
-	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
-		return err
-	}
+	kinds, ids = keepOnly(kinds, kept), keepOnly(ids, kept)
 	same, err := sameUpkeepActivation(ctx, tx, at)
 	if err != nil || !same {
+		return err
+	}
+	if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
+		return err
+	}
+	if err := lockQueueItemRows(ctx, tx, kinds, ids); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update embeddings e
+		set text_snapshot = q.text_snapshot, content_hash = q.content_hash, covers = q.covers,
+			project_key = q.project_key, pending_since = q.pending_since
+		from embedding_queue q, unnest($1::text[], $2::text[]) k(kind, id)
+		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
+		and e.embedding is not null and e.embedded_hash = q.content_hash
+		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`, kinds, ids); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `delete from embedding_queue q using embeddings e,

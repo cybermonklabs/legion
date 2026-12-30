@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -81,18 +84,28 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 					('T-1', 'TT', 1, 'Routed to a session', 'session:`+direct+`', '{"kind":"user","id":"alice"}', 'U'),
 					('T-2', 'TT', 2, 'Routed to a role', 'role:`+role+`', '{"kind":"user","id":"alice"}', 'V')`,
 			)
-			startup, _ := startWorkerBus(t, url, bootConfig{
-				MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, OutboxLaneWindow: boot.OutboxLaneWindow,
+			ctx, cancel := context.WithCancel(t.Context())
+			serving := make(chan struct{})
+			close(serving)
+			startup := &startupState{
+				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
+				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, OutboxLaneWindow: boot.OutboxLaneWindow},
+				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving,
+				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
+			}
+			closeStream, closeNATS := startup.connectMessageBus()
+			t.Cleanup(func() {
+				cancel()
+				closeStream()
+				closeNATS()
 			})
-			startup.database, startup.broker, startup.serving = database, events.NewBroker(), make(chan struct{})
-			close(startup.serving)
 			testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) {
 				connected := startup.replyPath.Connected()
 				return connected, connected
 			})
 			startup.startOutbox(startup.openOutboxPools())
 			t.Cleanup(func() {
-				startup.cancel()
+				cancel()
 				testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
 			})
 

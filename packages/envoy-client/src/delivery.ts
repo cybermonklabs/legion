@@ -19,6 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
+  dispatchRecordSubjectParts,
   ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
@@ -30,7 +31,9 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  PRIVATE_PREFIX,
   perSessionForm,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -1043,6 +1046,64 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): D
   }
 }
 
+function privateRecordMatches(
+  subject: string,
+  envelope: Pick<InboundEnvelope, "source" | "topic">,
+  frame: DispatchFrame
+): boolean {
+  const record = dispatchRecordSubjectParts(subject);
+  return (
+    record !== undefined &&
+    envelope.source === "dispatch" &&
+    (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
+    "event" in frame &&
+    frame.delivery === undefined &&
+    frame.event.project === record.project &&
+    frame.event.issue_key === record.issueKey &&
+    frame.event.type === record.eventType
+  );
+}
+
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    dispatchRecordSubjectParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.dedupe_key?.startsWith("envoy.too_large.") !== true
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
+}
+
+export function inboundInterestSubject(raw: string, subject: string): string | undefined {
+  if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
+  try {
+    const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
+    if (!envelope.success || envelope.data.payload === undefined) return undefined;
+    return tooLargeRecordNoticeMatches(subject, envelope.data) ||
+      privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
+      ? publicForm(subject)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function privateRecordRefused(envelope: InboundEnvelope, subject: string | undefined): boolean {
+  const topic = subject ?? envelope.topic;
+  return (
+    envelope.source === "dispatch" &&
+    topic?.startsWith(PRIVATE_PREFIX) === true &&
+    (envelope.payload === undefined ||
+      !privateRecordMatches(topic, envelope, parseDispatchFrame(envelope.payload)))
+  );
+}
+
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
 
 function encodeWithin(value: unknown, maxBytes: number): string | undefined {
@@ -1116,6 +1177,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
+  readonly late?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1415,20 +1477,23 @@ export type DispatchCardContext = {
   readonly topic: string | undefined;
   readonly toReader: boolean;
   readonly skipNothing: boolean;
+  readonly late: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
+  const topic = subject ?? envelope.topic;
   return {
     envelope,
     sessionID,
-    topic: subject ?? envelope.topic,
+    topic: topic === undefined ? undefined : publicForm(topic),
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
+    late,
   };
 }
 
@@ -1627,7 +1692,8 @@ export function inboundCardRecord(
   const role = isLegionDaemonSession(envelope.source_session ?? "")
     ? undefined
     : envelope.sender?.roles?.[0];
-  const wantsNoReply = envelope.expects_reply === false;
+  const isLateSideQuestion = context.late && event?.delivery?.mode === "btw";
+  const wantsNoReply = isLateSideQuestion || envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
     parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
@@ -1647,7 +1713,9 @@ export function inboundCardRecord(
     ...(envelope.kept_at === undefined ? {} : { kept_at: inboundTimestamp(envelope.kept_at) }),
     ...(envelope.expires_at === undefined ? {} : { by: inboundTimestamp(envelope.expires_at) }),
     ...(envelope.urgency === undefined ? {} : { urgency: envelope.urgency }),
-    ...(envelope.expects_reply === undefined ? {} : { expects_reply: envelope.expects_reply }),
+    ...(envelope.expects_reply === undefined || isLateSideQuestion
+      ? {}
+      : { expects_reply: envelope.expects_reply }),
     ...(inReplyTo === undefined ? {} : { re: inReplyTo }),
     ...(envelope.supersedes === undefined ? {} : { supersedes: envelope.supersedes }),
     ...(reply === undefined ? {} : { reply_with: reply }),
@@ -1724,12 +1792,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
   const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing });
+  if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

@@ -521,7 +521,7 @@ func (h *handedOut) done(withheld, notice bool) {
 	run := h.run()
 	h.relays.framesMu.Lock()
 	frame := &relayFrame{run: run, relay: run.relay, streamID: h.stream, streamSeq: h.msg.StreamSeq, storedAt: h.msg.StoredAt, delivered: 1, acker: h.acker,
-		identity: run.relay.identityLocked(relayIdentityKey{streamID: h.stream, seq: h.msg.StreamSeq})}
+		identity: h.relays.identityLocked(run.relay, relayIdentityKey{streamID: h.stream, seq: h.msg.StreamSeq})}
 	h.relays.frames[token], run.outstanding[token] = frame, frame
 	reply := &natsgo.Msg{Subject: h.relays.replyPrefix + h.sessionID + "." + token, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyDone)}
 	if notice {
@@ -799,7 +799,7 @@ func TestAWithheldMessageThatWaitsAgainStaysOwed(t *testing.T) {
 				r.requireToldOf(t, again, 0)
 				return
 			}
-			r.requireRecord(t, "after the judgement", false)
+			r.requireRecord(t, "after the judgement", false, waiting)
 			r.ageOut(t, again)
 			r.requireNoLoss(t, "after the answered message has left the stream", expiryReturn{resume: &r.resume})
 		})
@@ -991,6 +991,13 @@ func TestEachStopOfASessionHearsOfItsAnswers(t *testing.T) {
 		}
 	}
 	second.release()
+	const relayless = "ses_floor_without_relay"
+	alone := rig.relays.watchStop(relayless)
+	rig.relays.repeatAnswered(relayless, during)
+	if !rig.relays.answeredExpiry(relayless, floorStream)(during.Sequence) {
+		t.Error("a judgement during the stop of a session with no relay does not count what the session answered since the stop began")
+	}
+	alone.release()
 	if left := len(rig.relays.stops); left != 0 {
 		t.Fatalf("%d sessions still have a stop once both have ended", left)
 	}
@@ -1004,7 +1011,7 @@ func TestAStopKeepsWhatARelaySawWhileTheConnectionWasDown(t *testing.T) {
 	}{{"and the relay ended then", false}, {"and the relay started and ended then", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			url := testnats.URL(t)
+			url := expiryURL(t)
 			hold := testnats.StartReplyHold(t, url)
 			client := setupPublishTestClientOn(t, hold.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 			r := newExpiryStopRigOver(t, relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil))
@@ -1286,10 +1293,11 @@ func TestAStopSaysThatADamagedRecordKeepsAnAnswerItHeard(t *testing.T) {
 
 func TestAStopUnderARelayClosesTheSetThatOnlyYoungMailWaitsBehind(t *testing.T) {
 	t.Parallel()
-	rig, passed := newShiftedExpiryRig(t)
+	rig := expiryRigOn(t, expiryRelay(t))
+	rig.join(t, expirySession)
 	old := rig.store(t, rig.inbox())
-	passed.pass(walkedAge)
-	rig.pass(t, time.Until(passed.now()))
+	rig.times.pass(walkedAge)
+	rig.pass(t, 0)
 	rig.requireOwed(t, "before the session reads it", old)
 	owed := rig.readExpiry(t, rig.sessionID).Owed[0]
 	young := rig.store(t, rig.inbox())
