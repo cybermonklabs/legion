@@ -165,6 +165,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A registration that writes its record after that read confirms its consumer after the restart's delete, and a consumer that starts later than the record's start is then made again at that start (`sessionDelivery.confirmRegistered`, `bus.SessionConsumers.EnsureNoLater`).
   A registration can be answered before it knows its consumer: NATS still makes it, or the one that the registration's create met starts later than the session was told.
   Such a registration marks its start in the session's record as a promise (`consumer_unconfirmed`, `session.SessionEntry.PromisedStart`).
+  The listener does not keep it for the unchanged path, which looks for no consumer, so the session's next heartbeat takes the full path (`listenerDeps.keepRegistration`).
   Until a later registration finds its consumer, each registration of the session, at any listener, starts the consumer no later than that start (`sessionDelivery.promisedStart`).
   A registration that replaces the record without having read the promise carries it over in the same write (`session.stampClaim`).
   The mark names its registration and its start, so it no longer counts once a listener of an earlier build has registered the session, though that listener keeps the field.

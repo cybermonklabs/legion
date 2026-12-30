@@ -59,7 +59,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
-	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration whose consumer this process does not know to be its own create, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration whose consumer this process does not know to be its own create, a registration whose record promises a start, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
 	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},

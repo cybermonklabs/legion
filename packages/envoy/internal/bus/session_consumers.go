@@ -342,6 +342,10 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	}
 }
 
+// SessionConsumerStart is the consumer that a call leaves a session with. Created says that the call
+// made it, as the answer to the call's own create showed. With Adopted, only a read of the consumer
+// showed it, so another call can have made it, and a filter update of that call that got no answer can
+// still change it.
 type SessionConsumerStart struct {
 	Name           string
 	CreatedAt      time.Time
@@ -1807,7 +1811,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		OptStartSeq:   startSeq,
 	}
 	s.applySettings(&config, filters)
-	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	answer := SessionConsumerStart{Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
 	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
@@ -1989,7 +1993,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 			slog.Uint64("consumer_start", c.Start.StartSeq))
 	}
 	start := c.Start
-	start.CreatedAt = info.Created
+	start.Created, start.CreatedAt = true, info.Created
 	start.LastSeq = lastSeq
 	return start, nil
 }
