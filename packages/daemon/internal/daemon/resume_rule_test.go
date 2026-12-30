@@ -281,19 +281,28 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"})
+	member := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}
+	putOutboxIssue(t, pool, records, member)
 	sup, rt = newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := outboxTreeStore(t, pool, root.Key)
+	onTheClaimsStore(sup, trees, false)
 	architect = launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
-	implementer = launchedClaim(t, sup, root.Key, "LEGION-209", claim.RoleImplementer)
+	implementer = launchedClaim(t, sup, root.Key, member.Key, claim.RoleImplementer)
 	suspend(sup, architect)
 	suspend(sup, implementer)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	readMember := false
+	admission.UseTaskReader(func(key string) {
+		if key == member.Key {
+			readMember = true
+		}
+	})
 	var clock time.Time
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
@@ -318,11 +327,48 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	readmit = func() {
 		t.Helper()
 		confirmOutboxNeverMerged(t, pool, root.Key)
-		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
-			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
+		applyFact(t, pool, "dispatch", "todo-again", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 6, Type: "issue.updated", Status: "todo",
+			Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
 		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
+		drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
 		tick(0)
 		tick(0)
+		if !readMember {
+			t.Fatalf("re-admission of %s requested no read of %s's work", root.Key, member.Key)
+		}
+		board := newReadmitTaskBoard(root.Project)
+		board.placement = report.Placement{Workspace: "issue", PlaceKey: member.Key, Repository: member.Repo}
+		worker := &workflowRuntime{pool: pool, bootStore: trees, dispatch: board, dispatchProject: root.Project,
+			projectID: "legion", outbox: runner, records: records, engine: engine, log: quietLogger(), now: time.Now}
+		definition := dispatch.WorkflowTask{ID: readmitTaskKey, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
+			Type: "implementation", Repository: member.Repo}
+		plan := &dispatch.WorkflowPlan{ID: workflow.PlanID(member.Key, member.Generation), Generation: int64(member.Generation),
+			Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{definition}}
+		slot := dispatch.WorkflowTaskSlot{ID: definition.ID, Key: liveTaskKey(map[string]any{"id": definition.ID}),
+			Role: definition.Role, Ready: true, ReadinessRevision: 1}
+		snapshot := dispatch.WorkflowSnapshot{Issue: member.Key, Project: member.Project, Open: true, Status: member.Status,
+			Parent: &dispatch.WorkflowTaskReference{Issue: root.Key, TaskKey: "default/" + member.Key},
+			Plan:   plan, Tasks: []dispatch.WorkflowTaskSlot{slot}}
+		if err := worker.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("take %s's ready task after re-admission: %v", member.Key, err)
+		}
+		grants := board.granted()
+		if len(grants) != 1 {
+			t.Fatalf("the roster pass over %s's ready task took %d new attempts, want 1", member.Key, len(grants))
+		}
+		team, err := trees.TaskTeamRun(ctx, member.Key)
+		if err != nil || team == "" {
+			t.Fatalf("%s's task team = %q, %v", member.Key, team, err)
+		}
+		slot.TeamRun, slot.Attempt = team, grants[0]
+		slot.Ready, slot.LaunchReady = false, true
+		slot.ReadinessRevision++
+		snapshot.Tasks[0] = slot
+		snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: slot.Attempt, Task: definition.ID, TaskKey: slot.Key, TeamRun: team,
+			TeamProject: member.Project, PlanID: plan.ID, Current: true, Definition: definition}}
+		if err := worker.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("launch %s's selected task after re-admission: %v", member.Key, err)
+		}
 	}
 	return rt, sup, architect, implementer, readmit, tick
 }
