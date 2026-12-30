@@ -1040,7 +1040,8 @@ func (p *programs) whoHoldsARole(t *testing.T) {
 
 // besideDispatch starts a listener with the settings that gcp:Dispatch gives its own (infra/gcp,
 // dispatchListenerEnv) and has Dispatch send through it. Sessions register at the stack's other listener,
-// as this one's grant holds no call on a session's consumer.
+// as this one's grant holds no call on a session's consumer. Its two reapers run all the while, so that
+// a call of theirs that the hub refuses fails the test too.
 func (p *programs) besideDispatch(t *testing.T) {
 	beside := *p
 	beside.listener = listenertest.Start(t, listenertest.Options{
@@ -1052,6 +1053,8 @@ func (p *programs) besideDispatch(t *testing.T) {
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
+			"ENVOY_SESSION_REAP_INTERVAL=100ms",
+			"ENVOY_ROLE_CLAIM_REAP_INTERVAL=100ms",
 		},
 	})
 	showWhenFailed(t, "the listener beside Dispatch", beside.listener.Process)
