@@ -938,6 +938,24 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
 
+A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
+For a message on a followed topic, the listener compares the copy with the session's record and pushes nothing itself.
+Where the record does not say that the session's consumer relays the message, the listener acts on the reason (`session.Resolve`).
+
+A message below the consumer start in the record is skipped for that session: the recipient counts `skipped`, and the INFO line `listener skipped a message stored before the session's consumer starts` gives both sequences.
+It has one of three meanings, and the record does not say which: the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message.
+The consumer's acknowledgement floor does not settle it either: a new consumer's floor is the sequence before its start, whatever the session took.
+
+For each other reason the recipient counts `failed`, and the ERROR line `listener delivery failed` gives the reason in `error`:
+
+| `error` begins | Meaning | Copy |
+| --- | --- | --- |
+| `no session record` | The listener holds no record of the session | Not sent back for this recipient |
+| `the session record names no consumer delivery` | The record names no consumer that relays the session's messages | Sent back |
+| `the deployed stream does not capture the topic` | No session consumer relays the topic | Sent back |
+
+A copy sent back returns after 30 s (`durableRetryDelay`), until the handler's last try, and the listener compares it with the record again, since a registration can rewrite the record.
+
 ## Delivery and traffic series
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.

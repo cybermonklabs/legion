@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -319,56 +320,6 @@ func TestAFailedFanoutToALiveSessionEndsAtTheTwentiethDeliveryOfAnOldTerm(t *tes
 	}
 }
 
-func TestTheFanoutSkipsAMessageTheSessionReadBeforeItRegisteredAgain(t *testing.T) {
-	t.Parallel()
-	rig := newRelayRigPatient(t)
-	const sessionID, consumer = "ses_fanout_stored_before", "listener-fanout-stored-before"
-	topic := "notifications.github.acme.fanout-stored-before-" + id.New() + ".mention"
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
-	item, before := rig.storeEvent(t, topic)
-	requireFrames(t, standIn.receive(t, 1), item)
-	awaitAcked(t, rig.consumers, sessionID, before)
-	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	rig.deregister(t, sessionID, "")
-	rig.awaitNoConsumer(t, sessionID)
-	rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), before, topic))
-	entry := rig.entry(t, sessionID)
-	if entry.ConsumerStart != before+1 {
-		t.Fatalf("control: the second registration recorded the consumer's start %d, want %d, the sequence after the message the session read", entry.ConsumerStart, before+1)
-	}
-	next, held := rig.storeEvent(t, topic)
-	if held < entry.ConsumerStart {
-		t.Fatalf("control: the next message is at %d, before the consumer's start %d", held, entry.ConsumerStart)
-	}
-	acks, sub, handler := watchAcks(t, rig.url), ackBoundSubscription(t, rig.url), jetStreamDeliveryHandler(rig.harness.config)
-	for _, copied := range []struct {
-		item contracts.Envelope
-		seq  uint64
-	}{{item, before}, {next, held}} {
-		msg := ackedDelivery(sub, consumer, copied.seq, 1)
-		msg.Subject, msg.Data = topic, marshalListenerEnvelope(t, copied.item)
-		handler(context.Background(), msg)
-		if answer := acks.answer(t, consumer, copied.seq, 1); !answer.acknowledged() {
-			t.Errorf("the first delivery of the message at %d to a session whose consumer starts at %d was answered %s, want an acknowledgement", copied.seq, entry.ConsumerStart, answer)
-		}
-	}
-	logs := rig.harness.logs.String()
-	lines := linesIn(logs, storedBeforeReaderLine, nil)
-	if len(lines) != 1 || len(linesIn(logs, storedBeforeReaderLine, map[string]any{
-		"level": "INFO", "session_id": sessionID, "topic": topic, "event_id": item.EventID, "delivery_status": "skipped",
-		"stream_seq": float64(before), "consumer_start": float64(entry.ConsumerStart),
-	})) != 1 {
-		t.Errorf("the skips logged %v, want one INFO %q, of the message at %d before the consumer's start %d:\n%s", lines, storedBeforeReaderLine, before, entry.ConsumerStart, logs)
-	}
-	if strings.Contains(logs, `"level":"ERROR"`) {
-		t.Errorf("the skip logged an ERROR:\n%s", logs)
-	}
-	if skipped, _ := bodySeriesValue(metricsBody(t, rig.harness), `test_messages_delivered{delivery_status="skipped"}`); skipped != 2 {
-		t.Errorf("the two messages count as %v skipped deliveries, want two", skipped)
-	}
-}
-
 func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -401,6 +352,62 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	}
 	if logs := harness.logs.String(); !strings.Contains(logs, "listener attempt-dedupe skip") {
 		t.Fatalf("the redelivery of %s was not the attempt-dedupe skip:\n%s", sessionID, logs)
+	}
+}
+
+func TestTheFanoutSkipsAMessageStoredBeforeASessionsConsumerStarts(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigPatient(t)
+	run := id.New()
+	took := "ses_before_start_took_" + run
+	late := "ses_before_start_late_" + run
+	topic := "notifications.github.acme.before-start-" + run + ".mention"
+
+	standIn := startSessionStandIn(t, rig.url, took, answerDone)
+	rig.subscribe(t, consumerRegistration(took, "epoch-1", topic))
+	item, before := rig.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), item)
+	awaitAcked(t, rig.consumers, took, before)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, took)
+	rig.deregister(t, took, "")
+	rig.awaitNoConsumer(t, took)
+	rig.subscribe(t, consumerRegistration(took, "epoch-2", topic))
+	rig.subscribe(t, consumerRegistration(late, "epoch-1", topic))
+	_, held := rig.storeEvent(t, topic)
+	for _, sessionID := range []string{took, late} {
+		if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer || entry.ConsumerStart <= before || entry.ConsumerStart > held {
+			t.Fatalf("the plant did not take: the entry of %s records delivery %q from %d, want the consumer's from past %d and up to %d",
+				sessionID, entry.Delivery, entry.ConsumerStart, before, held)
+		}
+	}
+
+	durable := "listener-before-start-" + run
+	acks := watchAcks(t, rig.url)
+	bindTestDurable(t, rig, durable, topic)
+	for _, seq := range []uint64{before, held} {
+		if answer := acks.answer(t, durable, seq, 1); !answer.acknowledged() {
+			t.Fatalf("the first delivery of the message at %d was answered %s, want an acknowledgement", seq, answer)
+		}
+	}
+	for _, sessionID := range []string{took, late} {
+		entry := rig.entry(t, sessionID)
+		if reason := session.Resolve(item, sessionID, &entry, before, rig.harness.client.DeployedStreamCaptures(topic)); !errors.Is(reason, session.ErrBeforeConsumerStart) {
+			t.Fatalf("the message below the consumer start of %s resolves to %v, want %v", sessionID, reason, session.ErrBeforeConsumerStart)
+		}
+		skip := map[string]any{
+			"level": "INFO", "session_id": sessionID, "topic": topic, "event_id": item.EventID, "delivery_status": "skipped",
+			"stream_seq": float64(before), "consumer_start": float64(entry.ConsumerStart),
+		}
+		lines := rig.logLines(t, storedBeforeReaderLine, sessionID)
+		if len(lines) != 1 || len(linesIn(rig.harness.logs.String(), storedBeforeReaderLine, skip)) != 1 {
+			t.Errorf("the fan-out logged the skips %v for %s, want one, of the message at %d alone, with %v", lines, sessionID, before, skip)
+		}
+	}
+	if logs := rig.harness.logs.String(); strings.Contains(logs, `"level":"ERROR"`) {
+		t.Errorf("a skip logged an ERROR:\n%s", logs)
+	}
+	if skipped, _ := bodySeriesValue(metricsBody(t, rig.harness), `test_messages_delivered{delivery_status="skipped"}`); skipped != 4 {
+		t.Errorf("the two messages count as %v skipped deliveries to the two sessions, want four", skipped)
 	}
 }
 
