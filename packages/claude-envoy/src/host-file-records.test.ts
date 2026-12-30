@@ -115,10 +115,21 @@ test("a record file that holds a whole line is damaged and not lost, and no reco
     await writeFile(file, bytes)
     const read = await store(file).read(binding)
     expect(read.kind).toBe("unavailable")
+    expect(read).toHaveProperty("damaged", true)
     expect(read).not.toHaveProperty("lost")
     expect((await store(file).recoverLegacyRecords([initialization])).kind).toBe("unavailable")
     expect(await readFile(file, "utf8")).toBe(bytes)
   }
+})
+
+test("a record that only a newer release can read does not make its file a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  expect((await store(file).append(binding, [record("one")])).kind).toBe("committed")
+  await appendFile(file, `${JSON.stringify({ ...record("two"), format: 2 })}\n`)
+  expect(await store(file).read(binding)).toEqual({
+    kind: "unavailable",
+    reason: "Unsupported required host record semantics",
+  })
 })
 
 test("metadata is durable before cards and remains identical across instances", async () => {

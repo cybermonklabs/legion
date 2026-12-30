@@ -222,6 +222,23 @@ test("a fork takes mail although the first row of the rollout behind it is broke
   expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
 })
 
+test("a fork takes mail although the rollout behind it names a history that nothing can go on from", async () => {
+  const run = open(FORK)
+  const cards = {
+    inherited: run.mail("evt-inherited", "shown to the source before the fork"),
+    unseen: run.mail("evt-unseen", "never shown"),
+  }
+  const source = run.rollout({
+    thread: THREAD,
+    made: 1,
+    base: { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 },
+  })
+  source.append(...inputRows(run.card(cards.inherited)))
+  await run.start(run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD }))
+  expect(run.takesNoMail()).toBe(false)
+  expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
+})
+
 type Conversation = ReturnType<typeof open>
 
 async function handed(
