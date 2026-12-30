@@ -1,0 +1,15 @@
+# nats-verify-control-capture-dropped: InputFor gives the control store no capture, so no rule judges what crosses into notifications.envoy.control.>.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/control-lane-row-dropped
+# must fail: TestTheVerifierRefuses/third-writer-under-fanout-lane
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -182,8 +182,6 @@
+ 				in.Captures[stream] = slices.Clone(store.Config().Subjects)
+ 			case intake[stream] != nil:
+ 				in.Captures[stream] = slices.Clone(intake[stream])
+-			case stream == topology.ControlStream:
+-				in.Captures[stream] = controlCaptures()
+ 			}
+ 			if consumers := intakeConsumers[stream]; len(consumers) > 0 {
+ 				in.AccountConsumers[a.Name] = append(in.AccountConsumers[a.Name], consumers...)

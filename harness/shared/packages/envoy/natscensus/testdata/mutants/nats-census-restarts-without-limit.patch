@@ -1,0 +1,14 @@
+# nats-census-restarts-without-limit: a server's pass starts again as often as it restarts.
+# package: ./natscensus/
+# must fail: TestAThirdRestartOfOnePassRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -252,7 +252,7 @@
+ 		}
+ 		restarts++
+ 		r.o.seam.restarted(server)
+-		if restarts == restartLimit {
++		if false {
+ 			return nil, nil, fmt.Errorf("%w: %q's pass started again %d times, the last as %v", ErrPartial, server, restarts, err)
+ 		}
+ 		if p, err = r.accountList(ctx, server); err != nil {

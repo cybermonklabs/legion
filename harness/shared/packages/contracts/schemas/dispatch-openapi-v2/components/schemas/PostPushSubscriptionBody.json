@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "device_label": {
+      "type": "string"
+    },
+    "endpoint": {
+      "type": "string"
+    },
+    "keys": {
+      "$ref": "#/components/schemas/PushSubscriptionKeys"
+    }
+  },
+  "required": [
+    "endpoint",
+    "keys"
+  ],
+  "type": "object"
+}

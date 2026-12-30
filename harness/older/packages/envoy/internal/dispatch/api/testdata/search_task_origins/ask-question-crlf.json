@@ -1,0 +1,4 @@
+{
+  "question": "Windows question.\r\n\r\n- [x] <!-- -->\r\n\r\n# zqorigin follows CRLF\r\n",
+  "options": [{"label": "Keep"}, {"label": "Drop"}]
+}

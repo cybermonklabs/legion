@@ -1,0 +1,5 @@
+{
+  "Stdout": "error: failed to read missing.yaml: No such file or directory (os error 2)\n",
+  "Stderr": "error: failed to read missing.yaml: No such file or directory (os error 2)\n",
+  "Exit": 1
+}

@@ -1,0 +1,6 @@
+["TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit"]	300
+["TestDefaultBranchReadsTheRepository"]	300
+["TestDefaultBranchRefusesARepositoryItCannotRead"]	300
+["TestHeadReadsTheCommitABranchStandsAt"]	300
+["TestHoldsAgreesWithGitsAncestryOverRandomHistories"]	300
+["TestReadIsTheRepositoryAsGitHubNamesIt"]	300

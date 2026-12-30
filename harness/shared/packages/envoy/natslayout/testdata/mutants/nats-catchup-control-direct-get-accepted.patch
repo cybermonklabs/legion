@@ -1,0 +1,18 @@
+# nats-catchup-control-direct-get-accepted: catch-up's storage check takes a direct get of the control store, so a row of one is declared and, at the first hold, renders.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/control-direct-get
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/control-stream-level-direct-get
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/control-direct-get
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -119,9 +119,6 @@
+ 		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
+ 		}
+-		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {
+-			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
+-		}
+ 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
+ 			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {
+ 				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)

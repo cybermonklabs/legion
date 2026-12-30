@@ -1,0 +1,14 @@
+# nats-global-source-row-in-clients: the operator's user service under a step tag, in CLIENTS, also takes the source rows of the moves out of the global account.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheGlobalSourceRowsAreOnlyTheAdditions
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -341,7 +341,7 @@
+ 			phase = natsgrant.OperatorPhasePrepare
+ 		}
+ 		grant = natsgrant.Operator(phase)
+-		if held && layout.Step == natslayout.StepNone {
++		if held {
+ 			rows, err := globalSourceRows()
+ 			if err != nil {
+ 				return Decision{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)

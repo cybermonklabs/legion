@@ -1,0 +1,660 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://legion.dev/schemas/launcher.schema.json",
+  "description": "The launcher's local connection, and the requests that the dispatch command saves on the disk.\n\nThe launcher is the program that starts an agent and holds its conversation over ACP. It serves one Unix socket for each agent, so the socket says which agent asks. An Envoy plugin asks for turn, conversation and stop, and so does Envoy's tool server for a program without a plugin. The dispatch command asks for agent, start-task and declare-wait. A session that no launcher started has no socket, and works without it.\n\nThe connection carries one JSON object on each line, in UTF-8. A line has no limit: an image is part of its line. Each request has a new id, each line of an answer repeats it, and answers can come in any order. Each side ignores a field that it does not know. A line that the launcher cannot read gets no answer. A version goes up when one side could no longer read the other: a new request, a new answer, a new value or a new required field. A new optional field does not raise it.",
+  "$defs": {
+    "Version": {
+      "description": "The version of the connection, in the v of each request.",
+      "const": 1
+    },
+    "SocketVariable": {
+      "description": "The environment variable with the path of the agent's socket. It is never set together with LEGION_CLAUDE_INBOX or LEGION_CODEX_QUEUE_REMOTE: an agent uses the old way or this one, never both.",
+      "const": "ENVOY_LAUNCHER_SOCKET"
+    },
+    "RepeatAfterMs": {
+      "description": "How long a plugin waits for the answer to turn. After it, or when the socket closes, the plugin sends turn again with the same message. It never gives the message to the agent in its own way after silence, only after busy.",
+      "const": 30000
+    },
+    "StopTimeoutMs": {
+      "description": "How long the launcher waits for the agent program to say that a turn stopped, before it answers not-known.",
+      "const": 3500
+    },
+    "DaemonTimeoutMs": {
+      "description": "How long the launcher waits for the daemon, before it answers start-task with wait, and declare-wait with saved. The dispatch command waits a little longer than this.",
+      "const": 30000
+    },
+    "Request": {
+      "description": "One request on the connection.",
+      "oneOf": [
+        { "$ref": "#/$defs/TurnRequest" },
+        { "$ref": "#/$defs/ConversationRequest" },
+        { "$ref": "#/$defs/StopRequest" },
+        { "$ref": "#/$defs/AgentRequest" },
+        { "$ref": "#/$defs/StartTaskRequest" },
+        { "$ref": "#/$defs/DeclareWaitRequest" }
+      ]
+    },
+    "TurnRequest": {
+      "description": "Asks for a turn with this message. The check that no turn runs, and the start, are one step.\n\nThe launcher saves message on the disk before it starts the turn. When the same message comes again, it looks that up before it looks whether another turn runs. It answers started only when it can show that it started a turn for the message, or that a model request contained it. That the conversation shows the message is no proof of this: the launcher then still owes the message a turn, and does not write it into the conversation a second time.\n\nWhen a person stopped the turn, the launcher starts no turn for a message of that turn: it answers stopped, and the plugin keeps the message for the next turn. A program can end a turn that is stopped very early without ever showing its message. Then only the answer stopped tells the plugin that the turn was for this message. The launcher saves that a person stopped the turn, and for which messages it answered busy before that stop, so the answer is the same after a restart. A message that comes only after the stop gets a turn as always, also when the stopped turn has not ended yet.",
+      "type": "object",
+      "required": ["v", "id", "kind", "conversation", "message", "blocks"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "turn" },
+        "conversation": {
+          "description": "The conversation that the plugin believes the agent is in.",
+          "type": "string"
+        },
+        "message": {
+          "description": "The ID that Envoy gave the message. It is the same in each repeat, and after a restart of the plugin.",
+          "type": "string"
+        },
+        "blocks": {
+          "description": "The whole message in order, with each block that is not text. Plain text is one text block. For a kind of block that the program does not take, the launcher puts a text in its place that names what is missing.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/ContentBlock" }
+        },
+        "existing": { "$ref": "#/$defs/ExistingMessage" }
+      }
+    },
+    "ExistingMessage": {
+      "description": "Says that the program's conversation already shows the message, and where, as far as the plugin knows: after a restart, it can know the row and not the turn. The launcher then starts a turn that only points to it, and never adds its text again. The launcher also finds this out from the message's ID, because after a crash the plugin can have lost what it knew.",
+      "type": "object",
+      "properties": {
+        "turn": { "description": "The turn that shows the message.", "type": "string" },
+        "row": {
+          "description": "The ID of the row that shows it, where the program's conversation has such IDs.",
+          "type": "string"
+        }
+      }
+    },
+    "ConversationRequest": {
+      "description": "Asks which conversation this is, and whether a turn runs. The request stays open: the launcher answers it again each time the conversation or the turn changes, and when a turn ends. The live view reads from it whether there is a turn to stop.",
+      "type": "object",
+      "required": ["v", "id", "kind"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "conversation" },
+        "after": {
+          "description": "The last turn whose end the plugin knows. The launcher first sends each later end, in order.",
+          "type": "string"
+        }
+      }
+    },
+    "StopRequest": {
+      "description": "Asks to stop this turn. It ends no other turn, and no ! command of a person. The launcher saves the stop before it sends it to the program. A turn with a saved stop ends as stopped, also when the launcher or the program ends before the stop is confirmed.",
+      "type": "object",
+      "required": ["v", "id", "kind", "conversation", "turn"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "stop" },
+        "conversation": { "description": "The conversation of the turn.", "type": "string" },
+        "turn": { "description": "The turn to stop.", "type": "string" }
+      }
+    },
+    "AgentRequest": {
+      "description": "Asks which agent this is.",
+      "type": "object",
+      "required": ["v", "id", "kind"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "agent" }
+      }
+    },
+    "StartTaskRequest": {
+      "description": "Asks whether the agent may start the task that waits for it. A repeat by the same launch of the agent gives the same task.",
+      "type": "object",
+      "required": ["v", "id", "kind"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "start-task" }
+      }
+    },
+    "DeclareWaitRequest": {
+      "description": "Asks the launcher to send a saved wait. The command has saved it as a SavedWait first. The launcher gives it to the daemon, and the daemon declares it in Dispatch, which takes a wait for a task's launch only from the daemon.",
+      "type": "object",
+      "required": ["v", "id", "kind", "key"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "declare-wait" },
+        "key": { "description": "The key of the saved wait.", "type": "string" }
+      }
+    },
+    "VersionRefused": {
+      "description": "The answer to a request in a version that the launcher does not know.",
+      "type": "object",
+      "required": ["id", "state", "code", "supported"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "refused" },
+        "code": { "const": "version" },
+        "supported": {
+          "description": "The versions that the launcher knows.",
+          "type": "array",
+          "items": { "type": "integer" }
+        }
+      }
+    },
+    "TurnAnswer": {
+      "description": "An answer to turn. The end of the turn is no part of it: that comes over conversation.",
+      "oneOf": [
+        { "$ref": "#/$defs/TurnStarted" },
+        { "$ref": "#/$defs/TurnBusy" },
+        { "$ref": "#/$defs/TurnRefused" },
+        { "$ref": "#/$defs/VersionRefused" }
+      ]
+    },
+    "TurnStarted": {
+      "description": "The conversation shows the message, and the launcher has a proof that a model gets it. The plugin confirms the message to Envoy.",
+      "type": "object",
+      "required": ["id", "state", "turn", "proof"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "started" },
+        "turn": { "description": "The turn that has the message.", "type": "string" },
+        "proof": { "$ref": "#/$defs/Proof" }
+      }
+    },
+    "Proof": {
+      "description": "Why the launcher says started. It is turn when the launcher started a turn for the message, and read when a model request contained the message. A repeat gets the same proof again. No proof of a read counts as unread: that the program took the message, or shows it, is not enough.",
+      "enum": ["turn", "read"]
+    },
+    "TurnBusy": {
+      "description": "Another turn runs, and nothing was written. The plugin looks again whether that turn still runs, and gives the message to it in its own way. When that turn has ended in the meantime, or ends without a proof that the model read the message, the plugin sends turn again, with existing when the conversation shows the message. It asks again also when a person stopped that turn. When the launcher had answered busy for this message before the stop, it now answers stopped. Otherwise it starts a turn.",
+      "type": "object",
+      "required": ["id", "state", "turn"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "busy" },
+        "turn": { "description": "The turn that runs.", "type": "string" }
+      }
+    },
+    "TurnRefused": {
+      "description": "The launcher starts no turn for the message.",
+      "type": "object",
+      "required": ["id", "state", "code"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "refused" },
+        "code": { "$ref": "#/$defs/Refusal" }
+      }
+    },
+    "Refusal": {
+      "description": "Why the launcher starts no turn. At not-open, the conversation is not open yet, and the plugin asks again. At other-conversation, the agent has left the conversation, and the plugin reads the new one from conversation. At closing, the agent is being ended: the plugin does not confirm the message, and Envoy keeps it. At stopped, no turn has started since a person's stop, and one of two things is true. The person stopped the turn that was started for this message before the conversation showed it. Or the person stopped a turn before a model read this message in it, and the launcher had answered busy for the message before that stop. The plugin does not confirm the message, and keeps it for the next turn.",
+      "enum": ["not-open", "other-conversation", "closing", "stopped"]
+    },
+    "ConversationAnswer": {
+      "description": "An answer to conversation.",
+      "oneOf": [
+        { "$ref": "#/$defs/ConversationOpen" },
+        { "$ref": "#/$defs/ConversationNotOpen" },
+        { "$ref": "#/$defs/VersionRefused" }
+      ]
+    },
+    "ConversationOpen": {
+      "description": "The conversation as it is now. The launcher keeps the ends of the turns of this launch on the disk, so no end is lost with a connection. The controller, and an agent between two tasks, have no launch: for them it keeps the ends of the turns since their program started. The launcher never uses the ID of a turn again for this agent, also not after a restart.",
+      "type": "object",
+      "required": ["id", "state", "conversation", "cwd"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "open" },
+        "conversation": { "description": "The ID of the conversation.", "type": "string" },
+        "cwd": { "description": "The directory that the agent works in.", "type": "string" },
+        "turn": {
+          "description": "The turn that runs. It is absent when none runs.",
+          "type": "string"
+        },
+        "ended": { "$ref": "#/$defs/EndedTurn" },
+        "gap": {
+          "description": "The launcher does not know the turn that after names. The plugin takes the turns between that one and the one in ended as unread.",
+          "const": true
+        }
+      }
+    },
+    "EndedTurn": {
+      "description": "A turn that ended. The first line of an answer has the newest end, or with after the first later one.",
+      "type": "object",
+      "required": ["turn", "reason"],
+      "properties": {
+        "turn": { "description": "The turn that ended.", "type": "string" },
+        "reason": { "$ref": "#/$defs/EndReason" }
+      }
+    },
+    "EndReason": {
+      "description": "How a turn ended: it completed, a person stopped it, it failed with an error, or it was interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher ended and no stop was saved. After each reason, the plugin asks for a turn for a message that no model read. After stopped, the launcher's answer decides: stopped, or a new turn.",
+      "enum": ["completed", "stopped", "failed", "interrupted"]
+    },
+    "ConversationNotOpen": {
+      "description": "The conversation is not open yet. The open one follows on the same request.",
+      "type": "object",
+      "required": ["id", "state"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "not-open" }
+      }
+    },
+    "StopAnswer": {
+      "description": "An answer to stop.",
+      "oneOf": [{ "$ref": "#/$defs/StopResult" }, { "$ref": "#/$defs/VersionRefused" }]
+    },
+    "StopResult": {
+      "description": "What became of the stop.",
+      "type": "object",
+      "required": ["id", "state"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "$ref": "#/$defs/StopOutcome" }
+      }
+    },
+    "StopOutcome": {
+      "description": "At stopped, the turn stopped. At nothing, that turn does not run. At not-known, the program did not answer in time: the live view says that the stop is not confirmed, and never shows it as a stop.",
+      "enum": ["stopped", "nothing", "not-known"]
+    },
+    "AgentAnswer": {
+      "description": "An answer to agent.",
+      "oneOf": [{ "$ref": "#/$defs/AgentIdentity" }, { "$ref": "#/$defs/VersionRefused" }]
+    },
+    "AgentIdentity": {
+      "description": "Which agent this is. The task_issue, attempt, launch and binding_id come together, and are absent while the agent has no launch of a task. They are those of the last may-start that the agent got since it was started, so a late report on older work cannot end a newer attempt.",
+      "type": "object",
+      "required": ["id", "state", "role", "session", "saved"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "ok" },
+        "issue": {
+          "description": "The key of the agent's issue. It is absent for the controller.",
+          "type": "string"
+        },
+        "role": { "description": "The agent's role.", "type": "string" },
+        "session": { "description": "The ID of the agent's session.", "type": "string" },
+        "task_issue": {
+          "description": "The key of the issue of the task. It can be another one than issue, because a team can take a task of another issue. It is the issue of a saved request, and the one in the path of a report.",
+          "type": "string"
+        },
+        "attempt": {
+          "description": "The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.",
+          "type": "string"
+        },
+        "launch": {
+          "description": "The number of this start of the agent for the attempt, from 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": {
+          "description": "The ID by which Dispatch ties the launch to the session, a UUID.",
+          "type": "string"
+        },
+        "saved": {
+          "description": "The directory of the saved requests and their answers.",
+          "type": "string"
+        }
+      }
+    },
+    "StartTaskAnswer": {
+      "description": "An answer to start-task.",
+      "oneOf": [
+        { "$ref": "#/$defs/MayStart" },
+        { "$ref": "#/$defs/MustWait" },
+        { "$ref": "#/$defs/NoTask" },
+        { "$ref": "#/$defs/VersionRefused" }
+      ]
+    },
+    "MayStart": {
+      "description": "The agent may start this task. The daemon has checked that the project is not paused, Dispatch has checked that the task and this launch of the agent are the current ones, and the daemon has looked at the pause once more. The command now reads the task from Dispatch for this attempt and launch, with the agent's login, and not for the ones of an earlier answer to agent. With that read, Dispatch records that it gave the task to this launch. may-start alone is no such record: until Dispatch has the read, the daemon sends its message again. The record does not prove that the text arrived. When the answer to the read is lost, the command reads again and gets the same text. When the command is gone too, the turn ends without a report, the daemon asks for it, and the agent asks for start-task again. Dispatch has no route for this read yet. Until it has one, the command stops after may-start with an error that says so.",
+      "type": "object",
+      "required": ["id", "state", "issue", "task", "attempt", "launch", "binding_id"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "may-start" },
+        "issue": { "description": "The key of the task's issue.", "type": "string" },
+        "task": { "description": "The key of the task in the issue's plan.", "type": "string" },
+        "attempt": {
+          "description": "The attempt that the daemon and Dispatch have just checked.",
+          "type": "string"
+        },
+        "launch": {
+          "description": "The launch that they have just checked, from 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": { "description": "The binding of that launch.", "type": "string" }
+      }
+    },
+    "MustWait": {
+      "description": "The agent has nothing to do now: the daemon is down or did not answer in time, the project is paused, or a check could not be made. The daemon sends its message again.",
+      "type": "object",
+      "required": ["id", "state", "reason"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "wait" },
+        "reason": { "description": "The reason, as a sentence for the agent.", "type": "string" }
+      }
+    },
+    "NoTask": {
+      "description": "No task waits for the agent.",
+      "type": "object",
+      "required": ["id", "state"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "none" }
+      }
+    },
+    "DeclareWaitAnswer": {
+      "description": "An answer to declare-wait.",
+      "oneOf": [
+        { "$ref": "#/$defs/WaitAnswered" },
+        { "$ref": "#/$defs/WaitSaved" },
+        { "$ref": "#/$defs/VersionRefused" }
+      ]
+    },
+    "WaitAnswered": {
+      "description": "Dispatch's final answer to the wait.",
+      "type": "object",
+      "required": ["id", "state", "status", "body"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "answered" },
+        "status": { "description": "The HTTP status of the answer.", "type": "integer" },
+        "body": { "description": "The exact text of the answer.", "type": "string" }
+      }
+    },
+    "WaitSaved": {
+      "description": "There is no final answer yet, for example because the daemon is down. The wait is on the disk and the launcher sends it again. The command tells the agent that its wait is saved and not confirmed.",
+      "type": "object",
+      "required": ["id", "state"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "saved" }
+      }
+    },
+    "SavedVersion": {
+      "description": "The version of a saved request, in its v.",
+      "const": 1
+    },
+    "SavedRequestSuffix": {
+      "description": "A saved request is the file <key>.json in the directory that agent names in saved. The command writes it to a temporary name, syncs it, renames it and syncs the directory, and only then sends.",
+      "const": ".json"
+    },
+    "SavedAnswerSuffix": {
+      "description": "The final answer to a saved request is the file <key>.answer.json beside it. A name that ends with this is an answer, although it ends with .json too.",
+      "const": ".answer.json"
+    },
+    "SavedRequest": {
+      "description": "A report or a declared wait, as the dispatch command saves it before it is sent. The same bytes go out with the same key until there is a final answer, also after the key's 24 hours in Dispatch, because Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time. The file holds no credential.\n\nWhoever sends the request holds a lock on the file. Under the lock, it first looks whether the file is still there and whether the answer is there already, and it writes the answer before it lets the lock go. After the answer, the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A refusal goes to the architect with its reason.",
+      "oneOf": [{ "$ref": "#/$defs/SavedReport" }, { "$ref": "#/$defs/SavedWait" }]
+    },
+    "SavedReport": {
+      "description": "A saved report. The dispatch command sends it to Dispatch. After it, the launcher runs dispatch resend with the file: at each end of a turn and before that end goes to the daemon, before it passes start-task on, when an agent ends, when the launcher starts, and before the disk goes. While there is no final answer, it tries again after a growing delay, also when the agent is idle. That command sends only a report, only to the report endpoint, and only for the attempt, launch and binding_id in the file. The launcher gives it the right to send for that attempt, whatever the agent, or a new one, works on now.",
+      "type": "object",
+      "required": [
+        "v",
+        "key",
+        "kind",
+        "method",
+        "path",
+        "body",
+        "issue",
+        "attempt",
+        "launch",
+        "binding_id",
+        "session",
+        "saved_at"
+      ],
+      "properties": {
+        "v": { "$ref": "#/$defs/SavedVersion" },
+        "key": {
+          "description": "A UUID, made once. It is the Idempotency-Key of the request.",
+          "type": "string"
+        },
+        "kind": { "const": "report" },
+        "method": {
+          "description": "The HTTP method of the request to Dispatch.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The path of the request to Dispatch. It has the same issue and attempt as this file.",
+          "type": "string"
+        },
+        "body": {
+          "description": "The exact text of the request's body, so a repeat has the same bytes.",
+          "type": "string"
+        },
+        "issue": {
+          "description": "The key of the issue of the task, as task_issue in the answer to agent.",
+          "type": "string"
+        },
+        "attempt": { "description": "The attempt that the report is for.", "type": "string" },
+        "launch": {
+          "description": "The launch that made the report, from 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": { "description": "The binding of that launch.", "type": "string" },
+        "session": { "description": "The session of that launch.", "type": "string" },
+        "saved_at": {
+          "description": "The clock at the save, in UTC.",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "SavedWait": {
+      "description": "A saved wait. Only the launcher sends it, to the daemon: after declare-wait, after each interruption, at each end of a turn and before that end goes to the daemon, when the launcher starts and when an agent ends. The daemon confirms the wait only when it has Dispatch's answer.",
+      "type": "object",
+      "required": [
+        "v",
+        "key",
+        "kind",
+        "body",
+        "issue",
+        "attempt",
+        "launch",
+        "binding_id",
+        "session",
+        "saved_at"
+      ],
+      "properties": {
+        "v": { "$ref": "#/$defs/SavedVersion" },
+        "key": {
+          "description": "A UUID, made once. It is the ID of the wait in Dispatch.",
+          "type": "string"
+        },
+        "kind": { "const": "wait" },
+        "body": {
+          "description": "The exact JSON text of a WaitBody, so a repeat has the same bytes.",
+          "type": "string"
+        },
+        "issue": {
+          "description": "The key of the issue of the task, as task_issue in the answer to agent.",
+          "type": "string"
+        },
+        "attempt": { "description": "The attempt that waits.", "type": "string" },
+        "launch": {
+          "description": "The launch that declared the wait, from 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": { "description": "The binding of that launch.", "type": "string" },
+        "session": {
+          "description": "The session of that launch, also when another session runs now.",
+          "type": "string"
+        },
+        "saved_at": {
+          "description": "The clock at the save, in UTC.",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "WaitBody": {
+      "description": "What the agent says of a wait. The daemon declares waiting_on and wake_at in Dispatch with the other fields of a declaration, and keeps own_job itself.",
+      "type": "object",
+      "required": ["waiting_on", "wake_at", "own_job"],
+      "properties": {
+        "waiting_on": { "description": "What the agent waits for.", "type": "string" },
+        "wake_at": {
+          "description": "When the agent wants to go on, whatever became of it.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "own_job": {
+          "description": "Whether the agent waits for a job of its own in this pod. Such a wait keeps the pod awake, holds a planned replacement of the pod back for a limited time, and ends when the pod is replaced.",
+          "type": "boolean"
+        }
+      }
+    },
+    "SavedAnswer": {
+      "description": "The final answer to a saved request. An answer that is not final is not written, so a request with an answer file is finished. The file is written to a temporary name, synced and renamed.\n\nretriesUnderKey in packages/contracts/src/dispatch-api-constants.ts says which answers of Dispatch are not final. A connection error and a 401 are not final either. A 409 with the code KEY_COMMITTED, or a repeat with ANSWER_NOT_KEPT, says that Dispatch has the report and no longer has its answer: the command then reads the receipt with GET on the report's path, which gives the newest one of the attempt, and saves that.",
+      "type": "object",
+      "required": ["status", "body", "at"],
+      "properties": {
+        "status": { "description": "The HTTP status of the answer.", "type": "integer" },
+        "body": { "description": "The exact text of the answer.", "type": "string" },
+        "at": {
+          "description": "The clock when the answer came, in UTC.",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ContentBlock": {
+      "description": "One content block of ACP. The five blocks and their fields are a copy of schema/schema.json in github.com/coder/acp-go-sdk, for TypeScript. Go uses the types of that module. ACP also takes null for an optional field, which means the same as no field.",
+      "x-go-type": "acp.ContentBlock",
+      "oneOf": [
+        { "$ref": "#/$defs/ContentBlockText" },
+        { "$ref": "#/$defs/ContentBlockImage" },
+        { "$ref": "#/$defs/ContentBlockAudio" },
+        { "$ref": "#/$defs/ContentBlockResourceLink" },
+        { "$ref": "#/$defs/ContentBlockResource" }
+      ]
+    },
+    "ContentBlockText": {
+      "description": "Text, plain or in Markdown.",
+      "x-go-type": "acp.ContentBlockText",
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "text" },
+        "text": { "type": "string" },
+        "annotations": { "$ref": "#/$defs/Annotations" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "ContentBlockImage": {
+      "description": "An image. The agent program must say that it takes images.",
+      "x-go-type": "acp.ContentBlockImage",
+      "type": "object",
+      "required": ["type", "data", "mimeType"],
+      "properties": {
+        "type": { "const": "image" },
+        "data": { "description": "In base64.", "type": "string" },
+        "mimeType": { "type": "string" },
+        "uri": { "type": "string" },
+        "annotations": { "$ref": "#/$defs/Annotations" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "ContentBlockAudio": {
+      "description": "Audio. The agent program must say that it takes audio.",
+      "x-go-type": "acp.ContentBlockAudio",
+      "type": "object",
+      "required": ["type", "data", "mimeType"],
+      "properties": {
+        "type": { "const": "audio" },
+        "data": { "description": "In base64.", "type": "string" },
+        "mimeType": { "type": "string" },
+        "annotations": { "$ref": "#/$defs/Annotations" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "ContentBlockResourceLink": {
+      "description": "A reference to a resource that the agent can read.",
+      "x-go-type": "acp.ContentBlockResourceLink",
+      "type": "object",
+      "required": ["type", "name", "uri"],
+      "properties": {
+        "type": { "const": "resource_link" },
+        "name": { "type": "string" },
+        "uri": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "size": { "description": "In bytes.", "type": "integer" },
+        "annotations": { "$ref": "#/$defs/Annotations" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "ContentBlockResource": {
+      "description": "A resource with its content. The agent program must say that it takes embedded context.",
+      "x-go-type": "acp.ContentBlockResource",
+      "type": "object",
+      "required": ["type", "resource"],
+      "properties": {
+        "type": { "const": "resource" },
+        "resource": { "$ref": "#/$defs/EmbeddedResourceResource" },
+        "annotations": { "$ref": "#/$defs/Annotations" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "EmbeddedResourceResource": {
+      "description": "The content of a resource, as text or as bytes.",
+      "x-go-type": "acp.EmbeddedResourceResource",
+      "oneOf": [
+        { "$ref": "#/$defs/TextResourceContents" },
+        { "$ref": "#/$defs/BlobResourceContents" }
+      ]
+    },
+    "TextResourceContents": {
+      "description": "A resource's text.",
+      "x-go-type": "acp.TextResourceContents",
+      "type": "object",
+      "required": ["uri", "text"],
+      "properties": {
+        "uri": { "type": "string" },
+        "text": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "BlobResourceContents": {
+      "description": "A resource's bytes.",
+      "x-go-type": "acp.BlobResourceContents",
+      "type": "object",
+      "required": ["uri", "blob"],
+      "properties": {
+        "uri": { "type": "string" },
+        "blob": { "description": "In base64.", "type": "string" },
+        "mimeType": { "type": "string" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "Annotations": {
+      "description": "Who a block is for, how old it is, and how much it matters, from 0 to 1.",
+      "x-go-type": "acp.Annotations",
+      "type": "object",
+      "properties": {
+        "audience": { "type": "array", "items": { "$ref": "#/$defs/Role" } },
+        "lastModified": { "type": "string" },
+        "priority": { "type": "number" },
+        "_meta": { "$ref": "#/$defs/Meta" }
+      }
+    },
+    "Role": {
+      "description": "The two sides of a conversation.",
+      "x-go-type": "acp.Role",
+      "enum": ["assistant", "user"]
+    },
+    "Meta": {
+      "description": "Values that ACP keeps for the two sides to agree on.",
+      "x-go-type": "acp.Meta",
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

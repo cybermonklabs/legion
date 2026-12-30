@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingContextInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "continues": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "level": {
+      "type": "string"
+    },
+    "line": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "words"
+  ],
+  "type": "object"
+}

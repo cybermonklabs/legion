@@ -1,0 +1,18 @@
+# A driver killed while its tool runs: the next driver feeds the log after the checkpoint, then
+# Recovered. The executor finds one process live and one exited: both are attached, neither runs
+# again, and a planned call that never started runs.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor "call-2" executor "call-3" executor
+tool_planned 4 "call-1"
+tool_planned 5 "call-2"
+tool_planned 6 "call-3"
+tool_started 7 "call-1"
+tool_started 8 "call-2"
+recovered live "call-1" exited "call-2" missing "call-3"
+tool_result 9 "call-2" ok
+tool_started 10 "call-3"
+tool_result 11 "call-3" ok
+tool_result 12 "call-1" ok
+reply 13 1 2 final none
+turn_ended 14 1 done

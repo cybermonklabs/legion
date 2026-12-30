@@ -1,0 +1,15 @@
+# nats-reader-direct-get-imported: READER_MAILBOXES also imports the direct get, by sequence, of its store account's streams.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes/direct-get
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -357,6 +357,9 @@
+ 			if account == JetStreamAccount {
+ 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 			}
++			if account == storeAccounts[1] {
++				reads = append(reads, jsAPI+"DIRECT.GET.*")
++			}
+ 			for _, read := range reads {
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}

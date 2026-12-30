@@ -1,0 +1,15 @@
+//go:build !(darwin || linux || windows)
+
+package onepassword
+
+import (
+	"context"
+	"fmt"
+	"runtime"
+)
+
+const sdkSupported = false
+
+func NewSDKClient(context.Context, string, string) (Client, error) {
+	return nil, fmt.Errorf("the 1Password SDK does not build for %s; agent-secrets uses op there", runtime.GOOS)
+}

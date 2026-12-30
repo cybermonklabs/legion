@@ -1,0 +1,498 @@
+package answer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestAnswerTimeBound(t *testing.T) {
+	t.Parallel()
+	const bound = 8 * time.Second
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+	before := len(r.stand.requests())
+	r.stand.then(step{delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
+	start := time.Now()
+	reply := r.answer(r.request())
+	took := time.Since(start)
+	if reply.Fault != AnswerSeconds || reply.Text != "" || !strings.Contains(reply.Detail, bound.String()) {
+		t.Fatalf("reply = %+v; want the answer_seconds fault naming %s, and nothing to post", reply, bound)
+	}
+	if took < bound || took > bound+10*time.Second {
+		t.Errorf("the answer took %s; want it ended at its %s bound", took, bound)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 1 || requests[0].abandoned.IsZero() {
+		t.Fatalf("the stand-in's model call was not given up: %d requests", len(requests))
+	}
+	if gaveUp := requests[0].abandoned.Sub(start); gaveUp < bound || gaveUp > bound+5*time.Second {
+		t.Errorf("the model call was given up %s into the answer; want at its %s bound", gaveUp, bound)
+	}
+	if running := processesResuming(t, r.session); len(running) > 0 {
+		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
+	}
+}
+
+func TestAnswerCountsTheTokensOfTheCallItsBoundCut(t *testing.T) {
+	t.Parallel()
+	const bound = 6 * time.Second
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+	r.stand.then(step{opening: anthropicMessageStart(standInUsage), delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != AnswerSeconds || reply.Text != "" || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the answer_seconds fault after the one model call, and nothing to post", reply)
+	}
+	if reply.Usage.InputTokens != int64(standInUsage.input) || reply.CostUSD <= 0 {
+		t.Errorf("reply's usage = %+v, cost %v; want the %d input tokens the cut call's message_start reported, at a cost above zero", reply.Usage, reply.CostUSD, standInUsage.input)
+	}
+}
+
+func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicStream("end_turn", standInUsage, anthropicToolUse(ghView))})
+	reply := r.answer(r.request())
+	if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, "called tools and no reply") {
+		t.Fatalf("reply = %+v; want the model_calls fault at the one model call, which called tools and no reply", reply)
+	}
+	if want := anthropicCallUsage; reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the one call's", reply.Usage, want)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
+	}
+	if calls := r.gh.made(); len(calls) != 0 {
+		t.Errorf("gh calls = %+v; want none", calls)
+	}
+}
+
+func TestAnswerModelCallsBound(t *testing.T) {
+	t.Parallel()
+	const calls = 3
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = calls }))
+	before := len(r.stand.requests())
+	for i := range calls + 2 {
+		r.stand.then(step{body: anthropicMessages.calls(standInUsage, toolUse{id: fmt.Sprintf("call_gh_%d", i), name: "gh", input: `{"args":["pr","view","7","--repo","acme/widgets"]}`})})
+	}
+	reply := r.answer(r.request())
+	if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != calls || !strings.Contains(reply.Detail, "model_calls") {
+		t.Fatalf("reply = %+v; want the model_calls fault after %d calls, and nothing to post", reply, calls)
+	}
+	var want Usage
+	for range calls {
+		want = want.plus(anthropicCallUsage)
+	}
+	if reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the %d calls'", reply.Usage, want, calls)
+	}
+	if got := len(r.stand.requests()) - before; got != calls {
+		t.Errorf("the stand-in got %d model requests for the answer; want %d", got, calls)
+	}
+	if got := r.gh.made(); len(got) != calls-1 || got[len(got)-1].Seq != calls-1 || got[len(got)-1].N != calls-1 {
+		t.Errorf("gh calls = %+v; want the %d before the last model call, numbered 1 to %d", got, calls-1, calls-1)
+	}
+	if running := processesResuming(t, r.session); len(running) > 0 {
+		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
+	}
+}
+
+func TestAnswerCutToolCallIsLength(t *testing.T) {
+	t.Parallel()
+	const calls = 3
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = calls }))
+	r.stand.then(step{body: anthropicStream("max_tokens", standInUsage, anthropicToolUseCut(ghView))})
+	for i := range calls {
+		r.stand.then(step{body: anthropicMessages.calls(usage{}, toolUse{id: fmt.Sprintf("call_gh_%d", i), name: "gh", input: ghView.input})})
+	}
+	reply := r.answer(r.request())
+	if bound := fmt.Sprintf("output_tokens bound of %d", r.answers.Bounds.OutputTokens); reply.Fault != Length || !strings.Contains(reply.Detail, bound) {
+		t.Fatalf("reply = %+v; want the length fault naming the %s", reply, bound)
+	}
+	if reply.Calls != 1 {
+		t.Errorf("the answer counted %d model calls; want the one cut at the output bound", reply.Calls)
+	}
+	if reply.Kind != NotAnswered || reply.Text != "" {
+		t.Errorf("reply = %+v; want nothing of the model's to post", reply)
+	}
+	if want := anthropicCallUsage; reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the cut call's", reply.Usage, want)
+	}
+	if got := r.gh.made(); len(got) != 0 {
+		t.Errorf("gh calls = %+v; want none: Oh My Pi runs no call of a cut message", got)
+	}
+}
+
+func TestAnswerOutputBound(t *testing.T) {
+	t.Parallel()
+	const limit = 1234
+	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
+		t.Run(api.api, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.OutputTokens = limit }))
+			before := len(r.stand.requests())
+			r.stand.then(step{body: api.calls(standInUsage, ghView)}, step{body: api.calls(standInUsage, firstReply)})
+			if reply := r.answer(r.request()); reply.Fault != "" {
+				t.Fatalf("reply = %+v", reply)
+			}
+			requests := r.stand.requests()[before:]
+			if len(requests) != 2 {
+				t.Fatalf("the stand-in got %d model requests for the answer; want 2", len(requests))
+			}
+			for i, request := range requests {
+				if got := outputLimit(t, api, request.body); got != limit {
+					t.Errorf("request %d's output limit = %d; want the output_tokens bound %d", i+1, got, limit)
+				}
+			}
+		})
+	}
+}
+
+func builtInRoutes(api apiCase, baseURL string) string {
+	return "providers:\n" +
+		"  " + api.provider + ":\n" +
+		"    baseUrl: " + baseURL + "\n" +
+		"    api: " + api.api + "\n" +
+		"    apiKey: agents-own-key\n"
+}
+
+func TestAnswerOutputBoundOnABuiltInModel(t *testing.T) {
+	t.Parallel()
+	const limit = 1234
+	api := anthropicMessages
+	r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.OutputTokens = limit }), withRoutes(builtInRoutes))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: api.calls(standInUsage, ghView)}, step{body: api.calls(standInUsage, firstReply)})
+	if reply := r.answer(r.request()); reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Errorf("reply = %+v; want the stand-in's reply", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 {
+		t.Errorf("the stand-in got %d model requests for the answer; want 2", len(requests))
+	}
+	for i, request := range requests {
+		if got := outputLimit(t, api, request.body); got != limit {
+			t.Errorf("request %d's output limit = %d; want the output_tokens bound %d", i+1, got, limit)
+		}
+	}
+	if model := r.readState().Model; model == nil || model.Provider != api.provider || model.ID != api.model || model.MaxTokens != limit {
+		t.Errorf("Oh My Pi resumes the session on the model %+v; want %s/%s with the output_tokens bound %d as its output limit", model, api.provider, api.model, limit)
+	}
+}
+
+func TestAnswerOnAnUnpricedBuiltInModelIsNoPrice(t *testing.T) {
+	t.Parallel()
+	api := anthropicMessages
+	r := newRig(t, api, withRoutes(builtInRoutes), withProviders([]string{api.provider}, api.provider+"/claude-haiku-4-5"))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: api.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, api.provider+"/"+api.model) {
+		t.Errorf("reply = %+v; want the no_price fault naming %s/%s, and nothing to post", reply, api.provider, api.model)
+	}
+	if got := len(r.stand.requests()) - before; got != 0 {
+		t.Errorf("the stand-in got %d model requests for the answer; want none", got)
+	}
+	if model := r.readState().Model; model == nil || model.Provider != api.provider || model.ID != api.model || model.MaxTokens == r.answers.Bounds.OutputTokens {
+		t.Errorf("Oh My Pi resumes the session on the model %+v; want %s/%s at Oh My Pi's own output limit, not the output_tokens bound %d", model, api.provider, api.model, r.answers.Bounds.OutputTokens)
+	}
+}
+
+func TestAnswerOnAProviderAnswersDoesNotNameIsNoProvider(t *testing.T) {
+	t.Parallel()
+	api := anthropicMessages
+	r := newRig(t, api, withProviders([]string{"elsewhere"}, "elsewhere/other-model"))
+	r.storeKey(api.provider, "stored-key-7c1e")
+	reply := r.answer(r.request())
+	if reply.Fault != NoProvider || reply.Kind != NotAnswered || reply.Text != "" ||
+		!strings.Contains(reply.Detail, api.provider+"/"+api.model+" is on a provider answers.providers does not name") {
+		t.Errorf("reply = %+v; want the no_provider fault saying answers.providers does not name %s/%s's provider, and nothing to post", reply, api.provider, api.model)
+	}
+	if reply.Calls != 0 {
+		t.Errorf("the answer made %d model calls; want none", reply.Calls)
+	}
+}
+
+func (r *rig) storeKey(provider, key string) {
+	t := r.t
+	t.Helper()
+	credentials, err := json.Marshal(map[string]any{"version": 1, "credentials": []any{
+		map[string]any{"provider": provider, "credential": map[string]any{"type": "api_key", "key": key}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.engine.process(r.request(), t.TempDir())
+	command := exec.CommandContext(testwait.Context(t), r.omp, "auth", "import", "-")
+	command.Env, command.Dir, command.Stdin = p.env, p.dir, bytes.NewReader(credentials)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("omp auth import: %v: %s", err, output)
+	}
+}
+
+func TestAnswerTokensAndCost(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages)
+	first := usage{input: 1200, output: 340, cacheRead: 5000, cacheWrite: 700}
+	second := usage{input: 90, output: 60, cacheRead: 5600, cacheWrite: 0}
+	r.stand.then(step{body: anthropicMessages.calls(first, ghView)}, step{body: anthropicMessages.calls(second, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != "" {
+		t.Fatalf("reply = %+v", reply)
+	}
+	want := Usage{InputTokens: 1290, OutputTokens: 400, CacheReadTokens: 10600, CacheWriteTokens: 700}
+	if reply.Usage != want || reply.Calls != 2 || reply.Model != "anthropic/claude-sonnet-5-5" {
+		t.Errorf("usage = %+v over %d calls on %s; want %+v over 2 on anthropic/claude-sonnet-5-5", reply.Usage, reply.Calls, reply.Model, want)
+	}
+	price := r.answers.Prices["anthropic/claude-sonnet-5-5"]
+	cost := (1290*price.Input + 400*price.Output + 10600*price.CacheRead + 700*price.CacheWrite) / 1e6
+	if math.Abs(reply.CostUSD-cost) > 1e-12 {
+		t.Errorf("cost = %v USD; want %v at answers.prices", reply.CostUSD, cost)
+	}
+}
+
+func withReasoning() rigOption {
+	return withRoutes(func(api apiCase, baseURL string) string {
+		return strings.Replace(agentRoutes(api, baseURL), "reasoning: false", "reasoning: true", 1)
+	})
+}
+
+func autoSession(r *rig) {
+	r.resume(func(ctx context.Context, client *omprpc.Client) error {
+		_, err := client.Call(ctx, "set_thinking_level", map[string]string{"level": omprpc.AutoThinking})
+		return err
+	})
+}
+
+func judgeAsked(request *captured) bool {
+	return strings.Contains(string(request.body), "Only answer the judgment question.")
+}
+
+func TestAnAutoSessionCountsItsClassifiersCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages, withReasoning())
+	autoSession(r)
+	before := len(r.stand.requests())
+	judged := usage{input: 700, output: 3, cacheRead: 40, cacheWrite: 20}
+	r.stand.then(step{body: anthropicMessages.text("high", judged)}, step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the first reply after one model call", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 || !judgeAsked(requests[0]) || judgeAsked(requests[1]) {
+		t.Fatalf("the stand-in got %d requests; want the judge's, then the answer's", len(requests))
+	}
+	want := Usage{InputTokens: 1700, OutputTokens: 203, CacheReadTokens: 340, CacheWriteTokens: 70}
+	if reply.Usage != want {
+		t.Errorf("usage = %+v; want %+v, the judge's call with the answer's", reply.Usage, want)
+	}
+	price := r.answers.Prices["anthropic/claude-sonnet-5-5"]
+	cost := (1700*price.Input + 203*price.Output + 340*price.CacheRead + 70*price.CacheWrite) / 1e6
+	if math.Abs(reply.CostUSD-cost) > 1e-12 {
+		t.Errorf("cost = %v USD; want %v, both calls at answers.prices", reply.CostUSD, cost)
+	}
+}
+
+func TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages, withReasoning(), func(r *rig) {
+		endpoint := r.answers.Providers["anthropic"]
+		endpoint.BaseURL = "http://127.0.0.1:9/elsewhere"
+		r.answers.Providers["elsewhere"] = endpoint
+		r.answers.Prices["elsewhere/other-model"] = config.AnswerPrice{Input: 0.1, Output: 0.4}
+	})
+	autoSession(r)
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the first reply after one model call", reply)
+	}
+	if requests := r.stand.requests()[before:]; len(requests) != 1 || judgeAsked(requests[0]) {
+		t.Fatalf("the stand-in got %d requests; want the answer's alone", len(requests))
+	}
+	if want := usageOf(omprpc.Usage{Input: 1000, Output: 200, CacheRead: 300, CacheWrite: 50}); reply.Usage != want {
+		t.Errorf("usage = %+v; want %+v, the answer's call alone", reply.Usage, want)
+	}
+}
+
+func TestAProjectsJudgeDoesNotMoveTheAnswersJudge(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages, withReasoning())
+	autoSession(r)
+	writeFile(t, filepath.Join(r.dir, "agent-work", ".omp", "config.yml"), "modelRoles:\n  judge: anthropic/claude-opus-5-5\n")
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.text("high", standInUsage)}, step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Fatalf("reply = %+v; want the first reply", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 || !judgeAsked(requests[0]) {
+		t.Fatalf("the stand-in got %d requests; want the judge's, then the answer's", len(requests))
+	}
+	var judge struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(requests[0].body, &judge); err != nil || judge.Model != "claude-sonnet-5-5" {
+		t.Errorf("the judge's request named model %q (%v); want claude-sonnet-5-5, which answers.prices prices", judge.Model, err)
+	}
+}
+
+func TestTheJudgesCallsCountSinceTheAnswerStarted(t *testing.T) {
+	started := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return started.Add(d).Format(time.RFC3339Nano) }
+	judged := &omprpc.Usage{Input: 700, Output: 3, CacheRead: 40, CacheWrite: 20}
+	call := func(when, model string) omprpc.Entry {
+		return omprpc.Entry{Type: omprpc.EntryModelUsage, Timestamp: when, Purpose: omprpc.PurposeAutoThinking, Provider: "anthropic", Model: model, Usage: judged}
+	}
+	price := config.AnswerPrice{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}
+	cost := costOf(usageOf(*judged), price)
+	for _, tc := range []struct {
+		name    string
+		entries []omprpc.Entry
+		usage   Usage
+		usd     float64
+		fault   Fault
+	}{
+		{name: "an earlier call", entries: []omprpc.Entry{call(at(-time.Second), "claude-sonnet-5-5")}},
+		{name: "the answer's call", entries: []omprpc.Entry{call(at(time.Second), "claude-sonnet-5-5")}, usage: usageOf(*judged), usd: cost},
+		{name: "an unpriced model", entries: []omprpc.Entry{call(at(time.Second), "claude-opus-5-5")}, usage: usageOf(*judged), fault: NoPrice},
+		{name: "a time that does not read", entries: []omprpc.Entry{call("yesterday", "claude-sonnet-5-5")}, fault: OmpFailed},
+		{name: "other entries", entries: []omprpc.Entry{
+			{Type: "message", Timestamp: at(time.Second)},
+			{Type: omprpc.EntryModelUsage, Timestamp: at(time.Second), Purpose: "title", Provider: "anthropic", Model: "claude-sonnet-5-5", Usage: judged},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &run{e: &Engine{answers: config.Answers{Prices: map[string]config.AnswerPrice{"anthropic/claude-sonnet-5-5": price}}}, started: started}
+			r.countJudge(tc.entries)
+			if r.judgeUsage != tc.usage || math.Abs(r.judgeUSD-tc.usd) > 1e-12 || r.judgeFault.fault != tc.fault {
+				t.Errorf("usage %+v, %v USD, fault %q; want %+v, %v USD, fault %q", r.judgeUsage, r.judgeUSD, r.judgeFault.fault, tc.usage, tc.usd, tc.fault)
+			}
+		})
+	}
+}
+
+func TestEachModelCallIsPricedAtItsOwnModel(t *testing.T) {
+	session := config.AnswerPrice{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}
+	next := config.AnswerPrice{Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25}
+	start := func(model string) string {
+		return `{"type":"message_start","message":{"role":"assistant","provider":"anthropic","model":"` + model + `","content":[]}}`
+	}
+	end := func(model string, input, output int) string {
+		return fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":%q,"stopReason":"stop","usage":{"input":%d,"output":%d},"content":[]}}`, model, input, output)
+	}
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		overAt int
+		usage  Usage
+		usd    float64
+	}{
+		{name: "a call on the session's model, then one on the next model", overAt: -1,
+			frames: []string{start("claude-sonnet-5-5"), end("claude-sonnet-5-5", 1000, 100), start("claude-haiku-5-5"), end("claude-haiku-5-5", 2000, 300)},
+			usage:  Usage{InputTokens: 3000, OutputTokens: 400}, usd: (1000*session.Input+100*session.Output)/1e6 + (2000*next.Input+300*next.Output)/1e6},
+		{name: "a call that starts on an unpriced model", overAt: 0, frames: []string{start("claude-opus-5-5")}},
+		{name: "a message_end that names an unpriced model", overAt: 1,
+			frames: []string{start("claude-sonnet-5-5"), end("claude-opus-5-5", 1000, 100)}, usage: Usage{InputTokens: 1000, OutputTokens: 100}},
+		{name: "an unpriced message_end with no tokens", overAt: -1, frames: []string{start("claude-sonnet-5-5"), end("claude-opus-5-5", 0, 0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &run{e: &Engine{answers: config.Answers{
+				Prices: map[string]config.AnswerPrice{"anthropic/claude-sonnet-5-5": session, "anthropic/claude-haiku-5-5": next},
+				Bounds: config.AnswerBounds{ModelCalls: 5},
+			}}}
+			overAt := -1
+			for i, raw := range tc.frames {
+				var head struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal([]byte(raw), &head); err != nil {
+					t.Fatalf("decode %s: %v", raw, err)
+				}
+				end, over := r.handle(omprpc.Frame{Type: head.Type, Raw: json.RawMessage(raw)})
+				if !over {
+					continue
+				}
+				if end.fault != NoPrice || !strings.Contains(end.detail, "anthropic/claude-opus-5-5, which answers.prices does not price") {
+					t.Fatalf("frame %d ended the answer %+v; want the no_price fault naming anthropic/claude-opus-5-5", i, end)
+				}
+				overAt = i
+				break
+			}
+			if overAt != tc.overAt || r.usage != tc.usage || math.Abs(r.modelUSD-tc.usd) > 1e-12 {
+				t.Errorf("ended at frame %d, usage %+v, %v USD; want frame %d, %+v, %v USD", overAt, r.usage, r.modelUSD, tc.overAt, tc.usage, tc.usd)
+			}
+		})
+	}
+}
+
+func TestTheLeafIsTheSessionsNewestEntry(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages)
+	r.resume(func(ctx context.Context, client *omprpc.Client) error {
+		leaf, err := client.Leaf(ctx)
+		if err != nil {
+			return err
+		}
+		all, err := client.Entries(ctx, "")
+		if err != nil {
+			return err
+		}
+		if len(all) == 0 || leaf != all[len(all)-1].ID {
+			t.Errorf("leaf = %q; want the id of the newest of the session's %d entries", leaf, len(all))
+		}
+		since, err := client.Entries(ctx, leaf)
+		if err != nil {
+			return err
+		}
+		if len(since) != 0 {
+			t.Errorf("entries since the leaf = %+v; want none", since)
+		}
+		return nil
+	})
+}
+
+func TestAnswerUnmeteredReplyIsDropped(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages)
+	r.stand.then(step{body: anthropicMessages.calls(usage{}, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != Unmetered || reply.Text != "" || reply.CostUSD != 0 {
+		t.Fatalf("reply = %+v; want the unmetered fault and nothing to post", reply)
+	}
+}
+
+func TestAnswerOnAConversationPastTheContextWindowIsAProviderError(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, anthropicMessages, withAgentNote("Noted: the code word is plum. "+strings.Repeat("Plum is the word. ", 12000)))
+	before := len(r.stand.requests())
+	const tooLong = `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}`
+	for range 4 {
+		r.stand.then(step{status: 400, body: tooLong})
+	}
+	start := time.Now()
+	reply := r.answer(r.request())
+	if reply.Fault != ProviderError || !strings.Contains(reply.Detail, "prompt is too long") || reply.Text != "" {
+		t.Fatalf("reply = %+v; want the provider_error fault naming the refusal, and nothing to post", reply)
+	}
+	if requests := r.stand.requests()[before:]; len(requests) != 1 {
+		t.Errorf("the stand-in got %d requests; want the one Oh My Pi does not try again", len(requests))
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("the answer took %s; want it ended at the refusal", took)
+	}
+}

@@ -1,0 +1,17 @@
+{
+  "url": "https://github.com/cybermonklabs/legion",
+  "default_permissions": {
+    "actions": "write",
+    "attestations": "read",
+    "checks": "read",
+    "contents": "write",
+    "issues": "write",
+    "metadata": "read",
+    "workflows": "write",
+    "packages": "read",
+    "pull_requests": "write",
+    "security_events": "write",
+    "statuses": "read"
+  },
+  "description": "Legion's architect, planner, tester, reviewer, and plan roles of types other than implementation use this App to review pull requests."
+}

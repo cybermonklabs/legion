@@ -1,0 +1,210 @@
+package pmdoc
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+var sublistBlocks = []struct {
+	name, node        string
+	lines, proofLines []string
+	proofBullet, next string
+}{
+	{name: "code block", node: "code_block", lines: []string{"```", "x", "```"}},
+	{name: "footnote definition", node: "footnote_definition", lines: []string{"[^n]: note"}, next: "Q[^n]"},
+	{name: "quote", node: "blockquote", lines: []string{"> q"}},
+	{name: "heading", node: "heading", lines: []string{"# h"}},
+	{name: "rule", node: "hr", lines: []string{"***"}, proofBullet: "-"},
+	{
+		name: "table", node: "table",
+		lines:      []string{"| a | b |", "| --- | --- |", "| c | d |"},
+		proofLines: []string{"| a | b |", "| - | - |", "| c | d |"},
+	},
+	{name: "callout", node: "callout", lines: []string{`:::callout{#c1 kind="note" title="T"}`, "Body.", ":::"}},
+}
+
+type sublistLayout struct {
+	ordered           bool
+	bullet, subBullet string
+	onMarker          bool
+	spread            bool
+}
+
+func (layout sublistLayout) write(lines []string, next string) string {
+	parent, sub, second := layout.bullet+" ", layout.subBullet+" ", layout.bullet+" "
+	if layout.ordered {
+		parent, sub, second = "1. ", "1. ", "2. "
+	}
+	indent := strings.Repeat(" ", len(parent))
+	deeper := indent + strings.Repeat(" ", len(sub))
+	var out strings.Builder
+	out.WriteString(parent + "P\n")
+	if layout.onMarker {
+		out.WriteString(indent + sub + lines[0] + "\n")
+		lines = lines[1:]
+	} else {
+		out.WriteString("\n" + indent + strings.TrimSpace(sub) + "\n")
+	}
+	for _, line := range lines {
+		out.WriteString(deeper + line + "\n")
+	}
+	if layout.spread {
+		out.WriteString("\n" + deeper + "y\n")
+	}
+	out.WriteString(second + next + "\n")
+	return out.String()
+}
+
+func comparedTree(t *testing.T, node *Node, withSpread bool) string {
+	t.Helper()
+	tree := withoutBlockIDs(node)
+	if !withSpread {
+		Walk(tree, func(n *Node) bool {
+			n.ClearListSpread()
+			return true
+		})
+	}
+	encoded, err := json.Marshal(tree.toJSON())
+	if err != nil {
+		t.Fatalf("the JSON of a tree: %v", err)
+	}
+	return string(encoded)
+}
+
+func holdsSublistOpeningWith(doc *Node, block string, spread bool) bool {
+	if len(doc.Children) == 0 || !isList(doc.Children[0]) || len(doc.Children[0].Children) == 0 {
+		return false
+	}
+	item := doc.Children[0].Children[0]
+	if len(item.Children) != 2 || item.Children[0].Type != "paragraph" || TextContent(item.Children[0]) != "P" {
+		return false
+	}
+	sublist := item.Children[1]
+	if !isList(sublist) || len(sublist.Children) == 0 {
+		return false
+	}
+	first := sublist.Children[0]
+	blocks := first.Children
+	if spread {
+		if !listSpread(first).Value() || len(blocks) != 3 || TextContent(blocks[2]) != "y" {
+			return false
+		}
+		blocks = blocks[:2]
+	}
+	return len(blocks) == 2 && blocks[0].Type == "paragraph" && len(blocks[0].Children) == 0 && blocks[1].Type == block
+}
+
+func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		name, markdown, block, proof string
+		spread                       bool
+		tree                         *Node
+	}
+	var rows []row
+	for _, spread := range []bool{false, true} {
+		for _, ordered := range []bool{false, true} {
+			for _, block := range sublistBlocks {
+				name := block.name + ", bullet"
+				if ordered {
+					name = block.name + ", ordered"
+				}
+				if spread {
+					name += ", spread"
+				}
+				proofLines, next := block.proofLines, block.next
+				if proofLines == nil {
+					proofLines = block.lines
+				}
+				if next == "" {
+					next = "Q"
+				}
+				written := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", onMarker: true, spread: spread}
+				onMarker := spread || block.node == "heading"
+				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", onMarker: onMarker, spread: spread}
+				if spread && block.proofBullet != "" {
+					proof.subBullet = block.proofBullet
+				}
+				rows = append(rows, row{
+					name:     name,
+					markdown: written.write(block.lines, next),
+					block:    block.node,
+					spread:   spread,
+					proof:    proof.write(proofLines, next),
+				})
+			}
+		}
+	}
+	docs := make([]string, len(rows))
+	for index := range rows {
+		row := &rows[index]
+		doc, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
+		if err != nil {
+			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
+		}
+		if !row.spread {
+			Walk(doc, func(node *Node) bool {
+				switch node.Type {
+				case "bullet_list", "ordered_list", "list_item":
+					setListSpread(node, Some(false))
+				}
+				return true
+			})
+		}
+		if !holdsSublistOpeningWith(doc, row.block, row.spread) {
+			t.Fatalf("%s: Go does not read %q as an item with words whose sublist's first item holds an empty paragraph and then a %s", row.name, row.markdown, row.block)
+		}
+		encoded, err := doc.JSON()
+		if err != nil {
+			t.Fatalf("%s: the JSON of %q's tree: %v", row.name, row.markdown, err)
+		}
+		row.tree, docs[index] = doc, string(encoded)
+	}
+	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
+	renderings := make([]string, len(rows))
+	for index, row := range rows {
+		rendered, err := Render(row.tree)
+		if err != nil {
+			t.Fatalf("%s: Go does not render %q's tree: %v", row.name, row.markdown, err)
+		}
+		renderings[index] = rendered
+	}
+	const perRow = 4
+	markdowns := make([]string, 0, perRow*len(rows))
+	for index, row := range rows {
+		markdowns = append(markdowns, row.markdown, live[index], renderings[index], headless[index])
+	}
+	readings := engineReadings(t, markdowns)
+	for index, row := range rows {
+		engineInput := readings[perRow*index]
+		if engineInput == nil || !holdsSublistOpeningWith(engineInput, row.block, row.spread) {
+			t.Fatalf("%s: the engine does not read %q as an item with words whose sublist's first item holds an empty paragraph and then a %s", row.name, row.markdown, row.block)
+		}
+		goWant, engineWant := comparedTree(t, row.tree, row.spread), comparedTree(t, engineInput, row.spread)
+		for _, written := range []struct {
+			writer, markdown, want string
+			engine                 *Node
+		}{
+			{"the live Proof editor", live[index], row.proof, readings[perRow*index+1]},
+			{"Go's Render", renderings[index], row.markdown, readings[perRow*index+2]},
+			{"the headless Proof writer", headless[index], row.proof, readings[perRow*index+3]},
+		} {
+			t.Run(row.name+"/"+written.writer, func(t *testing.T) {
+				if written.markdown != written.want {
+					t.Errorf("%s writes %q's tree as %q, want %q", written.writer, row.markdown, written.markdown, written.want)
+				}
+				if back, err := Parse(written.markdown); err != nil {
+					t.Errorf("%s writes %q's tree as %q, which Go does not read: %v", written.writer, row.markdown, written.markdown, err)
+				} else if got := comparedTree(t, back, row.spread); got != goWant {
+					t.Errorf("%s writes %q's tree as %q, which Go reads back as\n\t%s\nwant\n\t%s", written.writer, row.markdown, written.markdown, got, goWant)
+				}
+				if written.engine == nil {
+					t.Errorf("%s writes %q's tree as %q, which the engine does not read", written.writer, row.markdown, written.markdown)
+				} else if got := comparedTree(t, written.engine, row.spread); got != engineWant {
+					t.Errorf("%s writes %q's tree as %q, which the engine reads back as\n\t%s\nwant\n\t%s", written.writer, row.markdown, written.markdown, got, engineWant)
+				}
+			})
+		}
+	}
+}

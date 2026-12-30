@@ -1,0 +1,23 @@
+The owner reads its record first and the key of the mark after it.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -156,7 +156,8 @@
+   // brings is one of these too, and says nothing about a key that it does not bring. The owner judges each value
+   // by its record alone, and holds no key in memory.
+   pure def lookAtMark(x: World, p: str, seen: Mark): World =
+-    begin(x, p, { ...IDLE, kind: "mark", s: sessionOf(p), n: x.ids.get("marks"), mark: seen })
++    begin(x, p, { ...IDLE, kind: "mark", s: sessionOf(p), n: x.ids.get("marks"), mark: seen, was: x.records.get(sessionOf(p)).id,
++      verdict: if (x.records.get(sessionOf(p)).st == "running") "end" else "" })
+   pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
+     begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
+   pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
+@@ -230,7 +231,8 @@
+     val store = x.knows.get(p)
+     val isIts = op.mark.st != "missing" and op.mark.id == r.id
+     if (op.at == 1) {
+-      if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
++      if (op.verdict == "end") go(x, p, { ...op, mark: x.marks.get(op.s) })
++      else if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
+       else if (isOwed(r)) drop(noteStray(setRecord(x, op.s, { ...r, isOver: true }), op.s), p)
+       else if (r.st == "running" or r.isOver) drop(x, p)
+       else if (isIts and op.mark.st == "ended")

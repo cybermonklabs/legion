@@ -1,0 +1,47 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "expected_sequence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": "array"
+    },
+    "include_children": {
+      "type": "boolean"
+    },
+    "include_parent": {
+      "type": "boolean"
+    },
+    "parent": {},
+    "repo": {},
+    "status": {
+      "type": "string"
+    },
+    "unlink_children": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "type": "object"
+}
