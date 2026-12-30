@@ -150,7 +150,7 @@ func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, wo
 		return
 	}
 	g.ahead.pass(g.cursor)
-	g.ahead.owed = g.ahead.owed || woken || g.ahead.hasNewRoom(g.cursor)
+	g.ahead.owed = g.ahead.owed || woken
 	if g.ahead.owed && !g.readingAhead {
 		g.readingAhead = r.running.Go(func() { r.readAheadWhileOwed(ctx, g) })
 	}
