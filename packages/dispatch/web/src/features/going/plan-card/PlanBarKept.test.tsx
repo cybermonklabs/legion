@@ -296,6 +296,30 @@ test("a failed read keeps the card, says the connection was lost, and reads agai
   }
 });
 
+test("a run read that Dispatch refuses or is too busy to answer says so, not that the connection was lost", async () => {
+  for (const [status, code, words] of [
+    [403, "FORBIDDEN", "Dispatch refused to show this change. Trying again…"],
+    [429, "RATE_LIMITED", "Dispatch is busy. Trying again…"],
+    [503, "UNAVAILABLE", "Dispatch is busy. Trying again…"],
+  ] as const) {
+    const bar = openBar();
+    try {
+      await planSeen(bar);
+      bar.readFault.current = new ApiError(status, { code, error: "not now" });
+      await give(bar, "run-1", "row", { plan: 1, row: 0 });
+      await tick(2000, 200);
+      expect(lostLine()?.textContent).toBe(words);
+      expect(runView().textContent).not.toContain(LOST);
+      bar.reopen({ forgetReads: true });
+      await tick(2000, 200);
+      expect(keptLine()?.textContent).toContain(`“${ASKED}” · ${words}`);
+    } finally {
+      bar.restore();
+      resetKeptRun();
+    }
+  }
+});
+
 test("a stream that drops while Dispatch cannot be read is opened again", async () => {
   const bar = openBar();
   const opened = () =>

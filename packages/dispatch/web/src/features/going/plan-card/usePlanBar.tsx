@@ -666,7 +666,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     drawn: shownKey !== undefined && drawnKey === shownKey,
     gone,
     held: approveHeld(plan?.rows ?? [], live.ticks, live.edits),
-    lost: live.lost,
+    lost: live.lost !== undefined,
     read: now,
     readable: live.readable,
     reading: live.reading,

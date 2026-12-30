@@ -101,7 +101,7 @@ export interface RunModel {
   readonly hint: string | undefined;
   readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly note: string | undefined;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
@@ -1168,11 +1168,11 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
           )}
         </div>
       ) : null}
-      {model.lost ? (
+      {model.lost === undefined ? null : (
         <p className={`text-sm ${textSecondaryOnSurface}`} data-plan-lost="">
-          {LOST_WORDS}
+          {model.lost}
         </p>
-      ) : null}
+      )}
       {model.note === undefined ? null : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className={`min-w-0 flex-1 text-sm ${dangerText}`}>{model.note}</p>
@@ -1187,13 +1187,11 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
         <p className={`text-sm ${textSecondaryOnSurface}`}>{model.hint}</p>
       )}
       <p aria-live="polite" className="sr-only" role="status">
-        {model.lost ? LOST_WORDS : (model.hint ?? <SpokenStatus model={model} />)}
+        {model.lost ?? model.hint ?? <SpokenStatus model={model} />}
       </p>
     </div>
   );
 }
-
-const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
 
 const KEPT_SHOWN = 3;
 
@@ -1244,7 +1242,7 @@ function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
         title={status}
       >
         {status}
-        {lost ? ` · ${LOST_WORDS}` : ""}
+        {lost === undefined ? "" : ` · ${lost}`}
       </p>
       <Button aria-describedby={statusId} onClick={line.onOpen} variant="secondary-compact">
         Open

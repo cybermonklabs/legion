@@ -1,7 +1,7 @@
 import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { ApiError } from "../../../api/client";
+import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
 import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
@@ -92,6 +92,17 @@ export function errorWords(error: unknown, whenSilent: string): string {
   if (message === "") return whenSilent;
   const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
   return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
+
+const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
+
+const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);
+
+function readFailedWords(error: unknown): string {
+  if (error instanceof ApiError && BUSY_STATUSES.has(error.status)) {
+    return "Dispatch is busy. Trying again…";
+  }
+  return isRefusal(error) ? "Dispatch refused to show this change. Trying again…" : LOST_WORDS;
 }
 
 export type StuckWay = "leave" | "new";
@@ -231,7 +242,7 @@ export interface Run extends Phase {
   readonly gone: boolean;
   readonly holdRead: () => void;
   readonly local: RunLocal;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly reading: boolean;
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
@@ -257,7 +268,7 @@ function isOnline(): boolean {
 export interface RunRead {
   readonly fresh: boolean;
   readonly gone: boolean;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly reading: boolean;
   readonly run: ChangeRun | undefined;
 }
@@ -282,7 +293,14 @@ export function useRunRead(id: string | undefined): RunRead {
   return {
     fresh: read.isFetchedAfterMount,
     gone,
-    lost: id !== undefined && !gone && (read.failureCount > 0 || !online),
+    lost:
+      id === undefined || gone
+        ? undefined
+        : read.failureCount > 0
+          ? readFailedWords(read.failureReason)
+          : online
+            ? undefined
+            : LOST_WORDS,
     reading: id !== undefined && read.isFetching,
     run: id === undefined ? undefined : read.data,
   };
