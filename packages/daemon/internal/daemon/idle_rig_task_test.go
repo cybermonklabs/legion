@@ -551,13 +551,10 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue string, role claim.Role, text string) string {
 	t := w.rig.t
 	t.Helper()
-	board := w.rig.board
-	board.mu.Lock()
-	held := board.issues[issue]
-	held.listedSeq = board.lastSeq(issue) + 1
-	revision := held.listedSeq
-	board.issues[issue] = held
-	board.mu.Unlock()
+	changed, _ := w.rig.board.storeNextOf(issue, func(seq int64) map[string]any {
+		return idleRigTaskChanged(w.project, issue, role, seq)
+	})
+	revision := liveEventSeq(t, issue, changed)
 	task, attempt := string(role), uuid.NewString()
 	take, err := st.ReserveTaskTake(ctx, issue, task, revision)
 	if err != nil {
@@ -585,6 +582,14 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 	}
 	t.Fatalf("renew the %s task of %s, which the rig never gave it", role, issue)
 	return ""
+}
+
+func idleRigTaskChanged(project, issue string, role claim.Role, seq int64) map[string]any {
+	return map[string]any{
+		"issue_key": issue, "project": project, "seq": seq, "type": report.TaskChangedEvent,
+		"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": map[string]any{"task": string(role)},
+	}
 }
 
 func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {
