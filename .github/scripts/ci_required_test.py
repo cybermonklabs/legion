@@ -176,7 +176,7 @@ exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
         selector = SCRIPT.read_text().replace(
-            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
+            'KNOWN_FAILURES = ', "KNOWN_FAILURES = {'//scripts:known_failure'} | ", 1)
         self.write('.github/scripts/ci-required.py', selector)
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',

@@ -57,7 +57,7 @@ PUBLISH_ORDER = {
     'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
 }
 
-KNOWN_FAILURES = {
+KNOWN_FAILURES = frozenset((
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
@@ -72,7 +72,7 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_echo_test',
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
-}
+))
 
 
 def git(*args):
