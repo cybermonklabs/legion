@@ -606,9 +606,9 @@ func TestACheckInReminderReachesNoSessionOrPerson(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	root := seedThreadComment(t, database, "T-1", "", person, nil)
 	chooseThread(t, database, root, follower.ID, true)
-	reminder := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: model.CheckInReminded,
+	reminder := appendEvent(t, database, broker, model.Event{Type: model.CheckInReminded,
 		Actor: model.Actor{Kind: "session", ID: "s-a"}, Payload: model.CheckInRemindedPayload{
-			CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
+			Issue: "T-1", CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
 			DueAt: fixtureTime, RecordedAt: fixtureTime.Add(time.Minute), Text: "Ask s-b and p@example.com what merged.",
 		}})
 	// A person's reply in the same thread reaches the follower, so the build can see it.

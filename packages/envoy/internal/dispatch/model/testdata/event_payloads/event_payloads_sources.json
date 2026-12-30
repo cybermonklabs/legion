@@ -4485,6 +4485,7 @@
       "payload_members": [
         "check_in_id",
         "due_at",
+        "issue",
         "recorded_at",
         "session_id",
         "text",

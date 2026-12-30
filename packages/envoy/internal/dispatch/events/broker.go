@@ -555,6 +555,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
 		case model.PlanRecordedEventPayload:
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
+		case model.CheckInRemindedPayload:
+			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {

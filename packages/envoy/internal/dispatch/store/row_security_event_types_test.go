@@ -59,3 +59,20 @@ func TestTheEventOfASupersededResultBelongsToBothResults(t *testing.T) {
 			select to_jsonb(stored) from stored`, later, supersedes), want)
 	}
 }
+
+// TestACheckInReminderIsForTheReadersOfItsIssuesProject: a reminder is a record that no issue owns, so the issue that its
+// payload names decides who reads it, as for step.recorded. A type that ownerlessEventTypes leaves out is for every project.
+func TestACheckInReminderIsForTheReadersOfItsIssuesProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	for issue, want := range map[string]string{
+		"KEYCASE-1": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"KEYCASE-2": `{"subject_project":"SEEDB","target_project_keys":[]}`,
+	} {
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
+				insert into events (seq, type, actor, payload, notify) values (0, 'check_in.reminded', '{"kind":"session","id":"s-a"}',
+					jsonb_build_object('issue', $1::text, 'check_in_id', '77777777-7777-4777-8777-777777777777'), false) returning *)
+			select to_jsonb(stored) from stored`, issue), want)
+	}
+}

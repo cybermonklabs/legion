@@ -986,6 +986,7 @@ The three share one module, which pins their dependency versions, and one image;
   The session's plugin reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each reminder (`POST /api/v2/check-ins/{id}/reminders`), and the record starts the next interval.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row: the owner's thread stays read until the agent posts, and `check_in.reminded` reaches no subscriber.
+  `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-ins to the new session (`checkins.Reassign`), and a reopen starts a new interval for each active one (`checkins.RestartOnReopen`).
   Two clocks judge a check-in.
   The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).

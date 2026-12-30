@@ -2,7 +2,9 @@ kind: Added
 body: |-
   The agent session a check-in names reads its check-ins with `GET
   /api/v2/agents/{session_id}/check-ins` and records each reminder with `POST
-  /api/v2/check-ins/{id}/reminders`, which starts the next interval and writes no comment. A
+  /api/v2/check-ins/{id}/reminders`, which starts the next interval and writes no comment. Its
+  `check_in.reminded` is a record of the issue that no issue owns (`issue_key` null,
+  `payload.issue`), so a reminder moves no unread mark and no update time of the issue. A
   takeover of an issue's claim moves its check-ins to the new session, and a reopen starts a new
   interval. New refusal codes: `CHECK_IN_NOT_DUE` (with `due_at` and `now` in the body),
   `CHECK_IN_PAUSED`, `CHECK_IN_REMOVED` and `CHECK_IN_OTHER_SESSION`.

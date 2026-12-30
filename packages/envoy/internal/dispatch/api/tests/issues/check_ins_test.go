@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -758,4 +760,155 @@ func (f checkInFixture) issueState(t *testing.T, key string) (string, *time.Time
 		t.Fatalf("read %s: %v", key, err)
 	}
 	return status, closed
+}
+
+// TestAReminderLeavesTheIssueAsItWas holds a reminder to a record of its issue, no event of the
+// issue: a person who read the issue still has it read, by the issue list's unread filter and by
+// the last_seq that the board compares with the read mark, the issue keeps its update times, and
+// neither list of the issue's events names the reminder.
+func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	type issueRow struct {
+		lastSeq                int
+		updatedAt, lastEventAt time.Time
+	}
+	readIssue := func(step string) (row issueRow) {
+		t.Helper()
+		if err := f.Database.Pool.QueryRow(t.Context(), `select last_seq, updated_at, last_event_at from issues where key = $1`, f.Issue).
+			Scan(&row.lastSeq, &row.updatedAt, &row.lastEventAt); err != nil {
+			t.Fatalf("%s: read %s: %v", step, f.Issue, err)
+		}
+		return row
+	}
+	unread := func(step, login string) bool {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/ANS/issues?unread=true&limit=50", nil, login)
+		requireStatus(t, step, response, http.StatusOK, "")
+		return slices.ContainsFunc(apitest.DecodeBody[core.PageForTest[struct {
+			Key string `json:"key"`
+		}]](t, response).Items, func(item struct {
+			Key string `json:"key"`
+		}) bool {
+			return item.Key == f.Issue
+		})
+	}
+	before := readIssue("before the reminder")
+	requireStatus(t, "bob reads the issue", apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v1/me/issues/"+f.Issue+"/state",
+		map[string]int{"last_read_seq": before.lastSeq}, "bob"), http.StatusOK, "")
+	if !unread("alice's unread issues", "alice") || unread("bob's unread issues before the reminder", "bob") {
+		t.Fatalf("before the reminder the unread filter does not tell alice, who never read %s, from bob, who read it", f.Issue)
+	}
+
+	f.clock.Advance(2 * time.Hour)
+	reminded := f.recorded(t, "the reminder", view.ID, apitest.AnswersSession)
+	after := readIssue("after the reminder")
+	if after.lastSeq != before.lastSeq || !after.updatedAt.Equal(before.updatedAt) || !after.lastEventAt.Equal(before.lastEventAt) {
+		t.Fatalf("the reminder moved %s from last_seq %d, updated_at %s and last_event_at %s to %d, %s and %s, want it as it was",
+			f.Issue, before.lastSeq, before.updatedAt, before.lastEventAt, after.lastSeq, after.updatedAt, after.lastEventAt)
+	}
+	if unread("bob's unread issues after the reminder", "bob") {
+		t.Fatalf("the reminder marked %s unread for bob, who read it", f.Issue)
+	}
+	var event int64
+	var owner *string
+	var named string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select e.id, e.issue_key, e.payload ->> 'issue'
+		from check_in_reminders r join events e on e.id = r.event_id where r.id = $1::uuid`, reminded.Reminder.ID).Scan(&event, &owner, &named); err != nil {
+		t.Fatalf("read the reminder's event: %v", err)
+	}
+	if owner != nil || named != f.Issue {
+		t.Fatalf("the reminder's event %d has issue_key %v and names the issue %q, want no issue_key and %s", event, owner, named, f.Issue)
+	}
+	type listedEvent struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	}
+	for _, route := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, route+"/issues/"+f.Issue+"/events", nil, "alice")
+		requireStatus(t, route+"'s events of the issue", response, http.StatusOK, "")
+		var listed []listedEvent
+		if route == "/api/v1" {
+			listed = apitest.DecodeBody[[]listedEvent](t, response)
+		} else {
+			listed = apitest.DecodeBody[core.PageForTest[listedEvent]](t, response).Items
+		}
+		started := slices.ContainsFunc(listed, func(e listedEvent) bool { return e.Type == model.CheckInChanged })
+		named := slices.ContainsFunc(listed, func(e listedEvent) bool { return e.ID == event || e.Type == model.CheckInReminded })
+		if !started || named {
+			t.Errorf("%s's events of %s are %+v, want the check_in.changed of the check-in's start and not the reminder %d", route, f.Issue, listed, event)
+		}
+	}
+}
+
+// TestACheckInReminderFollowsItsIssuesProject holds a reminder, which names its issue only in its
+// payload as a Legion run's records do, to the project of that issue: the live and resumed event
+// feeds and both event logs show a private project's reminder to a reader of that project and to
+// no reader of another.
+func TestACheckInReminderFollowsItsIssuesProject(t *testing.T) {
+	t.Parallel()
+	type prepared struct {
+		view           checkInView
+		session, token string
+	}
+	var checkIns map[string]prepared
+	// prepare turns on the check-ins of both projects' issues before the first reminder, so that no event of the
+	// preparation stands between the two reminders: the scoped one-row page reads the public one next.
+	prepare := func(t *testing.T, rig *testserver.PrivateProjectRig) {
+		t.Helper()
+		checkIns = map[string]prepared{}
+		var ahead time.Duration
+		for _, project := range []string{apitest.PrivateTestProject, apitest.BrokerTestProject} {
+			var issue string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select key from issues where project_key = $1`, project).Scan(&issue); err != nil {
+				t.Fatalf("read the issue of %s: %v", project, err)
+			}
+			session, token := "ses_check_in_"+strings.ToLower(project), "check-in-agent-"+project
+			answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+			answer.Session, answer.Projects = session, []string{project}
+			rig.Broker.Says(token, answer)
+			posted := rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "I report here."})
+			apitest.RequireTaken(t, session+" opens a thread", posted, http.StatusCreated)
+			thread := apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, posted).ID
+			turned := rig.AsPerson(t, http.MethodPut, "/api/v2/comments/"+thread+"/check-in", map[string]any{"session_id": session})
+			apitest.RequireTaken(t, "turn on a check-in on "+issue, turned, http.StatusCreated)
+			view := apitest.DecodeBody[checkInView](t, turned)
+			ahead = max(ahead, view.NextDueAt.Sub(view.Now)+time.Minute)
+			checkIns[issue] = prepared{view: view, session: session, token: token}
+		}
+		rig.Deps.CheckInClock.(*checkins.OffsetClock).Set(ahead)
+	}
+	checkOwnerlessRecordVisibility(t, model.CheckInReminded, func(t *testing.T, rig *testserver.PrivateProjectRig, project, issue string) apitest.RecordedEvent[model.CheckInRemindedPayload] {
+		t.Helper()
+		if checkIns == nil {
+			prepare(t, rig)
+		}
+		checkIn, found := checkIns[issue]
+		if !found {
+			t.Fatalf("no check-in was turned on for %s of %s", issue, project)
+		}
+		view, session := checkIn.view, checkIn.session
+		recorded := rig.Send(t, checkIn.token, http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders", map[string]any{})
+		apitest.RequireTaken(t, session+" records its reminder", recorded, http.StatusCreated)
+		stored := apitest.RecordedEvent[model.CheckInRemindedPayload]{}
+		var actor, payload []byte
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select e.id, e.issue_key, e.seq, e.actor, e.notify, e.payload
+			from check_in_reminders r join events e on e.id = r.event_id where r.id = $1::uuid`, apitest.DecodeBody[recordedReminder](t, recorded).Reminder.ID).
+			Scan(&stored.ID, &stored.IssueKey, &stored.Seq, &actor, &stored.Notify, &payload); err != nil {
+			t.Fatalf("read the reminder's event: %v", err)
+		}
+		if err := json.Unmarshal(actor, &stored.Actor); err != nil {
+			t.Fatalf("decode the reminder's actor %s: %v", actor, err)
+		}
+		if err := json.Unmarshal(payload, &stored.Record); err != nil {
+			t.Fatalf("decode the reminder's payload %s: %v", payload, err)
+		}
+		if stored.Record.Issue != issue || stored.Record.CheckInID != view.ID || stored.Actor.ID != session {
+			t.Fatalf("the reminder's event is %+v, want check-in %s of %s by %s", stored, view.ID, issue, session)
+		}
+		return stored
+	})
 }

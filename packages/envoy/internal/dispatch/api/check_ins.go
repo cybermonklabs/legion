@@ -788,9 +788,12 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	reminder := checkInReminderRecord{
 		DueAt: due, RecordedAt: now, Text: row.Prompt, ThreadURL: checkInThreadURL(row.IssueKey, row.ThreadID), IssueKey: row.IssueKey, ThreadID: row.ThreadID,
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(row.IssueKey).Event(model.CheckInReminded, session, model.CheckInRemindedPayload{
-		CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, DueAt: due, RecordedAt: now, Text: row.Prompt,
-	}))
+	// A reminder is a record of its issue that no issue owns, as a Legion run's records are: an event
+	// the issue owned would move the issue's last_seq and update time, and so mark it unread for
+	// every reader and show it as just changed.
+	event, err := s.AppendEvent(ctx, tx, model.Event{Type: model.CheckInReminded, Actor: session, Payload: model.CheckInRemindedPayload{
+		Issue: row.IssueKey, CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, DueAt: due, RecordedAt: now, Text: row.Prompt,
+	}})
 	if err == nil {
 		err = tx.QueryRow(ctx, `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, text, event_id)
 			values ($1, $2, $3, $4, $5, $6) returning id::text`, row.ID, row.SessionID, due, now, row.Prompt, event.ID).Scan(&reminder.ID)

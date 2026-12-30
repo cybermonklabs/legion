@@ -277,6 +277,7 @@ export interface CheckInChangedEventPayload {
 }
 
 export interface CheckInRemindedEventPayload {
+  readonly issue: string;
   readonly check_in_id: string;
   readonly thread_id: string;
   readonly session_id: string;

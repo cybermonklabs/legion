@@ -2296,7 +2296,7 @@ test("a live accepted run report refreshes its issue without a reload", () => {
   expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
 });
 
-test.each(["step.recorded", "plan.recorded"] as const)(
+test.each(["step.recorded", "plan.recorded", "check_in.reminded"] as const)(
   "a %s refreshes nothing and requests no reload",
   (type) => {
     const incoming = eventsByType[type];
@@ -2376,12 +2376,13 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     {
       check_in_id: "check-in-1",
       due_at: "2026-12-30T12:00:00Z",
+      issue: "CORE-1",
       recorded_at: "2026-12-30T12:00:01Z",
       session_id: "s1",
       text: "What merged since the last check-in?",
       thread_id: "comment-1",
     },
-    { actor: { id: "s1", kind: "session" }, notify: false }
+    { actor: { id: "s1", kind: "session" }, issue_key: null, notify: false, project: "", seq: 0 }
   ),
   "node.changed": event(
     "node.changed",

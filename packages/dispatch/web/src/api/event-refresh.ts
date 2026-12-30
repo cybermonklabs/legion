@@ -1362,7 +1362,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "references.published") {
     return [];
   }
-  if (event.type === "step.recorded" || event.type === "plan.recorded") {
+  if (
+    event.type === "step.recorded" ||
+    event.type === "plan.recorded" ||
+    event.type === "check_in.reminded"
+  ) {
     return [];
   }
   if (event.type === "priority.updated") {
@@ -1658,8 +1662,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (
     event.type === "thread.follower_added" ||
     event.type === "thread.follower_removed" ||
-    event.type === "check_in.changed" ||
-    event.type === "check_in.reminded"
+    event.type === "check_in.changed"
   ) {
     return targets;
   }

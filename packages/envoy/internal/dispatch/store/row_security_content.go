@@ -20,9 +20,31 @@ var contentMigrationRegistry RowSecurityList
 var contentInstalledRegistry RowSecurityList
 
 var ownerlessEventTypes = []string{
-	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
-	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
-	"references.published", "step.recorded", "user_agent_state.updated",
+	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
+}
+
+// recordEventTypes are the types of an event that no issue owns and that takes the project of the issue that its payload
+// names (recordParent): a Legion run's records and a check-in reminder.
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+
+// recordParent is the parent of an events row of one of types: the issue that payload ->> 'issue' names.
+func recordParent(types []string) RowSecurityParent {
+	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
+}
+
+const recordIssueOn = " and p.key = t.payload ->> 'issue'"
+
+// withRecordParent is parents with the record edge of types in place of the record edge that they hold.
+func withRecordParent(parents from, types []string) from {
+	parents = slices.Clone(parents)
+	for index, parent := range parents {
+		if parent.Table == "issues" && strings.HasSuffix(parent.On, recordIssueOn) {
+			parents[index].On = recordParent(types).On
+		}
+	}
+	return parents
 }
 
 var judgedEventTypes = []string{
@@ -49,19 +71,24 @@ var judgedEventTypes = []string{
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
 }
 
-// checkInEventTypes are the types of judgedEventTypes that 20261231053256 judges (RowSecurityCheckInEventsSQL). The files of
-// the content stages and of 20261230165500, which came before them, keep the list that they shipped with.
+// checkInEventTypes are the types that 20261231053256 adds to the stamp of events (RowSecurityCheckInEventsSQL): both are
+// judged, and check_in.reminded is also a record of the issue that its payload names (ownerlessEventTypes,
+// recordEventTypes). The files of the content stages and of 20261230165500, which came before them, keep the lists that
+// they shipped with.
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
 // beforeCheckIns is classes with the stamp of events as it stood before 20261231053256: it judges no type of
-// checkInEventTypes.
+// checkInEventTypes, and its record edge to issues leaves check_in.reminded out.
 func beforeCheckIns(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return slices.Contains(checkInEventTypes, kind)
-	}))
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
+	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
 	classes["events"] = events
 	return classes
+}
+
+func withoutCheckInEvents(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
 }
 
 // RowSecurityCheckInEventsSQL renders the stamp of events that judges checkInEventTypes. It is the function
@@ -76,8 +103,9 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 		return "", errors.New("row security: the stamp of events has no trigger to leave out")
 	}
 	return "-- 20261231053256_events_check_in_judged.up.sql: the stamp of events judges " + strings.Join(checkInEventTypes, " and ") + ",\n" +
-		"-- so that an event of these types takes the project of its issue. The stamp before gave each type\n" +
-		"-- that nobody judged to the readers of every project.\n" +
+		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
+		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
+		"-- gave each type that nobody judged to the readers of every project.\n" +
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
 		"-- content stages made stay as they are.\n" + function, nil
@@ -329,7 +357,7 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))

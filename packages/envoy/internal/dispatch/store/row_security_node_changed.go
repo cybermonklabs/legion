@@ -14,8 +14,8 @@ const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261
 -- project alone. Run it only once no process serves a build that writes node.changed.
 `
 
-func eventsOfEveryProject(judged []string) string {
-	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or " + eventTypeOutside("t.type", judged)
+func eventsOfEveryProject(judged, ownerless []string) string {
+	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerless) + "]) or " + eventTypeOutside("t.type", judged)
 }
 
 func eventTypeOutside(column string, judged []string) string {
@@ -29,13 +29,14 @@ func JudgesEventType(eventType string) bool { return slices.Contains(judgedEvent
 // UnjudgedEventTypeSQL is the opposite of JudgesEventType as a condition on the column that holds the event type.
 func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
 
-// beforeNodeChanged is classes with the stamp of events as 20261229080210 made it: it judges neither node.changed nor
-// checkInEventTypes, which came after it.
+// beforeNodeChanged is classes with the stamp of events as 20261229080210 made it: the stamp before 20261231053256
+// (beforeCheckIns) that also judges no node.changed, which came after it.
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
+	classes = beforeCheckIns(classes)
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed" || slices.Contains(checkInEventTypes, kind)
-	}))
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
+		return kind == "node.changed"
+	}), withoutCheckInEvents(ownerlessEventTypes))
 	classes["events"] = events
 	return classes
 }

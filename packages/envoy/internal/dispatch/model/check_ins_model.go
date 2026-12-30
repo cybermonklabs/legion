@@ -60,9 +60,12 @@ type CheckInChangedPayload struct {
 	Change            string `json:"change"`
 }
 
-// CheckInRemindedPayload is one reminder that Dispatch recorded: the due time it is for, the time
-// Dispatch recorded it, and the issue's prompt at that time.
+// CheckInRemindedPayload is one reminder that Dispatch recorded: the issue of the check-in, the due
+// time it is for, the time Dispatch recorded it, and the issue's prompt at that time. The event is a
+// record of the issue that no issue owns, as step.recorded is, so Issue names the issue under the
+// member that the records use.
 type CheckInRemindedPayload struct {
+	Issue      string    `json:"issue"`
 	CheckInID  string    `json:"check_in_id"`
 	ThreadID   string    `json:"thread_id"`
 	SessionID  string    `json:"session_id"`
