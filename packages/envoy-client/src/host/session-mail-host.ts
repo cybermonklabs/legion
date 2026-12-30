@@ -1193,7 +1193,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (work !== undefined && carriers.get(work) === entry) {
       if (!coordinator.takeBack(work)) return;
       left.add(work);
-      if (entry.placed !== undefined && (await entry.placed.takeBack()) !== "taken") return;
     }
     entry.gone.abort(new Error("this session may not see the message any more"));
   };
