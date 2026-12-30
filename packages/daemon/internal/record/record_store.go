@@ -273,6 +273,8 @@ type Store interface {
 
 	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) error
 
+	ReleaseUnnamedApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, named KeptApproval) (bool, error)
+
 	HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error)
 
 	HoldsApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) (bool, error)

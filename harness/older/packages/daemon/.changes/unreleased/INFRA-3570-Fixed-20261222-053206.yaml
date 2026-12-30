@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A merging task with no implementation step and no pull request of its own moves on when its linked work merges, or when the task reaches merging after that work has merged.
+  A task with an open pull request of its own still waits for that merge.
+time: 2026-12-22T05:32:06Z
+custom:
+  Issue: INFRA-3570

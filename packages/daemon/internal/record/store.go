@@ -797,6 +797,20 @@ func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token cla
 	return nil
 }
 
+// ReleaseUnnamedApproval gives back each approval of tree that delivery holds for token and that is not
+// named, and answers whether there was one.
+func (s *Postgres) ReleaseUnnamedApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	named KeptApproval) (bool, error) {
+	released, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
+		where issue = $1 and held_by_claim = $2 and held_by_delivery = $3
+		and (step, artifact, approved_version, latest_version) is distinct from ($4::text, $5::text, $6::integer, $7::integer)`,
+		tree, string(token), delivery, string(named.Step.OrSpec()), named.Artifact, named.Approved, named.Latest)
+	if err != nil {
+		return false, fmt.Errorf("release the approvals of %s that the delivery %s on %s holds and does not name: %w", tree, delivery, token, err)
+	}
+	return released.RowsAffected() > 0, nil
+}
+
 func (s *Postgres) HoldsApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
 	approval KeptApproval) (held bool, err error) {
 	if err := treelock.ProjectRead(ctx); err != nil {

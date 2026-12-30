@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Task subagents on the main thread or a worker thread can send and receive direct Envoy messages through their parent's relay. Older listeners retain the parent reply address. On a listener that supports child addresses, a failed address registration returns an error instead of using the parent's address.
+time: 2026-12-22T05:14:57Z
+custom:
+    Issue: INFRA-9440

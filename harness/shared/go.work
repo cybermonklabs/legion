@@ -1,0 +1,11 @@
+go 1.27.3
+
+use (
+	./packages/daemon
+	./packages/daemon/stockgit
+	./packages/envoy
+	./packages/envoy/infra
+	./tools
+)
+
+replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

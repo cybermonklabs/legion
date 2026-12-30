@@ -1,0 +1,92 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+
+class ParentWaitsReportTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.output = self.work / "test.xml"
+        self.reports = self.work / "cases"
+        self.reports.mkdir()
+        self.ledger = self.reports / "cases.txt"
+
+    def record(self, name, outcome=None, subcase=None):
+        with self.ledger.open("a", encoding="utf-8") as stream:
+            stream.write(name + "\n")
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", name=f"daemon.{name}", tests="2" if subcase else "1")
+        case = ET.SubElement(suite, "testcase", name=name, classname="daemon", time="0.1")
+        if outcome:
+            ET.SubElement(case, outcome, message="fixture outcome")
+        if subcase:
+            ET.SubElement(suite, "testcase", name=f"{name}/{subcase}", classname="daemon", time="0.05")
+        ET.ElementTree(root).write(self.reports / f"{name}.xml")
+
+    def publish(self, status=0):
+        helper = Path(__file__).with_name("parent-waits-junit.py")
+        return subprocess.run(
+            [sys.executable, "-B", str(helper), str(self.reports), str(self.output), str(status)],
+            capture_output=True,
+            check=False,
+        )
+
+    def test_publishes_both_cases_in_run_order(self):
+        self.record("TestZebra")
+        self.record("TestAnt")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        root = ET.parse(self.output).getroot()
+        self.assertEqual(root.tag, "testsuites")
+        self.assertEqual([case.get("name") for case in root.iter("testcase")], ["TestZebra", "TestAnt"])
+
+    def test_keeps_native_subcase_names(self):
+        self.record("TestParent", subcase="child")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cases = list(ET.parse(self.output).iter("testcase"))
+        self.assertEqual([case.get("name") for case in cases], ["TestParent", "TestParent/child"])
+
+    def test_does_not_publish_an_apparently_successful_partial_report(self):
+        self.record("TestZebra")
+        self.record("TestAnt")
+        (self.reports / "TestZebra.xml").unlink()
+        result = self.publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"TestZebra", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_refuses_a_fragment_with_the_wrong_case(self):
+        self.record("TestZebra")
+        self.record("TestAnt")
+        (self.reports / "TestZebra.xml").write_bytes((self.reports / "TestAnt.xml").read_bytes())
+        result = self.publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"TestZebra", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_preserves_a_failed_process_and_native_failure_and_skip(self):
+        child = subprocess.run([sys.executable, "-c", "raise SystemExit(37)"], check=False)
+        self.assertEqual(child.returncode, 37)
+        self.record("TestEarlier", "skipped")
+        self.record("TestFailed", "failure")
+        result = self.publish(child.returncode)
+        self.assertEqual(result.returncode, child.returncode, result.stderr)
+        cases = list(ET.parse(self.output).iter("testcase"))
+        self.assertEqual([case.get("name") for case in cases], ["TestEarlier", "TestFailed"])
+        self.assertIsNotNone(cases[0].find("skipped"))
+        self.assertIsNotNone(cases[1].find("failure"))
+
+    def test_keeps_the_original_failure_when_the_last_child_left_no_xml(self):
+        self.record("TestEarlier")
+        with self.ledger.open("a", encoding="utf-8") as stream:
+            stream.write("TestInterrupted\n")
+        result = self.publish(37)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertIn(b"TestInterrupted", result.stderr)
+        self.assertEqual([case.get("name") for case in ET.parse(self.output).iter("testcase")], ["TestEarlier"])

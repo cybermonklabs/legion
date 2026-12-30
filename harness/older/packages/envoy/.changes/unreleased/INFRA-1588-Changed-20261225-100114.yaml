@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  With Answer card in the search bar turned on under Preview in Settings, the search bar no longer offers to send the typed words to the agent that holds the issue, and an issue it files from unmatched words gets no first message. Where a new-issue session is set, that issue still gets the session as its route. With the preview off, the search bar is unchanged. The `DISPATCH_NEW_ISSUE_LABEL` and `DISPATCH_NEW_ISSUE_SESSION` settings now also say that `DELETE /api/v1/settings/new-issue` brings their value back after a stored setting.
+time: 2026-12-25T10:01:14Z
+custom:
+    Issue: INFRA-1588

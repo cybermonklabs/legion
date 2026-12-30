@@ -1,0 +1,15 @@
+# nats-refusals-key-writes-dropped: CLIENTS imports no key write of the refusal-history bucket, at either step, so the listener's own refusal record is not written.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-listener/own-keys
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener/own-keys
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -482,7 +482,7 @@
+ }
+ 
+ func clientsKeyWrites() []string {
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+ }
+ 
+ func flowControlPair(services []ContextService) []DisjointPair {

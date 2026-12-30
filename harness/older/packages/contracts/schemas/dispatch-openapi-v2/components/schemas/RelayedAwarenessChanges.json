@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "expired": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "removals": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "states": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "states",
+    "removals",
+    "expired"
+  ],
+  "type": "object"
+}

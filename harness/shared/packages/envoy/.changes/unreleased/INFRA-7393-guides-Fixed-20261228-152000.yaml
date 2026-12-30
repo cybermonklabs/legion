@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch's server guides and the store's README keep only what is true and what the code cannot
+  show: an outside constraint, a boundary or an invariant with its reason, or an operator step.
+  Their paragraphs that restated the code, told history or were false are gone, and so are three
+  guides that held nothing else: Element weights, Identifier warnings and Dispatch topics.
+  The running-dispatch, merge-bot, envoy, deployment and load-test guides are corrected where they
+  were false.
+  The store's README gives the order in which a column is added, renamed or narrowed over releases,
+  so that a build still serving can read and write it.
+  The HTTP API reference says that `GET /api/v2/me/inbox` answers `as_of`.
+time: 2026-12-28T15:20:00Z
+custom:
+    Issue: INFRA-7393

@@ -1,0 +1,14 @@
+# nats-session-path-hold-read-prepares-at-first-use: the statement of the hold read is prepared at the first read on a connection, one trip more.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInTakesOneTripForEachStatement
+--- a/packages/envoy/internal/cipher/natshold/natshold.go
++++ b/packages/envoy/internal/cipher/natshold/natshold.go
+@@ -28,7 +28,7 @@
+ // finds a statement again that was prepared with its text as its name.
+ func (s Store) PrepareRead(ctx context.Context, conn *pgx.Conn) error {
+ 	statement := s.selectReading()
+-	if _, err := conn.Prepare(ctx, statement, statement); err != nil {
++	if _, err := conn.Prepare(ctx, "", statement); err != nil {
+ 		return fmt.Errorf("natshold: prepare the read of the hold row: %w", err)
+ 	}
+ 	return nil

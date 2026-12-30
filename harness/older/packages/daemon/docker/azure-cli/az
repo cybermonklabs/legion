@@ -1,0 +1,5 @@
+#!/bin/sh
+: "${REQUESTS_CA_BUNDLE:=/etc/ssl/certs/ca-certificates.crt}"
+: "${AZURE_CORE_COLLECT_TELEMETRY:=no}"
+export REQUESTS_CA_BUNDLE AZURE_CORE_COLLECT_TELEMETRY
+exec /opt/azure-cli/env/bin/az "$@"

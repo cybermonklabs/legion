@@ -1,0 +1,46 @@
+{
+  "header": "/comments_before,/nodes/0/attributes,/nodes/0/author,/nodes/0/checks,/nodes/0/made_at,/nodes/0/no_conversation,/nodes/0/parent,/nodes/0/placement_seq,/nodes/0/rank,/nodes/0/state,/nodes/0/visibility,/remaining,/tuples,/view_of",
+  "body": {
+    "issue": "HIST-8",
+    "view": "spec",
+    "version": 2,
+    "converted": false,
+    "tree": null,
+    "history": {
+      "content": "markdown",
+      "boundary": "none",
+      "membership": "incomplete",
+      "incomplete": [
+        {
+          "part": "comments",
+          "reason": "no_recording_event"
+        },
+        {
+          "part": "context",
+          "reason": "no_recording_event"
+        }
+      ]
+    },
+    "documents": {
+      "spec": "80720000-0000-4000-8000-000000000008",
+      "verification": null,
+      "plan": null
+    },
+    "nodes": [
+      {
+        "kind": "block",
+        "id": "HIST-8/spec#r-eight",
+        "block_id": "r-eight",
+        "supertag": "requirement",
+        "role": "query",
+        "text": ":::requirement{#r-eight}\nEight \u003cspan data-proof=\"comment\" data-id=\"m-eight\" data-by=\"user:alice\"\u003esaved\u003c/span\u003e.\n:::",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000008",
+          "slug": "spec",
+          "position": 0
+        }
+      }
+    ],
+    "cursor": "page 2 of HIST-8 spec at version 2"
+  }
+}

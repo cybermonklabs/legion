@@ -1,0 +1,33 @@
+{
+  "answer": "504-delivery-failed",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19040"
+    },
+    "body": {
+      "message": "owner-step on ACME-9009",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9009: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:120",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9009-architect",
+      "keep": false
+    },
+    "body_sha256": "360d4d69119a6e26dd5ef9f47bdea90cbd5a877a237a1d00592e6ff221757f12"
+  },
+  "response": {
+    "status": 504,
+    "headers": {
+      "Content-Length": "316",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"role legion-acme-acme-9009-architect: event a7e169d232b56e6ecdd051f5478c9c2b was not stored for its holder ses_capture_full_a within 4s (delivery_failed)\",\"reason\":\"delivery_failed\",\"event_id\":\"a7e169d232b56e6ecdd051f5478c9c2b\",\"dedupe_key\":\"legion-outbox:120\",\"holder\":\"ses_capture_full_a\",\"attempts\":40}\n"
+  }
+}

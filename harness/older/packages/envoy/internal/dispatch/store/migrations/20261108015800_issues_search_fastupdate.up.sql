@@ -1,0 +1,5 @@
+-- replaces: 20261108015800_issues_search_fastupdate.up.sql sha256:75e1effaf9ceca1d730a20c56abd3b81cefdc7c1c1280aff01834df373a19a9c
+-- replaces: 20261108015800_issues_search_fastupdate.up.sql sha256:bdd72f51293ea7035d3e41f535eb606f3e956c1df4803daa9c8e7a9084031b24
+-- replaces: 20261108015800_issues_search_fastupdate.up.sql sha256:9ddb3c91e397f9082e10fd6df1e785b16268b63d3375093982cc0bf763af733d
+alter index issues_search set (fastupdate = off);
+select gin_clean_pending_list('issues_search');
