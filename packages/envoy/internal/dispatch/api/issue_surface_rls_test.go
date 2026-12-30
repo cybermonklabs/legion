@@ -689,3 +689,47 @@ func TestTheCountOfChildrenLeavesOutAHiddenChild(t *testing.T) {
 	requireCounts(model.ProgressCount{Done: 1, Total: 1}, model.ProgressCount{Done: 2, Total: 2}, one+parent, list)
 	requireCounts(model.ProgressCount{Done: 0, Total: 1}, model.ProgressCount{Done: 1, Total: 2}, one+parent+"?"+cut, list+"?"+cut, list+"?limit=10&"+cut)
 }
+
+func TestAReadOfThePastHidesAnIssueItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const hiddenTitle = "Held back from the outsider"
+	visible := rig.issue(t, brokerTestProject, "Open to everyone", nil)
+	hidden := rig.issue(t, privateTestProject, hiddenTitle, nil)
+	requireTaken(t, "link "+hidden, rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+hidden, map[string]any{
+		"external_links": []map[string]string{{"url": "https://github.com/example/past/issues/10"}},
+	}), http.StatusOK)
+	cut := "as_of=" + url.QueryEscape(databaseCut(t, rig.database).String())
+	rig.makePrivate(t)
+	read := func(path, person string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, person)
+	}
+	for _, path := range []string{"/api/v1/issues?" + cut, "/api/v1/issues?limit=10&" + cut} {
+		member, outsider := read(path, brokerTestPerson), read(path, "bob")
+		requireTaken(t, path+" as a member", member, http.StatusOK)
+		requireTaken(t, path+" as an outsider", outsider, http.StatusOK)
+		for _, name := range []string{visible, hidden, hiddenTitle} {
+			if !strings.Contains(member.Body.String(), name) {
+				t.Errorf("%s as a member names no %q: %s", path, name, member.Body)
+			}
+			if got, want := strings.Contains(outsider.Body.String(), name), name == visible; got != want {
+				t.Errorf("%s as an outsider names %q: %t, want %t: %s", path, name, got, want, outsider.Body)
+			}
+		}
+	}
+	const resolve = "/api/v1/issues/resolve?"
+	for ref, absent := range map[string]string{hidden: privateTestProject + "-9999", "example/past#10": "example/past#9999"} {
+		at := func(ref, person string) *httptest.ResponseRecorder {
+			return read(resolve+"ref="+url.QueryEscape(ref)+"&"+cut, person)
+		}
+		member := at(ref, brokerTestPerson)
+		requireTaken(t, "resolve "+ref+" as a member", member, http.StatusOK)
+		if got := decodeBody[issueRefResolved](t, member).Key; got != hidden {
+			t.Errorf("%s resolves to %q for a member, want %q", ref, got, hidden)
+		}
+		unseen, missing := at(ref, "bob"), at(absent, "bob")
+		if unseen.Code != http.StatusNotFound || unseen.Code != missing.Code || unseen.Body.String() != missing.Body.String() {
+			t.Errorf("%s answers an outsider %d %s, want what the missing %s answers: %d %s", ref, unseen.Code, unseen.Body, absent, missing.Code, missing.Body)
+		}
+	}
+}
