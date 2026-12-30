@@ -143,6 +143,7 @@ interface MadePictures {
 
 const detailParts = new WeakMap<readonly unknown[], readonly unknown[]>();
 const madeRows = new WeakMap<object, MadePictures | undefined>();
+const hostRows = new WeakMap<object, WeakRef<object>>();
 const describedRows = new WeakMap<object, MadePictures>();
 
 function payloadPart(raw: unknown): unknown {
@@ -215,16 +216,34 @@ function withoutImages(details: unknown): unknown {
   return { ...kept, xdev: { ...rest.xdev, inner: withoutImages(inner) } };
 }
 
+function keptRow<Host extends object>(host: Host, field: string, value: unknown): Host {
+  const kept: Record<string, unknown> = {};
+  for (const name of Object.keys(host)) {
+    kept[name] = name === field ? value : Reflect.get(host, name);
+  }
+  hostRows.set(kept, new WeakRef(host));
+  return kept as Host;
+}
+
 export function withoutMadePictures<Host extends object>(host: Host): Host {
   const details: unknown = "details" in host ? host.details : undefined;
   const parts = detailImages(details);
   if (parts === undefined) return host;
-  const kept: Record<string, unknown> = {};
-  for (const field of Object.keys(host)) {
-    kept[field] = field === "details" ? withoutImages(details) : Reflect.get(host, field);
-  }
+  const kept = keptRow(host, "details", withoutImages(details));
   madeRows.set(kept, summarised(parts));
-  return kept as Host;
+  return kept;
+}
+
+export function withoutCardPictures<Host extends object>(host: Host): Host {
+  const content: unknown = "content" in host ? host.content : undefined;
+  if (!Array.isArray(content) || !content.some(isImagePart)) return host;
+  const kept = keptRow(
+    host,
+    "content",
+    content.map((raw: unknown) => (isImagePart(raw) ? { type: "image" } : raw))
+  );
+  describeImages(kept, content);
+  return kept;
 }
 
 export function describeImages(host: object, content: unknown): void {
@@ -238,6 +257,14 @@ export function rowImages(host: unknown, content: unknown): unknown {
   const made = detailImages("details" in host ? host.details : undefined);
   if (made === undefined) return content;
   return Array.isArray(content) ? [...content, ...made] : [...made];
+}
+
+export function heldImageData(
+  kept: object,
+  place: Pick<ImagePlace, "digest" | "part">
+): string | undefined {
+  const host = hostRows.get(kept)?.deref() ?? kept;
+  return imageData(rowImages(host, "content" in host ? host.content : undefined), place);
 }
 
 function withMade(

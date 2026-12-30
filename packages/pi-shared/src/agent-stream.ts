@@ -64,6 +64,7 @@ import {
 import {
   countedImages,
   describeImages,
+  heldImageData,
   type ImagePlace,
   imageCursor,
   imageData,
@@ -76,6 +77,7 @@ import {
   type MintImageCursor,
   readImageCursor,
   rowImages,
+  withoutCardPictures,
   withoutMadePictures,
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
@@ -1747,6 +1749,7 @@ export class AgentStreamPublisher {
     else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };
     if (kept.role === "toolResult") kept = { ...kept, host: withoutMadePictures(kept.host) };
+    else if (kept.role === "custom") kept = { ...kept, host: withoutCardPictures(kept.host) };
     let at: number;
     const moved: RingEntry[] = [];
     if (given !== undefined) {
@@ -2035,10 +2038,7 @@ export class AgentStreamPublisher {
     const place = readImageCursor(history.secret, before);
     if (place === undefined) return undefined;
     const held = this.#heldByTie(place.tie);
-    const inRing =
-      held === undefined
-        ? undefined
-        : imageData(rowImages(held.message.host, held.message.host.content), place);
+    const inRing = held === undefined ? undefined : heldImageData(held.message.host, place);
     const read: ImageRead | undefined =
       inRing === undefined ? await history.readImage(place) : { data: inRing };
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {

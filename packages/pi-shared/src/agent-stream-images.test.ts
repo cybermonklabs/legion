@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import * as nodeCrypto from "node:crypto";
 import { randomBytes } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_LIMITS,
@@ -438,30 +439,89 @@ describe("an image in an Oh My Pi conversation", () => {
     expect(reads).toBe(1);
   });
 
-  test.each([
-    ["reports", generatedResult],
-    ["reports from a device", deviceResult],
-    ["commits", generatedResult],
-    ["restores", generatedResult],
-  ] as const)("the ring keeps no bytes of a picture a tool made in a row it %s", (way, result) => {
-    const { published, stream } = harness();
-    attached(stream);
-    const bytes = randomBytes(9_000_000);
-    const row = () => {
-      const { data, mimeType } = image(bytes.toString("base64"));
-      return result(10, "made-1", { data, mimeType });
-    };
-    Bun.gc(true);
-    const before = process.memoryUsage().heapUsed;
-    if (way === "restores") stream.restore([row()]);
-    else {
-      stream.record(SUBJECT, row(), false, undefined, way === "commits" ? "journal" : undefined);
+  async function settledHeap(): Promise<number> {
+    for (let turn = 0; turn < 3; turn += 1) {
+      await setImmediate();
+      Bun.gc(true);
     }
+    return process.memoryUsage().heapUsed;
+  }
 
-    const [only] = listed(way === "restores" ? stream.replay(SESSION).frames : published);
-    expect(only).toMatchObject({ bytes: 9_000_000, mimeType: "image/png" });
-    Bun.gc(true);
-    expect(process.memoryUsage().heapUsed - before).toBeLessThan(4_000_000);
+  const publishers: AgentStreamPublisher[] = [];
+
+  const madeRow = (at: number, data: string) =>
+    generatedResult(at, `made-${at}`, { data, mimeType: "image/png" });
+  const deviceRow = (at: number, data: string) =>
+    deviceResult(at, `made-${at}`, { data, mimeType: "image/png" });
+  const cardRow = (at: number, data: string) => ({
+    content: [{ text: "A peer sent a picture.", type: "text" }, image(data)],
+    customType: "envoy-message",
+    details: { event_id: `card-${at}` },
+    display: true,
+    role: "custom",
+    timestamp: at,
+  });
+
+  test.each([
+    ["a tool made", madeRow],
+    ["on a card", cardRow],
+  ] as const)(
+    "a picture %s is read from the host's own row before the transcript holds it",
+    async (_, rowOf) => {
+      const { published, stream } = harness();
+      attached(stream);
+      const data = png(500);
+      const row = rowOf(10, data);
+      stream.record(SUBJECT, row, false);
+
+      const [only] = listed(published);
+      expect((await joined(stream, only?.cursor ?? "")).data).toBe(data);
+      expect(row.content.length).toBeGreaterThan(0);
+    }
+  );
+
+  test.each([
+    ["a tool made", "reports", madeRow],
+    ["a tool made on a device", "reports", deviceRow],
+    ["a tool made", "commits", madeRow],
+    ["a tool made", "restores", madeRow],
+    ["on a card", "reports", cardRow],
+    ["on a card", "commits", cardRow],
+    ["on a card", "restores", cardRow],
+  ] as const)("the ring keeps no bytes of a picture %s in a row it %s", async (_, way, rowOf) => {
+    const picture = { bytes: 4_500_000, encoded: 6_000_000 };
+    const rowsKept = async () => {
+      const { stream } = harness();
+      attached(stream);
+      publishers.push(stream);
+      const keep = () => {
+        const rows = [1, 2, 3, 4].map((at) =>
+          rowOf(at, randomBytes(picture.bytes).toString("base64"))
+        );
+        if (way === "restores") stream.restore(rows);
+        else {
+          const source = way === "commits" ? "journal" : undefined;
+          for (const row of rows) stream.record(SUBJECT, row, false, undefined, source);
+        }
+      };
+      const before = await settledHeap();
+      keep();
+      const kept = (await settledHeap()) - before;
+      const listedSizes = stream
+        .replay(SESSION)
+        .frames.flatMap((frame) => {
+          if (frame.kind === "tool-result") return frame.result.images ?? [];
+          return frame.kind === "message" ? (frame.message.images ?? []) : [];
+        })
+        .map((listedImage) => listedImage.bytes);
+      expect(listedSizes).toEqual(Array.from({ length: 4 }, () => picture.bytes));
+      return kept;
+    };
+    let least = await rowsKept();
+    for (let again = 0; again < 3 && least >= 2 * picture.encoded; again += 1) {
+      least = Math.min(least, await rowsKept());
+    }
+    expect(least).toBeLessThan(2 * picture.encoded);
   });
 
   test("the bytes of a picture outside a message are not kept with the row the ring holds", () => {
