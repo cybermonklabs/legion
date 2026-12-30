@@ -779,7 +779,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	launchAllowed := func(ctx context.Context) error {
-		return w.taskLaunchHold(ctx, issue)
+		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+			return errors.Join(err, runtime.ErrProjectReleased)
+		}
+		return nil
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
