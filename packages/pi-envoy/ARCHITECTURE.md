@@ -157,7 +157,7 @@ claude-envoy is the same design for Claude Code.
   If the plugin registers a session reducer, or a host stops reading the whole session for it, these rules must be decided again from what each reader takes back.
 
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
-  What a Stop told a person is read only through pi-shared's `src/stop-told.ts`, which claude-envoy does not use yet.
+  What a Stop told a person is read only through pi-shared's `src/stop-told.ts`, in claude-envoy too.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
