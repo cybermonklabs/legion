@@ -501,6 +501,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		var issuer *auth.CallbackError
 		if errors.As(err, &issuer) {
+			slog.Warn("dispatch: the sign-in issuer refused the sign-in", apirefusal.LogFields(err)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, "sign-in callback was refused by the sign-in issuer")
 			return
 		}

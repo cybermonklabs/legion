@@ -6,6 +6,9 @@ import (
 	"reflect"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const maxChain = 16
@@ -31,7 +34,9 @@ type RefusalLogFielder interface {
 //     chain is or says it is (an Is method), and no field where it finds neither;
 //   - the fields each error of the chain gives of its own (RefusalLogFielder), and for
 //     pgconn.PgError, pg_code, pg_constraint and pg_table (the SQLSTATE, constraint and table,
-//     each only where non-empty); where two errors give one key, the outermost speaks;
+//     each only where non-empty), and for oauth2.RetrieveError, oauth_error and oauth_description
+//     (the error code and description the server answered, as redact.Code and redact.Description
+//     print them); where two errors give one key, the outermost speaks;
 //   - site, the file and line of the first caller outside the refusal writers (CallerSite).
 //
 // A typed error's field that holds text from the system that failed (a message, a body, a detail)
@@ -121,6 +126,11 @@ func (c *chain) read(err error) {
 		c.addText("pg_code", typed.Code)
 		c.addText("pg_constraint", typed.ConstraintName)
 		c.addText("pg_table", typed.TableName)
+	case *oauth2.RetrieveError:
+		if typed != nil {
+			c.addText("oauth_error", redact.Code(typed.ErrorCode))
+			c.addText("oauth_description", redact.Description(typed.ErrorDescription))
+		}
 	}
 }
 
