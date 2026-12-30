@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -68,6 +69,9 @@ type startupState struct {
 	gate         *readinessGate
 	observer     *accesslog.Observer
 	accessLines  *accesslog.Lines
+	log          *switchedLines
+	diagnostics  *accesslog.Lines
+	stopReport   *accesslog.Lines
 	registration *processes.Registration
 
 	runner          jobRunner
@@ -102,6 +106,7 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	documentService        *docs.Service
+	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
@@ -157,6 +162,7 @@ type startupState struct {
 }
 
 type startupWakes struct {
+	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
