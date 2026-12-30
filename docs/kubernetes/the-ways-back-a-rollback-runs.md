@@ -166,8 +166,8 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   Deleting such a row, instead of taking its key off, avoids that start; there is no statement for the delete, because a row whose start already ran stays queued until its message starts a turn (`awaitFirstMessageTurn` in `internal/daemon`), and deleting it does not take back the claim that start made.
 
 - `child_architect_retry_way_back.sql`, for a rollback below the release that automatically retries a failed child architect.
-  The earlier daemon rejects the `retryFailedLaunch` key on queued starts and the `childArchitectFailure` key on queued notices.
-  Run the procedure with the database's daemons stopped and before pinning the earlier image. It removes the automatic retry rows, their failure notices and the saved publication keys for those notices in the project that rolls back.
+  The earlier daemon rejects `retryFailedLaunch` on starts, `childArchitectFailure` on notices, and `claim` on `worker-died` notices.
+  Run the procedure with the database's daemons stopped before pinning the earlier image. It removes the project's automatic retries, child architect failure notices and saved publication keys for those notices. It keeps named architect worker failure notices and strips their `claim` field so the earlier daemon can read them.
   The earlier daemon can still start the child architect on an operator retry. When you roll forward, the daemon checks the stored failed claims and queues retries for eligible child architects again.
 
 - `plan_needs_way_back.sql`, for a rollback below the release that records each task's needs.

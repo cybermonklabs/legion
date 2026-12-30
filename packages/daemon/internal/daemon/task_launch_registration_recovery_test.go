@@ -387,7 +387,8 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 			return
 		}
 		writeOutsideTaskTestJSON(t, w, report.Confirmation{
-			Placement: &report.Placement{Repository: repository, Workspace: "issue", PlaceKey: source},
+			Placement:        &report.Placement{Repository: repository, Workspace: "issue", PlaceKey: source},
+			ReportWriteRoute: report.DurableWriteRoute,
 		})
 	}))
 	t.Cleanup(server.Close)

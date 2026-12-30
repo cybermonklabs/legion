@@ -583,7 +583,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	}
 }
 
-func TestAChildArchitectRetryWaitsForItsFailedStartRow(t *testing.T) {
+func TestAFailedChildArchitectHasOneRetryAcrossEarlierStarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string

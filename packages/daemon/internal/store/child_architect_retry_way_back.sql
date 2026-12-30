@@ -7,6 +7,11 @@ delete from outbox
     and ((kind = 'supervise' and payload ? 'retryFailedLaunch')
       or (kind = 'notice' and payload ? 'childArchitectFailure'));
 
+update outbox set payload = payload - 'claim'
+  where split_part(issue, '-', 1) = '<PROJECT>'
+    and kind = 'notice' and payload->>'kind' = 'worker-died'
+    and payload->>'role' = 'architect' and payload ? 'claim';
+
 delete from processed_events
   where source = 'outbox-notice-published'
     and split_part(payload->>'issue', '-', 1) = '<PROJECT>'
