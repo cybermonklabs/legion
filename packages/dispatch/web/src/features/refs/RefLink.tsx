@@ -24,6 +24,7 @@ import {
   type DispatchReferenceRoute,
   issueOfRoute,
   nodeRouteFromHref,
+  parseNodeReference,
   referenceHref,
   referenceRouteFromHref,
   shortForm,
@@ -255,7 +256,13 @@ function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
   return drawn;
 }
 
-const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
+const LINK_ATTRIBUTES = [
+  "href",
+  "data-dispatch-ref",
+  "data-dispatch-href",
+  "data-dispatch-authored-link",
+  "data-markdown-link",
+];
 
 function unlinkMissingReference(anchor: HTMLElement): () => void {
   const saved = LINK_ATTRIBUTES.flatMap((name) => {
@@ -581,7 +588,16 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     } else {
       anchor.setAttribute("href", path);
       anchor.setAttribute("data-dispatch-ref", reference);
-      anchor.toggleAttribute("data-dispatch-authored-link", reads === "words");
+      if (reads === "words") {
+        const canonicalRoute = parseNodeReference(reference);
+        const quoteHref =
+          canonicalRoute !== undefined && referenceHref(canonicalRoute) === path
+            ? reference
+            : new URL(href, appOrigins[0]).href;
+        anchor.setAttribute("data-dispatch-authored-link", quoteHref);
+      } else {
+        anchor.removeAttribute("data-dispatch-authored-link");
+      }
     }
     const { host, wordsKept } = portalHost(link, reads === "words");
     targets.push({

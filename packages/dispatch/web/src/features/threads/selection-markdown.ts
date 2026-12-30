@@ -313,16 +313,18 @@ export function readSelectionMarkdown(range: Range, root: Node) {
   };
 
   const link = (anchor: Element, ctx: Context): void => {
-    const authored = anchor.hasAttribute("data-dispatch-authored-link");
-    const chip = authored ? anchor.querySelector(".dispatch-reference") : null;
+    const authored = anchor.getAttribute("data-dispatch-authored-link");
+    const chip = authored === null ? null : anchor.querySelector(".dispatch-reference");
     const reference = anchor.getAttribute("data-dispatch-ref");
-    if (reference !== null && (!authored || (chip !== null && range.intersectsNode(chip)))) {
+    if (
+      reference !== null &&
+      (authored === null || (chip !== null && range.intersectsNode(chip)))
+    ) {
       writer.append(reference, ctx, anchor);
       return;
     }
-    const shownHref =
-      anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
-    const href = shownHref.startsWith("/") ? (reference ?? shownHref) : shownHref;
+    const href =
+      anchor.getAttribute("data-dispatch-href") ?? (authored || anchor.getAttribute("href") || "");
     const picture = anchor.querySelector("img");
     if (picture !== null && href !== "" && range.intersectsNode(picture)) {
       writer.append(
@@ -336,7 +338,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     children(anchor, ctx);
     if (href === "") return;
     const plain = selectedText(anchor).trim();
-    if (!authored && plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
+    if (authored === null && plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
       writer.replaceSince(start, href, anchor);
       return;
     }

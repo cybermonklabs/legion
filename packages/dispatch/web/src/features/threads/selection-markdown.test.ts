@@ -197,6 +197,19 @@ test("quoting part of a rendered Dispatch link keeps its label and canonical ref
   ]);
 });
 
+test.each(["plan", "conversation"])("a quoted authored link still opens its %s tab", (tab) => {
+  const path = `/issues/PANE-5/${tab}`;
+  const origin = window.location.origin;
+  const root = document.body.appendChild(document.createElement("div"));
+  root.className = "dispatch-markdown";
+  root.innerHTML = `<p>Before <a href="${path}">the <em>new design draft</em></a> after.</p>`;
+  collectReferenceAnchors(root);
+  expect(root.querySelector("a")).toHaveAttribute("href", path);
+  expect(root.querySelector("a")).toHaveAttribute("data-dispatch-ref", "dispatch://PANE-5");
+  const quote = selectionMarkdown(between(root, "design", "design"), root);
+  expect(quote).toEqual([`[*design*](${origin}${path})`]);
+});
+
 test("a Dispatch reference drawn as a chip posts as the reference", () => {
   expect(
     markdownOf(
