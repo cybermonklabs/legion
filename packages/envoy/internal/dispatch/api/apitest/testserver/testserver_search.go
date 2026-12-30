@@ -11,7 +11,7 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) api.SearchDepsInput {
-	return api.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues}
+	return api.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, SearchReranking: options.Reranking, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {

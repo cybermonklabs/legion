@@ -187,6 +187,7 @@ type bootConfig struct {
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
+	Reranker                  core.SearchReranking
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig

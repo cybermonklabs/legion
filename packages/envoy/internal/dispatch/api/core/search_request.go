@@ -47,6 +47,7 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	rerank         bool
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`

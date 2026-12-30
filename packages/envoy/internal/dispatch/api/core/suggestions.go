@@ -900,7 +900,7 @@ func (s *Server) RelatedSearch(
 			response.Results[index].Ask = &displaymodel.SearchAsk{State: state}
 		}
 	}
-	return response, nil
+	return response.SearchResponse, nil
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {
