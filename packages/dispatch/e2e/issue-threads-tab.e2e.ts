@@ -782,6 +782,63 @@ declare global {
   }
 }
 
+async function firstRowAcrossScroll(
+  page: Page
+): Promise<{ readonly moved: number; readonly undrawn: boolean }> {
+  return list(page).evaluate(async (element) => {
+    const scroller = element.closest("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const edge = scroller.getBoundingClientRect();
+    scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * 0.85);
+    const first = [...element.querySelectorAll("[data-inbox-row]")].find(
+      (each) => each.getBoundingClientRect().top >= edge.top
+    );
+    if (first === undefined) throw new Error("no row is on the screen");
+    const undrawn = first.hasAttribute("data-inbox-row-held");
+    const before = first.getBoundingClientRect().top;
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+    }
+    return { moved: Math.abs(first.getBoundingClientRect().top - before), undrawn };
+  });
+}
+
+// SLOW(>=2s): it seeds 50 threads and opens the tab at two widths.
+test("ZZ a scroll far down the paged list, measured @webkit @firefox", async ({ browser }) => {
+  const { key } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  const said: string[] = [];
+  try {
+    const page = await alice.newPage();
+    for (const [width, height, count] of [
+      [1440, 500, 20],
+      [1440, 500, 50],
+      [1440, 300, 50],
+      [390, 844, 20],
+      [390, 844, 50],
+      [390, 400, 50],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(key));
+      await showRows(page, count);
+      const held = await list(page).evaluate(async (element) => {
+        const scroller = element.closest("[data-issue-threads-scroller]");
+        if (scroller === null) throw new Error("the list has no scroller");
+        scroller.scrollTop = 0;
+        for (let frame = 0; frame < 30; frame += 1) {
+          await new Promise((drawn) => requestAnimationFrame(drawn));
+        }
+        return element.querySelectorAll("[data-inbox-row-held]").length;
+      });
+      const first = await firstRowAcrossScroll(page);
+      said.push(`${width}x${height} ${count} rows: held ${held}, landed undrawn ${first.undrawn}, moved ${first.moved.toFixed(2)} px`);
+    }
+  } finally {
+    await alice.close();
+  }
+  expect(said.join(" | "), "ZZ MEASURED").toBe("");
+});
+
 // SLOW(>=2s): it seeds 50 threads and opens the tab three times at two widths.
 test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened in the list", async ({
   browser,
