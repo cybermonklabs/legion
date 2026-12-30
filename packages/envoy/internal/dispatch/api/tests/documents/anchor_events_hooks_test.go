@@ -29,6 +29,14 @@ type anchoredEventRow struct {
 	run     func(t *testing.T, rig *testserver.AnchorRig, world *testserver.AsOfThreadWorld) anchoredEventWrite
 }
 
+func (row anchoredEventRow) check(t *testing.T) {
+	t.Run(row.writer+" ("+row.event+")", func(t *testing.T) {
+		rig, world := newAnchorEventRig(t, row.options, apitest.AnchorEventSpec)
+		write := row.run(t, rig, world)
+		requireEventCarriesTheRowsAnchor(t, rig.Database, row.event, write)
+	})
+}
+
 func anchoredEventRows(t *testing.T) []anchoredEventRow {
 	peerOptions := testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true}
 	settling := testserver.TestServerOptions{Settle: 20 * time.Millisecond, DocumentSocket: true}
@@ -436,11 +444,9 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 	}
 
 	for _, row := range rows {
-		t.Run(row.writer+" ("+row.event+")", func(t *testing.T) {
-			rig, world := newAnchorEventRig(t, row.options, apitest.AnchorEventSpec)
-			write := row.run(t, rig, world)
-			requireEventCarriesTheRowsAnchor(t, rig.Database, row.event, write)
-		})
+		if strings.HasPrefix(row.event, "ask.") {
+			row.check(t)
+		}
 	}
 
 	t.Run("the issue's reopen that leaves a request resolved (ask.resolved)", func(t *testing.T) {
@@ -481,6 +487,15 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 		requireEventCarriesTheRowsAnchor(t, tree.Database, "ask.resolved",
 			anchoredEventWrite{table: "asks", id: request, after: after})
 	})
+}
+
+func TestEveryWriterOfAnAnchoredCommentEventCarriesTheAnchorTheWriteLeft(t *testing.T) {
+	t.Parallel()
+	for _, row := range anchoredEventRows(t) {
+		if !strings.HasPrefix(row.event, "ask.") {
+			row.check(t)
+		}
+	}
 
 	for _, refusal := range []struct{ name, route string }{
 		{name: "the accept's orphaning", route: "accept"},

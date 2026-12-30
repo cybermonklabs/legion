@@ -190,8 +190,13 @@ func owedMentions(t *testing.T, database *store.Store) []string {
 
 func isOwed(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
+	return isOwedIn(t, database.Pool, document)
+}
+
+func isOwedIn(t *testing.T, reader store.Queryer, document string) bool {
+	t.Helper()
 	var owed bool
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := reader.QueryRow(context.Background(), `
 		select exists(select 1 from refs where from_kind = 'artifact' and from_id = $1 and excerpt_version is null)
 	`, document).Scan(&owed); err != nil {
 		t.Fatal(err)
@@ -533,30 +538,29 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
 
 	ctx := context.Background()
-	for name, leaveOwed := range map[string]func() error{
-		"ClearExcerpts": func() error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	for name, leaveOwed := range map[string]func(tx pgx.Tx) error{
+		"ClearExcerpts": func(tx pgx.Tx) error {
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 				refs.ClearExcerpts(b, document)
 				return nil
-			}); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
+			})
 		},
-		"a direct update": func() error {
-			_, err := database.Pool.Exec(ctx, `update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`, document)
+		"a direct update": func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`, document)
 			return err
 		},
 	} {
-		if err := leaveOwed(); err != nil {
+		owed := false
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := leaveOwed(tx); err != nil {
+				return err
+			}
+			owed = isOwedIn(t, tx, document)
+			return nil
+		}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if !isOwed(t, database, document) {
+		if !owed {
 			t.Fatalf("%s left nothing owed", name)
 		}
 		waitFor(t, 3*time.Second, "the excerpt "+name+" left owed to be stored", func() bool { return !isOwed(t, database, document) })

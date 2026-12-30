@@ -1471,6 +1471,10 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig.RequireAsk(t, "after a callout was written under the resolved ask's block id", ask.ID,
 			apitest.Placement{Quote: "beta"})
 	})
+}
+
+func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesItsBlocks(t *testing.T) {
+	t.Parallel()
 
 	t.Run("upload, red Q and blue Q", func(t *testing.T) {
 		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "red Q\n\nblue Q\n")

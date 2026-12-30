@@ -196,6 +196,7 @@ type oracleSearch struct {
 	free                 *oracleFree
 	visits, limit        int
 	unpruned             bool
+	counter              oracleMoveCounter
 }
 
 type oracleFree struct {
@@ -389,7 +390,7 @@ func (s *oracleSearch) leaf(unchanged, edits int) {
 	if unchanged < s.bestU {
 		return
 	}
-	moves, valid := oracleMoves(s.live, s.next, s.match, s.changed, s.free)
+	moves, valid := s.counter.moves(s.live, s.next, s.match, s.changed, s.free)
 	if !valid {
 		return
 	}
@@ -405,13 +406,27 @@ func (s *oracleSearch) leaf(unchanged, edits int) {
 	})
 }
 
+type oracleKept struct {
+	live, next int
+	pinned     bool
+}
+
+type oracleMoveCounter struct {
+	groups       [][]oracleKept
+	order        []int
+	pinned, fits []bool
+	longest      []int
+}
+
 func oracleMoves(live, next *oracleTree, match []int, changed []bool, free *oracleFree) (moves int, valid bool) {
-	type kept struct {
-		live, next int
-		pinned     bool
+	return new(oracleMoveCounter).moves(live, next, match, changed, free)
+}
+
+func (c *oracleMoveCounter) moves(live, next *oracleTree, match []int, changed []bool, free *oracleFree) (moves int, valid bool) {
+	c.groups = slices.Grow(c.groups[:0], len(match)+1)[:len(match)+1]
+	for at := range c.groups {
+		c.groups[at] = c.groups[at][:0]
 	}
-	groups := map[int][]kept{}
-	var away []kept
 	for i, j := range match {
 		if j < 0 {
 			continue
@@ -424,34 +439,40 @@ func oracleMoves(live, next *oracleTree, match []int, changed []bool, free *orac
 			}
 		}
 		if next.parent[j] == want {
-			groups[parent] = append(groups[parent], kept{live: i, next: j, pinned: changed[i] && (free == nil || free.edits)})
+			c.groups[parent+1] = append(c.groups[parent+1], oracleKept{live: i, next: j, pinned: changed[i] && (free == nil || free.edits)})
 			continue
 		}
 		if changed[i] {
 			return 0, false
 		}
-		away = append(away, kept{live: i, next: j})
+		moves++
 	}
-	for _, group := range groups {
-		var order []int
-		var pinned []bool
+	for _, group := range c.groups {
+		c.order, c.pinned = c.order[:0], c.pinned[:0]
 		for _, pair := range group {
 			if free != nil && changed[pair.live] && free.liveRun[pair.live] == free.nextRun[pair.next] {
 				continue
 			}
-			order, pinned = append(order, next.sibling[pair.next]), append(pinned, pair.pinned)
+			c.order, c.pinned = append(c.order, next.sibling[pair.next]), append(c.pinned, pair.pinned)
 		}
-		fixed, ok := oracleLongestKeeping(order, pinned)
+		fixed, ok := c.longestKeeping(c.order, c.pinned)
 		if !ok {
 			return 0, false
 		}
-		moves += len(order) - fixed
+		moves += len(c.order) - fixed
 	}
-	return moves + len(away), true
+	return moves, true
 }
 
 func oracleLongestKeeping(order []int, pinned []bool) (int, bool) {
-	fits := make([]bool, len(order))
+	return new(oracleMoveCounter).longestKeeping(order, pinned)
+}
+
+func (c *oracleMoveCounter) longestKeeping(order []int, pinned []bool) (int, bool) {
+	c.fits = slices.Grow(c.fits[:0], len(order))[:len(order)]
+	c.longest = slices.Grow(c.longest[:0], len(order))[:len(order)]
+	clear(c.longest)
+	fits, longest := c.fits, c.longest
 	for at := range order {
 		fits[at] = true
 		for other := range order {
@@ -464,7 +485,6 @@ func oracleLongestKeeping(order []int, pinned []bool) (int, bool) {
 			return 0, false
 		}
 	}
-	longest := make([]int, len(order))
 	best := 0
 	for at := range order {
 		if !fits[at] {
