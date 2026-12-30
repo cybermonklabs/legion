@@ -195,10 +195,10 @@ func TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork(t *testing.T)
 		h.seedHead(parent, row.pull.number, row.pull.sha, "open", h.databaseTime(time.Hour))
 		h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`, parent, row.pull.number, row.headRepo, row.headID)
 		if row.onlyFork {
-			// storedCIForkRepair keeps the fork's name as the read-through spelled it, here GitHub's
-			// spelling, so the pass reads GitHub and the record under that spelling.
+			// storedCIForkRepair keys the fork lowercased; the pass reads GitHub and the record
+			// under the row's head_repo, GitHub's spelling.
 			h.exec(`update pull_request_heads set pull_request_id = $3,
-					ci_fork_repair = jsonb_build_object('repo', $4::text, 'sha', head_sha, 'pull_id', $3::bigint, 'only_fork', true)
+					ci_fork_repair = jsonb_build_object('repo', lower($4), 'sha', head_sha, 'pull_id', $3::bigint, 'only_fork', true)
 				where repo = $1 and number = $2`, parent, row.pull.number, row.pull.number, row.headRepo)
 		}
 	}
@@ -256,5 +256,91 @@ func TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork(t *testing.T)
 	h.requireMarks(after, map[string]int{issue: 1}, "the fork's whole read of the installed parent's pull request")
 	if got := asked(forked); got != "" {
 		t.Fatalf("after the fork's whole read %s#%d's request names %.7s, want it cleared under the row's key", parent, forked.number, got)
+	}
+}
+
+// A fork GitHub spells Acme/Widgets is keyed acme/widgets in an installed parent's row: in its CI
+// repair (ci_fork_repair) and in a scoped whole read of it (ci_read_whole_scoped). The pass answers
+// the fork's whole read while the row is known only from the fork's commit read-through, and then a
+// scoped whole read of the fork after a parent webhook restored the parent as the row's ordinary CI
+// repository. Both reads name the fork as the row's head_repo spells it, so the App looks up the
+// fork's installation once, asks GitHub nothing under the lowercased key, and writes the fork's
+// record under one spelling, as main read its fork-keyed row under its one key. GitHub answers
+// either spelling, as it compares names without case.
+//
+// Mutant: a scoped read names the fork by its lowercased key (ci_read_whole_scoped->>'repo'), so the
+// App looks up acme/widgets beside Acme/Widgets and the fork's record has two keys.
+func TestACIReconcileReadsAMixedCaseForkUnderOneSpelling(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	const parent, parentID = "acme-upstream/widgets", 4343
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	h.github.setRepository(parent, parent, parentID)
+	forked := fakePull{number: 22420, sha: fmt.Sprintf("%040x", 22420)}
+	h.seedHead(parent, forked.number, forked.sha, "open", h.databaseTime(time.Hour))
+	h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4, pull_request_id = $2,
+			ci_fork_repair = jsonb_build_object('repo', lower($3), 'sha', head_sha, 'pull_id', $2::bigint, 'only_fork', true)
+		where repo = $1 and number = $2`, parent, forked.number, gitHubRepository, repositoryID)
+	h.github.setCheckRuns(gitHubRepository, forked.sha, atHead(gitHubRepository, forked.sha, checkRun(1, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+	lookups := func() int {
+		sent := 0
+		for _, request := range h.github.received() {
+			if request.route == installationRoute && strings.EqualFold(request.url, "/repos/"+gitHubRepository+"/installation") {
+				sent++
+			}
+		}
+		return sent
+	}
+	forkRuns := func(from int) int {
+		sent := 0
+		for _, request := range h.github.received()[from:] {
+			if before, _, _ := strings.Cut(request.url, "?"); strings.EqualFold(before, "/repos/"+gitHubRepository+"/commits/"+forked.sha+"/check-runs") {
+				sent++
+			}
+		}
+		return sent
+	}
+	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(forked.number), SHA: forked.sha}}); err != nil {
+		t.Fatalf("ask a whole read of %s#%d: %v", parent, forked.number, err)
+	}
+	h.pass()
+	if got := forkRuns(0); got != 1 {
+		t.Fatalf("control: the fork's whole read listed the fork's check runs %d times, want once", got)
+	}
+	if got := lookups(); got != 1 {
+		t.Fatalf("control: the fork's whole read looked up the fork's installation %d times, want once", got)
+	}
+	h.exec(`update pull_request_heads set ci_fork_repair = ci_fork_repair || '{"only_fork":false}' where repo = $1 and number = $2`, parent, forked.number)
+	if err := delivery.RequestScopedCIWholeReads(h.ctx, h.pool, []delivery.ScopedCIWholeRead{{
+		CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: int(forked.number), SHA: forked.sha}, RecordRepo: gitHubRepository, WebhookAt: 1,
+	}}); err != nil {
+		t.Fatalf("ask a scoped whole read of %s#%d in %s: %v", parent, forked.number, gitHubRepository, err)
+	}
+	var key string
+	if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_scoped->>'repo', '') from pull_request_heads where repo = $1 and number = $2`,
+		parent, forked.number).Scan(&key); err != nil || key != rowRepository {
+		t.Fatalf("control: the scoped read is keyed %q (%v), want %q, the fork's lowercased name", key, err, rowRepository)
+	}
+	from := h.github.count()
+
+	h.pass()
+
+	if got := forkRuns(from); got != 1 {
+		t.Fatalf("control: the scoped read listed the fork's check runs %d times, want once", got)
+	}
+	if got := lookups(); got != 1 {
+		t.Errorf("the two reads of the fork looked up its installation %d times, want once, as main looked up its fork-keyed row's", got)
+	}
+	for _, request := range h.github.received() {
+		if strings.HasPrefix(request.url, "/repos/"+rowRepository+"/") {
+			t.Errorf("the pass asked GitHub %s %s under the fork's lowercased key, want GitHub's spelling", request.method, request.url)
+		}
+	}
+	if record := h.stateAt(gitHubRepository, forked.number, forked.sha); record == nil || record.Checks["ci"].CheckRunID != 1 {
+		t.Errorf("the fork's record of #%d at %.7s is %+v, want the fork's run 1 of ci", forked.number, forked.sha, record)
+	}
+	if record := h.stateAt(rowRepository, forked.number, forked.sha); record != nil {
+		t.Errorf("the fork holds a second record of #%d under %s: %+v", forked.number, rowRepository, record)
 	}
 }

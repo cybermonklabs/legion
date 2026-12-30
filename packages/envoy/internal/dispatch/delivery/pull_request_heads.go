@@ -1564,7 +1564,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		lay("pull_request_id", "case when excluded.pull_request_id > 0 then excluded.pull_request_id else stored.pull_request_id end")
 	layingCI := `case when (` + applies + ` or not stored.found)
 		and excluded.ci_fork_repo <> '' and excluded.pull_request_id > 0
-		then jsonb_build_object('repo', excluded.ci_fork_repo, 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
+		then jsonb_build_object('repo', lower(excluded.ci_fork_repo), 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
 			'pull_id', excluded.pull_request_id, 'only_fork',
 			not stored.found or ` + compare.otherPull + ` or coalesce(
 				stored.ci_fork_repair->>'pull_id' = excluded.pull_request_id::text
@@ -3406,7 +3406,11 @@ func (a *Attributor) freshPullRequestHead(
 ) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 	if stamp {
-		if !mode.owedRead && a.servesWindow(repoFull) {
+		// A refused read of the pull request a legacy row's url names owes the merge window no read
+		// of repoFull's own pull request: main read that pull request in the same pass and owed the
+		// window nothing where its commit refusal stood, while an owed read here would retry GitHub
+		// every windowLinkRetryAfter for as long as that refusal stands.
+		if !read.urlTargetUnread && !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, read.head.unreadMarks, now))
 		}
 		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, read.head.unreadMarks, now))
@@ -3440,6 +3444,7 @@ func (a *Attributor) freshPullRequestHead(
 type headRead struct {
 	head                 PullRequestHead
 	refusal              error
+	urlTargetUnread      bool
 	headRepo             string
 	commitReadRefused    bool
 	commitReadUnanswered bool
@@ -3493,6 +3498,7 @@ func (a *Attributor) readPullRequestHead(
 		if own == "" {
 			refused.refusal = fmt.Errorf("%w: %s#%d is %s#%d's own pull request, not the one the row's url names",
 				errOwnPullRequestUnread, repoFull, number, repoFull, number)
+			refused.urlTargetUnread = true
 			return refused, true, nil
 		}
 		payload, commitsRepo, commitsToken = ownPayload, own, ownToken

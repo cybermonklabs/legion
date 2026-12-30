@@ -168,12 +168,12 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
 		if open && head.Open {
-			subjects = append(subjects, headSubject{basis: basis, repo: head.CommitRepo()})
+			subjects = append(subjects, headSubject{basis: basis, repo: head.CommitRepo(), listing: ciOrdinaryRepo(head)})
 		}
 	}
 	if !open && ordered {
 		if newest := newestMergedHead(heads); newest >= 0 {
-			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].CommitRepo()})
+			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].CommitRepo(), listing: ciOrdinaryRepo(heads[newest])})
 		}
 	}
 	return bases, subjects

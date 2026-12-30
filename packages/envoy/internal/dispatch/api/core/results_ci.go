@@ -147,7 +147,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		}
 		for i := range proved {
 			set := sets[proved[i].scope]
-			proved[i].heads, proved[i].unordered = slices.Clone(set.heads), !set.ordered
+			proved[i].heads, proved[i].unordered, proved[i].listings = slices.Clone(set.heads), !set.ordered, set.listings
 		}
 	} else {
 		for {
@@ -159,7 +159,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					return nil, compared.headReadErr
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
-				p.heads = ciHeadsOf(compared.subjects)
+				p.heads, p.listings = ciHeadsOf(compared.subjects)
 			}
 			if generation == reader.fills.generation {
 				break
@@ -170,13 +170,6 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	headIndex := make(map[ciRecordReadKey]int)
 	names := make(map[string]struct{})
 	ordinaryHeads := make(map[ciHeadKey]bool)
-	// listings holds, for each subject head, the ordinary records its rows could list GitHub for.
-	// Main lists each subject head once, at the subject's own commit repository, so one of them
-	// lists: that repository's record where it is ordinary, else the first. Another row at the same
-	// commit, such as a merged parent row beside the fork's open pull request, reads its stored
-	// record.
-	listings := make(map[ciHeadKey][]ciHeadKey)
-	var listingOrder []ciHeadKey
 	var bridgeSubjects map[ciHeadKey]CheckStateHead
 	for _, p := range proved {
 		if slices.ContainsFunc(p.check.Results, func(result displaymodel.CheckResult) bool { return result.CIAbsent }) {
@@ -243,16 +236,16 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 				}
 			}
 		}
+		// A record lists GitHub's check runs where main lists them: in the ordinary CI repository of
+		// a pull request row the check is decided at (p.listings). Another row at the same commit,
+		// such as a merged fork's pull request beside the parent's open one, reads its stored record.
 		for index, head := range p.heads {
 			subject := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 			for _, record := range p.records[index] {
 				key := record.readKey()
 				if record.ordinary && !p.fallbackHeads[subject] && !cichecks.IsWholeSuiteJob(p.name) &&
-					!slices.Contains(listings[subject], key.head) {
-					if len(listings[subject]) == 0 {
-						listingOrder = append(listingOrder, subject)
-					}
-					listings[subject] = append(listings[subject], key.head)
+					p.listings.lists(subject, record.CommitRepo()) {
+					ordinaryHeads[key.head] = true
 				}
 				if _, held := headIndex[key]; !held {
 					headIndex[key] = len(heads)
@@ -263,13 +256,6 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 				}
 			}
 		}
-	}
-	for _, subject := range listingOrder {
-		listed := listings[subject][0]
-		if slices.Contains(listings[subject], subject) {
-			listed = subject
-		}
-		ordinaryHeads[listed] = true
 	}
 	asked := slices.Sorted(maps.Keys(names))
 	var atHeads []ciAtHead
@@ -1228,13 +1214,34 @@ func ciHeadKeyOf(repo, commit string) ciHeadKey {
 	return ciHeadKey{repo: strings.ToLower(repo), commit: commit}
 }
 
-func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
+// ciListings is, for each subject head of a check (its commit repository and commit), the
+// repositories main lists GitHub's check runs in for the pull request rows the head stands for:
+// each row's ordinary CI repository (ciOrdinaryRepo), lowercased. Rows at one commit share one
+// subject head (withCIHead), so a head can stand for two rows, such as a parent's open pull request
+// and the fork's own open pull request at the fork's commit, and main lists both repositories.
+type ciListings map[ciHeadKey][]string
+
+func (l ciListings) add(head delivery.NewestHead, repo string) {
+	key, repo := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA), strings.ToLower(repo)
+	if !slices.Contains(l[key], repo) {
+		l[key] = append(l[key], repo)
+	}
+}
+
+func (l ciListings) lists(head ciHeadKey, repo string) bool {
+	return slices.Contains(l[head], strings.ToLower(repo))
+}
+
+func ciHeadsOf(subjects []headSubject) ([]delivery.NewestHead, ciListings) {
 	heads := make([]delivery.NewestHead, 0, len(subjects))
+	listings := make(ciListings, len(subjects))
 	for _, subject := range subjects {
-		heads = withCIHead(heads, delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit})
+		head := delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit}
+		heads = withCIHead(heads, head)
+		listings.add(head, cmp.Or(subject.listing, subject.repo))
 	}
 	sortCIHeads(heads)
-	return heads
+	return heads, listings
 }
 
 func sortCIHeads(heads []delivery.NewestHead) {
@@ -1242,8 +1249,27 @@ func sortCIHeads(heads []delivery.NewestHead) {
 }
 
 type ciHeadSet struct {
-	heads   []delivery.NewestHead
-	ordered bool
+	heads    []delivery.NewestHead
+	listings ciListings
+	ordered  bool
+}
+
+// add takes row as a subject head of the set: its head, one per commit as withCIHead keeps them,
+// and its ordinary CI repository as a listing (ciListings).
+func (set *ciHeadSet) add(row delivery.AttributedHead) {
+	head := row.Newest()
+	set.heads = withCIHead(set.heads, head)
+	set.listings.add(head, ciOrdinaryRepo(row))
+}
+
+// withNamedCommit adds every row at the named commit at to the set.
+func (set ciHeadSet) withNamedCommit(attributed []delivery.AttributedHead, at string) ciHeadSet {
+	for _, row := range attributed {
+		if row.HeadSHA == at {
+			set.add(row)
+		}
+	}
+	return set
 }
 
 func (s *Server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *ComparisonReader, proved []provedCI) (map[string]ciHeadSet, error) {
@@ -1255,7 +1281,7 @@ func (s *Server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *Comp
 			if _, read := sets[p.scope]; read {
 				continue
 			}
-			heads, ordered, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
+			set, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
 			if err != nil {
 				return nil, err
 			}
@@ -1263,7 +1289,7 @@ func (s *Server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *Comp
 				moved = true
 			}
 			settled = reader.fills.generation
-			sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
+			sets[p.scope] = set
 		}
 		if !moved {
 			return sets, nil
@@ -1271,58 +1297,57 @@ func (s *Server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *Comp
 	}
 }
 
-func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *ComparisonReader) ([]delivery.NewestHead, bool, error) {
+func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *ComparisonReader) (ciHeadSet, error) {
 	for {
 		generation := reader.fills.generation
 		attributed, err := reader.attributedHeads(ctx, issueKey)
 		if err != nil {
-			return nil, false, err
+			return ciHeadSet{}, err
 		}
 		if scope != "" {
 			attributed = repositoryHeads(attributed, scope)
 		}
-		var heads []delivery.NewestHead
+		set := ciHeadSet{listings: make(ciListings), ordered: true}
 		for _, head := range attributed {
 			if head.Open {
-				heads = withCIHead(heads, head.Newest())
+				set.add(head)
 			}
 		}
-		if len(heads) > 0 {
-			sortCIHeads(heads)
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+		if len(set.heads) > 0 {
+			sortCIHeads(set.heads)
+			return set.withNamedCommit(attributed, reader.at), nil
 		}
 		ordered := reader.mergedInOrder(ctx, attributed)
 		if generation != reader.fills.generation {
 			continue
 		}
 		if !ordered {
-			return nil, false, nil
+			return ciHeadSet{}, nil
 		}
 		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
-				head := attributed[newest]
-				heads = append(heads, head.Newest())
+				set.add(attributed[newest])
 			}
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+			return set.withNamedCommit(attributed, reader.at), nil
 		}
 		head, found, err := delivery.NewestPullRequestHead(ctx, s.Deps.Store.Pool, issueKey, reader.answers)
 		if err != nil {
-			return nil, true, err
+			return set, err
 		}
 		if found {
-			heads = append(heads, head)
+			// The newest pull request is one of the issue's rows; its ordinary CI repository is where
+			// main lists its check runs.
+			listing := head.CommitRepo()
+			if row := slices.IndexFunc(attributed, func(row delivery.AttributedHead) bool {
+				return row.Number == head.Number && strings.EqualFold(row.Repo, head.Repo) && row.HeadSHA == head.HeadSHA
+			}); row >= 0 {
+				listing = ciOrdinaryRepo(attributed[row])
+			}
+			set.heads = append(set.heads, head)
+			set.listings.add(head, listing)
 		}
-		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+		return set.withNamedCommit(attributed, reader.at), nil
 	}
-}
-
-func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
-	for _, head := range attributed {
-		if head.HeadSHA == at {
-			heads = withCIHead(heads, head.Newest())
-		}
-	}
-	return heads
 }
 
 // gateCI is, in the gate's read for a parent's pull request at its head (gateKey, namedBasis), that
@@ -1414,6 +1439,7 @@ type provedCI struct {
 	repo          string
 	scope         string
 	heads         []delivery.NewestHead
+	listings      ciListings
 	records       [][]ciRecordSelection
 	fallbackHeads map[ciHeadKey]bool
 	reason        string

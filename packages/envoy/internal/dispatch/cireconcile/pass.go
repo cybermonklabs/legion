@@ -48,7 +48,7 @@ const (
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  ` + wholeReadPending + `, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
-	  case when ` + delivery.PendingScopedCIRead + ` then h.ci_read_whole_scoped->>'repo' else '' end,
+	  case when ` + delivery.PendingScopedCIRead + ` then ` + delivery.ScopedCIReadRepo + ` else '' end,
 	  case when ` + wholeReadVia + ` then h.read_via else '' end,
 	  ` + delivery.CIOrdinaryRecordRepo + `
 	from pull_request_heads h
