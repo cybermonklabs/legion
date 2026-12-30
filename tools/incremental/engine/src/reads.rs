@@ -387,11 +387,11 @@ impl Reads {
 
     /// The same for the answers of the plug-in alone: the makers of what these rest on. A path that was followed before is not
     /// followed again.
-    pub fn of_answers(
+    pub fn of_answers<'u>(
         &mut self,
         store: &Store,
         world: &World,
-        units: &[Unit],
+        units: impl Iterator<Item = &'u Unit>,
         rests: &Rests<impl Fn(&str) -> Option<AskerNo>, impl Fn(Option<AskerNo>, QuestionNo) -> Vec<QuestionNo>>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut reads = BTreeMap::new();

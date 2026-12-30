@@ -352,8 +352,7 @@ impl Engine<'_> {
                     record.notes.iter().map(|list| looks.get(&list.as_ptr()).filter(|look| look.fails.is_none()));
                 looks.collect::<Option<Vec<_>>>()
             };
-            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
-            let records = records.filter_map(|(record, _)| Some((record, look(record)?)));
+            let records = candidate.looked_at().filter_map(|record| Some((record, look(record)?)));
             let (mut later, mut goes_on) = (Vec::new(), false);
             for (record, looks) in records {
                 goes_on |= looks.iter().any(|look| !look.depends.is_empty());

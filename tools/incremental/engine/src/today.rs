@@ -119,6 +119,8 @@ pub struct Today {
     unlayered: Map<Key, Set<QuestionNo>>,
     /// The answers of this run of which the plug-in does not say all on which they rest.
     partly: Set<Key>,
+    /// Whether a layer was found in this run ([`Today::has_learned`]).
+    has_learned: bool,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -179,6 +181,11 @@ impl Today {
         let mut askers = Numbers::default();
         let layers = store.layers(maker, |asker| askers.number(asker))?;
         Ok(Self { layers, askers, ..Self::default() })
+    }
+
+    /// Whether the plug-in said in this run on what an answer rests, so that more is known of that than when the run began.
+    pub fn has_learned(&self) -> bool {
+        self.has_learned
     }
 
     /// Keeps the layers in the store, but none that rests on the load of the project, by itself or through another layer:
@@ -937,6 +944,7 @@ impl Today {
                 continue;
             }
             self.layers.insert(key, Layer { found, notes });
+            self.has_learned = true;
         }
     }
 
