@@ -43,8 +43,10 @@ To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azu
 account. Use the existing federated Azure sign-in; the embedding key cannot authenticate the
 reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server then reranks only
 a full search whose request asks for it ([Search](/legion/dispatch/server/search/#ranking-and-paging)),
-and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`. It can reorder the first 50 hits, but
-keeps the fused order if the reranker fails or misses the deadline.
+and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`, but never a search whose every word is
+a key such as `SAIL-1` of a project its caller can read. It can reorder the first 50 hits, but keeps
+the fused order if the reranker fails or misses the deadline. Each page makes its own reranker call,
+so when one call fails or orders the hits otherwise, an item can appear on two pages or on none.
 
 To turn reranking off, remove all of its settings: `DISPATCH_RERANKER`,
 `DISPATCH_AZURE_RERANK_ENDPOINT`, `DISPATCH_AZURE_RERANK_DEPLOYMENT`, `DISPATCH_RERANK_TIMEOUT` and
