@@ -306,7 +306,7 @@ class RuleGraph:
     A flattened list attribute holds the values of every branch, as a query's labels() and attr()
     read them, and a scalar one with more than one value holds none, where labels() reads each. No
     check here reads such a scalar: the test of a service_test and the service of a
-    timed_service_test are plain labels (bazel/go/defs.bzl, bazel/sh/defs.bzl).
+    timed_service_test are plain labels (bazel/go/defs.bzl, bazel/sh/timed_service.bzl).
 
     The query asks for ATTRIBUTES, every attribute the graph checks and program readers use,
     so that one answer serves them all: bazel/test-inventory.sh reads it once for its checks and
