@@ -136,18 +136,25 @@ def clean(data):
     return mask(data)[0]
 
 
+def unfinished(data):
+    """How many bytes at the end of data start a value and stop before its end, as a cut-off write leaves them."""
+    return max((size for value in values for size in range(1, len(value)) if data.endswith(value[:size])), default=0)
+
+
 def stream(read, write):
     """Copies read's bytes to write masked, until the first read that returns nothing.
 
     It holds back the last keep bytes as read, not masked, so that a value that starts in them is found
-    whole with the next bytes; held carries the spans that already cover some of them."""
+    whole with the next bytes; held carries the spans that already cover some of them. At the end it
+    also masks the start of a value that a cut-off write left there."""
     tail, held = b'', []
     while True:
         chunk = read(CHUNK)
         data = tail + chunk
         masked, spans = mask(data, held)
         if not chunk:
-            write(masked)
+            cut = len(data) - unfinished(data)
+            write(masked[:cut] + b'x' * (len(data) - cut))
             return
         cut = max(len(data) - keep, 0)
         write(masked[:cut])
@@ -157,7 +164,8 @@ def stream(read, write):
 
 def redact(source, target):
     # One descriptor both tells a compressed file from a plain one and reads it, and the first end of
-    # the file ends it. So bytes that Bazel adds after the first look cannot pass as plain text.
+    # the file ends it. So bytes that Bazel adds after the first look cannot pass as plain text. An
+    # execution log shorter than a zstd header is not finished, so it stays private for a later publish.
     fd = os.open(source, os.O_RDONLY)
     try:
         head = b''
@@ -166,12 +174,12 @@ def redact(source, target):
             if not more:
                 break
             head += more
+        if len(head) < len(ZSTD) and source.endswith('.zst'):
+            raise RuntimeError(f'{len(head)} bytes, shorter than a zstd header, so not finished')
         with open(target, 'wb') as out:
-            if len(head) < len(ZSTD):
-                out.write(clean(head))
-            elif head != ZSTD:
-                pending = [head]
-                stream(lambda size: pending.pop() if pending else os.read(fd, size), out.write)
+            if head != ZSTD:
+                pending, ended = [head], len(head) < len(ZSTD)
+                stream(lambda size: pending.pop() if pending else b'' if ended else os.read(fd, size), out.write)
             else:
                 os.lseek(fd, 0, os.SEEK_SET)
                 unzip = subprocess.Popen(['zstd', '-dqc'], stdin=fd, stdout=subprocess.PIPE)

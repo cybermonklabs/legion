@@ -312,6 +312,21 @@ check "publish exits 0 with both files, and neither names a private value" \
 check "they keep their sizes" "$(is "$(wc -c < "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c)" \
   "$json_size:$plain_size")"
 
+echo "An event that a cut-off write ends inside a value is masked to its end, in both kinds of file:"
+run_dir=$work/cut
+mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep"
+printf '%s\n' "$long" "$short" > "$run_dir/build-service/redact"
+printf '{"id":1}\n{"image":"%s' "${long:0:${#long}-8}" > "$run_dir/build-service/raw/bep.json"
+printf 'spawn %s' "${long:0:${#long}-8}" | zstd -qc > "$run_dir/build-service/raw/test-exec.binpb.zst"
+check "control: both cut-off files name the private host" "$(is "$(grep -lr registry.private.test "$run_dir/build-service/raw" |
+  wc -l):$(zstd -dqc "$run_dir/build-service/raw/test-exec.binpb.zst" | grep -c registry.private.test)" 2:1)"
+cut_status=0
+RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || cut_status=$?
+check "publish exits 0, neither file names the host, and both keep their sizes and the whole first event" "$(is "$cut_status:$(
+  grep -c registry "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | grep -c registry):$(
+  wc -c < "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c):$(sed -n 1p "$run_dir/bazel-bep/bep.json")" \
+  "0:0:0:$((19 + ${#long} - 8)):$((6 + ${#long} - 8)):{\"id\":1}")"
+
 echo "Compressed bytes that Bazel adds after publish first looks at a file are not published as plain text:"
 run_dir=$work/late
 mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep" "$work/late"
@@ -390,7 +405,31 @@ PATH="$work/late:$PATH" RUNNER_TEMP="$run_dir" LATE_FRAME="$work/late/frame.zst"
   bash "$script" publish > "$run_dir/out" 2>&1 || late_status=$?
 check "control: the hook added the frame while publish read the log" "$(is "$(cat "$work/late/mark" 2> /dev/null)" added)"
 check "control: the frame names a private value" "$(is "$(zstd -dqc "$work/late/frame.zst" | grep -c 'private\.test')" 1)"
-check "the upload directory holds no file that names a private value" "$(is "$late_status:$(named "$run_dir/bazel-bep")" 0:0)"
+check "the upload directory holds no file that names a private value, and the log stays private" \
+  "$(is "$late_status:$(named "$run_dir/bazel-bep"):$(inputs "$run_dir/build-service/raw")" 3:0:1)"
+late_status=0
+RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || late_status=$?
+check "a later publish publishes the whole log masked" \
+  "$(is "$late_status:$(named "$run_dir/bazel-bep"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c)" \
+    "0:0:$(zstd -dqc "$work/late/frame.zst" | wc -c)")"
+
+echo "An execution log shorter than a zstd header stays private, and a later publish finds it whole:"
+for written in 0 2; do
+  run_dir=$work/short-$written
+  mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep"
+  printf '%s\n' registry.private.test > "$run_dir/build-service/redact"
+  head -c "$written" "$work/late/frame.zst" > "$run_dir/build-service/raw/test-exec.binpb.zst"
+  short_status=0
+  RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || short_status=$?
+  check "$written bytes: publish exits 3, keeps the log and names it" "$(is "$short_status:$(inputs "$run_dir/build-service/raw"):$(
+    grep -c '^test-exec.binpb.zst: .*shorter than a zstd header' "$run_dir/bazel-bep/REDACTION-FAILED.txt" 2> /dev/null)" 3:1:1)"
+  cp "$work/late/frame.zst" "$run_dir/build-service/raw/test-exec.binpb.zst"
+  short_status=0
+  RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || short_status=$?
+  check "$written bytes: the next publish publishes it masked and drops the notice" "$(is "$short_status:$(named "$run_dir/bazel-bep"):$(
+    zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c):$(test -e "$run_dir/bazel-bep/REDACTION-FAILED.txt" || echo gone)" \
+    "0:0:$(zstd -dqc "$work/late/frame.zst" | wc -c):gone")"
+done
 
 echo "Without a sign-in, Bazel writes into the upload directory, and publish changes nothing:"
 run_dir=$work/unsigned
