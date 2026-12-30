@@ -34,8 +34,8 @@ func catchupTargets() map[string]catchupTarget {
 	return targets
 }
 
-// catchupStores are the stores only catch-up's storage reaches, which the table holds as stores
-// today's clients do not reach.
+// catchupStores are the stores that catch-up's storage reaches and today's clients do not. The
+// role service's storage identity charges the senders' budgets too.
 func catchupStores() []string {
 	return []string{topology.CatchupRequestsStream, kvStream + native.TransfersBucket, kvStream + topology.SenderBudgetBucket}
 }

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
@@ -437,6 +438,28 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("drill-token"))
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
+}
+
+func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-roles"
+	services, err := config.ParseNATSServices("jsread/-/*="+account+" role-storage/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"roles-token": {account: account, issued: now, expiry: expires},
+	})}
+	storage := serviceRequest("roles-token")
+	storage.User = natscred.RoleStorageUser
+	for step, tag := range stepTags {
+		storage.ServerTags = []string{tag}
+		decision, err := Decide(t.Context(), deps, services, storage)
+		require.NoError(t, err)
+		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Expires: expires, Account: natslayout.RoleAccount}, decision, step)
+	}
+	_, err = Decide(t.Context(), deps, services[:1], storage)
+	requireNotListed(t, err, "service not listed: "+account+" as user role-storage")
 }
 
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {

@@ -54,15 +54,18 @@ type store struct {
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
-// the control store, from which CLIENTS takes Dispatch's two reads alone. The control and mark
-// stores' rows come before topology's table, so that a table row of the same stream adds no row
-// that today's clients reach; the table's intake rows are left to the intake stores' own rows.
+// them; nor are catch-up's three, of which ROLE reaches the senders' budgets and only
+// CATCHUP_STORE the others; nor are the two mark stores or the role service's own stores; nor is
+// the control store, from which CLIENTS takes Dispatch's two reads alone. The rows of the role
+// service's, the mark and the control stores come before topology's table, so that a table row of
+// the same stream adds no row that today's clients reach; the table's intake rows are left to the
+// intake stores' own rows.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
 		{native.MailboxStream, MailboxesAccount, false},
+		{native.RoleMailboxStream, MailboxesAccount, false},
 	}
 	bucket := func(name, account string, today bool) {
 		rows = append(rows, store{kvStream + name, account, today})
@@ -78,6 +81,7 @@ func stores() []store {
 	bucket(bus.PrivateProjectsBucket, CIStateAccount, true)
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, false)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, false)
+	bucket(bus.RoleOutcomesBucket, StoreAccount, false)
 	bucket(native.PresenceBucket, PresenceAccount, false)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, true)
 	bucket(bus.LastSeenBucket, StoreAccount, true)
@@ -155,7 +159,7 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
-	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
+	MailboxesAccount:      "The session and role mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
@@ -258,7 +262,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
-			kvStream+native.MarksBucket, kvStream+native.EndsBucket)
+			kvStream+native.MarksBucket, kvStream+native.EndsBucket, native.RoleMailboxStream, kvStream+bus.RoleOutcomesBucket)
 		for _, st := range table {
 			if !slices.Contains(withoutClientFlow, st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
@@ -406,10 +410,15 @@ func declare(step Step, in Inputs) (Layout, error) {
 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
 
-	// ROLE: the readiness get of fan-out's state, and nothing else of it, and the mailbox stream's
-	// stored-message delete.
-	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
-	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+	for _, entry := range natsgrant.RoleStorage().Publish {
+		if stream := calledStream(entry); stream != "" {
+			b.service(holder(stream), RoleAccount, entry, Response{})
+		}
+	}
+	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+	}
+	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
 
 	// CATCHUP_STORE: each of catch-up's storage calls, same-name from the account that holds the
 	// store it targets, a durable's stream for a durable.
@@ -511,11 +520,24 @@ func clientsStreamCalls(st store) []call {
 	return calls
 }
 
+func calledStream(entry string) string {
+	if flow, ok := strings.CutPrefix(entry, jsFlow); ok {
+		stream, _, _ := strings.Cut(flow, ".")
+		return stream
+	}
+	if key, ok := strings.CutPrefix(entry, kvKeys); ok {
+		bucket, _, _ := strings.Cut(key, ".")
+		return kvStream + bucket
+	}
+	stream, _ := jsNames(entry)
+	return stream
+}
+
 // clientsFamilies are the notification stream's captured families that CLIENTS' writers publish
 // today, each crossing from the account that holds the stream: every subject the stream carries,
-// with its kept lane's families one by one in place of the whole lane, whose session and daemon
-// families are the role service's, and the Legion lanes one by one in place of every Legion
-// subject, which leaves each project's agent input to its daemon.
+// with its kept lane's families one by one in place of the whole lane, whose daemon family is the
+// role service's, and the Legion lanes one by one in place of every Legion subject, which leaves
+// each project's agent input to its daemon.
 func clientsFamilies() []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
@@ -545,9 +567,9 @@ type writerFamily struct{ account, stream, subject string }
 
 // writerFamilies are the protected families that fan-out and the role service's storage identity
 // write, each crossing into its writer's account: fan-out's session mailboxes and their fences, its
-// own lane, its authority records and its retirement records; the role service's role mailboxes,
-// its kept lanes of sessions and daemons, the kept lane's expiry notices, which CLIENTS' listeners
-// write too, and its dead letters.
+// own lane, its authority records and its retirement records; the role service's copies of role
+// mail, by their three tokens, so that the barrier of their stream does not cross; its kept lane of
+// daemons; and the kept lane's expiry notices, which CLIENTS' listeners write too.
 func writerFamilies() []writerFamily {
 	return []writerFamily{
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
@@ -555,11 +577,9 @@ func writerFamilies() []writerFamily {
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
-		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},
+		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
 		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
 	}
 }
 
@@ -599,10 +619,10 @@ func flowControlPair(services []ContextService) []DisjointPair {
 
 // placements are where step places each occupant: ClickHouse's reader in its own account, each
 // store account's operator user in it and the hold's census user in the system account, catch-up's
-// and fan-out's kinds in their accounts, the intake receiver in INTAKE, the diagnostic readers in
-// CLIENTS until the containment cut gives them JETSTREAM's reader account, and every other
-// admitted kind, the capture reader under its own CONNECT user among them, every session and every
-// static user in CLIENTS.
+// and fan-out's kinds in their accounts, the intake receiver in INTAKE, the role service's storage
+// identity in ROLE, the diagnostic readers in CLIENTS until the containment cut gives them
+// JETSTREAM's reader account, and every other admitted kind, the capture reader under its own
+// CONNECT user among them, every session and every static user in CLIENTS.
 func placements(step Step, storeAccounts []string) []Placement {
 	place := func(kind, user, account string) Placement {
 		return Placement{Occupant: Occupant{Kind: kind, User: user}, Account: account}
@@ -625,6 +645,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
+		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)

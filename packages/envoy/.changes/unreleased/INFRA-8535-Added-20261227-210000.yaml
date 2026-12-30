@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The NATS auth service accepts the kind `role-storage` in `BROKER_NATS_SERVICES`, as
+  `role-storage/-/*=<account>`: the role service's storage identity, with the CONNECT user
+  `role-storage` and the grant `natsgrant.RoleStorage()`. Under an account layout its user sits in
+  `ROLE`. The grants of a listener, a webhook listener and an edge listener gain one publish,
+  `envoy.roles.v1.successors.listener.<machine id>`, and Dispatch's gains
+  `envoy.roles.v1.holders.dispatch.<machine id>`, each on its own machine id. A hub that renders
+  static users takes both with its next render, by a reload.
+time: 2026-12-27T21:00:00Z
+custom:
+  Issue: INFRA-8535

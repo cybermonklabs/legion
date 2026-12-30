@@ -170,6 +170,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSRoleStorage:
+		return natsgrant.RoleStorage()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}

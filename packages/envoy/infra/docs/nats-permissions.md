@@ -375,6 +375,11 @@ sequence. They hold none of nats.go's other key-value calls (a direct get, a wat
 No listener of this release makes these calls. The edge grant holds them all but the bucket's
 create, so an edge listener writes claims only in a bucket a full listener made.
 
+The last entry is the listener's one call to the role service, the read of the successors of a
+role's holder, `envoy.roles.v1.successors.listener.<machine id>`, the machine id as one token
+(`bus.ListenerSpelling`). The edge grant holds it under its own machine id; `HostPermissions` and
+`DispatchPermissions` do not hold it.
+
 ### Session grant
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
@@ -710,9 +715,10 @@ of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and the read of the held roles from
+the role service, `envoy.roles.v1.holders.dispatch.<machine id>`. A `gcp:NatsHub` user with
 `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
@@ -749,8 +755,8 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `role-storage`
+and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -776,16 +782,25 @@ A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
 `clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
-must be allowed to read message bodies from the whole notification stream. List at most one
-`proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
-reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
+must be allowed to read message bodies from the whole notification stream.
+
+The role service keeps its stores under an identity of its own. List `role-storage/-/*=<account>`
+for it, with the CONNECT user `role-storage` and `_INBOX_envoy.role-storage.service.roleleases` as
+the inbox prefix, so its account can also hold an entry for another CONNECT user. The grant
+(`natsgrant.RoleStorage`) lets it write the role service's own buckets, the senders' budgets and the
+role mailboxes, read the records of other programs that the role service asks for, and store its
+notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
+`envoy_fanout`, which holds the key of the wakes. Under an account layout its user sits in `ROLE`.
+
+List at most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's
+NATS reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
 answered with `natsgrant.ClickHouse`. A hub with static users admits the reader without the auth
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
-`service` for the other service entries.
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `role-storage`
+for a role storage entry, and `service` for the other service entries.
 
 ### Operator grant
 
@@ -879,7 +894,8 @@ server's step gives JetStream, which the auth service admits only while the row 
 that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
 of the streams its account stores: every `held` entry that names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
-with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
+with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, the role mailboxes' barrier
+with `ENVOY_ROLE_MAILBOXES`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Each also holds its side of each
 of the step's moves, so a store's move rows sit only with the two accounts of its move: in the
@@ -891,8 +907,9 @@ acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
 which then sits in the global account, that account's side of every carried step's moves out of it,
 less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
-No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
-that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
+No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. But for the role
+service's storage identity, which asks with `$SYS.REQ.USER.INFO` when its own login ends, the one
+grant that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
 `$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ` and `$SYS.REQ.SERVER.*.KICK`, and
 subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's account asks for it with the
 CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth service admits only while the

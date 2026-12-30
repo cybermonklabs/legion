@@ -120,10 +120,12 @@ const (
 	// unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
-	// RoleSuccessionBucket its succession records. No program of this module opens either; the
-	// account layout places each in an account of its own (natslayout).
+	// RoleSuccessionBucket its succession records. The account layout places each in an account of
+	// its own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
+	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
+	RoleOutcomesBucket = "envoy_role_outcomes"
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -299,23 +301,27 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// The writer hold's two stream barriers: the message the held operator stores in the notification
-// stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
-// held operator publishes either (packages/envoy/natsgrant, operatorHeldRows), and every grant
-// built on the listener grant denies both.
+// The writer hold's stream barriers: the message the held operator stores in the notification
+// stream, the one it stores in the mailbox stream and the one it stores in the role mailboxes'
+// stream, each to mark where the hold began (packages/envoy/natsgrant, operatorHeldRows). Every
+// grant built on the listener grant denies the first two. The third lies under the prefix of the
+// role mailboxes and is no copy: a copy has three tokens after the prefix, the barrier two.
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
+	RoleMailboxHoldBarrier   = native.RoleMailboxPrefix + "hold.barrier"
 )
 
-// The protected families of fan-out and of the role service's storage identity in the notification
-// stream, each written by that identity alone: fan-out's own lane and its authority records, and
-// the role service's dead letters, whose r token sets them apart from catch-up's.
+// The protected families of fan-out in the notification stream, each written by fan-out alone: its
+// own lane and its authority records.
 const (
-	FanoutTopicPrefix      = NotificationTopicPrefix + "envoy.fanout."
-	AuthorityTopicPrefix   = NotificationTopicPrefix + "envoy.authority."
-	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
+	FanoutTopicPrefix    = NotificationTopicPrefix + "envoy.fanout."
+	AuthorityTopicPrefix = NotificationTopicPrefix + "envoy.authority."
 )
+
+// RoleNoticeSubjects are the notices with which the role service tells a session that its message to
+// a role ended unread: one token for the role's project and one for the session.
+const RoleNoticeSubjects = NotificationTopicPrefix + "envoy.notice.*.*"
 
 // CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<session
 // id>.session.>, which no client but a session's own native user publishes on, and that one only
@@ -693,13 +699,9 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
-// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
-// listener.
-const (
-	KeptSessionPrefix = KeptTopicPrefix + "session."
-	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
-)
+// KeptDaemonPrefix begins the role service's kept lane of daemons, under KeptTopicPrefix: the role
+// service's storage identity alone writes it, never a listener.
+const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return

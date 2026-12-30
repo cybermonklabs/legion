@@ -424,6 +424,7 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"service":                 true,
 		"stepdown":                true,
 		"capture-read":            true,
+		"role-storage":            true,
 		"Capture-read":            false,
 		"hold-census":             true,
 		"operator-notifications":  true,
