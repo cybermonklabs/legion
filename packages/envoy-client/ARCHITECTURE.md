@@ -110,6 +110,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A new value in a kind that an older build knows stops that build, also with `required: false`, so a session would take no mail after a rollback.
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
+  The kinds `native-session`, `notice-shown` and `operator-replay` always say `required: false`, and the projection refuses them otherwise: an older build then keeps their bytes and goes on.
+  On the native path a session takes its mail straight from Envoy, without the listener's relay; no session is on it yet.
+  What the native path saves in one step is one record, since a file adapter cuts a torn tail at the last newline: a crash can keep the first records of a batch and lose the later ones.
+  So a step that changes what the session follows is inside its `follow-change` record.
+  A store can hold one record twice, when a host appends it again after an append that got no answer.
+  The projection applies it once and keeps only the bytes of the second copy, so no reader of `view.records` applies it again.
+  An older build applies each copy, and could bring back a topic that was ended in between, so a host looks in its store for the id before it appends a record again.
+  The projection refuses a record that names another session, whatever its kind.
+  A fork copies the first session's entries, so its store leaves those out before projecting them.
+  So no list, change or notice of the first session counts for the fork, and a host that lets it go on with the follows saves them in a record of the fork's own.
   `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
   What an earlier release marked as taken, where no line names the message, hides nothing by itself in Codex, and the words decide when a copy comes (`src/taken-lines.ts` of claude-envoy).
   The copy stays hidden, and its sender is told, where an unnamed line from five minutes before the note until the upgrade holds its words or Dispatch's present ones, or where that cannot be read.
@@ -117,8 +127,32 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A command is never decided by words: what was noted does not run again, also after 72 hours, and the sender is told that its result is not known.
   An `owed` record keeps what the host still has to do for a message that nobody brings back whole: a card whose frame is already answered, or an answer on its way to Dispatch.
   It makes no message handled, and a completion of the message ends it.
+
+- On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
+  `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
+  The number of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
+  Nothing here compares it: only the library can judge by it whether the list still counts.
+  `projectRecord` is the library's own record of its projects: it is kept whole too, and nothing here acts on it.
+  The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
+  A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
+  So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
+  A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
+  Each completion also notes when the log stored the oldest own message that is still open (`oldestOpenStoredAt`) and when Envoy last confirmed the session's own list (`listConfirmedAt`), since nothing else can name them after a kill.
+  For `oldestOpenStoredAt` only the last completion counts, and one without it says that none was open.
+  For `listConfirmedAt` the newest one that any completion saved counts: the library has none from a restart until the first answer without a gap, and the one saved before is still true.
+  A handled message shows that the session read its mailbox up to there, and not that its list still stood, since a direct message arrives without the list.
+  So `missingSince` never goes past `listConfirmedAt`.
+  It takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
+  While the program runs, the host also gives it the times of the library's `status()`, for this session alone: they say nothing about the mailbox of a session that it replaced.
+  The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
+  Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
+  `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.
+  Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
+  Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
+
+- On the native path only the library's word (`wholeList: "over"`) ends `wholeListAsked`, and a saved gap does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
   In the Claude Code and Codex plugins a controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.
