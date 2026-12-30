@@ -444,8 +444,8 @@ A changed list during native admission is judged again within the same connectio
 It counts as `project_list,changed`, not a refusal.
 
 A person's member kind is classified from Dispatch's existing person answer.
-`full` is full; `restricted` is limited; `none` is full only for a valid address on an exact configured Workspace domain.
-Its domain counts as the setting has it, by its name or its `xn--` form, with capitals from A to Z or without.
+`full` is full; `restricted` is limited; `none` is full only for a valid address on exactly the domain of `BROKER_SIGNIN_DOMAIN` or one of `BROKER_SIGNIN_WORKSPACE_DOMAINS`.
+The address's domain counts as the setting has it, by its name or its `xn--` form, with capitals from A to Z or without.
 In any other spelling the person is limited, since Dispatch may know them under the usual one.
 While Dispatch cannot be asked, the sign-in is judged by the kind that Dispatch last answered about that person, `full`, `restricted` or `none` alike, for less than an hour.
 Without such an answer, or with an unknown kind, it is refused as `path_try_again`, and never judged as a limited member's.
@@ -481,8 +481,17 @@ The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=f
 - A hold, or a right that somebody loses in Dispatch in that time, is not known to the auth service.
   It takes effect with Dispatch's next usable answer.
 
-While all of Dispatch is away, nobody gets a new token from the broker either.
-So a session signs in again only until its token ends: about 15 minutes later by default, and five at most for a token that a restricted member's machine login traded.
+While all of Dispatch is away, a new token depends on what the broker would have to ask Dispatch for it:
+
+| Who trades for a token | Result |
+| --- | --- |
+| Any trade that names a project for a person | Refused as `temporarily_unavailable`, unless each answer that it needs is at most 30 seconds old |
+| A restricted member's machine login | Refused in the same way |
+| A full member's machine login or pod that names no project | Gets a new token while Dispatch's last answer about the person is `full` and less than an hour old, and can sign in with it in that hour |
+| Any other trade that names no project | Gets a token as usual, by the rules of `BROKER_PROJECT_ACCESS_URL` in [What it depends on](#what-it-depends-on) |
+
+A session whose token names public projects alone thus signs in again until that token ends, about 15 minutes later by default.
+A session with a private project ends after the ten minutes above, however long its token lasts.
 A restricted member who signed in with `agent-secrets login` is out after the ten minutes above.
 
 [What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
@@ -2525,7 +2534,7 @@ sign-in, and every one of them is required unless `BROKER_SIGNIN=off`:
 | `BROKER_SIGNIN_ISSUER` | The provider's issuer, whose discovery document the broker reads at startup and every hour after, in a check of its own ([What the sign-in is doing](#what-the-sign-in-is-doing)), and for the page at the first sign-in each process serves, which it keeps once a read succeeds; until then a sign-in reads it again at most every 5 seconds. A read that fails stops neither the boot nor the machines the broker serves, so a provider outage never stops it serving them. `https://accounts.google.com` for Google. An absolute `https` URL, or `http` only to a loopback host, for a run on one machine. |
 | `BROKER_SIGNIN_CLIENT_ID` | The broker's own OAuth client at that provider. Not Dispatch's: a token or code made for Dispatch's client signs no one in to the broker. |
 | `BROKER_SIGNIN_CLIENT_SECRET_FILE` | A file holding that client's secret, read at startup and trimmed; mount it from a Kubernetes Secret. The broker refuses to start while `BROKER_SIGNIN_CLIENT_SECRET` is set, so the secret is never in its environment. |
-| `BROKER_SIGNIN_DOMAIN` | The Google Workspace domain a person must belong to: the ID token's `hd` claim must name it, and its email must be verified. A person's login is their lowercased email, the form a secret's `owner` tag names. |
+| `BROKER_SIGNIN_DOMAIN` | The Google Workspace domain a person must belong to: the ID token's `hd` claim must name it, and its email must be verified. A person's login is their lowercased email, the form a secret's `owner` tag names. A value that is no domain name, such as `xn--a.example`, refuses the start. |
 | `BROKER_SIGNIN_SESSION_SECONDS` | Optional. How long a sign-in lasts, counted from the moment it is made and never extended: 86400 (24 hours), the default, at most. Signing out ends it at once. A person whose Workspace account is suspended keeps approving until their session's expiry, which `broker end-sessions` ends sooner ([Ending a person's sessions](#ending-a-persons-sessions)). |
 
 A broker missing any of the four refuses to start, naming the ones it is missing: `broker: fatal
@@ -3314,7 +3323,7 @@ launcher credential the approval mints works as any other.
 | `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR`, `BROKER_AIRLOCK_LISTEN_ADDR` or `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
 | `BROKER_EDGE_URL` | The broker's address as the edge's callers reach it, an absolute URL with no path, whose origin is not `BROKER_PUBLIC_URL`'s. The two are compared as a DPoP proof's `htu` is, the scheme and the host in any case and the scheme's default port the same as none, so `https://secrets.example:443` is refused beside `https://secrets.example`. A login made at the edge signs its request object for this audience, and every DPoP proof sent there names this URL and the path, so a proof or request object made for one port is refused at the other. |
 | `BROKER_EDGE_MACHINE_LOGIN_URL` | The page the person types the code into, which a device authorization at the edge answers as its `verification_uri` in place of `BROKER_MACHINE_LOGIN_URL`: a page the person can reach from outside. |
-| `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. |
+| `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. With `BROKER_NATS_ACCESS_LIST_KEYS` set, the hub's sign-in reads them too, to tell who is a full member. |
 
 The first three are set together or not at all. The edge also needs `BROKER_MACHINE_LOGIN_URL`,
 since the device grant is what it serves, and `BROKER_SIGNIN_DOMAIN`, so `BROKER_SIGNIN=off`
