@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
@@ -1412,5 +1413,130 @@ func TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks(t *testing.T) 
 	}
 	if calls := woken(); len(calls) != 1 || calls[0].requestID != overdue.ID {
 		t.Errorf("the tick woke %+v; want the session of the expired request %s", calls, overdue.ID)
+	}
+}
+
+// TestOneLiveTokenRefusesAGrantThatEndsWhileItsTokenConfirmWaits: a release of GCP_FIRST, a
+// one-live-token name, mints its token while the grant, or its enrollment's lease, has two seconds
+// left and another transaction holds the account's reservation row. The release's confirmation of
+// the token (confirmGoogleToken) waits for that row past that end. Once the row is free, the
+// release answers ErrGrantNotLive, writes no grant.used row, logs no released line, gives the token
+// back and clears the reservation.
+func TestOneLiveTokenRefusesAGrantThatEndsWhileItsTokenConfirmWaits(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, shorten, ended string
+		lease                bool
+	}{
+		{"grant expiry", `update grants set expires_at=clock_timestamp()+interval '2 seconds' where id=$1`, `select clock_timestamp() > expires_at from grants where id=$1`, false},
+		{"lease expiry", `update enrollments set lease_expires_at=clock_timestamp()+interval '2 seconds' where id=$1`, `select clock_timestamp() > lease_expires_at from enrollments where id=$1`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var m *Machine
+			var grant, enrollment string
+			target := func() string {
+				if c.lease {
+					return enrollment
+				}
+				return grant
+			}
+			held := make(chan pgx.Tx, 1)
+			f := newSingleTokenFixture(t, true, false, func(n int32) {
+				if n != 1 {
+					return
+				}
+				ctx := context.Background()
+				if _, err := m.Store.Pool.Exec(ctx, c.shorten, target()); err != nil {
+					t.Errorf("shorten the %s: %v", c.name, err)
+					return
+				}
+				tx, err := m.Store.Pool.Begin(ctx)
+				if err != nil {
+					t.Errorf("open the reservation's holder: %v", err)
+					return
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				if _, err := tx.Exec(ctx, `select 1 from google_account_live_tokens where account=$1 for update`, singleTokenAccount); err != nil {
+					t.Errorf("hold the reservation: %v", err)
+					return
+				}
+				held <- tx
+			})
+			m = f.broker(t)
+			capture := captureRecords(m)
+			var givenBack, wrongGiveBack atomic.Int32
+			m.GiveBacks = map[string]GiveBack{policy.TypeGoogleServiceAccount: func(_ context.Context, name, value, _ string) {
+				givenBack.Add(1)
+				if name != "GCP_FIRST" || value != "minted-1" {
+					wrongGiveBack.Add(1)
+				}
+			}}
+			var key *ecdsa.PrivateKey
+			enrollment, key = newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+			grant = approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+			type answer struct {
+				release Release
+				err     error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+				done <- answer{release, err}
+			}()
+			var tx pgx.Tx
+			select {
+			case tx = <-held:
+			case got := <-done:
+				t.Fatalf("the release answered %v before its mint held the reservation", got.err)
+			}
+			pid := tx.Conn().PgConn().PID()
+			var early *answer
+			if waited := testwait.Until(t, "the release to wait for the held reservation, or answer", func() (bool, bool) {
+				select {
+				case a := <-done:
+					early = &a
+					return false, true
+				default:
+				}
+				return true, len(storetest.LockWaitersBehind(t, m.Store.Pool, pid)) > 0
+			}); !waited {
+				t.Fatalf("the release answered %v before it waited for the held reservation", early.err)
+			}
+			testwait.Until(t, "the "+c.name+" to pass while the release waits for its reservation", func() (struct{}, bool) {
+				var past bool
+				if err := m.Store.Pool.QueryRow(t.Context(), c.ended, target()).Scan(&past); err != nil {
+					t.Fatalf("read the %s: %v", c.name, err)
+				}
+				return struct{}{}, past
+			})
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("free the reservation: %v", err)
+			}
+			got := testwait.Receive(t, "the release to answer once the reservation is free", done)
+			m.WaitGiveBacks()
+			if !errors.Is(got.err, ErrGrantNotLive) || len(got.release.Values) != 0 {
+				t.Errorf("release after the %s during its token confirmation = %v, %v; want ErrGrantNotLive and no value", c.name, got.release.Values, got.err)
+			}
+			if rows := len(grantUsedDetails(t, m, grant)); rows != 0 {
+				t.Errorf("refused release wrote %d grant.used rows; want none", rows)
+			}
+			logged := 0
+			for _, record := range releasedRecords(t, capture) {
+				if record["grant"] == grant {
+					logged++
+				}
+			}
+			if logged != 0 {
+				t.Errorf("refused release logged %d %q lines; want none", logged, ReleasedMessage)
+			}
+			var tokens int
+			if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from google_account_live_tokens where account=$1`, singleTokenAccount).Scan(&tokens); err != nil {
+				t.Fatalf("read the account's token records: %v", err)
+			}
+			if givenBack.Load() != 1 || wrongGiveBack.Load() != 0 || tokens != 0 {
+				t.Errorf("refused release gave back %d tokens (%d unexpected) and left %d token records; want its one token given back and none left", givenBack.Load(), wrongGiveBack.Load(), tokens)
+			}
+		})
 	}
 }
