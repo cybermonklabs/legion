@@ -12,20 +12,63 @@ import { settled } from "@legion/test-fixtures/wait";
  */
 export const processRowMs = 25_000;
 
-/** A `test` row whose waits end at `processRowMs`, as Bun's kill of the row does. */
+export const fixtureHookMs = 5_000;
+
+export interface RowRunner {
+  readonly test: (name: string, row: () => Promise<void>, timeout?: number) => void;
+  readonly describe: (name: string, rows: () => void) => void;
+  readonly beforeEach: (hook: () => Promise<void>, timeout: number) => void;
+  readonly afterEach: (hook: () => Promise<void>, timeout: number) => void;
+  readonly useRowGuard: (ms: number) => void;
+  readonly restartRowGuard: (ms: number) => void;
+  readonly markRow: () => void;
+}
+
+const bunRunner: RowRunner = {
+  test: (name, row, timeout) =>
+    timeout === undefined ? test(name, row) : test(name, row, timeout),
+  describe: (name, rows) => describe(name, rows),
+  beforeEach: (hook, timeout) => beforeEach(hook, timeout),
+  afterEach: (hook, timeout) => afterEach(hook, timeout),
+  useRowGuard: (ms) => useRowGuard(ms),
+  restartRowGuard: (ms) => restartRowGuard(ms),
+  markRow: () => markRow(),
+};
+
+export interface ProcessRowOptions {
+  readonly guardMs?: number;
+  readonly runner?: RowRunner;
+}
+
+export interface FixtureRowOptions extends ProcessRowOptions {
+  readonly hookMs?: number;
+  readonly useDefaultTimeout?: boolean;
+}
+
+function guardedRow(
+  name: string,
+  body: () => Promise<void>,
+  guardMs: number,
+  register: RowRunner["test"],
+  startGuard: (ms: number) => void
+): void {
+  register(
+    name,
+    async () => {
+      startGuard(guardMs);
+      await body();
+    },
+    guardMs
+  );
+}
+
+/** A `test` row whose waits end at its guard, as Bun's kill of the row does. */
 export function processRow(
   name: string,
   body: () => Promise<void>,
-  startGuard = useRowGuard
+  { guardMs = processRowMs, runner = bunRunner }: ProcessRowOptions = {}
 ): void {
-  test(
-    name,
-    async () => {
-      startGuard(processRowMs);
-      await body();
-    },
-    processRowMs
-  );
+  guardedRow(name, body, guardMs, runner.test, runner.useRowGuard);
 }
 
 /** The setup and disposal hooks give the fixture separate guards from the row's behavior. */
@@ -34,32 +77,36 @@ export function processRowWithSetup<T>(
   setup: () => Promise<T>,
   body: (fixture: T) => Promise<void>,
   dispose: (fixture: T) => Promise<void>,
-  { useDefaultTimeout = false }: { useDefaultTimeout?: boolean } = {}
+  {
+    guardMs = processRowMs,
+    hookMs = fixtureHookMs,
+    useDefaultTimeout = false,
+    runner = bunRunner,
+  }: FixtureRowOptions = {}
 ): void {
-  const setupMs = 5_000;
-  describe("", () => {
+  runner.describe("", () => {
     let fixture: T;
     let pending: Promise<T> | undefined;
-    beforeEach(async () => {
-      restartRowGuard(setupMs);
+    runner.beforeEach(async () => {
+      runner.restartRowGuard(hookMs);
       pending = Promise.resolve().then(setup);
       fixture = await settled(`setup for ${name}`, pending);
-    }, 5_000);
-    afterEach(async () => {
+    }, hookMs);
+    runner.afterEach(async () => {
       if (!pending) return;
-      restartRowGuard(setupMs);
+      runner.restartRowGuard(hookMs);
       await settled(
         `disposal of the fixture for ${name}`,
         pending.then(dispose, () => undefined)
       );
-    }, 5_000);
+    }, hookMs);
     if (useDefaultTimeout) {
-      test(name, async () => {
-        markRow();
+      runner.test(name, async () => {
+        runner.markRow();
         await body(fixture);
       });
     } else {
-      processRow(name, () => body(fixture), restartRowGuard);
+      guardedRow(name, () => body(fixture), guardMs, runner.test, runner.restartRowGuard);
     }
   });
 }

@@ -4,7 +4,13 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { processRowMs } from "./process-row";
+import {
+  fixtureHookMs,
+  processRow,
+  processRowMs,
+  processRowWithSetup,
+  type RowRunner,
+} from "./process-row";
 
 const rows = temporaryDirectories("activity-process-row", { root: bunModuleRoot() });
 const imports = [
@@ -35,34 +41,125 @@ const gaveUp = (fact: string, guardMs: number) =>
     `settled gave up waiting for ${fact}, \\d+ ms before the row's guard of ${guardMs} ms`
   );
 
-const rowGuardMs = 2 * processRowMs + 10_000;
+const childRowMs = 2_000;
+const childHookMs = 1_500;
+const options = `{ guardMs: ${childRowMs}, hookMs: ${childHookMs} }`;
 
 test(
   "a process row's waits give up at the guard of Bun's kill of the row, and its setup's at its hook's",
   async () => {
-    useRowGuard(rowGuardMs);
+    useRowGuard(processRowMs);
     const outputs = await settled(
       "the four rows that wait for what never comes",
       Promise.all([
-        runRow('processRow("a row", () => settled("the row\'s fact", never()));'),
         runRow(
-          'processRowWithSetup("a fixture row", async () => 1, () => settled("the fixture row\'s fact", never()), async () => undefined);'
+          `processRow("a row", () => settled("the row's fact", never()), { guardMs: ${childRowMs} });`
         ),
         runRow(
-          'processRowWithSetup("a stuck setup", never, async () => undefined, async () => undefined);'
+          `processRowWithSetup("a fixture row", async () => 1, () => settled("the fixture row's fact", never()), async () => undefined, ${options});`
         ),
         runRow(
-          'processRowWithSetup("a default row", async () => 1, () => settled("the default row\'s fact", never()), async () => undefined, { useDefaultTimeout: true });',
+          `processRowWithSetup("a stuck setup", never, async () => undefined, async () => undefined, ${options});`
+        ),
+        runRow(
+          `processRowWithSetup("a default row", async () => 1, () => settled("the default row's fact", never()), async () => undefined, { hookMs: ${childHookMs}, useDefaultTimeout: true });`,
           ["--timeout", "3000"]
         ),
       ])
     );
     const [row, fixtureRow, setup, defaultRow] = outputs;
-    expect(outputs.filter((output) => /timed out after/.test(output))).toEqual([]);
-    expect(row).toMatch(gaveUp("the row's fact", processRowMs));
-    expect(fixtureRow).toMatch(gaveUp("the fixture row's fact", processRowMs));
-    expect(setup).toMatch(gaveUp("setup for a stuck setup", 5_000));
+    expect(outputs.filter((output) => /timed out after|hook timed out/.test(output))).toEqual([]);
+    expect(row).toMatch(gaveUp("the row's fact", childRowMs));
+    expect(fixtureRow).toMatch(gaveUp("the fixture row's fact", childRowMs));
+    expect(setup).toMatch(gaveUp("setup for a stuck setup", childHookMs));
     expect(defaultRow).toMatch(gaveUp("the default row's fact", 3_000));
   },
-  rowGuardMs
+  processRowMs
+);
+
+function recordingRunner() {
+  const handed: (string | number | undefined)[][] = [];
+  const rows: (() => Promise<void>)[] = [];
+  const hooks: (() => Promise<void>)[] = [];
+  const runner: RowRunner = {
+    test: (name, row, timeout) => {
+      handed.push(["test", name, timeout]);
+      rows.push(row);
+    },
+    describe: (_name, register) => register(),
+    beforeEach: (hook, timeout) => {
+      handed.push(["beforeEach", timeout]);
+      hooks.push(hook);
+    },
+    afterEach: (hook, timeout) => {
+      handed.push(["afterEach", timeout]);
+      hooks.push(hook);
+    },
+    useRowGuard: (ms) => handed.push(["useRowGuard", ms]),
+    restartRowGuard: (ms) => handed.push(["restartRowGuard", ms]),
+    markRow: () => handed.push(["markRow"]),
+  };
+  async function run() {
+    for (const row of rows.splice(0)) await row();
+  }
+  async function runFixture() {
+    const [before, after] = hooks.splice(0);
+    const [row] = rows.splice(0);
+    if (!before || !after || !row) throw new Error("The fixture row registered no hooks or row.");
+    await before();
+    await row();
+    await after();
+  }
+  return { handed, runner, run, runFixture };
+}
+
+test.each([
+  ["the defaults", {}, processRowMs, fixtureHookMs],
+  ["a given guard", { guardMs: 1_234, hookMs: 567 }, 1_234, 567],
+] as const)(
+  "%s hand one row guard to Bun and to the row's waits, and one hook guard to Bun and to the hooks' waits",
+  async (_case, given, rowMs, hookGuardMs) => {
+    const { handed, runner, run, runFixture } = recordingRunner();
+    processRow("a row", async () => undefined, { ...given, runner });
+    await run();
+    processRowWithSetup(
+      "a fixture row",
+      async () => 1,
+      async () => undefined,
+      async () => undefined,
+      {
+        ...given,
+        runner,
+      }
+    );
+    await runFixture();
+    processRowWithSetup(
+      "a default row",
+      async () => 1,
+      async () => undefined,
+      async () => undefined,
+      {
+        ...given,
+        runner,
+        useDefaultTimeout: true,
+      }
+    );
+    await runFixture();
+    expect(handed).toEqual([
+      ["test", "a row", rowMs],
+      ["useRowGuard", rowMs],
+      ["beforeEach", hookGuardMs],
+      ["afterEach", hookGuardMs],
+      ["test", "a fixture row", rowMs],
+      ["restartRowGuard", hookGuardMs],
+      ["restartRowGuard", rowMs],
+      ["restartRowGuard", hookGuardMs],
+      ["beforeEach", hookGuardMs],
+      ["afterEach", hookGuardMs],
+      ["test", "a default row", undefined],
+      ["restartRowGuard", hookGuardMs],
+      ["markRow"],
+      ["restartRowGuard", hookGuardMs],
+    ]);
+  }
 );
