@@ -7,6 +7,7 @@ import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "../forms/types";
 import { Checkbox, type CheckboxProps } from "../ui/Checkbox";
+import { heldEnter } from "../ui/held-enter";
 import {
   type ActionValue,
   PlaceActions,
@@ -418,6 +419,9 @@ export function Row(props: RowProps) {
                   className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
                   data-design-focus=""
                   onClick={fold.onToggle}
+                  onKeyDown={(event) => {
+                    if (heldEnter(event)) event.preventDefault();
+                  }}
                   type="button"
                 >
                   <span

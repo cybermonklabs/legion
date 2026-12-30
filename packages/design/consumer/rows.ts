@@ -184,10 +184,14 @@ const drawnEdge = (control: Locator) =>
     return seen ? Number.parseFloat(borderTopWidth) : 0;
   });
 
+export async function expectThickerEdge(marked: Locator, resting: Locator): Promise<void> {
+  expect(await drawnEdge(marked)).toBeGreaterThanOrEqual((await drawnEdge(resting)) + 2);
+}
+
 export async function expectChosenByItsEdge(chosen: Locator, resting: Locator): Promise<void> {
   await expect(chosen).toHaveAttribute("aria-pressed", "true");
   await expect(resting).toHaveAttribute("aria-pressed", "false");
-  expect(await drawnEdge(chosen)).toBeGreaterThanOrEqual((await drawnEdge(resting)) + 2);
+  await expectThickerEdge(chosen, resting);
 }
 
 export async function measureTargets(page: Page): Promise<void> {

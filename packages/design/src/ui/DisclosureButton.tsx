@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { heldEnter } from "./held-enter";
 
 export type DisclosureButtonProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -8,13 +9,17 @@ export type DisclosureButtonProps = Omit<
   readonly open: boolean;
 };
 
-export function DisclosureButton({ children, open, ...props }: DisclosureButtonProps) {
+export function DisclosureButton({ children, onKeyDown, open, ...props }: DisclosureButtonProps) {
   return (
     <button
       {...props}
       aria-expanded={open}
       className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-empty-state"
       data-design-focus=""
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        if (heldEnter(event)) event.preventDefault();
+      }}
       type="button"
     >
       <svg

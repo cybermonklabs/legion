@@ -1,6 +1,7 @@
 import type { ComponentPropsWithRef } from "react";
 import { CountMark } from "./Count";
-import { type BarSize, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { heldEnter } from "./held-enter";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
@@ -35,7 +36,7 @@ export type ToolbarButtonTone = "filled" | "pressed" | "quiet" | "tint";
 const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   filled:
     "font-semibold bg-primary text-on-primary not-aria-disabled:hover:bg-primary-hover aria-disabled:bg-border-strong aria-disabled:text-text-muted",
-  pressed: "font-medium bg-surface-hover text-text-muted",
+  pressed: `${CHOSEN_EDGE} font-medium bg-surface-hover text-text-muted`,
   quiet:
     "font-medium bg-transparent text-text-muted hover:bg-surface-hover aria-disabled:text-text-disabled",
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
@@ -93,8 +94,8 @@ export function ToolbarButton({
       className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${joined === undefined ? "" : "any-pointer-coarse:min-w-11"}`}
       data-design-focus=""
       onKeyDown={(event) => {
-        if (event.repeat && event.key === "Enter") event.preventDefault();
         onKeyDown?.(event);
+        if (heldEnter(event)) event.preventDefault();
       }}
       title={title ?? name}
       type="button"

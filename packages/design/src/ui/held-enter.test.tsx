@@ -1,13 +1,26 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { Button, Chip, SegmentedControl, ToggleIconButton } from "./index";
+import {
+  Button,
+  Chip,
+  DisclosureButton,
+  SegmentedControl,
+  SortButton,
+  ToggleIconButton,
+  ToolbarButton,
+} from "./index";
 
 type Hear = (event: KeyboardEvent) => void;
 
 const CONTROLS: Readonly<Record<string, (hear: Hear) => ReactNode>> = {
   button: (hear) => <Button onKeyDown={hear}>Press</Button>,
   chip: (hear) => <Chip label="Press" onKeyDown={hear} />,
+  "disclosure button": (hear) => (
+    <DisclosureButton onKeyDown={hear} open={false}>
+      Press
+    </DisclosureButton>
+  ),
   "part of a segmented control": (hear) => (
     <SegmentedControl
       label="Section"
@@ -20,9 +33,15 @@ const CONTROLS: Readonly<Record<string, (hear: Hear) => ReactNode>> = {
       value="all"
     />
   ),
+  "sort button": (hear) => (
+    <SortButton onKeyDown={hear} sorted={undefined}>
+      Press
+    </SortButton>
+  ),
   "toggle icon button": (hear) => (
     <ToggleIconButton icon="pin" label="Press" onKeyDown={hear} pressed={false} />
   ),
+  "toolbar button": (hear) => <ToolbarButton label="Press" onKeyDown={hear} />,
 };
 
 for (const [name, control] of Object.entries(CONTROLS)) {

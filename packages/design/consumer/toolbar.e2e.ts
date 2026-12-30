@@ -2,6 +2,8 @@ import { expect, type Page, test } from "@playwright/test";
 import {
   expectedRoles,
   expectOwnTouchTargets,
+  expectThickerEdge,
+  forceColours,
   openPage,
   SCHEMES,
   seriousAxeFindings,
@@ -35,6 +37,16 @@ test("a toolbar button shows the shared focus outline and runs its press by keyb
   expect(outline).toEqual(["solid", "2px", "2px", focus]);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("status")).toHaveText("Presses: 1");
+});
+
+test("a pressed toolbar button stands out from a quiet one under forced colours", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  await forceColours(page);
+  const compact = page.getByRole("region", { name: "compact" });
+  const button = (name: string) => compact.getByRole("button", { exact: true, name });
+  await expectThickerEdge(button("pressed"), button("quiet"));
 });
 
 test("a held Enter presses a toolbar button once", async ({ page }) => {
