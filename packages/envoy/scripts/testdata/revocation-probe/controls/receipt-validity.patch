@@ -1,15 +1,15 @@
 --- a/packages/envoy/internal/ciphertoken/brokertoken.go
 +++ b/packages/envoy/internal/ciphertoken/brokertoken.go
-@@ -892,7 +892,7 @@
- 			}
- 			giveBack = back
+@@ -511,7 +511,7 @@
  		}
--		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
-+		answer, _, err := v.introspect(context.WithoutCancel(ctx), token) // revocation-check's receipt-validity control: the send is dropped
+ 		work, end := runlimit.Outliving(ctx)
+ 		defer end()
+-		answer, sent, err := v.introspect(work, token)
++		answer, _, err := v.introspect(work, token) // revocation-check's receipt-validity control: the send is dropped
  		if err != nil {
  			return timedAnswer{}, err
  		}
-@@ -908,7 +908,7 @@
+@@ -523,7 +523,7 @@
  		if err != nil {
  			return timedAnswer{}, err
  		}

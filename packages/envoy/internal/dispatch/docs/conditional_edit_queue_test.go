@@ -109,14 +109,14 @@ func TestConditionalEditsGiveBackTheirPlacesAfterTheirRequestsLimit(t *testing.T
 	runs := clocktest.New(start)
 	request, endRequest := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(context.Background())
 	defer endRequest()
-	release, err := taskA.AcquireConditionalEdit(request, artifactID)
+	release, err := taskA.acquireEditTurn(request, artifactID, true)
 	if err != nil {
 		t.Fatalf("acquire the first conditional edit on task A: %v", err)
 	}
 	waited := make(chan error, maxQueuedConditionalEdits-1)
 	for range maxQueuedConditionalEdits - 1 {
 		go func() {
-			release, err := taskA.AcquireConditionalEdit(request, artifactID)
+			release, err := taskA.acquireEditTurn(request, artifactID, true)
 			if err == nil {
 				release()
 			}
@@ -127,7 +127,7 @@ func TestConditionalEditsGiveBackTheirPlacesAfterTheirRequestsLimit(t *testing.T
 		queued, _ := queuedAcrossProcesses(t, database, artifactID)
 		return queued == maxQueuedConditionalEdits
 	})
-	if _, err := taskB.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
+	if _, err := taskB.acquireEditTurn(context.Background(), artifactID, true); !errors.Is(err, ErrPreconditionBusy) {
 		t.Fatalf("a conditional edit on task B beside task A's 32 = %v, want ErrPreconditionBusy", err)
 	}
 
@@ -144,7 +144,7 @@ func TestConditionalEditsGiveBackTheirPlacesAfterTheirRequestsLimit(t *testing.T
 	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
 		t.Fatalf("after the held edit left past the limit, the queue holds %d edits in %d rows, want none", queued, rows)
 	}
-	next, err := taskB.AcquireConditionalEdit(context.Background(), artifactID)
+	next, err := taskB.acquireEditTurn(context.Background(), artifactID, true)
 	if err != nil {
 		t.Fatalf("a conditional edit on task B once task A's left = %v, want it admitted", err)
 	}
