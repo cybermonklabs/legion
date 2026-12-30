@@ -5,6 +5,7 @@ package api
 import (
 	"net/http"
 	"sync/atomic"
+	"time"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -17,6 +18,8 @@ var EdgeFamiliesForTest = edgeFamilies
 var ErrGoingRunGoneForTest = errGoingRunGone
 
 var GoingAgentReadRouteForTest = goingAgentReadRoute
+
+const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
@@ -56,6 +59,8 @@ const GoingStoppedByPersonForTest = goingStoppedByPerson
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
+
+func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
 
 var GoingToolRoutesForTest = goingToolRoutes
 

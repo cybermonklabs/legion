@@ -31,13 +31,21 @@ func createTestRun(t *testing.T, pool *store.Pool, login string) Run {
 }
 
 func createRun(ctx context.Context, pool *store.Pool, login string, continues *string) (Run, error) {
+	return createRunIn(ctx, pool, login, "", continues)
+}
+
+func createRunIn(ctx context.Context, pool *store.Pool, login, project string, continues *string) (Run, error) {
+	var hints *Context
+	if project != "" {
+		hints = &Context{Project: project}
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Run{}, err
 	}
 	defer tx.Rollback(ctx)
 	run, err := Create(ctx, tx, NewRun{
-		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Level: "standard", Mode: "ask", Continues: continues,
+		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Context: hints, Level: "standard", Mode: "ask", Continues: continues,
 	}, Grant{Kind: "header", Login: login})
 	if err != nil {
 		return Run{}, err

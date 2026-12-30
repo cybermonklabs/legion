@@ -14,6 +14,7 @@ import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts
 import type { CodexRollout, RolloutRead } from "./codex-history"
 import { CODEX_PROVIDER, codexRowDrawing } from "./codex-rows"
 import { CodexSubagentRollouts } from "./codex-subagent-rollouts"
+import { CodexToolFacts, codexToolDescriber } from "./codex-tool-kinds"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 import { CodexWork } from "./codex-work"
 
@@ -61,15 +62,17 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       return page === undefined || asked !== followed ? undefined : JSON.stringify(page)
     },
   })
+  const toolFacts = new CodexToolFacts()
   const publisher = new AgentStreamPublisher({
+    describeTools: codexToolDescriber((callId) => toolFacts.get(callId)),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
-  const childPages = new AgentStreamChildren()
   const childRollouts = new CodexSubagentRollouts(warn, (path) =>
     options.transcriptSources(session, path),
   )
+  const childPages = new AgentStreamChildren({ describeTools: childRollouts.describeTools })
   const childRecords = new Map<
     string,
     { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
@@ -112,6 +115,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       rollout?.drawn(row, source)
     },
     () => publishSettings(),
+    (nested) => toolFacts.nested(nested),
   )
 
   const publishSettings = (): void => {
@@ -152,6 +156,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     children = undefined
     firstRead = undefined
     drawing.forget()
+    toolFacts.clear()
     childRecords.clear()
     childPages.clear()
     childRollouts.clear()
@@ -168,6 +173,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         warn(`the live view could not read a work event — ${messageFor(error)}`)
       }
       if (firstRead === undefined) children?.follow(work.listed())
+      toolFacts.event(event)
       drawing.event(event, read)
     },
     attachRollout(next, codexHome) {
@@ -234,6 +240,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         hold.release()
       }
       children?.follow([])
+      toolFacts.clear()
       childRollouts.clear()
       childPages.clear()
       childRecords.clear()

@@ -14,6 +14,12 @@ import (
 func shortCardSourcesReadable(run string, viewer func() string) string {
 	id := store.CastableUUID("source.id")
 	held := func(kind string) string { return heldAccessFor(viewer, kind, "source.id", false) }
+	session, project := `true`, `true`
+	if viewer != nil {
+		session = `exists (select 1 from agent_sessions claimant where claimant.id = source.id and claimant.project_key is not null
+				and ` + access.ProjectClause("claimant.project_key", viewer()) + ` offset 0)`
+		project = access.ProjectClause("source.id", viewer())
+	}
 	return `not (` + graphstore.RunRowGoneSQL(run) + `) and not exists (
 		select 1 from (
 			select kind, item_id as id from going_request_sources where request_id = ` + run + `
@@ -31,6 +37,8 @@ func shortCardSourcesReadable(run string, viewer func() string) string {
 			when 'ask' then exists (select 1 from asks a where a.id = ` + id + `)` + held(graphstore.KindAsk) + `
 			when 'comment' then exists (select 1 from comments c where c.id = ` + id + `)` + held(graphstore.KindComment) + `
 			when 'message' then exists (select 1 from messages m where m.id = ` + id + `)` + held(graphstore.KindMessage) + `
+			when 'session' then ` + session + `
+			when 'project' then ` + project + `
 			else false end) is not true)`
 }
 
@@ -44,10 +52,10 @@ var (
 )
 
 // ShortCardSourcesReadable reports whether the short-answer run id still exists and is not
-// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read every model input, citation and post
-// of it, each of which must still exist. It asks for the withdrawal itself, since a post can be
-// deleted after the statement in which its caller read the run's state. A read of the run's node
-// makes the same decision in the statement that selects its frames (interactionFrames).
+// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read its inputs, citations and posts.
+// Item sources must still exist; a viewer that sees every row needs no session or project source
+// row. It asks for withdrawal itself, since a post can be deleted after its caller read the run's
+// state. The run's node makes the same decision while selecting its frames (interactionFrames).
 func ShortCardSourcesReadable(ctx context.Context, q store.Queryer, viewer model.Viewer, id string) (bool, error) {
 	statement, args := shortCardSourcesStatement(), []any{id}
 	if !access.SeesEveryRow(viewer) {

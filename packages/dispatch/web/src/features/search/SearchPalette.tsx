@@ -752,7 +752,8 @@ function PaletteDialog({
   const canAnswer = answersQuestions(capability);
   const asks =
     canAnswer && capability?.can_change === true && configured === true && login !== undefined;
-  const question = nextStep(searchText, keyOrTitle) === "ask";
+  const step = nextStep(searchText, keyOrTitle);
+  const question = step === "ask";
   const changeBar = usePlanBar({
     asks,
     canChange: capability?.can_change === true,
@@ -1042,7 +1043,8 @@ function PaletteDialog({
     } else if (event.key === "Enter" && (press !== "plain" || !event.shiftKey)) {
       event.preventDefault();
       if (event.repeat) return;
-      if (press === "plain" && capabilityWaits && searchText.length >= 2) {
+      const offerWaits = capabilityWaits && (step !== "search" || activeRow === undefined);
+      if (press === "plain" && offerWaits && searchText.length >= 2) {
         keptEnter.current = true;
       } else if (activeRow !== undefined) {
         selectRow(activeRow, press);
@@ -1143,8 +1145,14 @@ function PaletteDialog({
         value={changeBar.box?.value ?? query}
       />
       {runOpen ? (
-        <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
-          <Kbd>Enter</Kbd> {changeBar.box?.enter}
+        <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
+          {changeBar.box?.hint.enter === false ? (
+            changeBar.box.hint.words
+          ) : (
+            <>
+              <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
+            </>
+          )}
         </p>
       ) : null}
     </div>

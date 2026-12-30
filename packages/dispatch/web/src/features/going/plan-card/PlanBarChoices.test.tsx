@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -216,19 +216,26 @@ test("an untick lives through closing the bar while a correction is planned, and
   }
 });
 
-test("a reopened plan shows its untick at once, and Enter never sends the row ticked while the read is slow", async () => {
+test("a reopened plan shows its untick at once, Enter approves nothing while its read is still out, and then sends the row unticked", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
     changePlan(threeRows, { state: "approved" })
   );
+  const slow = Promise.withResolvers<void>();
   try {
     await planSeen(bar);
     await untickLast(bar);
     bar.reopen();
     await flush();
-    bar.readHold.current = Promise.withResolvers<void>().promise;
+    bar.readHold.current = slow.promise;
     await bar.user.click(screen.getByRole("button", { name: "Open" }));
     expect(ticked()).toEqual(["true", "true", "false"]);
+    await tick(700, 100);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(reviewed(bar, "run-1")).toEqual([]);
+    bar.readHold.current = undefined;
+    await act(async () => slow.resolve());
     await tick(700, 100);
     await bar.user.keyboard("{Enter}");
     await flush();

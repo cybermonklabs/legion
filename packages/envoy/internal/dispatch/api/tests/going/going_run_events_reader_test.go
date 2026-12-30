@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -260,8 +261,13 @@ func TestRefusedUndosOfOneRunTakeTurnsAtItsEvents(t *testing.T) {
 	if err != nil || len(landings) != 4 {
 		t.Fatalf("the run holds %d landings (%v), want 4", len(landings), err)
 	}
+	session, ok := auth.VerifySession(w.AliceCookie.Value, apitest.TestSigningKey)
+	if !ok {
+		t.Fatal("the fixture's session did not verify")
+	}
+	signIn := *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest, Login: session.Login, Generation: &session.Generation, Expires: &session.Expires})
 	keep := func(l goingplan.Landing) error {
-		return api.ServerKeepRefusedGoingUndoForTest(w.Server, ctx, run, apitest.CommandWitnessAlice, l, goingplan.UndoLine{Plan: l.Plan, Row: l.Row,
+		return api.ServerKeepRefusedGoingUndoForTest(w.Server, ctx, run, apitest.CommandWitnessAlice, signIn, l, goingplan.UndoLine{Plan: l.Plan, Row: l.Row,
 			Fields: []goingplan.UndoField{{Field: "title", Message: "kept; the write was refused"}}}, "kept; the write was refused")
 	}
 	for _, landing := range landings[:2] {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar run whose claim finds the run's grant gone now stops with the grant-ended words, not with no reason. The filters that a search answer repeats from its request no longer count as names the run read, so a reply after a search of a project its reader cannot see is no longer withheld for that."
+time: 2026-12-30T17:36:40Z
+custom:
+  Issue: INFRA-1588

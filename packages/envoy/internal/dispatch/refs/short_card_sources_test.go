@@ -258,3 +258,61 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 		}
 	})
 }
+
+// TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate: the source identities protect the answer
+// without appearing among its item frames. An unplaced claimant cannot authorize a private replay.
+func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedNodeAccess(t, ctx, database.Pool)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker) values
+		('known-public', 'PUB', true), ('known-hidden', 'PRIV', true), ('unplaced-claimant', null, true)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []struct {
+		name, kind, id    string
+		outsider, insider bool
+	}{
+		{"public session", "session", "known-public", true, true},
+		{"hidden session", "session", "known-hidden", false, true},
+		{"unplaced session", "session", "unplaced-claimant", false, false},
+		{"unknown session", "session", "unknown-claimant", false, false},
+		{"public project", "project", "PUB", true, true},
+		{"hidden project", "project", "PRIV", false, true},
+		{"unknown project", "project", "UNKNOWN", false, false},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			run, frames := seedShortCardReplayRun(t, ctx, tx, accessInsider)
+			if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`,
+				run, source.kind, source.id); err != nil {
+				t.Fatal(err)
+			}
+			for _, reader := range []struct {
+				name   string
+				viewer model.Viewer
+				want   bool
+			}{
+				{"public deployment", model.Viewer{Open: true}, true},
+				{"server", *model.ServerViewer, true},
+				{"outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+				{"insider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB", "PRIV"}}, source.insider},
+				{"limited outsider", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+			} {
+				if got, err := ShortCardSourcesReadable(ctx, tx, reader.viewer, run); err != nil || got != reader.want {
+					t.Errorf("%s replays %s: %t, %v, want %t", reader.name, source.name, got, err, reader.want)
+				}
+			}
+			public := accessInsider
+			public.Viewer = &model.Viewer{Open: true}
+			if got, err := interactionFrames(ctx, tx, public, run); err != nil || !reflect.DeepEqual(got, frames) {
+				t.Errorf("public frames are %+v, %v, want unchanged %+v with no claimant source item", got, err, frames)
+			}
+		})
+	}
+}

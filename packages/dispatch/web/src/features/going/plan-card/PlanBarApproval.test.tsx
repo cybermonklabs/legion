@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
@@ -351,6 +351,41 @@ test("an approval Dispatch does not answer ends after a bound with words, and Ap
     expect(
       screen.getByRole("button", { name: "Approve 3 changes" }).getAttribute("aria-busy")
     ).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an approval's late answer does not take back the changes a newer read has shown as made", async () => {
+  const bar = openBar();
+  const late = Promise.withResolvers<unknown>();
+  bar.answers.set(`PUT ${REVIEW}`, () => late.promise);
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        threeRows.map((row) => ({ ...row, state: "done" as const })),
+        { state: "done" }
+      ),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().textContent).toContain("Made 3 changes");
+    bar.readFault.current = new TypeError("Failed to fetch");
+    await act(async () =>
+      late.resolve(
+        changePlan(
+          threeRows.map((row) => ({ ...row, state: "approved" as const })),
+          { state: "approved" }
+        )
+      )
+    );
+    await flush();
+    expect(runView().textContent).toContain("Made 3 changes");
   } finally {
     bar.restore();
   }

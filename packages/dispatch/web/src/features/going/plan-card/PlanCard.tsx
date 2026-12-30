@@ -809,6 +809,7 @@ function PlanFoot({
       body = (
         <>
           <Button
+            data-plan-approve=""
             enterKey
             onClick={model.approve}
             pending={busy && model.busy === "approve"}
@@ -914,7 +915,12 @@ export function PlanList({
       event.preventDefault();
       const next = ticks[(at + (event.key === "ArrowDown" ? 1 : -1) + ticks.length) % ticks.length];
       next?.focus();
-    } else if (event.key === "Enter" && (at !== -1 || event.target instanceof HTMLInputElement)) {
+    } else if (
+      event.key === "Enter" &&
+      (at !== -1 ||
+        event.target instanceof HTMLInputElement ||
+        (event.target instanceof HTMLElement && event.target.hasAttribute("data-plan-approve")))
+    ) {
       event.preventDefault();
       const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
       if (plain && !event.repeat) model.enter();
@@ -935,7 +941,7 @@ export function PlanList({
     <section
       aria-label="Plan"
       className={`rounded-md border ${borderDefault}`}
-      data-plan-now={now ? "" : undefined}
+      data-plan-now={now ? `${plan.plan}:${plan.version}` : undefined}
       onKeyDown={onKeyDown}
     >
       <header

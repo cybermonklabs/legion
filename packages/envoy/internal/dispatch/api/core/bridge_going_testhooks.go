@@ -29,6 +29,10 @@ var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
 
 func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
 
+func AgentListenerRunTimeForTest(v *AgentListener) *time.Duration { return &v.runTime }
+
+func AgentListenerCallTimeForTest(v *AgentListener) *time.Duration { return &v.callTime }
+
 var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
 type AgentResponseForTest = AgentResponse
@@ -165,6 +169,26 @@ func QuestionWorkChangeWorkForTest(v *QuestionWork) *changeWork { return v.chang
 const SourceProjectForTest = sourceProject
 
 var WithoutWordsForTest = WithoutWords
+
+func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
+	return &PlanBackend{Writer: f.Writer, Holders: f.Holders}
+}
+
+func NewPlanHolderForTest(f PlanHolderFieldsForTest) *PlanHolder {
+	return &PlanHolder{judged: f.Judged, err: f.Err}
+}
+
+var PlanBackendClaimPermittedForTest = (*PlanBackend).claimPermitted
+
+type PlanBackendFieldsForTest struct {
+	Writer  IssueWriter
+	Holders map[string]PlanHolder
+}
+
+type PlanHolderFieldsForTest struct {
+	Judged Judgement
+	Err    error
+}
 
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}

@@ -847,6 +847,15 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 		t.Fatal("revoked takeover returned the run")
 	}
 	assertAgentClaimEnded(t, listener, run, instance, agentwire.StateStopped)
+	var stopReason, endReason string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(stop_reason, ''),
+		(select coalesce(data->>'reason', '') from going_run_events where run_id = r.id and name = 'end')
+		from going_runs r where id = $1`, run).Scan(&stopReason, &endReason); err != nil {
+		t.Fatal(err)
+	}
+	if want := "GRANT_ENDED: this run no longer holds the credential it acts with"; stopReason != want || endReason != want {
+		t.Fatalf("a run whose grant is gone stopped with %q and an end event with %q; want %q in both", stopReason, endReason, want)
+	}
 	next := apitest.StartCommandBarRun(t, mux, "alice")
 	claim, err = client.Claim(ctx, agentwire.ClaimRequest{Instance: instance})
 	if err != nil || claim.Run == nil || claim.Run.ID != next {
