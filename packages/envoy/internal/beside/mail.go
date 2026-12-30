@@ -49,6 +49,9 @@ type MailConfig struct {
 	// Reported tells Dispatch that a person's message is in the conversation, or why it never goes in. It
 	// answers false when the program ends before that.
 	Reported func(message string, attempt int, refused string) bool
+	// Run answers a side question or runs a person's command, and tells Dispatch the result. It answers
+	// false when the program ends before that.
+	Run func(Errand) bool
 	// Reply answers a frame of the listener with one of the bus.RelayReply words.
 	Reply func(subject, word string)
 	// Stored reads a message from Dispatch, and answers nil where Dispatch has none for this agent.
@@ -247,6 +250,10 @@ func (m *Mail) take(d *delivery, data []byte) {
 			}
 			return
 		}
+		if d.event.sideQuestion() {
+			m.run(d, d.event.errand())
+			return
+		}
 	}
 	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic, ""))}
 	switch {
@@ -285,6 +292,17 @@ func (m *Mail) put(d *delivery, message Message) {
 			}
 		}()
 	})
+}
+
+// run hands over what does not go into the conversation. The caller holds m.mu.
+func (m *Mail) run(d *delivery, errand Errand) {
+	go func() {
+		if m.cfg.Run(errand) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.close(d)
+		}
+	}()
 }
 
 // close confirms a message to the listener. The caller holds m.mu.
@@ -356,11 +374,26 @@ func (m *Mail) askDispatch(ctx context.Context) {
 
 func (m *Mail) person(d *delivery, stored *StoredMessage) {
 	message := Message{ID: firstOf(stored.version(), d.event.Payload.ID)}
+	errand := d.event.errand()
+	byPerson := stored.byPersonFor(m.cfg.Session)
+	if stored != nil {
+		errand.Text = stored.Body
+	}
+	if byPerson {
+		errand.Writer = "person:" + stored.Author.ID
+	}
 	switch {
 	case stored.gone():
 		m.close(d)
 		return
-	case stored.byPersonFor(m.cfg.Session):
+	case d.event.sideQuestion():
+		m.run(d, errand)
+		return
+	case byPerson && commandOf(stored.Body) != "":
+		errand.Command, errand.ID = commandOf(stored.Body), message.ID
+		m.run(d, errand)
+		return
+	case byPerson:
 		message.Writer, message.Blocks = "person:"+stored.Author.ID, append(textBlocks(stored.Body), stored.Pictures...)
 	default:
 		message.Blocks = textBlocks(cardText(d.envelope, d.topic, notConfirmed))

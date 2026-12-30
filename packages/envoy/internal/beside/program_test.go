@@ -77,9 +77,15 @@ type pod struct {
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
 	t.Helper()
+	return startPodWith(t, dispatch, func(*hub) {})
+}
+
+func startPodWith(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
 	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
+	change(p.hub)
 	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
