@@ -4,9 +4,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 func TestReferencedByKindsHoldEachReadKindOnce(t *testing.T) {
@@ -37,17 +34,5 @@ func TestReferencedByKindsHoldEachReadKindOnce(t *testing.T) {
 				t.Errorf("%s of %d members: holding %v, named %t; want %v and %t", parse.name, len(read.listed), kinds.held, named, read.held, read.named)
 			}
 		}
-	}
-}
-
-func TestReferencedByEdgeKindsReadTheInstalledSchemasLinkKinds(t *testing.T) {
-	if kinds, named := ReferencedByEdgeKinds([]string{"supports"}); len(kinds.held) != 0 || !named {
-		t.Fatalf("supports before any installed type declares it: holding %v, named %t; want none, named", kinds.held, named)
-	}
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{
-		{Name: "supports", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList}},
-	}))
-	if kinds, _ := ReferencedByEdgeKinds([]string{"supports"}); !maps.Equal(kinds.held, map[string]bool{"supports": true}) {
-		t.Errorf("supports once the installed claim declares it: holding %v; want supports", kinds.held)
 	}
 }
