@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,6 +186,9 @@ func TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad(t *testing.T) {
 		"a schedule of 59 factors":      {beside, scheduled(func(d *mixScheduleDocument) { d.Factors = d.Factors[:59] }), "factors holds 59 minutes, not 60"},
 		"a schedule whose mean is 2":    {beside, scheduled(func(d *mixScheduleDocument) { d.Factors = slices.Repeat([]float64{2}, 60) }), "factors[0] is 2, not"},
 		"a schedule that ends too soon": {beside, scheduled(func(*mixScheduleDocument) {}, "-schedule-start-minute", "1"), "would cross the end of source minute 59"},
+		"a schedule too short to end":   {beside, scheduled(func(*mixScheduleDocument) {}, "-duration", "19m59s"), "-duration 19m59s is under -lead, -wait and -tail together (20m0s)"},
+		"a schedule that just fits":     {beside, scheduled(func(*mixScheduleDocument) {}, "-duration", "20m"), "holds the journal of another run"},
+		"no schedule, and too short":    {beside, append(slices.Clone(load), "-duration", "10m"), "holds the journal of another run"},
 		"another run's journal":         {beside, scheduled(func(*mixScheduleDocument) {}), "holds the journal of another run"},
 		"no instance":                   {with(own, "-instance", ""), load, "required: -instance"},
 		"an instance off prefix":        {with(own, "-instance", "main"), load, "scratch-"},
@@ -458,7 +462,7 @@ func scheduleFailover(t *testing.T, r *failoverRecord, later string, minutes ...
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(`{"load": {"schedule": {"name": "schedule-2026-12-29T06.json", "sha256": "5c", "hour": "2026-12-29T06:00:00Z", "start_minute": 0, `+
+	if err := json.Unmarshal([]byte(`{"load": {"schedule": {"name": "schedule-2026-12-29T06.json", "sha256": "5c", "hour": "2026-12-29T06:00:00Z", "start_minute": 0, "planned_failover_minute": 29, `+
 		`"planned_ns": 3600000000000, "window_start": "2026-12-29T06:29:50Z", "write_share": 0.25, "minutes_sent": 60, "probe_nonce": 123456789, "minutes": `+string(rows)+`}}, `+
 		`"later_failures": [`+later+`]}`), r); err != nil {
 		t.Fatal(err)
@@ -518,6 +522,144 @@ func TestAScheduledFailoverIsJudgedByTheWritesItsMinutesOffered(t *testing.T) {
 			}
 		}
 	}
+
+	r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, gone)
+	r.Load.Window = whole
+	scheduleFailover(t, r, "", hourOffering(nil)...)
+	if err := json.Unmarshal([]byte(`{"times": {"servers": [{"name": "web-0", "last_failed": "2026-12-29T07:02:39Z", "returned_after_load": "2026-12-29T07:02:41.5Z"}]}}`), r); err != nil {
+		t.Fatal(err)
+	}
+	r.judge()
+	if said := strings.Join(r.Failures, "\n"); r.Verdict != failoverFailed || !strings.Contains(said, "web-0") || !strings.Contains(said, "07:02:41.5") {
+		t.Errorf("a server that served again only after the load that follows: %s for %q, want a failure that names its return at 07:02:41.5", r.Verdict, said)
+	}
+}
+
+func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testing.T) {
+	t.Parallel()
+	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
+	gone := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 200, false})
+	const route = "GET /api/v1/search"
+	for name, c := range map[string]struct {
+		server  []failoverProbe
+		sent    map[int]int64
+		route   mixEntryRecord
+		verdict string
+		why     []string
+		report  []string
+	}{
+		"95% of a minute before the failover": {server: well, sent: map[int]int64{12: 2280}, verdict: failoverPassed},
+		"less than that before the failover":  {server: well, sent: map[int]int64{12: 2279}, verdict: failoverNotJudged, why: []string{"minute 12", "2279", "2400"}},
+		"less than that after the tail":       {server: well, sent: map[int]int64{33: 1200}, verdict: failoverNotJudged, why: []string{"minute 33", "1200", "2400"}},
+		"less than that from the failover to the tail's end": {server: well, sent: map[int]int64{30: 100, 31: 0, 32: 1200}, verdict: failoverPassed,
+			report: []string{"30: 100 of 2400", "31: 0 of 2400", "32: 1200 of 2400"}},
+		"a route short of more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 100, Sent: 44, Unmeasured: true},
+			verdict: failoverNotJudged, why: []string{route, "44", "100"}},
+		"a route short of no more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 100, Sent: 45, Unmeasured: true},
+			verdict: failoverPassed, report: []string{"`" + route + "`: 45 of 100, not judged"}},
+		"less than that, and a server that stays away": {server: gone, sent: map[int]int64{12: 1200}, verdict: failoverFailed, why: []string{"web server web-0", "minute 12"}},
+	} {
+		minutes := hourOffering(nil)
+		for i, sent := range c.sent {
+			minutes[i].Sent = sent
+		}
+		c.route.Name, c.route.PerSecond = route, 30
+		text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "warmup": warmupRecord{End: time.Date(2026, 12, 29, 6, 29, 50, 0, time.UTC)},
+			"window": windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)},
+			"mix":    map[string]any{"entries": []mixEntryRecord{c.route, {Kind: kindWrite, PerSecond: 10}}, "schedule": mixScheduleRecord{Minutes: minutes}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "summary.json")
+		if err := os.WriteFile(path, text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := &failoverRun{lg: newLogger("failover", os.Stderr), record: recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, c.server)}
+		scheduleFailover(t, r.record, "")
+		r.readLoad(path)
+		r.record.judge()
+		if r.record.Verdict != c.verdict {
+			t.Errorf("%s: %s (failed: %v, not judged: %v), want %s", name, r.record.Verdict, r.record.Failures, r.record.Unjudged, c.verdict)
+		}
+		said := strings.Join(slices.Concat(r.record.Failures, r.record.Unjudged), "\n")
+		for _, why := range c.why {
+			if !strings.Contains(said, why) {
+				t.Errorf("%s: the verdict's reasons are %q, want them to name %q", name, said, why)
+			}
+		}
+		report := r.record.markdown()
+		for _, want := range c.report {
+			if !strings.Contains(report, want) {
+				t.Errorf("%s: the report does not say %q:\n%s", name, want, report)
+			}
+		}
+	}
+}
+
+func TestAScheduledFailoverRunThatIsStoppedSaysSo(t *testing.T) {
+	t.Parallel()
+	const why = "the run was stopped before the load's end"
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	ended := make(chan error, 1)
+	ended <- nil
+	for name, loadEnded := range map[string]chan error{"a load that still runs": make(chan error), "a load that has ended since": ended} {
+		r := &failoverRun{lg: newLogger("failover", os.Stderr)}
+		if cut := r.wholeWindow(stopped, loadEnded); cut == nil || cut.why != why {
+			t.Errorf("%s: a signal cut the run short with %+v, want it to say %q", name, cut, why)
+		}
+	}
+	for name, c := range map[string]struct {
+		server  []failoverProbe
+		verdict string
+	}{
+		"every server back":        {probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true}), failoverNotJudged},
+		"a server that stays away": {probesOf(probeSpan{-2, 2, true}, probeSpan{2, 200, false}), failoverFailed},
+	} {
+		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, c.server)
+		r.Load.Window = windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)}
+		scheduleFailover(t, r, "", hourOffering(nil)...)
+		r.Interrupted = why
+		r.judge()
+		if r.Verdict != c.verdict || !slices.Contains(r.Unjudged, why) {
+			t.Errorf("a signal after the tail, with %s: %s (failed: %v, not judged: %v), want %s and the signal named", name, r.Verdict, r.Failures, r.Unjudged, c.verdict)
+		}
+	}
+}
+
+func TestALaterFailureCountsTheOldServersAnswers(t *testing.T) {
+	t.Parallel()
+	type laterFailed struct {
+		Name        string    `json:"name"`
+		Failed      int       `json:"failed_probes"`
+		First       time.Time `json:"first"`
+		Last        time.Time `json:"last"`
+		FirstReason string    `json:"first_reason"`
+		LastReason  string    `json:"last_reason"`
+	}
+	before, after := databaseServer{Started: *failoverSecond(-600)}, databaseServer{Started: *failoverSecond(19)}
+	direct, proxied := &databaseWatch{}, &databaseWatch{}
+	direct.add(*failoverSecond(200), *failoverSecond(200.1), before, before, nil)
+	direct.add(*failoverSecond(210), *failoverSecond(210.1), before, databaseServer{}, errors.New("connection refused"))
+	direct.add(*failoverSecond(220), *failoverSecond(220.1), before, after, nil)
+	direct.add(*failoverSecond(301), *failoverSecond(301.1), before, databaseServer{}, errors.New("sent after the window"))
+	proxied.add(*failoverSecond(230), *failoverSecond(230.1), before, before, nil)
+	server := &webWatch{webServer: webServer{name: "web-0"}}
+	server.reads.answers = probesOf(probeSpan{200, 300, true})
+	text, err := json.Marshal((&failoverProbes{direct: direct, proxied: proxied, servers: []*webWatch{server}}).failures(*failoverSecond(300)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []laterFailed
+	if err := json.Unmarshal(text, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := []laterFailed{
+		{"the database at its own address", 2, *failoverSecond(200), *failoverSecond(210), "the old server answered", "connection refused"},
+		{"the database through the Auth Proxy", 1, *failoverSecond(230), *failoverSecond(230), "the old server answered", "the old server answered"},
+	}; !slices.Equal(got, want) {
+		t.Errorf("the probes after the load that follows count as %+v, want %+v", got, want)
+	}
 }
 
 func TestAScheduledFailoverNamesItsMinutesFactorAndRates(t *testing.T) {
@@ -559,7 +701,7 @@ func TestAScheduledFailoverNamesItsMinutesFactorAndRates(t *testing.T) {
 		t.Errorf("the failover's minute reads as %+v, want source minute 30, factor 1.25, 50 requests/s offered and 0.2 writes/s acknowledged", got)
 	}
 	report := r.markdown()
-	for _, want := range []string{"source minute 30", "factor 1.25", "0.20 writes/s", "60 of the 60 minutes", "1h0m0s"} {
+	for _, want := range []string{"source minute 30", "planned for source minute 29", "factor 1.25", "0.20 writes/s", "60 of the 60 minutes", "1h0m0s", "4 of them from the run's own probes"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the report does not say %q:\n%s", want, report)
 		}

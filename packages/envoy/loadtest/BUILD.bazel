@@ -101,8 +101,11 @@ _DURABLE_PROBE_CASES = [
 _FAILOVER_CASES = [
     "TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad",
     "TestAGateChangeThatNoWriteExplainsIsCounted",
+    "TestALaterFailureCountsTheOldServersAnswers",
     "TestAScheduledFailoverIsJudgedByTheWritesItsMinutesOffered",
+    "TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered",
     "TestAScheduledFailoverNamesItsMinutesFactorAndRates",
+    "TestAScheduledFailoverRunThatIsStoppedSaysSo",
     "TestAScheduledLoadIsReadByWhatItsMinutesOffered",
     "TestAWriteNearTheFailoverIsJudgedByWhatOutlivedTheOldServer",
     "TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson",

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,8 +255,9 @@ func failoverDrillMix(keys []string) mixDocument {
 		}}
 }
 
-func startProxyStandIn(t *testing.T, instance localInstance) string {
+func startProxyStandIn(t *testing.T, instance localInstance) (address string, refuse func(time.Duration)) {
 	t.Helper()
+	var refusesUntil atomic.Int64
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +268,10 @@ func startProxyStandIn(t *testing.T, instance localInstance) string {
 			client, err := listener.Accept()
 			if err != nil {
 				return
+			}
+			if time.Now().UnixNano() < refusesUntil.Load() {
+				_ = client.Close()
+				continue
 			}
 			go func() {
 				defer client.Close()
@@ -285,7 +291,7 @@ func startProxyStandIn(t *testing.T, instance localInstance) string {
 			}()
 		}
 	}()
-	return listener.Addr().String()
+	return listener.Addr().String(), func(lasts time.Duration) { refusesUntil.Store(time.Now().Add(lasts).UnixNano()) }
 }
 
 func startListenerStandIn(t *testing.T) string {
@@ -346,17 +352,38 @@ func startFailoverDispatch(t *testing.T, databaseURL, natsURL string) (base stri
 	}
 }
 
+// An embedded bytes.Buffer would take the command's output by its own ReadFrom, past this Write.
+type tailWatch struct {
+	said bytes.Buffer
+	tail func()
+}
+
+func (w *tailWatch) Write(text []byte) (int, error) {
+	n, err := w.said.Write(text)
+	if w.tail != nil && bytes.Contains(w.said.Bytes(), []byte("; the load goes on for ")) {
+		w.tail()
+		w.tail = nil
+	}
+	return n, err
+}
+
 func failoverLoadgen(t *testing.T, args ...string) (status int, stdout, stderr string) {
 	t.Helper()
+	return failoverLoadgenWithTail(t, nil, args...)
+}
+
+func failoverLoadgenWithTail(t *testing.T, tail func(), args ...string) (status int, stdout, stderr string) {
+	t.Helper()
 	command := failoverCommand(t, failoverProgram(t, failoverLoadgenEnv), args...)
-	var out, errs bytes.Buffer
+	var out bytes.Buffer
+	errs := tailWatch{tail: tail}
 	command.Stdout, command.Stderr = &out, &errs
 	err := command.Run()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatal(err)
 	}
-	return command.ProcessState.ExitCode(), out.String(), errs.String()
+	return command.ProcessState.ExitCode(), out.String(), errs.said.String()
 }
 
 func readFailoverTestRecord(t *testing.T, dir string) *failoverRecord {
@@ -372,12 +399,14 @@ type failoverDrill struct {
 	dir      string
 	instance localInstance
 	proxy    string
+	refuse   func(time.Duration)
 	target   []string
 }
 
 func newFailoverDrill(t *testing.T, instance localInstance, earlier string) failoverDrill {
 	t.Helper()
-	d := failoverDrill{dir: t.TempDir(), instance: instance, proxy: startProxyStandIn(t, instance)}
+	d := failoverDrill{dir: t.TempDir(), instance: instance}
+	d.proxy, d.refuse = startProxyStandIn(t, instance)
 	d.target = []string{"-instance", instance.name, "-instance-prefix", "scratch-", "-prod-address", "192.0.2.1", "-proxy-address", d.proxy,
 		"-dsn-file", d.file(t, "dsn", instance.dsn(failoverDatabase)), "-earlier-instance", failoverTestEarlier, "-earlier-dsn-file", d.file(t, "earlier-dsn", earlier)}
 	return d
@@ -494,9 +523,10 @@ type scheduledDrill struct {
 	saved  struct {
 		Load struct {
 			Schedule struct {
-				Planned     time.Duration `json:"planned_ns"`
-				MinutesSent int           `json:"minutes_sent"`
-				Failover    struct {
+				Planned       time.Duration `json:"planned_ns"`
+				PlannedMinute *int          `json:"planned_failover_minute"`
+				MinutesSent   int           `json:"minutes_sent"`
+				Failover      struct {
 					Minute       int     `json:"minute"`
 					Factor       float64 `json:"factor"`
 					Acknowledged float64 `json:"acknowledged_writes_per_s"`
@@ -504,15 +534,18 @@ type scheduledDrill struct {
 			} `json:"schedule"`
 		} `json:"load"`
 		Later []struct {
-			Name   string `json:"name"`
-			Failed int    `json:"failed_probes"`
+			Name        string    `json:"name"`
+			Failed      int       `json:"failed_probes"`
+			First       time.Time `json:"first"`
+			FirstReason string    `json:"first_reason"`
+			LastReason  string    `json:"last_reason"`
 		} `json:"later_failures"`
 	}
 }
 
 // Each of the schedule's other minutes counts 2 requests, and the drill's whole window lies in its
 // first, which counts first.
-func runScheduledDrill(t *testing.T, first int64, duration string, after func(localInstance) string) scheduledDrill {
+func runScheduledDrill(t *testing.T, first int64, duration string, after func(localInstance) string, tail func(failoverDrill)) scheduledDrill {
 	t.Helper()
 	phase := failoverPhase(t)
 	d, _, webs, load := stageFailoverDrill(t, phase)
@@ -522,7 +555,7 @@ func runScheduledDrill(t *testing.T, first int64, duration string, after func(lo
 	args[slices.Index(args, "-failover-command")+1] += after(d.instance)
 	var run scheduledDrill
 	var said string
-	run.status, run.report, said = failoverLoadgen(t, args...)
+	run.status, run.report, said = failoverLoadgenWithTail(t, func() { tail(d) }, args...)
 	phase("the run")
 	t.Logf("the run exited %d; it said:\n%s\nand reported:\n%s", run.status, said[max(0, len(said)-12000):], run.report)
 	run.record = readFailoverTestRecord(t, out)
@@ -538,9 +571,11 @@ func runScheduledDrill(t *testing.T, first int64, duration string, after func(lo
 
 func nothingAfter(localInstance) string { return "" }
 
+func nothingInTheTail(failoverDrill) {}
+
 //nolint:paralleltest // it measures times that another test's load on the machine would move.
 func TestAScheduledFailoverRunDrivesItsWholeWindow(t *testing.T) {
-	run := runScheduledDrill(t, 3, "30s", nothingAfter)
+	run := runScheduledDrill(t, 3, "30s", nothingAfter, nothingInTheTail)
 	if run.status != 0 || run.record.Verdict != failoverPassed {
 		t.Errorf("the run exited %d with %s (failed: %v, not judged: %v), want a pass", run.status, run.record.Verdict, run.record.Failures, run.record.Unjudged)
 	}
@@ -555,6 +590,9 @@ func TestAScheduledFailoverRunDrivesItsWholeWindow(t *testing.T) {
 	if at := schedule.Failover; at.Minute != 0 || at.Factor < 1.48 || at.Factor > 1.49 || at.Acknowledged <= 0 {
 		t.Errorf("the failover's minute reads as %+v, want source minute 0 at a factor of about 1.488 with writes acknowledged", at)
 	}
+	if at := schedule.PlannedMinute; at == nil || *at != 0 {
+		t.Errorf("the failover's planned minute reads as %v, want source minute 0", at)
+	}
 	if len(run.saved.Later) != 0 {
 		t.Errorf("the run counts %+v as failing again, want none", run.saved.Later)
 	}
@@ -562,7 +600,7 @@ func TestAScheduledFailoverRunDrivesItsWholeWindow(t *testing.T) {
 
 //nolint:paralleltest // it measures times that another test's load on the machine would move.
 func TestAScheduledFailoverRunDoesNotBlameTheServerForAMinuteWithoutLoad(t *testing.T) {
-	run := runScheduledDrill(t, 0, "30s", nothingAfter)
+	run := runScheduledDrill(t, 0, "30s", nothingAfter, nothingInTheTail)
 	if run.status != failoverExitNotJudged || run.record.Verdict != failoverNotJudged || len(run.record.Failures) > 0 {
 		t.Errorf("the run exited %d with %s (failed: %v), want %d and no failure", run.status, run.record.Verdict, run.record.Failures, failoverExitNotJudged)
 	}
@@ -581,19 +619,23 @@ func TestAScheduledFailoverRunDoesNotBlameTheServerForAMinuteWithoutLoad(t *test
 func TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow(t *testing.T) {
 	run := runScheduledDrill(t, 3, "32s", func(instance localInstance) string {
 		return " && { (sleep 13; " + instance.stopCommand("fast") + "; sleep " + strconv.Itoa(int(failoverTestOutage.Seconds())) + "; " + instance.startCommand() + ") >/dev/null 2>&1 & }"
-	})
+	}, func(d failoverDrill) { d.refuse(750 * time.Millisecond) })
 	if run.status != failoverExitNotJudged || run.record.Verdict != failoverNotJudged || len(run.record.Failures) > 0 {
 		t.Errorf("the run exited %d with %s (failed: %v), want %d and no failure", run.status, run.record.Verdict, run.record.Failures, failoverExitNotJudged)
 	}
 	var webs, databases int
 	for _, later := range run.saved.Later {
+		if later.Failed <= 0 || later.FirstReason == "" || later.LastReason == "" {
+			t.Errorf("%+v is listed as failing again, want its failed probes and the reason of the first and the last", later)
+		}
 		switch {
-		case later.Failed <= 0:
-			t.Errorf("%+v is listed as failing again, with no failed probe", later)
 		case strings.Contains(later.Name, "web server"):
 			webs++
 		case strings.Contains(later.Name, "database"):
 			databases++
+		}
+		if asked := run.record.Load.Asked; strings.Contains(later.Name, "Auth Proxy") && !later.First.Before(asked) {
+			t.Errorf("the database through the Auth Proxy failed again first at %s, want the refusals counted that came before the load after the failover ended at %s", later.First, asked)
 		}
 	}
 	if webs != 2 || databases != 2 {
