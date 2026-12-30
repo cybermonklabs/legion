@@ -57,6 +57,15 @@ const repositoryIds: Readonly<Record<string, number>> = {
   [sweepRepo]: 258_001,
 };
 
+function withBaseSHAs(pulls: Record<string, FakePullRequest>): Record<string, FakePullRequest> {
+  return Object.fromEntries(
+    Object.entries(pulls).map(([number, pull]) => [
+      number,
+      { ...pull, base_sha: pull.base_sha ?? baseSHAs[pull.base_ref ?? "main"] },
+    ])
+  );
+}
+
 const heldCommits = {
   comparedHeadA: "a1".repeat(20),
   comparedHeadA2: "a2".repeat(20),
@@ -81,6 +90,12 @@ const commits = {
   ...heldCommits,
   mainHead: "7".repeat(40),
   hidden: "8".repeat(40),
+  releaseOldBase: "9".repeat(40),
+};
+
+const baseSHAs: Readonly<Record<string, string>> = {
+  main: commits.mainHead,
+  "release/old": commits.releaseOldBase,
 };
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
@@ -168,8 +183,6 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-const baseCommit = "ba5e".repeat(10);
-
 function repositoryId(repository: string): number {
   const id = repositoryIds[repository];
   if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
@@ -179,11 +192,12 @@ function repositoryId(repository: string): number {
 function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
   const repository = payload.repo ?? repo;
   const number = payload.number;
-  if (number === undefined || number === "")
-    throw new Error("the fixture names no pull request number");
+  if (number === undefined || !/^[1-9][0-9]*$/.test(number))
+    throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
   const id = repositoryId(repository);
+  const base = baseSHAs[payload.base_ref ?? "main"];
   return {
-    base_sha: baseCommit,
+    ...(base === undefined ? {} : { base_sha: base }),
     ...payload,
     pull_repository_id: String(id),
     pull_request_id: String(pullRequestIdOf(id, Number(number))),
@@ -357,6 +371,7 @@ interface FakePullRequest {
   readonly state: string;
   readonly title: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly head_ref?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -389,14 +404,14 @@ async function seedRepositories(
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
-        commits: Object.values(heldCommits),
+        commits: [...Object.values(heldCommits), commits.releaseOldBase],
         commit_pulls: githubCommitPulls,
         contents: "read",
         database_id: repositoryId(repo),
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
-        pulls: githubPulls,
+        pulls: withBaseSHAs(githubPulls),
       },
       [hiddenRepo]: {
         contents: "read",
@@ -406,12 +421,13 @@ async function seedRepositories(
       },
       [sweepRepo]: {
         actions: "read",
+        commits: [commits.mainHead],
         contents: "read",
         database_id: repositoryId(sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
-        pulls: sweepGithubPulls,
+        pulls: withBaseSHAs(sweepGithubPulls),
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
