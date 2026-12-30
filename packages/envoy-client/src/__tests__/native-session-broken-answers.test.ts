@@ -98,3 +98,17 @@ test("other_mailbox counts for nothing where the read named none", () => {
   expect(sent).toEqual([5_000, 15_000, 35_000]);
   expect(asked(rig)).toEqual({ after: new Map() });
 });
+
+test.each(["mail", "receipt", "refuse"] as const)(
+  "other_mailbox counts for nothing where it names the mailbox that the call itself has named: %s",
+  (verb) => {
+    const rig = comes(idle(), copy(1)).word("m1", verb === "refuse" ? "never" : "handled");
+    if (verb === "mail") beat(rig, known(3n));
+    const before = rig.calls(verb).length;
+    const told = heartbeatMail(rig.state);
+    answerTo(rig, rig.last(verb), { refusal: { code: "other_mailbox", mailbox_id: "m1" } });
+    expect(heartbeatMail(rig.advance(4_999).state)).toEqual(told);
+    expect(rig.calls(verb)).toHaveLength(before);
+    expect(rig.advance(5_000).calls(verb)).toHaveLength(before + 1);
+  }
+);
