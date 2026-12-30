@@ -369,6 +369,20 @@ for (const config of WINDOWS) {
       "line"
     );
     expect(await readersLine(card)).toEqual(place);
+
+    await line(card).click();
+    await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "open");
+    const copy = foot(card).locator("[data-reply] [data-copy-ref] button").last();
+    await copy.focus();
+    await expect(copy, "a control of a reply holds the focus").toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(conversation(card), "Escape on a reply's control closes it").toHaveAttribute(
+      "data-foot-conversation",
+      "line"
+    );
+    await expect(line(card), "the focus goes to the line").toBeFocused();
+    await twoFrames(page);
+    expect(await readersLine(card), "the focus moves no line").toEqual(place);
   });
 }
 

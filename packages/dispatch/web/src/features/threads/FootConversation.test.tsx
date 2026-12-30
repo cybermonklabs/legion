@@ -450,6 +450,51 @@ test("closed, the line reads the newest reply's author, age and start, the unrea
   view.unmount();
 });
 
+function withReplyControls(): ReactNode {
+  return (
+    <Pane>
+      <FootConversation count={14} newest={NEWEST} threadId="thread-1" unread={false}>
+        <button type="button">Copy reference</button>
+        <a href="#lease">The lease window</a>
+      </FootConversation>
+    </Pane>
+  );
+}
+
+for (const [role, name] of [
+  ["button", "Copy reference"],
+  ["link", "The lease window"],
+] as const) {
+  test(`Escape on a reply's ${role} folds the conversation and puts the focus on its line, with no scroll`, async () => {
+    const view = render(withReplyControls());
+    const focused = spyOn(HTMLElement.prototype, "focus");
+    try {
+      act(() => screen.getByRole(role, { name }).focus());
+      focused.mockClear();
+      await userEvent.setup().keyboard("{Escape}");
+      expect(form(view)).toBe("line");
+      expect(document.activeElement).toBe(screen.getByRole("button", { expanded: false }));
+      expect(focused.mock.calls).toEqual([[{ preventScroll: true }]]);
+    } finally {
+      focused.mockRestore();
+      view.unmount();
+    }
+  });
+}
+
+test("a pane that gets too short for the conversation puts the focus of a reply's control on the line", () => {
+  const view = render(withReplyControls());
+  try {
+    act(() => screen.getByRole("link", { name: "The lease window" }).focus());
+    sizes.pane = 500;
+    resized(column(view));
+    expect(form(view)).toBe("line");
+    expect(document.activeElement).toBe(screen.getByRole("button", { expanded: false }));
+  } finally {
+    view.unmount();
+  }
+});
+
 const ASK: Ask = {
   anchor: null,
   answer: { at: "2026-09-09T01:00:00Z", selected: [], text: "Done.", user: "alice" },

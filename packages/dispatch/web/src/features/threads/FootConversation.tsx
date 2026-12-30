@@ -71,11 +71,21 @@ function engagedIn(foot: HTMLElement): boolean {
   );
 }
 
+interface FootParts {
+  readonly area: RefObject<HTMLElement | null>;
+  readonly line: RefObject<HTMLElement | null>;
+}
+
+function handFocusToTheLine({ area, line }: FootParts): void {
+  if (area.current?.contains(document.activeElement)) line.current?.focus({ preventScroll: true });
+}
+
 function useFootOpen(
   root: HTMLElement | null,
-  area: RefObject<HTMLElement | null>,
+  parts: FootParts,
   { sent, threadId }: { sent: boolean; threadId: string }
 ): [FootState, (open: boolean) => void] {
+  const { area } = parts;
   const choices = choicesOf(useQueryClient());
   const [state, setState] = useState<FootState>({ cap: 0, open: false });
   useLayoutEffect(() => {
@@ -103,7 +113,7 @@ function useFootOpen(
       };
     };
     let drawnAt: number | null = null;
-    let parts: MutationObserver | null = null;
+    let loading: MutationObserver | null = null;
     const itemDrew = () => {
       if (drawn.querySelector(DRAWING) !== null) return false;
       drawnAt ??= performance.now();
@@ -111,7 +121,7 @@ function useFootOpen(
     };
     const decideForItem = () => {
       if (drawnAt !== null && performance.now() - drawnAt > OPENING_MS) {
-        parts?.disconnect();
+        loading?.disconnect();
         return;
       }
       if (!itemDrew() || engagedIn(foot)) return;
@@ -133,6 +143,7 @@ function useFootOpen(
         setState((was) => ({ ...was, cap: next.cap }));
         return;
       }
+      if (!next.open) handFocusToTheLine(parts);
       setState(next);
     });
     paneSizes.observe(column);
@@ -140,21 +151,22 @@ function useFootOpen(
     itemSizes.observe(drawn);
     itemSizes.observe(foot);
     if (drawnAt === null) {
-      parts = new MutationObserver(decideForItem);
-      parts.observe(drawn, { attributeFilter: ["aria-busy"], childList: true, subtree: true });
+      loading = new MutationObserver(decideForItem);
+      loading.observe(drawn, { attributeFilter: ["aria-busy"], childList: true, subtree: true });
     }
     return () => {
       paneSizes.disconnect();
       itemSizes.disconnect();
-      parts?.disconnect();
+      loading?.disconnect();
     };
-  }, [area, choices, root, threadId]);
+  }, [area, choices, parts, root, threadId]);
   const choose = useCallback(
     (open: boolean) => {
+      if (!open) handFocusToTheLine(parts);
       choices.set(threadId, open);
       setState((was) => ({ ...was, open }));
     },
-    [choices, threadId]
+    [choices, parts, threadId]
   );
   useLayoutEffect(() => {
     if (sent) choose(true);
@@ -240,8 +252,10 @@ export function FootConversation({
   useRelativeTimeTick();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLButtonElement>(null);
+  const [parts] = useState<FootParts>({ area, line });
   const sent = useFootReplySent();
-  const [{ cap, open }, choose] = useFootOpen(root, area, { sent, threadId });
+  const [{ cap, open }, choose] = useFootOpen(root, parts, { sent, threadId });
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);
@@ -283,6 +297,7 @@ export function FootConversation({
         data-foot-line=""
         data-foot-line-unread={fresh ? "" : undefined}
         onClick={() => choose(!open)}
+        ref={line}
         type="button"
       >
         {open ? (
