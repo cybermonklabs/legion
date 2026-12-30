@@ -1,0 +1,14 @@
+# nats-topics-silent-public-project: a limited member's session follows a public project of others and is not told that nothing of it comes.
+# package: ./internal/catchup/topics/
+# must fail: TestWhatAFollowedTopicLeavesOut/public_project_of_others
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -46,7 +46,7 @@
+ 		Allowed:                allowed,
+ 		ProjectAccess:          accessTo(others, private),
+ 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
+-		ReachesNoProject:       namesNone || len(others) > 0,
++		ReachesNoProject:       namesNone,
+ 		ReachesPrivateProjects: namesNone,
+ 	}
+ }

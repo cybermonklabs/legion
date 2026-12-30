@@ -277,7 +277,8 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 		catchupReply, catchupImportReply, "_INBOX_envoy.session.ses_a.context-a.roles.reply", "_INBOX.other.reply", catchupHeartbeat,
 		"$KV.envoy_role_claims.INFRA.controller", "$KV.envoy_session_positions.ses_a.a1", "$O.envoy_intake_bodies.C.x",
 		"$JS.API.DIRECT.GET." + presenceStream, "$JS.API.DIRECT.GET." + presenceStream + "." + presenceKey,
-		"$JS.API.INFO", "$JS.API.STREAM.INFO." + presenceStream, "$JS.API.STREAM.MSG.GET." + presenceStream,
+		"$JS.API.INFO", "$JS.API.STREAM.MSG.DELETE." + presenceStream, "$JS.API.STREAM.PURGE." + presenceStream,
+		"$JS.API.STREAM.DELETE." + presenceStream, "$JS.API.CONSUMER.CREATE." + presenceStream + ".reader",
 		"notifications.agent.ses_a",
 	}
 	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, "_INBOX.other.reply", presenceKey}
@@ -312,6 +313,14 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 			own, err := login.RequestWithContext(testnats.Context(t), readServiceGet, nil)
 			require.NoError(t, err)
 			require.Equal(t, "probe", string(own.Data), "the read service's own key")
+			js, err := login.JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			info, err := js.StreamInfo(presenceStream)
+			require.NoError(t, err)
+			require.Equal(t, presenceStream, info.Config.Name)
+			read, err := js.GetLastMsg(presenceStream, presenceKey)
+			require.NoError(t, err)
+			require.Equal(t, "probe", string(read.Data), "a session's presence")
 			require.NoError(t, login.LastError())
 
 			for _, subject := range refusedPublishes {

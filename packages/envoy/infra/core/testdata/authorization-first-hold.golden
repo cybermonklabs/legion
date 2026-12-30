@@ -78,7 +78,7 @@ accounts {
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
-      {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
+      {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
@@ -91,7 +91,7 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
+      {"accounts": ["ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
       {"accounts": ["ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}
@@ -307,6 +307,8 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
     ]
   }
   # Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage and from CLIENTS, and serve catch-up's session calls from CLIENTS.

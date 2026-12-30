@@ -1,0 +1,227 @@
+package duties
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+)
+
+const (
+	passEvery = 5 * time.Minute
+	stepLimit = 10 * time.Second
+	atOnce    = 16
+
+	wholeListFor = time.Minute
+	wantedAtOnce = 4096
+)
+
+type renewer interface {
+	Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error)
+}
+
+type attendance func(ctx context.Context, session string) (lists.Attendance, error)
+
+// Renewal renews every list that its age or the absence of its session asks for: at once when the duty is taken, and
+// then every 5 minutes. A pass has to come within the hour for which a presence stands. After that nobody can tell when
+// a session left, and its last renewal would be missing. A session whose presence cannot be read counts as present.
+// The renewal goes on where the hub's build is refused, since the lists would end after 72 hours without it. A pass
+// goes in the order of the log, so that the server loads each block of the log once.
+func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) Work {
+	return renewal(c, k, seen)
+}
+
+func renewal(c clock.Clock, k renewer, seen attendance) Work {
+	var of *Held
+	var next time.Time
+	var left []string
+	return func(ctx context.Context, store *stores.Store, held *Held) error {
+		if held != of {
+			of, next, left = held, c.Now(), nil
+		}
+		for {
+			if len(left) == 0 {
+				if c.Sleep(ctx, next.Sub(c.Now())) != nil {
+					return nil
+				}
+				began := c.Now()
+				sessions, err := copied(ctx, c, store)
+				if err != nil {
+					return err
+				}
+				sessions = inLogOrder(ctx, sessions, func(session string) uint64 { return copyNumber(ctx, c, store, session) })
+				if ctx.Err() != nil {
+					return nil
+				}
+				next, left = began.Add(passEvery), sessions
+			}
+			left = renewAll(ctx, c, k, seen, store, held, left)
+			if ctx.Err() != nil {
+				return nil
+			}
+			held.ran()
+		}
+	}
+}
+
+func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, sessions []string) []string {
+	var failures failures
+	reached := make([]bool, len(sessions))
+	each(ctx, len(sessions), func(i int) {
+		err := renewOne(ctx, c, k, seen, store, sessions[i])
+		if reached[i] = ctx.Err() == nil; reached[i] {
+			failures.add(err)
+		}
+	})
+	if failed, first := failures.all(); failed > 0 {
+		held.settings.Logger.Warn("catch-up could not renew some lists and tries again in the next pass", "lists", len(sessions), "failed", failed, "error", first)
+	}
+	var left []string
+	for i, session := range sessions {
+		if !reached[i] {
+			left = append(left, session)
+		}
+	}
+	return left
+}
+
+func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, session string) error {
+	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
+	defer cancel()
+	here, err := seen(ctx, session)
+	if err != nil {
+		here = lists.Attendance{Present: true}
+	}
+	_, err = k.Renew(ctx, store, session, here)
+	return err
+}
+
+func copied(ctx context.Context, c clock.Clock, store *stores.Store) ([]string, error) {
+	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
+	defer cancel()
+	const kind = "list"
+	keys, err := store.RecordKeys(ctx, kind)
+	for i, key := range keys {
+		keys[i] = strings.TrimPrefix(key, kind+".")
+	}
+	return keys, err
+}
+
+func copyNumber(ctx context.Context, c clock.Clock, store *stores.Store, session string) uint64 {
+	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
+	defer cancel()
+	if _, list, err := store.ReadListCopy(ctx, session); err == nil && list.Newest != nil {
+		return list.Newest.Seq
+	}
+	return 0
+}
+
+func inLogOrder(ctx context.Context, sessions []string, number func(session string) uint64) []string {
+	type numbered struct {
+		session string
+		seq     uint64
+	}
+	all := make([]numbered, len(sessions))
+	each(ctx, len(sessions), func(i int) { all[i] = numbered{sessions[i], number(sessions[i])} })
+	slices.SortStableFunc(all, func(a, b numbered) int { return cmp.Compare(a.seq-1, b.seq-1) })
+	sorted := make([]string, len(all))
+	for i, next := range all {
+		sorted[i] = next.session
+	}
+	return sorted
+}
+
+func each(ctx context.Context, n int, do func(i int)) {
+	var taken atomic.Int64
+	var workers sync.WaitGroup
+	for range min(n, atOnce) {
+		workers.Go(func() {
+			for ctx.Err() == nil {
+				i := int(taken.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				do(i)
+			}
+		})
+	}
+	workers.Wait()
+}
+
+type failures struct {
+	mu    sync.Mutex
+	count int
+	first error
+}
+
+func (f *failures) add(err error) {
+	if err == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count++
+	f.first = cmp.Or(f.first, err)
+}
+
+func (f *failures) all() (count int, first error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.count, f.first
+}
+
+// Wanted keeps the minute in which a session can still send the whole list that this replica asked it for. It belongs
+// to the replica that asked, whoever holds the duty. What it does not come to, the next pass of the renewal does.
+type Wanted struct {
+	clock clock.Clock
+	asked chan asked
+}
+
+type asked struct {
+	session string
+	due     time.Time
+}
+
+func NewWanted(c clock.Clock) *Wanted {
+	return &Wanted{clock: c, asked: make(chan asked, wantedAtOnce)}
+}
+
+// Ask begins the minute of session, once the mark that the whole list is wanted stands in its copy. It never waits.
+func (w *Wanted) Ask(session string) {
+	select {
+	case w.asked <- asked{session, w.clock.Now().Add(wholeListFor)}:
+	default:
+	}
+}
+
+// Renew renews the older list of each session whose minute is over and whose whole list has not come, until ctx ends.
+func (w *Wanted) Renew(ctx context.Context, s Settings, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) {
+	w.renew(ctx, s, k, seen)
+}
+
+func (w *Wanted) renew(ctx context.Context, s Settings, k renewer, seen attendance) {
+	for {
+		var next asked
+		select {
+		case next = <-w.asked:
+		case <-ctx.Done():
+			return
+		}
+		if w.clock.Sleep(ctx, next.due.Sub(w.clock.Now())) != nil {
+			return
+		}
+		err := s.on(ctx, stepLimit, func(ctx context.Context, store *stores.Store) error {
+			return renewOne(ctx, w.clock, k, seen, store, next.session)
+		})
+		if err != nil && ctx.Err() == nil {
+			s.Logger.Warn("catch-up could not renew the older list of a session whose whole list is wanted", "session", next.session, "error", err)
+		}
+	}
+}

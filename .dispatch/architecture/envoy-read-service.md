@@ -9,4 +9,19 @@ depends_on:
 paths: [.dispatch/architecture/envoy-read-service.md, packages/envoy/cmd/catchup, packages/envoy/internal/catchup]
 ---
 
-The stores for session mail are in `internal/catchup/stores`; `packages/envoy/ARCHITECTURE.md` has their invariants.
+The service answers the sessions of the native path: their heartbeats, and the call by which each says what it follows.
+
+| Part | What it does | What it may use of the others |
+| --- | --- | --- |
+| `internal/catchup` | The logins, the subscriptions, the places and the metrics | All of them |
+| `internal/catchup/calls` | Answers what a session asks | `lists`, `topics`, `forms`, `stores`, `mailrules`, `listentry` |
+| `internal/catchup/duties` | What one replica at a time does for all sessions | `lists`, `stores` |
+| `internal/catchup/lists` | Keeps one session's list right across the log, its copy and fan-out's row | `forms`, `stores`, `mailrules`, `listentry`, and of `topics` the type `Rights` |
+| `internal/catchup/topics` | Judges what a session may follow | `stores`, `mailrules` |
+| `internal/catchup/forms` | Turns stored values into those of the rules and back | `stores`, `mailrules`, `listentry` |
+| `internal/catchup/stores` | Reads and writes the stores of the session mail | `listentry`, `jsonobject` |
+| `internal/catchup/listentry` | The form of a list's entry in the log, which fan-out reads too | `jsonobject` |
+| `internal/catchup/jsonobject` | Reads and writes a JSON object and keeps the fields that this build does not know | None |
+| `internal/catchup/mailrules` | Decides, from the facts that it is given | None |
+
+`packages/envoy/ARCHITECTURE.md` has their invariants, the stores and the rights on them.

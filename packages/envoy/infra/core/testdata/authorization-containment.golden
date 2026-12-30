@@ -471,8 +471,8 @@ accounts {
     jetstream: enabled
     exports: [
       {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_presence.>"}
-      {"accounts": ["CLIENTS", "FANOUT", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
-      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
+      {"accounts": ["CLIENTS", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
+      {"accounts": ["CLIENTS", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_presence"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE"], "service": "$KV.envoy_presence.>"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service"}
@@ -950,6 +950,8 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}}
+      {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
+      {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
     ]
   }
   # Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage and from CLIENTS, and serve catch-up's session calls from CLIENTS.

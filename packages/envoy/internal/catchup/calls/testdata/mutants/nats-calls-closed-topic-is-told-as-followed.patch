@@ -1,0 +1,14 @@
+# nats-calls-closed-topic-is-told-as-followed: a heartbeat that cannot take a closed topic off answers with the list as it stands.
+# package: ./internal/catchup/calls/
+# must fail: TestATopicThatClosesDuringARenewalIsNotToldAsFollowed
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -77,7 +77,7 @@
+ 			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, Owner: list.Owner, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
+ 		})
+ 		if !overtaken(err) {
+-			return at, err
++			return at, nil
+ 		}
+ 	}
+ }

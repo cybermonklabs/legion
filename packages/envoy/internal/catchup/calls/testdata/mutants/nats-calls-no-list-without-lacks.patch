@@ -1,0 +1,14 @@
+# nats-calls-no-list-without-lacks: no_list does not say which rights the last list lacked.
+# package: ./internal/catchup/calls/
+# must fail: TestEachAnswerHasTheFieldsOfItsStatus
+--- a/packages/envoy/internal/catchup/calls/answer.go
++++ b/packages/envoy/internal/catchup/calls/answer.go
+@@ -24,7 +24,7 @@
+ 	result := native.SessionListResult{Status: d.Status}
+ 	switch d.Status {
+ 	case native.SessionListStatusNoList:
+-		result.LastWrite, result.CameBy, result.Lacks = d.LastWrite, d.CameBy, lacksOf(d.Lacks)
++		result.LastWrite, result.CameBy, result.Lacks = d.LastWrite, d.CameBy, lacksOf(nil)
+ 	case native.SessionListStatusChanged:
+ 		result.List, result.ContextID, result.Lacks, result.Gap = listOf(at, beside.Scope), d.ContextID, lacksOf(d.Lacks), gapOf(d.Gap)
+ 	case native.SessionListStatusStored:

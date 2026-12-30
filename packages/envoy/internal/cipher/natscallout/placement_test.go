@@ -741,7 +741,9 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
 			require.ElementsMatch(t, barriers, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
-			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
+			inputs, err := natslayout.TopologyInputs(nil)
+			require.NoError(t, err)
+			layout, err := natslayout.Declared(natslayout.Step(step), inputs)
 			require.NoError(t, err)
 			var streams []string
 			for _, store := range layout.StoreAccounts() {

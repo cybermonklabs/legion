@@ -1,8 +1,16 @@
 // Package catchup is Envoy's read service. A session of the native path stores nothing itself: it sends
-// a heartbeat for each of its processes, and the service writes the process's presence and answers.
+// a heartbeat for each of its processes, and the service writes the process's presence and answers. With
+// the call list it says what it follows, and a heartbeat with mail hears what mail is new.
 //
-// It uses two logins. The answering one takes the heartbeats and answers them, and has no right on any
-// store. The storage one writes, and can answer nobody.
+// It uses two logins. The answering one takes the calls and answers them, and has no right on any
+// store. The storage one reads and writes, and can answer nobody.
+//
+// Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
+// servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
+// for a turn heeds no context. A call whose time is over asks nothing: the answer would look like a build
+// that cannot be read.
+//
+// The presence of a sign-in takes no place of the heartbeats, so that many sign-ins keep none of them waiting.
 package catchup
 
 import (
@@ -19,15 +27,23 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/duties"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
-// StopLimit is how long a stop lasts at most. It is for the heartbeats that the service has taken.
+// StopLimit is how long a stop lasts at most. It is for the calls that the service has taken.
 const StopLimit = 10 * time.Second
+
+const sayEvery = time.Minute
 
 const (
 	storeTimeout = 3 * time.Second
@@ -57,6 +73,14 @@ type Service struct {
 	requestPlaces *stores.Places
 	wave          chan struct{}
 
+	newGate    func(connections ...func() *nats.Conn) *bus.HubGate
+	calls      sessionCalls
+	callPlaces chan struct{}
+	mailPlaces chan struct{}
+	keeper     *lists.Keeper
+	wanted     *duties.Wanted
+	keepDuty   func(ctx context.Context, settings duties.Settings, name string, work duties.Work)
+
 	mu               sync.Mutex
 	first            *logins
 	logins           *logins
@@ -68,7 +92,14 @@ type Service struct {
 	recordedAt       time.Time
 	recordsSince     time.Time
 	waiting          string
+	refusal          string
+	said             map[string]said
 	recordRead       bool
+}
+
+type said struct {
+	at      time.Time
+	leftOut int
 }
 
 type failure struct {
@@ -78,6 +109,10 @@ type failure struct {
 
 // New is a replica that Run has not started.
 func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
+	return newService(settings, logger, c, []string{topics.EveryTopic})
+}
+
+func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow []string) *Service {
 	s := &Service{
 		settings:      settings,
 		logger:        logger,
@@ -88,16 +123,32 @@ func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
 		inside:        make(chan struct{}, requestsAtOnce),
 		places:        make(chan struct{}, writesAtOnce),
 		requestPlaces: stores.NewPlaces(),
+		callPlaces:    make(chan struct{}, callsAtOnce),
+		mailPlaces:    make(chan struct{}, mailPartsAtOnce),
+		wanted:        duties.NewWanted(c),
+		keepDuty:      duties.Keep,
+		said:          map[string]said{},
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
 	s.series = newSeries(s)
+	s.newGate = func(connections ...func() *nats.Conn) *bus.HubGate {
+		return bus.NewHubGate(natsversion.ServiceCatchUp, connections...)
+	}
+	s.keeper = lists.NewKeeper(lists.Settings{
+		Clock: c, Owners: settings.MarkOwners, Found: s.found, Wanted: s.wanted.Ask,
+		Done: func(d lists.Did) { s.series.lists.Inc(string(d)) },
+	})
+	s.calls = calls.New(calls.Settings{
+		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c), MayFollow: mayFollow, Found: s.found,
+	})
 	return s
 }
 
 // Run signs both logins in, answers heartbeats until ctx ends, and then stops within StopLimit. It
 // returns an error where the server refuses a login its subscription, since the replica can then take no
-// heartbeat, and where the stop did not end in time.
+// heartbeat, and where the stop did not end in time. It subscribes to the calls before the heartbeats, so
+// that a refusal of the heartbeats is the connection's last error, by which this is told.
 func (s *Service) Run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -121,7 +172,7 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 func (s *Service) work(ctx context.Context) error {
-	p, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(ctx) })
+	p, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(ctx) }, (*logins).close)
 	if err == nil {
 		err = s.goOnWith(ctx, p)
 	}
@@ -135,6 +186,7 @@ func (s *Service) work(ctx context.Context) error {
 	kept.Go(func() { s.keepRecord(ctx) })
 	kept.Go(func() { s.keepNoting(ctx) })
 	kept.Go(func() { s.renewLogins(ctx) })
+	kept.Go(func() { s.keepDuties(ctx) })
 	kept.Wait()
 	err = s.leave(ctx, s.standing())
 	s.beside.Wait()
@@ -148,7 +200,7 @@ func (s *Service) answerRefused(err error) {
 	})
 }
 
-func (l *login) trouble(limit <-chan time.Time) string {
+func (l *login) trouble(ctx context.Context) string {
 	answer := l.asked.DoChan("", func() (any, error) {
 		if l.IsConnected() {
 			return "", nil
@@ -161,7 +213,7 @@ func (l *login) trouble(limit <-chan time.Time) string {
 	select {
 	case found := <-answer:
 		return found.Val.(string)
-	case <-limit:
+	case <-ctx.Done():
 		return l.user + " waits for a NATS server that does not answer"
 	}
 }
@@ -189,10 +241,10 @@ func (s *Service) health() listenerwire.Health {
 	if p == nil || health.Status == listenerwire.HealthDegraded {
 		return health
 	}
-	limit := time.NewTimer(askLimit)
-	defer limit.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), askLimit)
+	defer cancel()
 	for _, l := range p.both() {
-		trouble := l.trouble(limit.C)
+		trouble := l.trouble(ctx)
 		if trouble == "" {
 			continue
 		}
@@ -202,10 +254,31 @@ func (s *Service) health() listenerwire.Health {
 		health.Error = trouble
 		return health
 	}
+	if health.Status != listenerwire.HealthHealthy {
+		return health
+	}
+	if err := s.refusesMail(ctx, p); err != nil {
+		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: err.Error()}
+	}
 	return health
 }
 
-// Handler serves /healthz, /readyz and /metrics.
+func (s *Service) refusesMail(ctx context.Context, p *logins) error {
+	if err := p.serving(ctx); err != nil {
+		return err
+	}
+	store, err := stores.New(p.store.Conn, s.requestPlaces, stores.Readiness)
+	if err != nil {
+		return err
+	}
+	if _, _, err := store.ReadDuty(ctx, dutyRenewal); errors.Is(err, stores.ErrRecordsSettings) {
+		return err
+	}
+	return nil
+}
+
+// Handler serves /healthz, /readyz and /metrics. A replica that takes heartbeats but may give out no mail is
+// not ready. A store of the mail that cannot be read is no such reason, since that ends by itself.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", s.registry.Handler())

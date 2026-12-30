@@ -60,7 +60,13 @@ type Duty struct {
 	DoneFor   json.RawMessage `json:"done_for,omitempty"`
 	FirstSeen json.RawMessage `json:"first_seen,omitempty"`
 	LastRun   *int64          `json:"last_run,omitempty"`
-	Fields    Fields          `json:"-"`
+	// UncopiedFor names the stores for which each session without a copy was looked for in the log and at fan-out. One
+	// that has no copy there has no list, although DoneFor does not say yet that all lists were compared.
+	UncopiedFor json.RawMessage `json:"uncopied_for,omitempty"`
+	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor. They count as
+	// not compared.
+	Open   []string `json:"open,omitempty"`
+	Fields Fields   `json:"-"`
 }
 
 // Comparison is a session's request for the lists duty to run.
@@ -135,8 +141,11 @@ func DecodeDuty(body []byte) (Duty, error) {
 	if err != nil {
 		return Duty{}, err
 	}
-	if !listentry.ValidWrite(value.Holder) || value.Since < 0 || (value.LastRun != nil && *value.LastRun < 0) {
+	if !listentry.ValidWrite(value.Holder) || value.Since < 0 || (value.LastRun != nil && *value.LastRun < 0) || len(value.Open) > DutyMaxOpen {
 		return Duty{}, errors.New("stores: duty is malformed")
+	}
+	if slices.ContainsFunc(value.Open, func(session string) bool { return !validSession(session) }) {
+		return Duty{}, errors.New("stores: duty names a malformed session")
 	}
 	value.Fields = fields
 	return value, nil

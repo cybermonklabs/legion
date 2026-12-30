@@ -1,0 +1,14 @@
+# nats-lists-end-counts-as-a-list: the own end of a session counts as an empty list
+# package: ./internal/catchup/lists/
+# must fail: TestAnOwnEndThatIsTakenOverIsNoEmptyList
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -66,7 +66,7 @@
+ 		r.owes = r.lost(d.GapSince, d.OpenStart)
+ 	}
+ 	answer := mailrules.ClassifyListBase(baseFacts(facts))
+-	r.NoList = d.Status == "no_list" || answer.Status == "no_list"
++	r.NoList = d.Status == "no_list"
+ 	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
+ 	if r.counts && r.Copy.Writing != nil && (d.Status == "take_over" || d.Status == "repair") {
+ 		return false, &TryAgain{Why: "the list is being written"}

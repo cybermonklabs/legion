@@ -1,0 +1,203 @@
+//go:build natslive
+
+package duties
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type counted struct {
+	renewer
+	mu    sync.Mutex
+	times map[string]int
+}
+
+func (k *counted) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
+	renewed, err := k.renewer.Renew(ctx, store, session, seen)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if renewed {
+		k.times[session]++
+	}
+	return renewed, err
+}
+
+func (k *counted) renewed() map[string]int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	times := make(map[string]int, len(k.times))
+	for session, n := range k.times {
+		times[session] = n
+	}
+	return times
+}
+
+func (r *replica) pass(t *testing.T) {
+	t.Helper()
+	r.clock.Advance(5 * time.Minute)
+	r.passed(t)
+}
+
+func (r *replica) passed(t *testing.T) {
+	t.Helper()
+	testwait.Next(t, "a pass of the renewal to end", &r.ran, func(name string) bool { return name == "renewal" })
+	r.rests(t, 5*time.Minute)
+}
+
+func TestALeftSessionsListIsWrittenOnceMore(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	only := hub.replica(t, "a")
+	keeper := &counted{renewer: only.keeper(), times: map[string]int{}}
+	left := map[string]lists.Attendance{}
+	unread := errors.New("the presence cannot be read")
+	for _, session := range []string{"ses_ended", "ses_silent", "ses_marked", "ses_mark_unread", "ses_away", "ses_presence_unread"} {
+		written := hub.follow(t, session, nil)
+		left[session] = lists.Attendance{Last: written.Add(time.Millisecond)}
+	}
+	hub.places(t, "1")
+	left["ses_away"] = lists.Attendance{Present: true}
+	mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: writeID(1), At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
+	require.NoError(t, err)
+	hub.mark(t, "ses_marked", mark)
+	hub.mark(t, "ses_mark_unread", []byte(`{"v":99}`))
+	var gone atomic.Bool
+	seen := func(_ context.Context, session string) (lists.Attendance, error) {
+		switch {
+		case !gone.Load():
+			return lists.Attendance{Present: true}, nil
+		case session == "ses_presence_unread":
+			return lists.Attendance{}, unread
+		default:
+			return left[session], nil
+		}
+	}
+	held := only.take(t, "renewal")
+	only.start(t, "the renewal", func(ctx context.Context) {
+		if err := renewal(only.clock, keeper, seen)(ctx, hub.store, held); err != nil {
+			t.Errorf("the renewal ended: %v", err)
+		}
+	})
+	only.passed(t)
+	only.pass(t)
+	require.Empty(t, keeper.renewed(), "a present session's list was written before it was 6 hours old")
+
+	gone.Store(true)
+	only.pass(t)
+	once := map[string]int{"ses_ended": 1, "ses_silent": 1}
+	require.Equal(t, once, keeper.renewed(), "the list of a session that has left is written once more")
+	only.pass(t)
+	require.Equal(t, once, keeper.renewed(), "the last writing came twice")
+
+	only.step(6 * time.Hour)
+	only.pass(t)
+	require.Equal(t, map[string]int{"ses_ended": 1, "ses_silent": 1, "ses_marked": 1, "ses_mark_unread": 1, "ses_away": 1, "ses_presence_unread": 1}, keeper.renewed(),
+		"a list lives on while its session is marked, or while nobody can tell that it has left")
+}
+
+func TestAWantedListIsRenewedAfterAMinute(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	only := hub.replica(t, "a")
+	since := only.clock.Now()
+	wanted := &stores.WholeWanted{Every: true, Since: since.UnixMilli()}
+	hub.follow(t, "ses_asked", wanted)
+	hub.follow(t, "ses_answered", nil)
+	hub.places(t, "1")
+	seen := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+
+	t.Run("by the replica that asked", func(t *testing.T) {
+		keeper := &counted{renewer: only.keeper(), times: map[string]int{}}
+		waiting := NewWanted(only.clock)
+		only.start(t, "the renewal of wanted lists", func(ctx context.Context) { waiting.renew(ctx, only.settings, keeper, seen) })
+		waiting.Ask("ses_answered")
+		waiting.Ask("ses_asked")
+		only.rests(t, time.Minute)
+		only.clock.Advance(time.Minute - time.Millisecond)
+		require.Empty(t, keeper.renewed(), "the older list was written while the whole one could still come")
+		only.clock.Advance(time.Millisecond)
+		testwait.Until(t, "the older list to be written after a minute", func() (map[string]int, bool) {
+			times := keeper.renewed()
+			return times, len(times) > 0
+		})
+		require.Equal(t, map[string]int{"ses_asked": 1}, keeper.renewed())
+	})
+
+	t.Run("by the next pass once that replica has stopped", func(t *testing.T) {
+		other := hub.replica(t, "b")
+		other.clock.Set(since)
+		keeper := &counted{renewer: other.keeper(), times: map[string]int{}}
+		held := other.take(t, "renewal")
+		other.start(t, "the renewal", func(ctx context.Context) { _ = renewal(other.clock, keeper, seen)(ctx, hub.store, held) })
+		other.passed(t)
+		require.Empty(t, keeper.renewed())
+		other.pass(t)
+		require.Equal(t, map[string]int{"ses_asked": 1}, keeper.renewed())
+	})
+}
+
+type stuck struct {
+	mu      sync.Mutex
+	renewed map[string]int
+	free    bool
+	holding chan string
+}
+
+func (k *stuck) Renew(ctx context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
+	k.mu.Lock()
+	if k.free || len(k.renewed) < 5 {
+		defer k.mu.Unlock()
+		k.renewed[session]++
+		return true, nil
+	}
+	k.mu.Unlock()
+	k.holding <- session
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func TestAPassGoesOnWithTheNextLogin(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	const sessions = atOnce + 9
+	want := map[string]int{}
+	for n := range uint64(sessions) {
+		session := fmt.Sprintf("ses_%02d", n)
+		hub.copyList(t, session, n+1, nil)
+		want[session] = 1
+	}
+	only := hub.replica(t, "a")
+	keeper := &stuck{renewed: map[string]int{}, holding: make(chan string, sessions)}
+	seen := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	only.start(t, "Keep", func(ctx context.Context) { Keep(ctx, only.settings, "renewal", renewal(only.clock, keeper, seen)) })
+	for range atOnce {
+		testwait.Receive(t, "a renewal to wait on the first login", keeper.holding)
+	}
+	keeper.mu.Lock()
+	require.Len(t, keeper.renewed, 5)
+	keeper.free = true
+	keeper.mu.Unlock()
+	only.signIn(hub.connect(t, hub.cluster.URL()))
+	only.clock.Advance(2 * time.Second)
+	testwait.Next(t, "the pass to end", &only.ran, func(string) bool { return true })
+	keeper.mu.Lock()
+	defer keeper.mu.Unlock()
+	require.Equal(t, want, keeper.renewed, "the pass began anew or left a session out")
+	require.Equal(t, []bool{true}, only.held())
+	require.Empty(t, only.logs.Lines("level=WARN"))
+}

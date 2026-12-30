@@ -1,0 +1,17 @@
+# nats-catchup-no-answer-counts-as-stored: a change is answered as stored although nobody can say whether the log took it.
+# package: ./internal/catchup/
+# must fail: TestAWriteOutlivesTheLossOfItsLeader
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -293,7 +293,10 @@
+ 		return false, &TryAgain{Why: "the log is full", Err: got.WriteError}
+ 	}
+ 	if got.Attempt != stores.NotStored || got.Current.Value.Seq == attempt.After {
+-		return false, k.failed(r.Session, "nobody can say whether the log took the list", got.WriteError)
++		found := attempt.Entry
++		found.LogID, found.Number = attempt.LogID, *last+1
++		r.know(c, &found, r.bodies[found.WriteID])
++		return true, k.adopt(ctx, c, r, found, r.Mark, nil)
+ 	}
+ 	if r.landing, err = k.entry(c, r, got.Current); err != nil {
+ 		return false, err

@@ -1,0 +1,14 @@
+# nats-duties-first-number-moves: each look at new stores takes the log's last number of that moment.
+# package: ./internal/catchup/duties/
+# must fail: TestAllListsAreComparedAtOnceForANewStore
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -181,7 +181,7 @@
+ 
+ func (r *run) see(ctx context.Context, before json.RawMessage, now stores.Compared) error {
+ 	old, err := stores.DecodeCompared(before)
+-	if err != nil || sameStores(old, now) {
++	if err != nil || sameStores(old, now) && old.LogLast == now.LogLast {
+ 		return err
+ 	}
+ 	seen, err := naming(before, now)

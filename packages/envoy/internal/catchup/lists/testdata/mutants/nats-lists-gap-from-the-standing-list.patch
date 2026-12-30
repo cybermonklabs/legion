@@ -1,0 +1,14 @@
+# nats-lists-gap-from-the-standing-list: the gap for a lost list begins at the list that stands now
+# package: ./internal/catchup/lists/
+# must fail: TestALostBaseIsNotedBeforeTheAnswer
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -63,7 +63,7 @@
+ 		k.settings.Found(ListNumberTooHigh, r.Session)
+ 	}
+ 	if d.Gap {
+-		r.owes = r.lost(d.GapSince, d.OpenStart)
++		r.owes = r.lost(r.CopyAt.Value.StoredAt.UnixMilli(), d.OpenStart)
+ 	}
+ 	answer := mailrules.ClassifyListBase(baseFacts(facts))
+ 	r.NoList = d.Status == "no_list" || answer.Status == "no_list"

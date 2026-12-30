@@ -136,7 +136,7 @@ func TestPrivateProjectsWithoutSyncedNeverCountAsWhole(t *testing.T) {
 	require.NoError(t, err)
 	store := recordStore(t, info, index, string(answer), info)
 	got, err := store.ReadPrivateProjects(t.Context())
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrPrivateProjectsUnsynced)
 	require.Equal(t, PrivateProjects{}, got)
 }
 
