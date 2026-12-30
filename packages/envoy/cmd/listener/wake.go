@@ -198,7 +198,7 @@ func (r legionEntryRead) project() wakeProject {
 		owner.unread = owner.owner == ""
 		return wakeProject{cause: wakeCauseUnread, session: owner}
 	case errors.Is(r.err, legionagents.ErrNotFound) || errors.Is(r.err, legionagents.ErrInvalid):
-		return wakeProject{cause: wakeCauseNoEntry, session: wakeSession{named: true}}
+		return wakeProject{cause: wakeCauseNoEntry, session: wakeSession{named: true, unread: true}}
 	}
 	return wakeProject{cause: wakeCauseUnread, session: wakeSession{named: true, unread: true}}
 }
