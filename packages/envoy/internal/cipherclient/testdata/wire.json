@@ -192,7 +192,8 @@
           "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
           "token_type": "DPoP",
           "expires_in": 900,
-          "envoy_path": "native"
+          "envoy_path": "native",
+          "envoy_path_place": 0
         }
       },
       "expect": {
@@ -202,7 +203,8 @@
           "token_type": "DPoP",
           "expires_in": 900,
           "credential_id": "",
-          "envoy_path": "native"
+          "envoy_path": "native",
+          "envoy_path_place": 0
         }
       }
     },

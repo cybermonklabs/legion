@@ -641,11 +641,11 @@ func Caller(t *testing.T, name string) api.Account {
 
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
-// exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
 func WithJobAccounts(entries string) ProviderOption {
 	return func(c *providerConfig) { c.jobAccounts = entries }
 }
 
+// exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
 const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
 	" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
 	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +

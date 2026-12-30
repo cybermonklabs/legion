@@ -84,6 +84,9 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	if told.Path != "" {
 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
 	}
+	if told.Place != nil {
+		response.SetExtra(oauthwire.ExtraPathPlace, *told.Place)
+	}
 	if told.Problem != "" {
 		response.SetExtra(oauthwire.ExtraPathProblem, string(told.Problem))
 	}
@@ -125,7 +128,7 @@ func replacedSessions(form url.Values) []string {
 
 // IntrospectStoredPathAs is IntrospectAs with the path of the token's session as it is stored now,
 // whatever the token was told, and why the hub gives the session's program no mail with this token
-// now (oauthwire.Introspection.StoredPath, PathProblem, PathInstall and ListDiffers).
+// now (oauthwire.Introspection.StoredPath, StoredPathPlace, PathProblem, PathInstall and ListDiffers).
 func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	return p.introspectAs(ctx, token, reader, func(error) {}, true, false)
 }
@@ -135,7 +138,7 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 		return answer
 	}
 	stored, differs := p.storedPath(ctx, answer)
-	answer.StoredPath = stored.Path
+	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
 	if _, err := ciphertoken.SessionCaller(answer); err != nil {
 		return answer
 	}
