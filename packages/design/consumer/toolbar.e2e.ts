@@ -73,7 +73,7 @@ for (const [width, high] of [
         .map(({ name, high: drawn }) => `${name} is ${drawn} px tall`)
     ).toEqual([]);
     const JOINED: readonly (readonly [string, string])[] = [
-      ["Filtered", "6px 0px 0px 6px"],
+      [" A", "6px 0px 0px 6px"],
       ["Clear filters", "0px 6px 6px 0px"],
     ];
     const shapeOf = (name: string) =>

@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { CountMark } from "./Count";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -22,7 +23,9 @@ export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | un
   }
   return (
     <span aria-hidden="true" className="text-xs tabular-nums">
-      {glyph.count === "unknown" ? glyph.words : `${glyph.words} ${glyph.count}`}
+      {glyph.count === "unknown"
+        ? glyph.words
+        : `${glyph.words} ${glyph.count.toLocaleString("en-US")}`}
     </span>
   );
 }
@@ -81,14 +84,14 @@ export function ToolbarButton({
   title,
   ...props
 }: ToolbarButtonProps) {
-  const counted = count > 0 ? ` · ${count}` : "";
+  const counted = count > 0 ? ` · ${count.toLocaleString("en-US")}` : "";
   const alone = glyphOnly && glyph !== undefined;
   const name = ariaLabel ?? (alone ? label + counted : undefined);
   return (
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
+      className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${joined === undefined ? "" : "any-pointer-coarse:min-w-11"}`}
       data-design-focus=""
       onKeyDown={(event) => {
         if (event.repeat && event.key === "Enter") event.preventDefault();
@@ -100,14 +103,7 @@ export function ToolbarButton({
       {alone ? (
         <span className="relative inline-flex">
           <ToolbarGlyph glyph={glyph} />
-          {count > 0 ? (
-            <span
-              aria-hidden="true"
-              className="absolute -top-1.5 -right-2 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 font-semibold tabular-nums text-on-primary"
-            >
-              {count}
-            </span>
-          ) : null}
+          {count > 0 ? <CountMark value={count} /> : null}
         </span>
       ) : (
         <>

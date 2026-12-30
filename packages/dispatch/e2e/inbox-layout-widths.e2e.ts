@@ -638,17 +638,26 @@ test.describe("the middle-width Inbox", () => {
   test("each toolbar button in Inbox options keeps a 44 px press square of its own with a filter on, at 390, 768 and 1023 px", async ({
     page,
   }) => {
-    const { asks } = await seedQuestions(2);
+    const { asks, firstIssue } = await seedQuestions(2);
+    await seedCommentThread(
+      firstIssue,
+      "The mirror's window moved an hour later last night, and nobody said why.",
+      "The window moves back tonight."
+    );
     const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"]
       .map((control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`)
       .join(", ");
     for (const width of [390, 768, PHONE_LAYOUT_WIDTH]) {
       await page.setViewportSize({ height: 768, width });
-      await page.goto("/?type=question");
-      await expect(page.locator("[data-inbox-row]")).toHaveCount(asks.length);
+      await page.goto("/?type=question,reply");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(asks.length + 1);
       await page.getByRole("button", { exact: true, name: "Inbox options" }).tap();
       const drawn = page.locator(buttons).filter({ visible: true });
-      await expect(drawn, `${width}px: Filter, View and More`).toHaveCount(3);
+      await expect(
+        drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
+        `${width}px: the unread reply offers Mark all read`
+      ).toBeVisible();
+      await expect(drawn, `${width}px: Filter, Mark all read, View and More`).toHaveCount(4);
       await nextFrames(page);
       expect(await designFindings(page, buttons, "presses"), `${width}px: Inbox options`).toEqual(
         []
