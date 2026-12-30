@@ -25,12 +25,13 @@ Each try runs in the intake's loop before its next fetch, so a live delivery wai
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-These events need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), all but the last in the write's own transaction:
-a lane control that applies, since an activation or a suspension decides whether any head reads whole;
-`ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
-a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
-and each bind of `dispatch-ci`, which covers a record write a build before made with no mark.
-The intake applies messages while that marking runs, and the marking runs again until it commits, the intake stops or the hold ends.
+Lane controls and changes to `ci-lane serve` or `ci-lane legacy` mark every issue that holds an open pull request owed inside the write's transaction (`cievents.MarkOpenHeadsOwed`).
+They decide which record the readers use and whether the record holds the whole result.
+`envoy-dispatch ci-purge` uses the same mark when it writes a gap before purging.
+Each bind of `dispatch-ci` marks open heads owed to cover earlier writes without a mark.
+The intake applies messages while the bind marking runs and retries it until it commits, the intake stops or the hold ends.
+When the gap watch inserts or extends a row, or the intake or command confirms a purge, that transaction marks open heads owed for stored CI only (`cievents.MarkOpenHeadsCIStateOwed`).
+A status from before the latest gap's end reads `status_before_lane_gap`.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
 and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 Until the switch, or after `ci-lane legacy`, a suspension or a new activation, they keep their legacy readers.

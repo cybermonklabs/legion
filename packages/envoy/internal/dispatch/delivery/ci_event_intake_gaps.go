@@ -203,7 +203,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			return ciGapFinding{}, nil, err
 		}
 		if changed {
-			if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			if err := cievents.MarkOpenHeadsCIStateOwed(ctx, tx); err != nil {
 				return ciGapFinding{}, nil, err
 			}
 		}

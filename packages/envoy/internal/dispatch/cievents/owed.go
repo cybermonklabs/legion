@@ -76,33 +76,36 @@ type execer interface {
 // does. Its cost is one settle of each such issue; a settle that finds a state unchanged publishes
 // nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
-	return markOpenHeadsOwed(ctx, q, false)
+	return markOpenHeadsOwed(ctx, q, `
+		select check_states_owe(owed.issue_key) from owed order by owed.issue_key`)
 }
 
-// MarkOpenHeadsCIStateOwed asks the settler to refresh CI state after a purge confirms a loss.
-// The confirmation changes the CI record, so it does not owe another task-gate read.
+// MarkOpenHeadsCIStateOwed asks the settler to refresh stored CI when the intake records a
+// gap or the command confirms a purge.
 func MarkOpenHeadsCIStateOwed(ctx context.Context, q execer) error {
-	return markOpenHeadsOwed(ctx, q, true)
+	return markOpenHeadsOwed(ctx, q, `, marked as (
+		  insert into check_states_owed (issue_key, ci_only)
+		  select owed.issue_key, true from owed order by owed.issue_key returning 1
+		)
+		select pg_notify('dispatch_check_states_owed', '') from marked limit 1`)
 }
 
-func markOpenHeadsOwed(ctx context.Context, q execer, ciOnly bool) error {
-	if _, err := q.Exec(ctx, `
+const openHeadIssues = `
 		with named as materialized (
 		  select l.issue_key, l.url
 		  from pull_request_heads h
 		  cross join lateral unnest(check_states_repo_spellings(h.repo)) spelling(repo)
 		  join issue_external_links l on lower(l.url) = 'https://github.com/' || spelling.repo || '/pull/' || h.number
 		  where h.state = 'open' and split_part(spelling.repo, '/', 2) not in ('.', '..')
-		), marked as (
-		  insert into check_states_owed (issue_key, ci_only)
-		  select owed.issue_key, $1 from (
-		    select h.issue_key from pull_request_heads h
-		    where h.state = 'open' and h.issue_key is not null
-		    union
-		    select n.issue_key from named n where n.url ~ '`+refs.PullRequestURLPattern+`'
-		  ) owed order by owed.issue_key returning 1
-		)
-		select pg_notify('dispatch_check_states_owed', '') from marked limit 1`, ciOnly); err != nil {
+		), owed as (
+		  select h.issue_key from pull_request_heads h
+		  where h.state = 'open' and h.issue_key is not null
+		  union
+		  select n.issue_key from named n where n.url ~ '` + refs.PullRequestURLPattern + `'
+		)`
+
+func markOpenHeadsOwed(ctx context.Context, q execer, statement string) error {
+	if _, err := q.Exec(ctx, openHeadIssues+statement); err != nil {
 		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
 	}
 	return nil

@@ -491,6 +491,54 @@ func TestAnOpenMarkerBesideAPurgeHoldsNoLaterLossOfItsSequence(t *testing.T) {
 	}
 }
 
+func TestALostCopyCoveredByAnOpenMarkerOwesOnlyCIState(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := storeOpenHeadOf(t, ctx, pool, "octo-org/octo-repo", 465)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true,
+		ackFloor: 10, firstSeq: 11, lastSeq: 15, now: now}
+	watch := func(at time.Time) []ciGap {
+		t.Helper()
+		reading.now = at
+		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition,
+			func(context.Context) (ciStreamReading, error) { return reading, nil }, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counted
+	}
+	marks := func(wantCIOnly bool) {
+		t.Helper()
+		var count int
+		var allCIOnly bool
+		if err := pool.QueryRow(ctx, `select count(*), coalesce(bool_and(ci_only), false)
+			from check_states_owed where issue_key = $1`, issue).Scan(&count, &allCIOnly); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 || allCIOnly != wantCIOnly {
+			t.Fatalf("issue %s has %d marks with ci_only=%t, want one with ci_only=%t", issue, count, allCIOnly, wantCIOnly)
+		}
+	}
+	if counted := watch(now); len(counted) != 0 {
+		t.Fatalf("first bind counted %+v, want nothing", counted)
+	}
+	reading.quiet = false
+	reading.consumerCreated = 202
+	if counted := watch(now.Add(time.Minute)); len(counted) != 1 || counted[0].reason != ciGapConsumerRecreated ||
+		counted[0].firstSeq != 11 || counted[0].lastSeq != 11 {
+		t.Fatalf("consumer recreation counted %+v, want one open marker for sequence 11", counted)
+	}
+	marks(true)
+	clearMarks(t, ctx, pool)
+	reading.firstSeq = 12
+	if counted := watch(now.Add(2 * time.Minute)); len(counted) != 1 || counted[0].reason != ciGapRetentionPrefix ||
+		counted[0].firstSeq != 11 || counted[0].lastSeq != 11 {
+		t.Fatalf("the confirmed loss counted %+v, want one retention-prefix loss for sequence 11", counted)
+	}
+	marks(true)
+}
+
 // A run of ci-purge whose purge failed leaves an unmarked row for copies that are still stored. If
 // those copies later leave the stream unread, the loss is new: the watch marks the row and counts
 // nothing more, but it moves the row's end to its own time and marks the open heads owed, so a
