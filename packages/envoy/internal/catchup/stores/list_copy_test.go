@@ -51,6 +51,18 @@ func TestAnUnfinishedListRequiresItsLogIdentity(t *testing.T) {
 	}
 }
 
+func TestAnUnfinishedListSaysWhyItIsWritten(t *testing.T) {
+	value, err := DecodeListCopy([]byte(historyListCopy + `}`))
+	require.NoError(t, err)
+	for why, known := range map[string]bool{"change": true, "closed": true, "renewal": true, "lost": true, "": false, "move": false} {
+		t.Run(why, func(t *testing.T) {
+			writing := `,"writing":{"log_id":"l","write":"22222222222222222222222222222222","count":18,"after":25,"write_before":"11111111111111111111111111111111","why":"` + why + `","above":25,"since":1,"list":` + string(value.Newest.List) + `}}`
+			_, err := DecodeListCopy([]byte(historyListCopy + writing))
+			require.Equal(t, known, err == nil, "%v", err)
+		})
+	}
+}
+
 func TestAWholeListRequestKeepsEveryWhenItsBoundChanges(t *testing.T) {
 	value, err := DecodeListCopy([]byte(`{"v":1,"records_id":"r","log_id":"l","whole_wanted":{"every":true,"since":1}}`))
 	require.NoError(t, err)
