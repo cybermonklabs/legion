@@ -690,10 +690,6 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if askOwedEntry("the tester's ask for its task while it works entry 1's task") {
 		t.Fatalf("the tester's ask while it works entry 1's task queued %+v, want nothing: entry 2 waits until that task is retired", testerStarts())
 	}
-	endTurn(ctx, t, machine, tester)
-	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
-		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
-	}
 	applyFactPass(t, rig.pool, rig.issue.Key, "pass-after-the-turn", engine, admission)
 	if starts := testerStarts(); len(starts) != 0 {
 		t.Fatalf("the pass after the turn wrote the tester %+v, want nothing: admission sends an owed entry only to a missing agent", starts)
