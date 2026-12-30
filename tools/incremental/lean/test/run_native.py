@@ -48,8 +48,10 @@ share one store, as two checkouts of one person do, and case 46 of the engine's 
 project: a header or a library beside the project, which another checkout has as another file. Of the two directories,
 `cc-pwd` has a C compiler, a script, that puts how long the path of its directory is into the object: there the step
 runs in the second directory with the same files too. Each native step runs under the recorder, so the script's own
-reads are in its record, and with nothing changed its steps are kept. The last case: no native step's tool listed a file
-as read that the recorder did not see it read, in any run.
+reads are in its record, and with nothing changed its steps are kept. In `turned` and `put-back`, the link on the way to a
+header or the header itself is changed while the C compiler runs, and changed back before it ends: the object is of the other
+header, so the next run makes it again. The last case: no native step's tool listed a file as read that the recorder did not
+see it read, in any run.
 
 In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
 `Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
@@ -919,6 +921,121 @@ def make_control(repo, rev, out):
     return target / "release/leanplug"
 
 
+MEANWHILE_OBJECT = pathlib.Path(".lake/build/ir/D.c.o.export")
+
+
+def sleeps(tree, how_long):
+    """Whether a process whose directory is `tree` sleeps for that long."""
+    for process in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            if (process / "cmdline").read_bytes() == f"sleep\0{how_long}\0".encode() and (process / "cwd").readlink() == tree:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def meanwhile(builds, who, command, log, acts):
+    """Runs `command` in the tree of `who`, and does the first of `acts` once the C compiler of `reads/cc-slow.c` waits before
+    the compile of `D`, and the second once it waits after it. Gives how many were done, and how the command ended."""
+
+    def act(tree):
+        child = builds.begin([part.replace("@TREE@", str(tree)) for part in command], log, tree, who)
+        done = 0
+        for how_long, change in zip(("3.01", "3.02"), acts):
+            while child.poll() is None and not sleeps(tree, how_long):
+                time.sleep(0.05)
+            if child.poll() is None:
+                change(tree)
+                done += 1
+        return done, child.wait()
+
+    return builds.at(who, act)
+
+
+def turn(to):
+    """The link `native/now` leads to that directory now. It is another link, in one step."""
+
+    def act(tree):
+        (tree / "native/next").symlink_to(to)
+        (tree / "native/next").rename(tree / "native/now")
+
+    return act
+
+
+def write(old, new, keeps_time):
+    """`native/shim.h` gets another content of the same size, and its old time of change again where `keeps_time` says so."""
+
+    def act(tree):
+        header = tree / "native/shim.h"
+        text, there = header.read_text(), header.stat()
+        assert text.count(old) == 1, f"{header} does not hold {old!r} once"
+        header.write_text(text.replace(old, new))
+        if keeps_time:
+            os.utime(header, ns=(there.st_atime_ns, there.st_mtime_ns))
+
+    return act
+
+
+WRITTEN = [write("n + 3", "n + 4", False), write("n + 4", "n + 3", False)]
+WRITTEN_WITH_TIME = [write("n + 3", "n + 4", True), write("n + 4", "n + 3", True)]
+LOOK, SECOND = '-DLOOK="native/now/shim.h"', '-DSECOND=".lake/build/ir/second.h"'
+# By project: what somebody does while the C compiler runs and undoes before it ends, the directory in which `E`, which is made
+# before `D`, has a header of its own, and what the compiler does with the header before all that (`reads/cc-slow.c`).
+MEANWHILE = [
+    ("turned", "the link on the way to a header is turned and turned back", [turn("two"), turn("one")], None, LOOK),
+    ("put-back", "a header that a step before read is changed and changed back", WRITTEN, None, None),
+    ("put-back", "the same, and its time of change is set back too", WRITTEN_WITH_TIME, None, None),
+    ("put-back", "a header that no step before read is changed and changed back", WRITTEN, "other", None),
+    ("put-back", "the same, and its time of change is set back too", WRITTEN_WITH_TIME, "other", None),
+    ("put-back", "a header that the compiler gives a second name is changed and changed back", WRITTEN, None, SECOND),
+    ("put-back", "the same, and its time of change is set back too", WRITTEN_WITH_TIME, None, SECOND),
+]
+
+
+def slow_compiler(builds, does):
+    """The program of `reads/cc-slow.c`, at one path for all who build."""
+    program = builds.work / "cc-slow"
+    subprocess.run(["cc", "-O1", *([does] if does else []), "-o", program, HERE / "reads/cc-slow.c"], check=True)
+    return str(program)
+
+
+def changed_back(builds, cases, number):
+    """Somebody who is no step changes what a compile reads while the C compiler runs, and changes it back before that ends:
+    `MEANWHILE`. The compile reads the other content, and at the end all is as it was before. The object is of the other header,
+    so the next run has to make it again, and the one after that keeps it."""
+    for project, title, acts, other, does in MEANWHILE:
+        source, ours, lake = f"source-{number}", f"ours-{number}", f"lake-{number}"
+        shutil.copytree(HERE / "reads" / project, builds.work / source, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+        if other:
+            lakefile = builds.work / source / "lakefile.toml"
+            lakefile.write_text(lakefile.read_text().replace('"-Inative"', f'"-Inative/{other}"', 1))
+        for who in (ours, lake):
+            shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+        builds.extra = {"LEAN_CC": slow_compiler(builds, does)}
+        store = str(builds.work / f"{ours}-store")
+        command = [str(builds.bin / "leanplug"), "run", "--store", store, "--root", "@TREE@", "--jobs", builds.jobs]
+        done, ended = meanwhile(builds, ours, command, builds.logs / f"{number}-meanwhile.log", acts)
+        builds.lake(f"{number}", lake)
+        objects = [digest(builds.work / who / MEANWHILE_OBJECT) for who in (ours, lake)]
+        saw_other = done == 2 and None not in objects and objects[0] != objects[1]
+        print(f"   {done} of 2 changes made, the run ended with {ended}, the object is of the other header: {saw_other}")
+        ends, _ = builds.leanplug(f"{number}", ours)
+        print(f"   {builds.said.get('D:c.o', 'nothing about D:c.o')[:400]}")
+        ran_again = ends.get("D:c.o") not in ("kept", None)
+        same = against_nothing(builds, cases, number, ours, lake, ends)
+        after, _ = builds.leanplug(f"{number}-after", ours)
+        print(f"   {builds.said.get('D:c.o', 'nothing about D:c.o')[:400]}")
+        holds = same and ran_again and after.get("D:c.o") == "kept" if saw_other and same is not None else None
+        if not saw_other:
+            print("   UNKNOWN: the compile did not read the other header, so this shows nothing")
+        cases.say(number, f"while the C compiler runs, {title}", holds)
+        builds.drop(ours, lake, source)
+        builds.extra = {}
+        number += 1
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("work", "toolchain", "bin"):
@@ -936,6 +1053,7 @@ def main():
         last = checkouts(builds, cases, last)
         last = beside(builds, cases, last)
         last = checkouts(builds, cases, last, cache=True)
+        last = changed_back(builds, cases, last)
         last = cross_checked(builds, cases, last)
         good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
         print(f"all: {cases.verdicts}")
@@ -1069,6 +1187,7 @@ def main():
     last = beside(builds, cases, last)
     last = checkouts(builds, cases, last, cache=True)
     last = killed_setup(builds, cases, last)
+    last = changed_back(builds, cases, last)
     last = cross_checked(builds, cases, last)
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")

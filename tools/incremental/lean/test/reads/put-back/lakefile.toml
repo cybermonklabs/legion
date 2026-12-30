@@ -1,0 +1,15 @@
+name = "put_back"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "E"
+precompileModules = true
+moreLeancArgs = ["-Inative", "-include", "shim.h"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-Inative", "-include", "shim.h"]
+
+[[lean_lib]]
+name = "X"
