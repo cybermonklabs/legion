@@ -249,7 +249,7 @@
     },
     {
       "name": "a mailbox with a gap alone, which names no message of the log",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -265,6 +265,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "lost",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -557,7 +558,7 @@
     },
     {
       "name": "the three gaps: with a number, without one, and a session that went back",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.ffff\",\"since\":1798387100000},{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.ffff\",\"since\":1798387100000},{\"gap_id\":\"03030303030303030303030303030303\",\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -573,6 +574,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "lost",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -580,12 +582,14 @@
               "since": 1798387100000
             },
             {
+              "gap_id": "02020202020202020202020202020202",
               "kind": "lost",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.ffff",
               "since": 1798387100000
             },
             {
+              "gap_id": "03030303030303030303030303030303",
               "kind": "went_back",
               "session": "ses_b",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -599,7 +603,7 @@
     },
     {
       "name": "a gap that says to which session the mail went",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -615,6 +619,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "went_to",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -629,7 +634,7 @@
     },
     {
       "name": "gaps of other kinds with a session to which mail went, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"to\":\"ses_b\"},{\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":7}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"to\":\"ses_b\"},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":7}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -645,6 +650,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "lost",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -652,6 +658,7 @@
               "since": 1798387100000
             },
             {
+              "gap_id": "02020202020202020202020202020202",
               "kind": "moved_2",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -662,11 +669,11 @@
           "copies": []
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}"
     },
     {
       "name": "gaps that name other sessions than the reader",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":7,\"since\":1798387100000},{\"kind\":\"went_back\",\"session\":\"ses_c\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_d\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_e\"}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":7,\"since\":1798387100000},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"went_back\",\"session\":\"ses_c\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"gap_id\":\"03030303030303030303030303030303\",\"kind\":\"went_to\",\"session\":\"ses_d\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_e\"}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -682,6 +689,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "lost",
               "session": "ses_b",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -689,12 +697,14 @@
               "since": 1798387100000
             },
             {
+              "gap_id": "02020202020202020202020202020202",
               "kind": "went_back",
               "session": "ses_c",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
               "since": 1798387100000
             },
             {
+              "gap_id": "03030303030303030303030303030303",
               "kind": "went_to",
               "session": "ses_d",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -709,7 +719,7 @@
     },
     {
       "name": "a lost number beside kinds that lose nothing, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -725,12 +735,14 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "went_back",
               "session": "ses_b",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
               "since": 1798387100000
             },
             {
+              "gap_id": "02020202020202020202020202020202",
               "kind": "went_to",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -742,7 +754,7 @@
           "copies": []
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}"
     },
     {
       "name": "more mailboxes than a page can name",
@@ -1192,6 +1204,41 @@
       }
     },
     {
+      "name": "try again, from a record with no room for a gap",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000,\"gaps_full\":true}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 3000,
+          "gaps_full": true
+        }
+      }
+    },
+    {
+      "name": "try again, from a record that has room for a gap, said so",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000,\"gaps_full\":false}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 3000
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000}}"
+    },
+    {
+      "name": "no list beside a record with no room for a gap, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"no_list\",\"gaps_full\":false}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "no_list"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"no_list\"}}"
+    },
+    {
       "name": "a request that the service cannot read",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}",
       "decoded": {
@@ -1495,7 +1542,7 @@
     },
     {
       "name": "33 gaps",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":2},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":3},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":4},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":5},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":6},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":7},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":8},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":9},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":10},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":11},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":12},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":13},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":14},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":15},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":16},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":17},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":18},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":19},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":20},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":21},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":22},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":23},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":24},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":25},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":26},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":27},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":28},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":29},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":30},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":31},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":32},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":33}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":2},{\"gap_id\":\"03030303030303030303030303030303\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":3},{\"gap_id\":\"04040404040404040404040404040404\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":4},{\"gap_id\":\"05050505050505050505050505050505\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":5},{\"gap_id\":\"06060606060606060606060606060606\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":6},{\"gap_id\":\"07070707070707070707070707070707\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":7},{\"gap_id\":\"08080808080808080808080808080808\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":8},{\"gap_id\":\"09090909090909090909090909090909\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":9},{\"gap_id\":\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":10},{\"gap_id\":\"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":11},{\"gap_id\":\"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":12},{\"gap_id\":\"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":13},{\"gap_id\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":14},{\"gap_id\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":15},{\"gap_id\":\"10101010101010101010101010101010\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":16},{\"gap_id\":\"11111111111111111111111111111111\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":17},{\"gap_id\":\"12121212121212121212121212121212\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":18},{\"gap_id\":\"13131313131313131313131313131313\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":19},{\"gap_id\":\"14141414141414141414141414141414\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":20},{\"gap_id\":\"15151515151515151515151515151515\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":21},{\"gap_id\":\"16161616161616161616161616161616\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":22},{\"gap_id\":\"17171717171717171717171717171717\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":23},{\"gap_id\":\"18181818181818181818181818181818\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":24},{\"gap_id\":\"19191919191919191919191919191919\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":25},{\"gap_id\":\"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":26},{\"gap_id\":\"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":27},{\"gap_id\":\"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":28},{\"gap_id\":\"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":29},{\"gap_id\":\"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":30},{\"gap_id\":\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":31},{\"gap_id\":\"20202020202020202020202020202020\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":32},{\"gap_id\":\"21212121212121212121212121212121\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":33}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "33 gaps, more than 32"
     },
@@ -2180,7 +2227,7 @@
     },
     {
       "name": "a gap of a kind that a later release adds",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"late_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"late_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -2196,6 +2243,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "late_2",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -2210,7 +2258,7 @@
     },
     {
       "name": "gaps whose start nobody knows, one of them of a kind that a later release adds",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true},{\"kind\":\"late_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"late_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -2226,6 +2274,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "lost",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -2234,6 +2283,7 @@
               "open_start": true
             },
             {
+              "gap_id": "02020202020202020202020202020202",
               "kind": "late_2",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -2249,7 +2299,7 @@
     },
     {
       "name": "a gap whose start is known, said so",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":false}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":false}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -2265,6 +2315,7 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "lost",
               "session": "ses_a",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -2276,11 +2327,11 @@
           "copies": []
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}"
     },
     {
       "name": "gaps that lost nothing with an open start, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001,\"open_start\":true},{\"kind\":\"went_to\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001,\"to\":\"ses_c\",\"open_start\":7}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001,\"open_start\":true},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"went_to\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001,\"to\":\"ses_c\",\"open_start\":7}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -2296,12 +2347,14 @@
           "more": false,
           "gaps": [
             {
+              "gap_id": "01010101010101010101010101010101",
               "kind": "went_back",
               "session": "ses_b",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
               "since": 1798387100001
             },
             {
+              "gap_id": "02020202020202020202020202020202",
               "kind": "went_to",
               "session": "ses_b",
               "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -2313,11 +2366,11 @@
           "copies": []
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001},{\"kind\":\"went_to\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001,\"to\":\"ses_c\"}],\"given_again\":[],\"copies\":[]}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"went_to\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001,\"to\":\"ses_c\"}],\"given_again\":[],\"copies\":[]}}"
     },
     {
       "name": "a gap whose kind is no word",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"Lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"Lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "kind is not one lowercase word of at most 64 bytes"
     },
@@ -2361,26 +2414,359 @@
       }
     },
     {
+      "name": "the 32 gaps of a record with no room for one more, and nothing else",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{},\"more\":false,\"retry_after_ms\":3000,\"gaps_full\":true,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_back\",\"session\":\"ses_0\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"gap_id\":\"02020202020202020202020202020202\",\"kind\":\"went_back\",\"session\":\"ses_1\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001},{\"gap_id\":\"03030303030303030303030303030303\",\"kind\":\"went_back\",\"session\":\"ses_2\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100002},{\"gap_id\":\"04040404040404040404040404040404\",\"kind\":\"went_back\",\"session\":\"ses_3\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100003},{\"gap_id\":\"05050505050505050505050505050505\",\"kind\":\"went_back\",\"session\":\"ses_4\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100004},{\"gap_id\":\"06060606060606060606060606060606\",\"kind\":\"went_back\",\"session\":\"ses_5\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100005},{\"gap_id\":\"07070707070707070707070707070707\",\"kind\":\"went_back\",\"session\":\"ses_6\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100006},{\"gap_id\":\"08080808080808080808080808080808\",\"kind\":\"went_back\",\"session\":\"ses_7\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100007},{\"gap_id\":\"09090909090909090909090909090909\",\"kind\":\"went_back\",\"session\":\"ses_8\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100008},{\"gap_id\":\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"kind\":\"went_back\",\"session\":\"ses_9\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100009},{\"gap_id\":\"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b\",\"kind\":\"went_back\",\"session\":\"ses_10\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100010},{\"gap_id\":\"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\",\"kind\":\"went_back\",\"session\":\"ses_11\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100011},{\"gap_id\":\"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d\",\"kind\":\"went_back\",\"session\":\"ses_12\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100012},{\"gap_id\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e\",\"kind\":\"went_back\",\"session\":\"ses_13\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100013},{\"gap_id\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"kind\":\"went_back\",\"session\":\"ses_14\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100014},{\"gap_id\":\"10101010101010101010101010101010\",\"kind\":\"went_back\",\"session\":\"ses_15\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100015},{\"gap_id\":\"11111111111111111111111111111111\",\"kind\":\"went_back\",\"session\":\"ses_16\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100016},{\"gap_id\":\"12121212121212121212121212121212\",\"kind\":\"went_back\",\"session\":\"ses_17\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100017},{\"gap_id\":\"13131313131313131313131313131313\",\"kind\":\"went_back\",\"session\":\"ses_18\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100018},{\"gap_id\":\"14141414141414141414141414141414\",\"kind\":\"went_back\",\"session\":\"ses_19\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100019},{\"gap_id\":\"15151515151515151515151515151515\",\"kind\":\"went_back\",\"session\":\"ses_20\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100020},{\"gap_id\":\"16161616161616161616161616161616\",\"kind\":\"went_back\",\"session\":\"ses_21\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100021},{\"gap_id\":\"17171717171717171717171717171717\",\"kind\":\"went_back\",\"session\":\"ses_22\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100022},{\"gap_id\":\"18181818181818181818181818181818\",\"kind\":\"went_back\",\"session\":\"ses_23\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100023},{\"gap_id\":\"19191919191919191919191919191919\",\"kind\":\"went_back\",\"session\":\"ses_24\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100024},{\"gap_id\":\"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a\",\"kind\":\"went_back\",\"session\":\"ses_25\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100025},{\"gap_id\":\"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b\",\"kind\":\"went_back\",\"session\":\"ses_26\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100026},{\"gap_id\":\"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c\",\"kind\":\"went_back\",\"session\":\"ses_27\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100027},{\"gap_id\":\"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d\",\"kind\":\"went_back\",\"session\":\"ses_28\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100028},{\"gap_id\":\"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e\",\"kind\":\"went_back\",\"session\":\"ses_29\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100029},{\"gap_id\":\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"kind\":\"went_back\",\"session\":\"ses_30\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100030},{\"gap_id\":\"20202020202020202020202020202020\",\"kind\":\"went_back\",\"session\":\"ses_31\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100031}],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {},
+          "more": false,
+          "retry_after_ms": 3000,
+          "gaps_full": true,
+          "gaps": [
+            {
+              "gap_id": "01010101010101010101010101010101",
+              "kind": "went_back",
+              "session": "ses_0",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000
+            },
+            {
+              "gap_id": "02020202020202020202020202020202",
+              "kind": "went_back",
+              "session": "ses_1",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100001
+            },
+            {
+              "gap_id": "03030303030303030303030303030303",
+              "kind": "went_back",
+              "session": "ses_2",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100002
+            },
+            {
+              "gap_id": "04040404040404040404040404040404",
+              "kind": "went_back",
+              "session": "ses_3",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100003
+            },
+            {
+              "gap_id": "05050505050505050505050505050505",
+              "kind": "went_back",
+              "session": "ses_4",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100004
+            },
+            {
+              "gap_id": "06060606060606060606060606060606",
+              "kind": "went_back",
+              "session": "ses_5",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100005
+            },
+            {
+              "gap_id": "07070707070707070707070707070707",
+              "kind": "went_back",
+              "session": "ses_6",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100006
+            },
+            {
+              "gap_id": "08080808080808080808080808080808",
+              "kind": "went_back",
+              "session": "ses_7",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100007
+            },
+            {
+              "gap_id": "09090909090909090909090909090909",
+              "kind": "went_back",
+              "session": "ses_8",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100008
+            },
+            {
+              "gap_id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+              "kind": "went_back",
+              "session": "ses_9",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100009
+            },
+            {
+              "gap_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+              "kind": "went_back",
+              "session": "ses_10",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100010
+            },
+            {
+              "gap_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "kind": "went_back",
+              "session": "ses_11",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100011
+            },
+            {
+              "gap_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+              "kind": "went_back",
+              "session": "ses_12",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100012
+            },
+            {
+              "gap_id": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+              "kind": "went_back",
+              "session": "ses_13",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100013
+            },
+            {
+              "gap_id": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+              "kind": "went_back",
+              "session": "ses_14",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100014
+            },
+            {
+              "gap_id": "10101010101010101010101010101010",
+              "kind": "went_back",
+              "session": "ses_15",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100015
+            },
+            {
+              "gap_id": "11111111111111111111111111111111",
+              "kind": "went_back",
+              "session": "ses_16",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100016
+            },
+            {
+              "gap_id": "12121212121212121212121212121212",
+              "kind": "went_back",
+              "session": "ses_17",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100017
+            },
+            {
+              "gap_id": "13131313131313131313131313131313",
+              "kind": "went_back",
+              "session": "ses_18",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100018
+            },
+            {
+              "gap_id": "14141414141414141414141414141414",
+              "kind": "went_back",
+              "session": "ses_19",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100019
+            },
+            {
+              "gap_id": "15151515151515151515151515151515",
+              "kind": "went_back",
+              "session": "ses_20",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100020
+            },
+            {
+              "gap_id": "16161616161616161616161616161616",
+              "kind": "went_back",
+              "session": "ses_21",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100021
+            },
+            {
+              "gap_id": "17171717171717171717171717171717",
+              "kind": "went_back",
+              "session": "ses_22",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100022
+            },
+            {
+              "gap_id": "18181818181818181818181818181818",
+              "kind": "went_back",
+              "session": "ses_23",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100023
+            },
+            {
+              "gap_id": "19191919191919191919191919191919",
+              "kind": "went_back",
+              "session": "ses_24",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100024
+            },
+            {
+              "gap_id": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+              "kind": "went_back",
+              "session": "ses_25",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100025
+            },
+            {
+              "gap_id": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+              "kind": "went_back",
+              "session": "ses_26",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100026
+            },
+            {
+              "gap_id": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+              "kind": "went_back",
+              "session": "ses_27",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100027
+            },
+            {
+              "gap_id": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d",
+              "kind": "went_back",
+              "session": "ses_28",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100028
+            },
+            {
+              "gap_id": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+              "kind": "went_back",
+              "session": "ses_29",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100029
+            },
+            {
+              "gap_id": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+              "kind": "went_back",
+              "session": "ses_30",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100030
+            },
+            {
+              "gap_id": "20202020202020202020202020202020",
+              "kind": "went_back",
+              "session": "ses_31",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100031
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "a record with no room for a gap beside a copy, which its reader passes over",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps_full\":true,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_seq": 90190,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps_full": true,
+          "gaps": [],
+          "given_again": [],
+          "copies": [
+            {
+              "session": "ses_a",
+              "seq": 48213,
+              "before": 48210,
+              "log_seq": 90190,
+              "list_seq": 90180,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1",
+              "origin_project": "ACME",
+              "body": "{\"id\":\"e1\"}",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a page of a record that has room for a gap, said so",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{},\"more\":false,\"retry_after_ms\":1,\"gaps\":[],\"given_again\":[],\"copies\":[],\"gaps_full\":false}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {},
+          "more": false,
+          "retry_after_ms": 1,
+          "gaps": [],
+          "given_again": [],
+          "copies": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{},\"more\":false,\"retry_after_ms\":1,\"gaps\":[],\"given_again\":[],\"copies\":[]}}"
+    },
+    {
       "name": "a gap without its time",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "since is not a whole number from 1 to 9007199254740991"
     },
     {
+      "name": "a gap without its id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a gap that lost nothing, without its id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a gap of a kind that a later release adds, without its id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"kind\":\"late_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a gap whose id has 31 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"gap_id\":\"1010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a gap whose id is in capitals",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"gap_id\":\"ABABABABABABABABABABABABABABABAB\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
       "name": "a gap whose last lost number is 0",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "last_lost is not a whole number from 1 to 9007199254740991"
     },
     {
       "name": "mail that went to no session that is named",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "to is not a session id of the native path"
     },
     {
       "name": "mail that went to a name that is no session",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"a.b\"}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"a.b\"}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "to is not a session id of the native path"
     },
@@ -2431,7 +2817,7 @@
     },
     {
       "name": "a gap whose open start is a number",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":1}],\"given_again\":[],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":1}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "open_start is not true or false"
     }
@@ -3397,7 +3783,7 @@
     },
     {
       "name": "gaps alone",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.ffff\",\"since\":1798387100000},{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100001}],\"given_again\":[]}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"session\":\"ses_a\",\"gap_id\":\"01010101010101010101010101010101\"},{\"session\":\"ses_a\",\"gap_id\":\"02020202020202020202020202020202\"},{\"session\":\"ses_b\",\"gap_id\":\"03030303030303030303030303030303\"}],\"given_again\":[]}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -3406,31 +3792,24 @@
         "handled": null,
         "gaps": [
           {
-            "kind": "lost",
             "session": "ses_a",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "last_lost": 48200,
-            "since": 1798387100000
+            "gap_id": "01010101010101010101010101010101"
           },
           {
-            "kind": "lost",
             "session": "ses_a",
-            "mailbox_id": "mENVOY_MAILBOXES.ffff",
-            "since": 1798387100000
+            "gap_id": "02020202020202020202020202020202"
           },
           {
-            "kind": "went_back",
             "session": "ses_b",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "since": 1798387100001
+            "gap_id": "03030303030303030303030303030303"
           }
         ],
         "given_again": []
       }
     },
     {
-      "name": "a gap with an open start, which counts for nothing in a receipt",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":1}],\"given_again\":[]}",
+      "name": "a gap beside all else that a page says of it, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"Lost\",\"session\":\"ses_a\",\"mailbox_id\":\"\",\"last_lost\":0,\"since\":0,\"to\":\"a.b\",\"open_start\":1}],\"given_again\":[]}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -3439,16 +3818,13 @@
         "handled": null,
         "gaps": [
           {
-            "kind": "lost",
             "session": "ses_a",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "last_lost": 48200,
-            "since": 1798387100000
+            "gap_id": "01010101010101010101010101010101"
           }
         ],
         "given_again": []
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[]}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"session\":\"ses_a\",\"gap_id\":\"01010101010101010101010101010101\"}],\"given_again\":[]}"
     },
     {
       "name": "a mailbox with a gap alone, which names no message of the log",
@@ -3472,55 +3848,6 @@
         "gaps": [],
         "given_again": []
       }
-    },
-    {
-      "name": "a gap that says to which session the mail went",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[]}",
-      "decoded": {
-        "request_id": "0123456789abcdef0123456789abcdef",
-        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-        "log_id": "lNOTIFICATIONS.0a1b",
-        "places": {},
-        "handled": null,
-        "gaps": [
-          {
-            "kind": "went_to",
-            "session": "ses_a",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "since": 1798387100000,
-            "to": "ses_b"
-          }
-        ],
-        "given_again": []
-      }
-    },
-    {
-      "name": "a lost number beside kinds that lose nothing, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[]}",
-      "decoded": {
-        "request_id": "0123456789abcdef0123456789abcdef",
-        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-        "log_id": "lNOTIFICATIONS.0a1b",
-        "places": {},
-        "handled": null,
-        "gaps": [
-          {
-            "kind": "went_back",
-            "session": "ses_b",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "since": 1798387100000
-          },
-          {
-            "kind": "went_to",
-            "session": "ses_a",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "since": 1798387100000,
-            "to": "ses_b"
-          }
-        ],
-        "given_again": []
-      },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[]}"
     },
     {
       "name": "copies given again that the host has shown",
@@ -3565,27 +3892,6 @@
         ]
       },
       "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100}]}"
-    },
-    {
-      "name": "a gap of a kind that the library does not know",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[]}",
-      "decoded": {
-        "request_id": "0123456789abcdef0123456789abcdef",
-        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-        "log_id": "lNOTIFICATIONS.0a1b",
-        "places": {},
-        "handled": null,
-        "gaps": [
-          {
-            "kind": "moved_2",
-            "session": "ses_a",
-            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
-            "last_lost": 48200,
-            "since": 1798387100000
-          }
-        ],
-        "given_again": []
-      }
     },
     {
       "name": "a field that a later release asks with",
@@ -3724,10 +4030,22 @@
       "reason": "not a JSON object"
     },
     {
-      "name": "mail that went to no session that is named",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[]}",
+      "name": "a gap without its session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"gap_id\":\"01010101010101010101010101010101\"}],\"given_again\":[]}",
       "refused": true,
-      "reason": "to is not a session id of the native path"
+      "reason": "session is not a session id of the native path"
+    },
+    {
+      "name": "a gap without its id, beside all else that a page says of it",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[]}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a gap whose id is in capitals",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"session\":\"ses_a\",\"gap_id\":\"ABABABABABABABABABABABABABABABAB\"}],\"given_again\":[]}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
     }
   ],
   "receipt_answers": [
@@ -3804,6 +4122,18 @@
         "refusal": {
           "code": "unavailable",
           "retry_after_ms": 3000
+        }
+      }
+    },
+    {
+      "name": "try again, from a record with no room for a gap",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000,\"gaps_full\":true}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 3000,
+          "gaps_full": true
         }
       }
     },
@@ -4105,6 +4435,18 @@
         "refusal": {
           "code": "unavailable",
           "retry_after_ms": 3000
+        }
+      }
+    },
+    {
+      "name": "try again, from a record with no room for a gap",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000,\"gaps_full\":true}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 3000,
+          "gaps_full": true
         }
       }
     },
