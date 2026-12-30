@@ -296,6 +296,47 @@ export function useAsksTakenOut(): AskTakenOut {
   }, [presses]);
 }
 
+export interface AnswerSent {
+  readonly askId: string;
+  readonly at: number;
+  readonly landed: boolean;
+  readonly selected: readonly string[];
+  readonly text: string;
+}
+
+function answerInputOf(press: AskPress): { selected: readonly string[]; text?: string } | null {
+  const input: unknown = (press as AskPress & { readonly input?: unknown }).input;
+  return typeof input === "object" &&
+    input !== null &&
+    "selected" in input &&
+    Array.isArray(input.selected)
+    ? (input as { selected: readonly string[]; text?: string })
+    : null;
+}
+
+export function useAnswersSent(): readonly AnswerSent[] {
+  const sent = useKeyedMutationState({
+    filters: {
+      exact: true,
+      mutationKey: OUTSTANDING_ANSWER_KEY,
+      predicate: ({ state }) => state.status === "pending" || state.status === "success",
+    },
+    select: ({ state }): AnswerSent | undefined => {
+      const press = (state.variables as KeyedPress<AskPress> | undefined)?.variables;
+      const input = press === undefined ? null : answerInputOf(press);
+      if (press === undefined || input === null) return undefined;
+      return {
+        askId: press.ask.id,
+        at: state.submittedAt,
+        landed: state.status === "success",
+        selected: input.selected,
+        text: input.text ?? "",
+      };
+    },
+  });
+  return useMemo(() => sent.filter((answer) => answer !== undefined), [sent]);
+}
+
 export const AskAnswerWritesContext = createContext<OutstandingAnswerWrites | undefined>(undefined);
 
 export const AskDeclineWritesContext = createContext<OutstandingAnswerWrites | undefined>(
