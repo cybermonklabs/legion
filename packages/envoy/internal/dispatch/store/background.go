@@ -312,7 +312,7 @@ func (w *turnWriter) partialLeft(locks int) (time.Duration, bool) {
 	}
 	held := w.limits.Partial
 	if hold := w.stepHold(); hold > 0 {
-		held = min(held, hold/2)
+		held = min(held, hold)
 	}
 	if !w.firstHeld.IsZero() {
 		held -= time.Since(w.firstHeld)
