@@ -1849,9 +1849,9 @@ test("a refused reply let go with the target line's control frees a Reply on ano
   const page = renderPage();
   await refuseReply(user, page);
 
-  await user.click(
-    within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
-  );
+  const letGo = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
+  expect(letGo).toHaveAttribute("data-palette", "page");
+  await user.click(letGo);
   await waitFor(() => expect(targetWords()).toBeNull());
 
   await page.press(user, "ask-2", "r");

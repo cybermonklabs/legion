@@ -4755,7 +4755,6 @@ const hostLook: OutlineLook = {
   cancelReply: "Write on the issue",
   discardDraft: "Drop the draft",
   end: () => {},
-  endMark: "×",
   kinds: [],
   placeholder: "Write a comment",
   retry: "Try again",

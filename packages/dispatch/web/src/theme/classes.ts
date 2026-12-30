@@ -768,7 +768,6 @@ export const pageComposer = {
   target:
     "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-[22px] text-page-muted any-pointer-coarse:mb-1.5",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
 
 export const pageComposerControl = "inline-flex items-center justify-center";

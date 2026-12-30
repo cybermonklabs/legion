@@ -600,7 +600,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "bg=page-waiting-tint/orange-950",
     "text=page-waiting-text/orange-300",
   ],
-  "classes.ts › pageComposer.targetClear": ["text=page-quiet/slate-400"],
   "classes.ts › pageDecisionText": ["text=page-decision/violet-400"],
   "classes.ts › pageFailedText": ["text=page-failed/red-400"],
   "classes.ts › pageField": [

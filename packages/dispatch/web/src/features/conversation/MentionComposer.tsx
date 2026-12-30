@@ -431,7 +431,6 @@ export interface OutlineLook {
   readonly discardDraft: string;
   readonly editing?: { readonly id: string };
   readonly end: () => void;
-  readonly endMark: string;
   readonly kept?: { readonly issue: string; readonly statement: string };
   readonly kinds: readonly OutlineKind[];
   readonly names?: OutlineNames;
@@ -1638,7 +1637,6 @@ function OutlineControls({
         <OutlineTargetLine
           clearLabel={outline.cancelReply}
           keepFocusOnPress={keepFocusOnPress}
-          mark={outline.endMark}
           onClear={endTarget}
         >
           {outline.target}
