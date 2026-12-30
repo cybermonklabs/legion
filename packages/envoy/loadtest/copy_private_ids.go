@@ -721,14 +721,22 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := restore(); err != nil {
 		return nil, err
 	}
-	for _, r := range keyRenames {
+	olds := make([]string, len(keyRenames))
+	for i, r := range keyRenames {
+		olds[i] = r.old
 		var drop string
 		if err := tx.QueryRow(ctx, `select format('drop table if exists public.%I', public.meaning_vectors_partition_name($1))`, r.old).Scan(&drop); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, drop); err != nil {
-			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
+			if refused := store.ReadSQLState(err).PgError(); refused != nil {
+				err = fmt.Errorf("SQLSTATE %s", refused.Code)
+			}
+			return nil, fmt.Errorf("drop the meaning vectors partition of a private project, whose rows its new key holds: %w", err)
 		}
+	}
+	if err := requireNoOldKeyInNames(ctx, tx, olds); err != nil {
+		return nil, err
 	}
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
 		return nil, err
@@ -758,20 +766,91 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
 }
 
+// endMeaningVectorMoves refuses a source in which a move of a project's vectors stands halfway: the rows of a detached
+// partition are no rows of meaning_vectors, so the copy would lose them. The server's pass ends such a move, but it
+// writes vectors and logs keys, so it runs here only for a copy that has committed its rename: that one left the move
+// itself, and its private keys are made up.
+func (p copyProgress) endMeaningVectorMoves(ctx context.Context, database *store.Store, opts copyOptions) error {
+	var left int
+	var started, renamed bool
+	if err := p.pool.QueryRow(ctx, `select count(*), to_regclass('public.loadtest_copy_progress') is not null from pg_class
+		where relnamespace = 'public'::regnamespace and relkind = 'r' and not relispartition and starts_with(relname, 'meaning_vectors_p_')`).Scan(&left, &started); err != nil {
+		return fmt.Errorf("look for a move of meaning vectors that was left halfway: %w", err)
+	}
+	if left == 0 {
+		return nil
+	}
+	if started {
+		if err := p.requireOnlyCopy(ctx); err != nil {
+			return err
+		}
+		if err := p.requireScrubIdentity(ctx, opts); err != nil {
+			return err
+		}
+		if err := p.pool.QueryRow(ctx, `select exists (select from public.loadtest_copy_progress where copy_id = $1 and step = any($2::text[]))`,
+			p.copyID, []string{copyStepScrub, copyStepScrubIDs}).Scan(&renamed); err != nil {
+			return fmt.Errorf("read whether the copy has committed its rename: %w", err)
+		}
+	}
+	if !renamed {
+		return fmt.Errorf("the source's server left a move of meaning vectors halfway (tables outside meaning_vectors: %d), and a copy would lose the vectors in them, so it writes nothing: "+
+			"run that server's Dispatch on the restored database until its pass over the meaning vector partitions has ended, or take another recovery point, and then start the copy", left)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		return fmt.Errorf("end the moves of meaning vectors that were left halfway: %w", err)
+	}
+	return nil
+}
+
+// requireNoOldKeyInNames runs before the rename commits, since nothing knows the old keys after it.
+func requireNoOldKeyInNames(ctx context.Context, tx pgx.Tx, olds []string) error {
+	var held int
+	if err := tx.QueryRow(ctx, `select count(*) from unnest($1::text[]) k
+		where exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
+			and (c.relname = public.meaning_vectors_partition_name(k)
+				or starts_with(c.relname, public.meaning_vectors_partition_name(k) || '_')
+				or strpos(pg_get_expr(c.relpartbound, 0), quote_literal(k)) > 0))`, olds).Scan(&held); err != nil {
+		return fmt.Errorf("read whether a name of meaning_vectors holds an old key: %w", err)
+	}
+	if held > 0 {
+		return fmt.Errorf("a name or a bound of a meaning vector partition still holds the old key of a private project (such projects: %d)", held)
+	}
+	return nil
+}
+
 func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed, reseed []string) error {
 	if len(renamed) > 0 {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			return fmt.Errorf("make the meaning vector partitions of the renamed keys: %w", err)
 		}
-		var missing []string
-		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from unnest($1::text[]) k
-			where not exists (select from pg_inherits h join pg_class c on c.oid = h.inhrelid
-			                   where h.inhparent = 'public.meaning_vectors'::regclass and c.relnamespace = 'public'::regnamespace
-			                     and c.relname = public.meaning_vectors_partition_name(k))`, renamed).Scan(&missing); err != nil {
+		var hidden, missing, named []string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(k.key order by k.key) filter (where k.hidden), '{}'),
+			coalesce(array_agg(k.key order by k.key) filter (where not k.hidden and not exists (
+				select from pg_inherits h join pg_class c on c.oid = h.inhrelid
+				 where h.inhparent = 'public.meaning_vectors'::regclass and c.relnamespace = 'public'::regnamespace
+				   and c.relname = public.meaning_vectors_partition_name(k.key))), '{}')
+			from (select p.key, `+store.HiddenProjectSQL+` as hidden from public.projects p where p.key = any($1::text[])) k`,
+			renamed).Scan(&hidden, &missing); err != nil {
 			return fmt.Errorf("read the meaning vector partitions of the renamed keys: %w", err)
 		}
+		for _, key := range hidden {
+			held, err := database.MeaningVectorNamesHoldKey(ctx, key)
+			if err != nil {
+				return err
+			}
+			if held {
+				named = append(named, key)
+			}
+		}
+		var broken []string
 		if len(missing) > 0 {
-			return fmt.Errorf("no meaning vector partition was made for the renamed keys %v", missing)
+			broken = append(broken, fmt.Sprintf("no meaning vector partition was made for the renamed keys %v, which the server does not hide", missing))
+		}
+		if len(named) > 0 {
+			broken = append(broken, fmt.Sprintf("a name or a bound of a meaning vector partition holds the renamed keys %v, which the server hides", named))
+		}
+		if len(broken) > 0 {
+			return errors.New(strings.Join(broken, "; "))
 		}
 	}
 	return reseedDocuments(ctx, database, reseed)
