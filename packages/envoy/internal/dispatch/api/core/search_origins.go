@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -27,7 +28,7 @@ func searchOriginLateralFiltered(seen int, extra string) string {
 	return `  left join lateral (select r.id as id) origin_hit on true
   left join lateral (
     select txt.text as text,
-           case when r.kind = 'ask' then (select ` + askSearchPiecesOf("origin_ask") + ` from asks origin_ask where origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)) end as pieces
+           case when r.kind = 'ask' then (select origin_ask.found_pieces from ` + askrows.Judged(askrows.ID, askrows.FoundPieces) + ` origin_ask where origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)) end as pieces
      where (` + sources + `
        and r.kind not in ('comment', 'message')
        and strpos(src.text, '<!-- -->') > 0

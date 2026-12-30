@@ -166,7 +166,7 @@ func elementWhere(list any, value string, key ...string) int {
 
 func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database, served := testserver.BrowserDocumentServer(t)
+	_, handler, database, served := testserver.BrowserDocumentServer(t)
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	takeCut := func() asof.Cut {
 		t.Helper()
@@ -195,6 +195,10 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the rewording's options: %v", err)
 	}
+	decided, err := json.Marshal(answered.Options)
+	if err != nil {
+		t.Fatalf("encode the decided options: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks set question = $2, options = $3, edited_at = now() where id = $1::uuid
 	`, ask.ID, reworded.Question, options); err != nil {
@@ -202,8 +206,10 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	}
 	apitest.AppendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
 		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
-	if restored, _, err := documentService.RestoreDecidedWordings(context.Background()); err != nil || restored != 1 {
-		t.Fatalf("the restoration restored %d asks (%v), want the one ask", restored, err)
+	if _, err := database.Pool.Exec(context.Background(), `
+		update asks set (question, options) = (select $2::text, $3::jsonb) where id = $1::uuid
+	`, ask.ID, answered.Question, decided); err != nil {
+		t.Fatalf("restore the decided wording as an earlier release did, with no event: %v", err)
 	}
 	afterRestore := takeCut()
 
@@ -373,7 +379,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			"question": "Is this passage right?", "anchor": map[string]any{"artifact": "spec", "quote": askQuote},
 		}))
 		for _, anchor := range []*model.Anchor{comment.Anchor, ask.Anchor} {
-			if anchor == nil || core.AnchorNamesNoBlockForTest(anchor) {
+			if anchor == nil || anchor.NamesNoBlock() {
 				t.Fatalf("a create pinned no block of the anchor %+v, so the backfill would have nothing to write", anchor)
 			}
 		}
@@ -396,13 +402,19 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			}
 		}
 	}
-	backfill := func(t *testing.T) {
+	backfill := func(t *testing.T, askBlock string) {
 		t.Helper()
 		world.Settle(t)
 		before := apitest.LastEventID(t, database)
 		report, err := documentService.BackfillAnchorBlocks(context.Background())
-		if err != nil || report.Comments != 1 || report.Asks != 1 {
-			t.Fatalf("the backfill pinned %+v (%v), want the one comment and the one ask that name no block", report, err)
+		if err != nil || report.Comments != 1 {
+			t.Fatalf("the backfill pinned %+v (%v), want the one comment that names no block", report, err)
+		}
+		if tag, err := database.Pool.Exec(context.Background(), `
+			update asks set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true)
+			where issue_key = $1 and anchor is not null and anchor->>'block_id' is null
+		`, issue.Key, askBlock); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("pin the one ask that names no block as an earlier release did, with no event: %v, %v", tag, err)
 		}
 		if after := apitest.LastEventID(t, database); after != before {
 			t.Fatalf("the backfill appended the events %d to %d, want none", before+1, after)
@@ -513,7 +525,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	comment, ask := anchored(t, "Alpha passage", "Bravo passage")
 	makeLegacy(t, comment.ID, ask.ID)
 	beforeThePin := takeCut()
-	backfill(t)
+	backfill(t, *ask.Anchor.BlockID)
 	commentAnchor := presentAnchor(t, "/api/v1/comments/"+comment.ID, "comment")
 	askAnchor := presentAnchor(t, "/api/v1/asks/"+ask.ID, "ask")
 	if commentAnchor["block_id"] != *comment.Anchor.BlockID || askAnchor["block_id"] != *ask.Anchor.BlockID {
@@ -582,7 +594,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	makeLegacy(t, second.ID, secondAsk.ID)
 	eventBlockID(t, second.ID, "comment.resolved", "")
 	eventBlockID(t, secondAsk.ID, "ask.resolved", "")
-	backfill(t)
+	backfill(t, *secondAsk.Anchor.BlockID)
 	secondAnchor := presentAnchor(t, "/api/v1/comments/"+second.ID, "comment")
 	secondAskAnchor := presentAnchor(t, "/api/v1/asks/"+secondAsk.ID, "ask")
 	if secondAnchor["block_id"] != *second.Anchor.BlockID || secondAskAnchor["block_id"] != *secondAsk.Anchor.BlockID {
@@ -633,7 +645,7 @@ func (w *clearedAnchorWorld) comment(t *testing.T, quote string) model.Comment {
 	created := apitest.CreateThreadComment(t, w.handler, w.key, map[string]any{
 		"body": "On " + quote + ".", "anchor": map[string]any{"artifact": "spec", "quote": quote},
 	}, "alice")
-	if core.AnchorNamesNoBlockForTest(created.Anchor) {
+	if created.Anchor.NamesNoBlock() {
 		t.Fatalf("the create of the comment on %q pinned no block: %+v", quote, created.Anchor)
 	}
 	return created
@@ -645,7 +657,7 @@ func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
 		"/api/v1/issues/"+w.key+"/asks", map[string]any{
 			"question": "Is " + quote + " right?", "anchor": map[string]any{"artifact": "spec", "quote": quote},
 		}))
-	if core.AnchorNamesNoBlockForTest(created.Anchor) {
+	if created.Anchor.NamesNoBlock() {
 		t.Fatalf("the create of the ask on %q pinned no block: %+v", quote, created.Anchor)
 	}
 	return created
@@ -735,13 +747,13 @@ func (w *clearedAnchorWorld) pinWithNoEvent(t *testing.T, table, id, block strin
 	}
 }
 
-func (w *clearedAnchorWorld) backfill(t *testing.T, comments, asks int) {
+func (w *clearedAnchorWorld) backfill(t *testing.T) {
 	t.Helper()
 	w.world.Settle(t)
 	before := apitest.LastEventID(t, w.database)
 	report, err := w.documents.BackfillAnchorBlocks(context.Background())
-	if err != nil || report.Comments != comments || report.Asks != asks {
-		t.Fatalf("the backfill pinned %+v (%v), want %d comments and %d asks", report, err, comments, asks)
+	if err != nil || report.Comments != 1 {
+		t.Fatalf("the backfill pinned %+v (%v), want the one comment that names no block", report, err)
 	}
 	if after := apitest.LastEventID(t, w.database); after != before {
 		t.Fatalf("the backfill appended the events %d to %d, want none", before+1, after)
@@ -869,7 +881,8 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.settleSpec(t)
 		world.legacy(t, "comments", comment.ID)
 		world.legacy(t, "asks", ask.ID)
-		world.backfill(t, 1, 1)
+		world.backfill(t)
+		world.pinWithNoEvent(t, "asks", ask.ID, *ask.Anchor.BlockID)
 		afterThePin := world.cut(t)
 
 		world.deleteTheBlock(t, held)
@@ -952,7 +965,8 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.settleSpec(t)
 		world.legacy(t, "comments", comment.ID)
 		world.legacy(t, "asks", ask.ID)
-		world.backfill(t, 1, 1)
+		world.backfill(t)
+		world.pinWithNoEvent(t, "asks", ask.ID, *ask.Anchor.BlockID)
 		afterThePin := world.cut(t)
 
 		world.peerEdit(t, world.peer(t), func(tree *pmdoc.Node) error {
