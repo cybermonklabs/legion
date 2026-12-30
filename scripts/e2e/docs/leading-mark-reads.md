@@ -35,6 +35,7 @@ The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `DATABASE
 A stack's exports hold its `DATABASE_URL` with any password it carries, so the run writes them to a file only it can read, with xtrace off.
 The script's `run_part.py` reads that file with Python's `shlex` rather than a shell, and hands the URL to the part through its environment alone.
 A stored version under test is seeded by a direct write to the part's database, as a write made before the drop could leave it, since no document write of this build stores a version whose markdown starts with a raw U+FEFF.
+Each part's server runs the version pass every 200 ms (`DISPATCH_TEST_VERSION_PASS_INTERVAL`), so a version older than its document's newest can be stored as a delta while the part reads it, and the part reads such a version's text through `artifact_version_text`.
 
 Each item below names a part, then what it requires.
 Each part prints `PASS` or `FAIL` for every assertion, `OBSERVED` for what it records without asserting, and ends with a `RESULT` line.

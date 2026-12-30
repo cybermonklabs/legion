@@ -110,7 +110,7 @@ func TestTheEnvoyLanesAreFilteredAndNotCarried(t *testing.T) {
 	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
 	for _, lane := range lanes {
 		if !slices.Contains(StreamSubjects(), lane) {
-			t.Errorf("StreamSubjects() = %q, want %s among them: every consumer filter names the lane before the stream captures it", StreamSubjects(), lane)
+			t.Errorf("StreamSubjects() = %q, want %s among them before the stream captures it", StreamSubjects(), lane)
 		}
 		if slices.Contains(StreamCarriedSubjects(), lane) {
 			t.Errorf("StreamCarriedSubjects() = %q, want no %s among them: a listener's start would capture it with no read of the consumers", StreamCarriedSubjects(), lane)
