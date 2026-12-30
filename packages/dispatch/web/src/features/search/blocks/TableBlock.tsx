@@ -42,8 +42,11 @@ export function TableBlock({
     first !== undefined &&
     block.rows.length > 0 &&
     block.rows.every((row) => issueKeyOf(row[first]) !== undefined);
-  const keys = occurrenceKeys(rows, (row) =>
-    JSON.stringify(columns.map((column) => cellText(row[column])))
+  const keys = occurrenceKeys(
+    rows,
+    (row) =>
+      (first === undefined ? undefined : issueKeyOf(row[first])) ??
+      JSON.stringify(columns.map((column) => cellText(row[column])))
   );
   const holdsLinks = rows.some((row) => {
     if (first !== undefined && issueKeyOf(row[first]) !== undefined) return true;

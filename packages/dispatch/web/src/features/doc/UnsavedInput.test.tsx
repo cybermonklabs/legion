@@ -32,3 +32,19 @@ test("an entry keeps its copy failure when an entry above it leaves the list", a
     restoreCopy();
   }
 });
+
+test("an entry's Copy text button keeps its focus while more typing joins that entry", () => {
+  const artifactId = "unsaved-input-grows";
+  showUnsavedInput(artifactId, [{ from: 1, text: "typed", to: 1 }]);
+  const view = render(<UnsavedInput artifactId={artifactId} />);
+  try {
+    act(() => screen.getByRole("button", { name: "Copy text" }).focus());
+
+    act(() => showUnsavedInput(artifactId, [{ from: 1, text: "typed more", to: 2 }]));
+
+    expect(screen.getByRole("listitem")).toHaveTextContent("typed more");
+    expect(screen.getByRole("button", { name: "Copy text" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});

@@ -58,7 +58,7 @@ export function UnsavedInput({ artifactId }: { readonly artifactId: string }): R
   if (entries.length === 0) {
     return null;
   }
-  const keys = occurrenceKeys(entries, ({ from, text, to }) => JSON.stringify([from, to, text]));
+  const keys = occurrenceKeys(entries, ({ from }) => String(from));
   return (
     <section aria-label="Edits not saved" className="space-y-2 text-sm">
       <p className={dangerText} role="alert">
