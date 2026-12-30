@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -147,7 +148,7 @@ func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
 	actor := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson, Credential: core.PersonCredentialForTest, Proven: true}
 	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Human: true, Credential: actor.Credential, Viewer: *model.ServerViewer})
 	for _, name := range []string{"PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
-		route := testserver.TableRoute(t, name)
+		route := apptest.TableRoute(t, name)
 		for _, wrap := range []func(*api.ServerForTest, core.ApiRouteForTest, http.HandlerFunc) http.HandlerFunc{
 			api.ServerHoldToSightForTest, api.ServerRefuseOwnerlessCommentAfterDecoderForTest,
 		} {

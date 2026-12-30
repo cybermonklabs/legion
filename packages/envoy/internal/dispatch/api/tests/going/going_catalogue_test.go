@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -43,7 +44,7 @@ func servedRef(t *testing.T, routes []core.ApiRouteForTest, name string) core.Ro
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	routes := apptest.Table(true)
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
 		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
@@ -88,7 +89,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 // the call the tool spec carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
+	catalogue, err := api.BuildGoingCatalogueForTest(apptest.Table(false), core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -118,7 +119,7 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 
 func goingCatalogueAt(t *testing.T, version core.ApiVersionForTest) core.GoingCatalogue {
 	t.Helper()
-	catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), version)
+	catalogue, err := api.BuildGoingCatalogueForTest(apptest.Table(false), version)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -314,10 +315,10 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	}
 
 	withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
-		Route: servedRef(t, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), "POST /api/v1/projects"), Path: map[string]string{},
+		Route: servedRef(t, apptest.Table(false), "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
-	_, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
+	_, err := api.BuildGoingCatalogueForTest(apptest.Table(false), core.ApiV1ForTest)
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}
