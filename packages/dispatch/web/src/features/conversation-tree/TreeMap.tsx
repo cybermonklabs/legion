@@ -19,6 +19,12 @@ function dotColour(kind: RowKind, person: boolean): string {
   }
 }
 
+/** The steps an entry stands in: one for each entry above it, four at most, so a deep chain of
+    questions keeps its words readable in the list's narrowest column, 240 pixels. */
+function stepsOf(entry: MapEntry): number {
+  return Math.min(entry.depth, 4);
+}
+
 export function TreeMap({
   entries,
   current,
@@ -35,19 +41,31 @@ export function TreeMap({
           <li key={entry.id}>
             <a
               aria-current={entry.id === current ? "true" : undefined}
-              className={`flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-page-mark ${entry.sub ? "pl-6 text-page-muted" : "text-page-ink"} ${entry.id === current ? "bg-page-mark shadow-[inset_2px_0_0_var(--color-page-ink)]" : ""}`}
+              className={`relative flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-page-mark ${entry.sub ? "text-page-muted" : "text-page-ink"} ${entry.id === current ? "bg-page-mark shadow-[inset_2px_0_0_var(--color-page-ink)]" : ""}`}
               data-tree-map={entry.id}
               href={`#${rowDomId(entry.id)}`}
               onClick={(event) => {
                 event.preventDefault();
                 onPick(entry.id);
               }}
+              style={{ paddingLeft: 8 + 16 * stepsOf(entry) }}
             >
+              {Array.from({ length: stepsOf(entry) }, (_, level) => (
+                <span
+                  aria-hidden
+                  className="absolute inset-y-0 w-px bg-page-guide"
+                  data-tree-map-guide=""
+                  key={level}
+                  style={{ left: 10 + 16 * level }}
+                />
+              ))}
               <span
                 aria-hidden
                 className={`size-1.5 shrink-0 rounded-full ${dotColour(entry.kind, entry.person)}`}
               />
-              <span className="min-w-0 flex-1 truncate">{entry.words}</span>
+              <span className="min-w-0 flex-1 truncate" data-tree-map-words="">
+                {entry.words}
+              </span>
               {entry.requirements === 0 ? null : (
                 <span
                   className="flex shrink-0 items-center gap-1 text-xs font-semibold text-page-statement"
