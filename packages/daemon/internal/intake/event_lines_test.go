@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -201,6 +203,96 @@ func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
 				t.Errorf("the open wrote the API error lines %+v, want %+v", written, want)
 			}
 		})
+	}
+}
+
+// A daemon with an issue worker offers it each notification of its own issues, and each kept role wake
+// once the wake is applied. Each answer that the intake then sends writes one line: an
+// acknowledgement where the worker settled the event, and a nak where the worker failed or did not
+// take it, with the acknowledgement of the next delivery after it. A notification of the daemon's
+// issue that names no event is acknowledged with one line and is not offered.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
+	spec.AckWait = testwait.Remaining(t)
+	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
+
+	type firstOffer struct {
+		taken bool
+		err   error
+	}
+	var mu sync.Mutex
+	first, offers := map[string]firstOffer{}, map[string]int{}
+	spec.HandoffIssue = func(_ context.Context, hint IssueHint, done func(error)) bool {
+		mu.Lock()
+		offers[hint.Issue]++
+		offer, isFirst := first[hint.Issue]
+		delete(first, hint.Issue)
+		mu.Unlock()
+		if !isFirst {
+			offer.taken = true
+		}
+		if offer.taken {
+			done(offer.err)
+		}
+		return offer.taken
+	}
+	stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
+
+	var want []answerLine
+	wantOffers := map[string]int{}
+	last := map[string]*jetstream.PubAck{}
+	feed := newDispatchFeed()
+	for i, row := range []struct {
+		durable string
+		offer   firstOffer
+	}{
+		{dispatch, firstOffer{taken: true}},
+		{dispatch, firstOffer{taken: true, err: errAlwaysFails}},
+		{dispatch, firstOffer{}},
+		{wake, firstOffer{taken: true}},
+		{wake, firstOffer{taken: true, err: errAlwaysFails}},
+		{wake, firstOffer{}},
+	} {
+		number := 7101 + i
+		issue := fmt.Sprintf("CAPTURE-%d", number)
+		mu.Lock()
+		first[issue] = row.offer
+		mu.Unlock()
+		family, subject, event := "dispatch", replayIssueSubject(issue), []byte(nil)
+		if row.durable == wake {
+			family, subject = "legion", legionWakeSubject
+			event = envelopeJSON(t, "wake-"+issue, "envoy", fmt.Sprintf(`{"kind":%q,"role":"legion-capture-capture-%d-architect","at":%d,"kept":true}`, ListenerWakeRole, number, time.Now().UnixMilli()))
+		} else {
+			event = replayIssueEnvelope(t, feed, issue, int64(number))
+		}
+		sent := publish(t, js, subject, event)
+		last[row.durable] = sent
+		wantOffers[issue] = 1
+		if row.offer.taken && row.offer.err == nil {
+			want = append(want, answerLine{row.durable, family, "ack", sent.Sequence, 1})
+			continue
+		}
+		wantOffers[issue] = 2
+		want = append(want, answerLine{row.durable, family, "nak", sent.Sequence, 1}, answerLine{row.durable, family, "ack", sent.Sequence, 2})
+	}
+	last[dispatch] = publish(t, js, replayIssueSubject("CAPTURE-7100"), []byte(`{`))
+	want = append(want, answerLine{dispatch, "dispatch", "ack", last[dispatch].Sequence, 1})
+	for durable, sent := range last {
+		assertAcknowledgedThrough(t, stream, durable, sent)
+	}
+	stop()
+
+	if !maps.Equal(offers, wantOffers) {
+		t.Errorf("the intake offered the worker each issue this many times: %v, want %v", offers, wantOffers)
+	}
+	if got := answerLinesOf(lines.Entries(t)); !slices.Equal(got, sortedAnswerLines(want...)) {
+		t.Errorf("the intake wrote the answer lines %+v, want %+v", got, sortedAnswerLines(want...))
 	}
 }
 

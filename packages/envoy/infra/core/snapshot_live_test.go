@@ -70,12 +70,19 @@ func staticRequestsOfKind(t *testing.T, kind string) []apiRequest {
 func reviewedRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
 	var requests []apiRequest
+	storedPublish := false
 	for _, operation := range reviewed.SupportedOperations() {
-		if operation.Kind == kind && operation.Operation == reviewed.OperationRequest && operation.AppliesTo(string(natslayout.StepNone)) {
+		if operation.Kind != kind || !operation.AppliesTo(string(natslayout.StepNone)) {
+			continue
+		}
+		switch operation.Operation {
+		case reviewed.OperationRequest:
 			requests = append(requests, parseAPIRequest(t, operation.Subject))
+		case reviewed.OperationStoredPublish:
+			storedPublish = true
 		}
 	}
-	require.NotEmpty(t, requests, "reviewed lists no request of %s", kind)
+	require.True(t, len(requests) != 0 || storedPublish, "reviewed lists no request or stored publish of %s", kind)
 	return requests
 }
 
@@ -212,7 +219,8 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 // comparison found, for each stack, a server started with this tree's grants for its users and
 // kinds, its own listener and session user, and the callout kinds it lists, refuses both barriers
 // to every identity but the held operator, which stores them, and every reviewed request of each
-// identity's kind succeeds.
+// identity's kind succeeds. A kind with only a reviewed stored publish still faces both barrier
+// checks, with no API request to try.
 func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv(grantSnapshotVariable)
@@ -309,9 +317,11 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	refusedBoth := func(t *testing.T, c *rigClient) {
 		t.Helper()
 		for _, barrier := range barriers {
-			before := streamMsgs(t, stream)
-			requireRefusedPublish(t, c, barrier, "", []byte("not a barrier"))
-			require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
+			t.Run(barrier, func(t *testing.T) {
+				before := streamMsgs(t, stream)
+				requireRefusedPublish(t, c, barrier, "", []byte("not a barrier"))
+				require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
+			})
 		}
 	}
 	succeeded := func(t *testing.T, c *rigClient, requests []apiRequest) {

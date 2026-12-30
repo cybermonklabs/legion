@@ -14,9 +14,10 @@ const (
 // the exception envelope the listener publishes on notifications.envoy.exceptions.<the original
 // topic> for a role lane's forward or a followed topic's fan-out it could not complete
 // (cmd/listener's deliveryExceptionEnvelope), and the body of a stored notice to a project's
-// daemon (bus.KeptDaemonSubject). The Legion daemon reads both (packages/daemon/internal/daemon,
-// notice_exceptions.go). The writers and the readers share this declaration, so a tag that drifts
-// on one side cannot decode as a zero value on the other.
+// daemon (bus.KeptDaemonSubject). The Legion daemon reads the stored notice alone
+// (packages/daemon/internal/daemon, stored_notices.go): a role lane's exception carries the text of
+// any project's message, so no daemon may subscribe to it. The writers and the reader share this
+// declaration, so a tag that drifts on one side cannot decode as a zero value on the other.
 //
 // It names the original message - its topic, event id, summary, payload, dedupe key, source and
 // source session - the session the forward went to, and why the message was not delivered. A

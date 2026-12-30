@@ -2,6 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
@@ -25,7 +26,7 @@ import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
@@ -776,6 +777,11 @@ test("a change of an issue's tab keeps the margin's read of the shown document's
     askRow(unanchoredAsk),
   ]);
   queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
@@ -1121,7 +1127,11 @@ test("a pending margin card keeps its place when a later-started document read m
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const pending = { ...unanchoredAsk, id: "ask-opened-later", question: "Who publishes the notes?" };
+  const pending = {
+    ...unanchoredAsk,
+    id: "ask-opened-later",
+    question: "Who publishes the notes?",
+  };
   const answered: Ask = {
     ...unanchoredAsk,
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
@@ -1725,7 +1735,7 @@ test.each([
               onVersionChange={() => {}}
               owner={{ key: issue.key, kind: "issue" }}
               showDiff={false}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
+              user={{ kind: "user", login: "alice" }}
             />
           </KeymapProvider>
         </DocumentRuntime.Provider>
@@ -3036,7 +3046,11 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     project: documentArtifact.project,
     slug: documentArtifact.slug,
   });
-  const otherPath = buildProjectPath({ kind: "document", project: other.project, slug: other.slug });
+  const otherPath = buildProjectPath({
+    kind: "document",
+    project: other.project,
+    slug: other.slug,
+  });
   const question = { ...anchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
   const pending = { ...unanchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
   const answered: Ask = {
@@ -3098,9 +3112,7 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     expect(screen.getByLabelText("Current path").textContent).toBe(path);
     expect(await marginAskCard(pending.id, "needs-you")).toBeVisible();
     expect(
-      document.querySelector(
-        `[data-margin-item="${question.id}"][data-margin-section="needs-you"]`
-      )
+      document.querySelector(`[data-margin-item="${question.id}"][data-margin-section="needs-you"]`)
     ).toBeNull();
   } finally {
     stale.resolve([answered, pending]);
@@ -3377,8 +3389,19 @@ for (const press of ["Send", "Retry"] as const) {
       const decided = {
         ...root,
         resolved: true,
+        resolved_at: "2026-09-10T00:02:00Z",
+        resolved_by: { id: "alice", kind: "user" } as const,
         suggestion: { ...root.suggestion, accepted: true },
       };
+      answerRequests(
+        http.get(`/api/v2/comments/${root.id}`, () =>
+          Response.json({
+            ...decided,
+            replies: [],
+            suggestion_decision: { actor: decided.resolved_by, at: decided.resolved_at },
+          })
+        )
+      );
       const reply = documentComment(`reply-${press}`, "A reply", root.id);
       const refused = Promise.withResolvers<Comment>();
       const sent = Promise.withResolvers<Comment>();
