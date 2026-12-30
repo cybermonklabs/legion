@@ -322,6 +322,8 @@ var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = SearchCommentKind
 
+const SearchComparedDistanceForTest = searchComparedDistance
+
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
 const SearchConditionWordsFunctionForTest = searchConditionWordsFunction

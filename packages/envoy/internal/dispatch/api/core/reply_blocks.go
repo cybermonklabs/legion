@@ -58,10 +58,28 @@ func (s *Server) OwnerAddress(ctx context.Context, tx pgx.Tx, owner Owner) (issu
 	return owner.IssueKey, project, slug, nil
 }
 
+// AnsweredPost is the comment or ask whose block a reply names.
+type AnsweredPost struct {
+	kind   refs.ItemKind
+	id     string
+	author model.Actor
+}
+
+// AnsweredComment takes the whole comment, since its author decides whether its text can name an
+// issue that the replier may not see.
+func AnsweredComment(comment model.Comment) AnsweredPost {
+	return AnsweredPost{kind: refs.ItemComment, id: comment.ID, author: comment.Author}
+}
+
+func AnsweredAsk(id string) AnsweredPost {
+	return AnsweredPost{kind: refs.ItemAsk, id: id}
+}
+
 func (s *Server) PlanReplyBlock(
-	ctx context.Context, q Queryer, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
+	ctx context.Context, q Queryer, who model.Actor, post AnsweredPost, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *namedBlock, error) {
+	kind, itemID := post.kind, post.id
 	repair, err := refs.PlanItemIfOwed(ctx, q, kind, itemID, s.Deps.Origins)
 	if err != nil {
 		return refs.ItemRepair{}, nil, err
@@ -88,6 +106,11 @@ func (s *Server) PlanReplyBlock(
 		text, _ = repair.BlockText(blockID)
 	} else if text, err = refs.CurrentItemBlockText(ctx, q, kind, node); err != nil {
 		return refs.ItemRepair{}, nil, err
+	}
+	if ShownCommentBody(ctx, post.author, text) != text {
+		return refs.ItemRepair{}, nil, Errorf(code,
+			"block %s of %s %s names an issue you may not see, so its words cannot be quoted; leave quote out to answer the whole block",
+			blockID, kind, itemID)
 	}
 	if err := block.setQuote(text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err

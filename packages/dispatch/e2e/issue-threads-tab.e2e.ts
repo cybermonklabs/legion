@@ -17,6 +17,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  deleteComment,
   getComment,
   getIssueEvents,
   getMyState,
@@ -24,6 +25,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { threadCard } from "./editor";
 import {
   control,
   displayChoice,
@@ -1674,6 +1676,246 @@ test("a load of the Threads tab records its first screen from its first row, fro
       expect(load.first_screen_ms, what).not.toBeNull();
       await page.close();
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds a thread, resolves and reopens it, and writes a new thread, at two widths.
+test("the open thread's pane resolves and reopens its comment, and New thread in the bar writes a thread that opens at its own address, at each width", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const resolved = async () => (await getComment(comment.id)).comment.resolved;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key, comment.id));
+      await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+      await expect.poll(resolved, `Resolve resolves the comment at ${width} px`).toBe(true);
+      await expect(pane(page).getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
+      await picture(page, testInfo, `threads-resolved-${width}.png`);
+      await pane(page).getByRole("button", { exact: true, name: "Reopen" }).click();
+      await expect.poll(resolved, `Reopen reopens the comment at ${width} px`).toBe(false);
+      await expect(pane(page).getByRole("button", { exact: true, name: "Resolve" })).toBeVisible();
+
+      await page.goto(threadsAt(issue.key));
+      const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+      const writing = page.getByRole("region", { exact: true, name: "New thread" });
+      await newThread.click();
+      await expect(writing).toBeVisible();
+      if (width === 1440) {
+        await row(page, comment.id).locator("time").first().click();
+        await expectAt(page, threadsAt(issue.key, comment.id));
+      } else {
+        await expectFillsWindow(page, width);
+        await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      }
+      await expect(
+        writing,
+        `choosing a thread or Back closes the new thread at ${width} px`
+      ).toHaveCount(0);
+      await newThread.click();
+      await expect
+        .poll(
+          () =>
+            writing
+              .getByRole("heading", { exact: true, name: "New thread" })
+              .evaluate((heading) => {
+                const box = heading.getBoundingClientRect();
+                const seen = document.elementFromPoint(box.left + 4, box.top + box.height / 2);
+                return seen !== null && heading.contains(seen);
+              }),
+          `nothing covers the new thread's heading at ${width} px`
+        )
+        .toBe(true);
+      const body = `Audit the mirror clocks at ${width} px.`;
+      await writing.getByRole("textbox", { exact: true, name: "Comment" }).fill(body);
+      await picture(page, testInfo, `threads-new-${width}.png`);
+      await writing
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("button", { exact: true, name: "Send" })
+        .click();
+      await expect
+        .poll(() => new URL(page.url()).pathname, `the new thread opens at ${width} px`)
+        .toMatch(/\/threads\/[0-9a-f-]{36}$/);
+      const written = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      expect((await getComment(written)).comment.body).toBe(body);
+      await expect(writing).toHaveCount(0);
+      await expect(pane(page).locator("[data-inbox-thread-turn]").getByText(body)).toBeVisible();
+      if (width === 1440) await expect(row(page, written)).toBeVisible();
+      await picture(page, testInfo, `threads-new-sent-${width}.png`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const PLAN_REFUSAL = "only the plan holder's current architect can write the plan";
+const LOST_ACCEPT = "Accepted, but another edit removed the new text from the document.";
+
+// SLOW(>=2s): it opens one issue in the Threads tab and the Conversation tab and sends three Accepts.
+test("a suggestion opened in the Threads tab shows its replacement in its root turn when its document cannot be read, and a refused or lost Accept says what the Conversation tab says", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestions" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: ISSUE_TITLE,
+  });
+  const first = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "swift" },
+  });
+  const second = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "red" },
+  });
+  const artifact = first.anchor?.artifact_id;
+  if (artifact === undefined) throw new Error("the suggestion has no anchor");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const documentRead = `**/api/v1/artifacts/${artifact}**`;
+    await page.route(documentRead, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ json: { error: "not found" }, status: 404 })
+        : route.continue()
+    );
+    const accept = "**/api/v1/comments/*/accept";
+    await page.route(accept, (route) =>
+      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+    );
+    await page.goto(threadsAt(issue.key, first.id));
+    const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
+    await expect(page.locator("[data-inbox-pane-fallback]")).toHaveCount(1);
+    await expect(root.locator("del")).toHaveText("quick");
+    await expect(root.locator("ins")).toHaveText("swift");
+    await root.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(root.getByRole("alert")).toHaveText(PLAN_REFUSAL);
+    await page.unroute(documentRead);
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = threadCard(page, first.id);
+    await card.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(card.getByText(PLAN_REFUSAL, { exact: true })).toBeVisible();
+
+    await page.unroute(accept);
+    await page.route(accept, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...(await response.json()), lost: true }, response });
+    });
+    await card.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(card.getByText(LOST_ACCEPT, { exact: true })).toBeVisible();
+
+    await page.goto(threadsAt(issue.key, second.id));
+    const secondRoot = page.locator(`[data-inbox-thread-turn="${second.id}"]`);
+    await secondRoot.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(secondRoot.getByRole("alert")).toHaveText(LOST_ACCEPT);
+    await expect(secondRoot.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
+test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Conversation tab shows, and Unpin there takes it out", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const question = "Ship the atomic checkpoint writer today, after the nightly build?";
+  const ask = await createAsk(seeded.key, { question }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const panel = page.locator("#issue-threads-panel");
+    const pinIn = async (path: string) => {
+      await page.goto(path);
+      await panel.getByRole("button", { exact: true, name: "Pin" }).click();
+      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+    };
+    await pinIn(threadsAt(seeded.key, seeded.note));
+    await pinIn(threadsAt(seeded.key, ask.id));
+    await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
+
+    const pinned = async () => {
+      await page.goto(`/issues/${seeded.key}/conversation`);
+      const margin = page.getByTestId("margin-sheet");
+      await margin.getByRole("tab", { exact: true, name: "Pinned" }).click();
+      return margin.getByRole("article");
+    };
+    let cards = await pinned();
+    await expect(
+      page
+        .locator(`[data-turn="handoff:${seeded.second}"]`)
+        .getByRole("button", { exact: true, name: "Unpin" })
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(cards).toHaveCount(2);
+    await expect(
+      cards.filter({ hasText: "The mirror's clock setting needs a better name." })
+    ).toHaveCount(1);
+    await expect(cards.filter({ hasText: question })).toHaveCount(1);
+
+    await page.goto(threadsAt(seeded.key, seeded.note));
+    await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
+    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+    cards = await pinned();
+    await expect(cards).toHaveCount(1);
+    await expect(
+      cards.filter({ hasText: "The mirror's clock setting needs a better name." })
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it opens two threads and comes back to the first after its comment is deleted.
+test("a reply typed in a thread whose comment is then deleted is kept, says the comment was deleted, and Discard my draft drops it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const gone = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const other = await createComment(issue.key, { body: "The checkpoint interval stays at 500." });
+  const kept = "Call it checkpoint_clock, since it names whose clock it is.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await row(page, gone.id).click();
+    await expectAt(page, threadsAt(issue.key, gone.id));
+    await pane(page).getByRole("textbox", { name: "Reply" }).fill(kept);
+    await row(page, other.id).click();
+    await expectAt(page, threadsAt(issue.key, other.id));
+    await deleteComment(gone.id);
+    await page.goto(threadsAt(issue.key, gone.id));
+    await expect(pane(page)).toContainText(
+      "was deleted, so it takes no reply. Your reply is kept here"
+    );
+    await expect(pane(page).getByText(kept)).toBeVisible();
+    await pane(page).getByRole("button", { name: "Discard my draft" }).click();
+    await expect(pane(page).getByText(kept)).toHaveCount(0);
   } finally {
     await alice.close();
   }

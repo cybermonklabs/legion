@@ -101,5 +101,4 @@ A common word took 2.9 s and 2.6 s, and no past-time first run in that cached-co
 Outside the page cache, first runs took up to 15.1 s; the present commonest-word search took 16.6 s there, against 4.8 s in the page cache.
 A query of excluded words alone, matching nearly every post at the newest event, took 19 s warm.
 Those keyword measurements exclude document text, which the event-log copy does not hold.
-Synthetic random-vector timings are not a measure of production's meaning search, because random vectors give HNSW a different graph.
 

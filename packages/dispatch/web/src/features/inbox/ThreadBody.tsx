@@ -50,6 +50,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -476,6 +477,8 @@ function issueThreadTurns(
 }
 
 function commentTurn(comment: CommentWithTrees | AgentComment, note?: ReactNode): ThreadTurn {
+  const shown =
+    note ?? (comment.suggestion === null ? undefined : <TurnSuggestion comment={comment} />);
   return {
     author: comment.author,
     body: comment.body,
@@ -486,7 +489,7 @@ function commentTurn(comment: CommentWithTrees | AgentComment, note?: ReactNode)
     issue: comment.issue_key,
     questionDocument: comment.question_document,
     tree: comment.body_tree,
-    ...(note === undefined ? {} : { note }),
+    ...(shown === undefined ? {} : { note: shown }),
   };
 }
 

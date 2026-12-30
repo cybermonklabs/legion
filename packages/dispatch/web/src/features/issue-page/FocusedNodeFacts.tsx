@@ -323,6 +323,7 @@ function ItemControls({
   const deleted = postDeletion(comment) !== null;
   const latest = latestAttempts(comment?.deliveries ?? []);
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
+  const actionFailure = actions.actionFailures.get(item.id);
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
     duplicate: row.duplicate,
@@ -496,14 +497,14 @@ function ItemControls({
           })}
         </ul>
       )}
-      {actions.actionFailure?.id === item.id ? (
+      {actionFailure === undefined ? null : (
         <div {...authorText}>
           <DetailsErrorLine
-            message={actions.actionFailure.message}
-            onRetry={actions.actionFailure.retryable ? actions.retryItem : undefined}
+            message={actionFailure.message}
+            onRetry={actionFailure.retryable ? actions.retryItem : undefined}
           />
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

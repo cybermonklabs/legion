@@ -137,7 +137,7 @@ func (s *server) plannedReplyRefusal(ctx context.Context, q core.Queryer, actor 
 		return deferredRefusal(err)
 	}
 	if input.ReplyToBlock != nil {
-		if _, _, err := s.PlanReplyBlock(ctx, q, actor, refs.ItemComment, comment.ID, *input.ReplyToBlock, "reply_to_block",
+		if _, _, err := s.PlanReplyBlock(ctx, q, actor, core.AnsweredComment(comment), *input.ReplyToBlock, "reply_to_block",
 			apicode.InvalidComment, input.Quote, input.Occurrence); err != nil {
 			return deferredRefusal(err)
 		}
