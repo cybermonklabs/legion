@@ -1,0 +1,114 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")  # keep
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA")  # keep
+
+# gazelle:build_tags testhooks
+
+_RESULT = anchored(["TestGatewayResultCLIThroughMountedDispatch"])
+_LIMITER = "^quota-limiter-35-.*$$"
+_PROOF = "^(clean|quota|reset)-proof-503$$"
+_CHECK = ":database_skips_check"
+_TOOLS = [
+    "bun",
+    "git",
+    "postgresql",
+]
+
+go_test(
+    name = "gateway_test",
+    size = "small",
+    srcs = [
+        "gateway_raw_cli_test.go",
+        "gateway_reply_cli_test.go",
+        "gateway_result_cli_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.skip",
+        _RESULT,
+    ],  # keep
+    check = _CHECK,  # keep
+    data = API_DATA + ["//packages/dispatch-client:dispatch_cli_bundle"],  # keep
+    deadline = 60,  # keep
+    env = {
+        "DISPATCH_TEST_CLI": "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },  # keep
+    env_inherit = [
+        "GATEWAY_CLAUDE_TEST",
+        "GATEWAY_HOST_ANSWER_TEST",
+        "NO_PROXY",
+        "no_proxy",
+    ],  # keep
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shared_inner = True,  # keep
+    tags = ["resources:memory:2500"],  # keep
+    tools = _TOOLS,  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_reearth_ygo//persistence",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "gateway_result_test",
+    of = "gateway_test",
+    args = [
+        "-test.run",
+        _RESULT,
+        "-test.skip",
+        _RESULT + "/(" + _LIMITER + "|" + _PROOF + ")",
+    ],
+    check = _CHECK,
+    shared = True,
+    tools = _TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "gateway_result_limiter_test",
+    of = "gateway_test",
+    args = [
+        "-test.run",
+        _RESULT + "/" + _LIMITER,
+    ],
+    check = _CHECK,
+    shared = True,
+    tools = _TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "gateway_result_proof_test",
+    of = "gateway_test",
+    args = [
+        "-test.run",
+        _RESULT + "/" + _PROOF,
+    ],
+    check = _CHECK,
+    shared = True,
+    tools = _TOOLS,
+)
+
+# keep
+sh_binary(
+    name = "database_skips_check",
+    testonly = True,
+    srcs = ["database-skips-check.sh"],
+    data = ["//packages/envoy/scripts:database_skips_check"],
+)

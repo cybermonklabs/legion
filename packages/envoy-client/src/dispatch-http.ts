@@ -556,7 +556,7 @@ function isJson(response: Response): boolean {
   );
 }
 
-function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>): boolean {
+function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): boolean {
   const pending: unknown[] = [payload];
   while (pending.length > 0) {
     const value = pending.pop();
@@ -1195,17 +1195,77 @@ interface WriteAnswer {
 
 type ParsedJson = { readonly value: unknown } | undefined;
 
+class DuplicateJsonKeyError extends DispatchServiceError {
+  constructor(status: number, key: string) {
+    super(
+      status >= 200 && status < 300 ? "ANSWER_INVALID" : `HTTP_${status}`,
+      status,
+      `Dispatch answered HTTP ${status} with duplicate JSON key ${key}.`,
+      { fromDispatch: false }
+    );
+  }
+}
+
+function firstDuplicateJsonKey(text: string): string | undefined {
+  const objects: Set<string>[] = [];
+  const member = /[ \t\r\n]*:/y;
+  for (let at = 0; at < text.length; at++) {
+    const token = text[at];
+    if (token === "{") {
+      objects.push(new Set());
+    } else if (token === "}") {
+      objects.pop();
+    } else if (token === '"') {
+      const start = at++;
+      while (at < text.length && text[at] !== '"') {
+        at += text[at] === "\\" ? 2 : 1;
+      }
+      const keys = objects.at(-1);
+      member.lastIndex = at + 1;
+      if (keys === undefined || !member.test(text)) continue;
+      const key: string = JSON.parse(text.slice(start, at + 1));
+      if (keys.has(key)) return key;
+      keys.add(key);
+    }
+  }
+  return undefined;
+}
+
 function parsedJson(
   response: Response,
   text: string,
-  parse: (text: string) => unknown = JSON.parse
+  credentials: Iterable<string>,
+  options: {
+    readonly unkeyedWrite?: boolean;
+    readonly checkCredentialEcho?: boolean;
+    readonly ignoreContentType?: boolean;
+    readonly parse?: ((text: string) => unknown) | undefined;
+  } = {}
 ): ParsedJson {
-  if (text === "" || !isJson(response)) return undefined;
+  if (text === "" || (!options.ignoreContentType && !isJson(response))) return undefined;
+  let value: unknown;
   try {
-    return { value: parse(text) };
+    value = (options.parse ?? JSON.parse)(text);
   } catch {
     return undefined;
   }
+  if (
+    options.checkCredentialEcho &&
+    text.includes("\\") &&
+    jsonHoldsCredential(value, credentials)
+  ) {
+    throw new DispatchCredentialEchoError(response.status);
+  }
+  const duplicate = firstDuplicateJsonKey(text);
+  if (duplicate !== undefined) {
+    const key = excerpt(JSON.stringify(duplicate).replaceAll("<", "\\u003c"), [...credentials]);
+    const error = new DuplicateJsonKeyError(response.status, key);
+    if (options.unkeyedWrite && (response.ok || mayHaveReachedServer(response.status))) {
+      throw new DispatchWriteUnsettledError(error, 1, undefined);
+    }
+    throw error;
+  }
+  return { value };
 }
 
 interface DispatchRefusal extends RefusalMembers {
@@ -1273,7 +1333,9 @@ function waitsOut(method: string, status: number, code: string | undefined): boo
 
 async function refusalToWaitOut(
   method: string,
-  response: Response
+  response: Response,
+  unkeyedWrite: boolean,
+  credentials: Iterable<string>
 ): Promise<DispatchRefusal | undefined> {
   const { status } = response;
   if ((status !== 429 && status !== 503) || !isJson(response)) return undefined;
@@ -1281,7 +1343,7 @@ async function refusalToWaitOut(
     .clone()
     .text()
     .catch(() => "");
-  const refusal = refusalIn(parsedJson(response, text));
+  const refusal = refusalIn(parsedJson(response, text, credentials, { unkeyedWrite }));
   return refusal !== undefined && waitsOut(method, status, refusal.code) ? refusal : undefined;
 }
 
@@ -1309,6 +1371,7 @@ async function writeAnswer(
   echoed: boolean,
   proxy: ProxyOwnAnswer | undefined,
   writes: boolean,
+  credentials: Iterable<string>,
   preserveBody = false
 ): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
@@ -1331,7 +1394,7 @@ async function writeAnswer(
     throw error;
   });
   const typed = isJson(response);
-  const json = parsedJson(response, text);
+  const json = parsedJson(response, text, credentials);
   const refusal = writeRefusalIn(json);
   return {
     response,
@@ -1439,6 +1502,9 @@ function bodyInterruption(
 ): { readonly event: WriteEvent; readonly failure: unknown } {
   const stop = stoppedEvent(limit, true, error);
   if (stop !== undefined) return { event: stop, failure: error };
+  if (error instanceof DuplicateJsonKeyError) {
+    return { event: "body-malformed", failure: error };
+  }
   return {
     event: "body-broken",
     failure: new Error(`${request} lost the body of its ${status} answer (${errorClass(error)})`),
@@ -1449,11 +1515,16 @@ const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
 export async function tokenNotLive(response: Response): Promise<boolean> {
   if (response.status !== 401 || !isJson(response)) return false;
-  const body: unknown = await response
+  const text = await response
     .clone()
-    .json()
-    .catch(() => undefined);
-  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
+    .text()
+    .catch(() => "");
+  try {
+    return asErrorShape(parsedJson(response, text, [])?.value).code === BROKER_TOKEN_NOT_ACTIVE;
+  } catch (error) {
+    if (error instanceof DuplicateJsonKeyError) return false;
+    throw error;
+  }
 }
 
 function whyNotAPage(answer: unknown): string | undefined {
@@ -4039,11 +4110,11 @@ export class DispatchClient {
     }
     if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
-      const json = parsedJson(response, text);
+      const json = parsedJson(response, text, credentials, {
+        unkeyedWrite: writes,
+        checkCredentialEcho: true,
+      });
       if (json !== undefined) {
-        if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
-          throw new DispatchCredentialEchoError(response.status);
-        }
         if (receipt !== undefined) {
           const checked = checkRawWriteReceipt(receipt, response, bytes, json.value);
           if (!checked.confirmed) {
@@ -4099,7 +4170,7 @@ export class DispatchClient {
         sent = await once();
       }
       const { answer } = sent;
-      const refusal = await refusalToWaitOut(method, answer);
+      const refusal = await refusalToWaitOut(method, answer, false, this.#sent.with(this.token));
       if (refusal === undefined) return { answer, presentations };
       const asked = retryAfterMs(answer.headers);
       const waitMs = asked || WAIT_OUT_DEFAULT_MS;
@@ -4201,13 +4272,21 @@ export class DispatchClient {
         throw error;
       }
       if (sent.answer.ok && key === undefined) return { answer: sent.answer, presentations };
-      const answer = await writeAnswer(
-        sent.answer,
-        key !== undefined && keyEchoed(sent.answer, key),
-        undefined,
-        true,
-        sent.answer.ok
-      );
+      let answer: WriteAnswer;
+      try {
+        answer = await writeAnswer(
+          sent.answer,
+          key !== undefined && keyEchoed(sent.answer, key),
+          undefined,
+          true,
+          this.#sent.with(this.token),
+          sent.answer.ok
+        );
+      } catch (error) {
+        if (!(error instanceof DuplicateJsonKeyError)) throw error;
+        if (firstRateLimit !== undefined) throw conclude(firstRateLimit);
+        throw new DispatchWriteUnsettledError(error, attempts, key);
+      }
       if (terminalMarker(answer)) throw conclude(answer, true);
       if (sent.answer.ok) {
         return {
@@ -4537,15 +4616,18 @@ export class DispatchClient {
       let answer: WriteAnswer;
       try {
         const proxy = this.fetchImpl === fetch ? boundProxyAnswer(response, via) : undefined;
-        answer = await writeAnswer(response, echoed, proxy, stores);
+        answer = await writeAnswer(response, echoed, proxy, stores, this.#sent.with(this.token));
       } catch (error) {
         return {
           event: bodyInterruption(limit, error, write.request, response.status).event,
-          failure: new DispatchServiceError(
-            response.ok ? "ANSWER_INVALID" : `HTTP_${response.status}`,
-            response.status,
-            "The response body was interrupted."
-          ),
+          failure:
+            error instanceof DuplicateJsonKeyError
+              ? error
+              : new DispatchServiceError(
+                  response.ok ? "ANSWER_INVALID" : `HTTP_${response.status}`,
+                  response.status,
+                  "The response body was interrupted."
+                ),
           presented,
           sent,
           heard,
@@ -4839,8 +4921,10 @@ export class DispatchClient {
         await response.body?.cancel();
         return undefined;
       }
-      const answer = (await response.json()) as RequestKeyReceived;
-      return answer.received;
+      const receipt = parsedJson(response, await response.text(), [], {
+        ignoreContentType: true,
+      })?.value as RequestKeyReceived | undefined;
+      return receipt?.received;
     } catch {
       return undefined;
     }
@@ -5078,7 +5162,14 @@ export class DispatchClient {
     return this.#payloadOf<T>(
       method,
       url,
-      { response, text, json: parsedJson(response, text, parse) },
+      {
+        response,
+        text,
+        json: parsedJson(response, text, [...this.#sent.with(this.token), ...sensitive], {
+          unkeyedWrite: writes,
+          parse,
+        }),
+      },
       writes,
       sensitive
     );
