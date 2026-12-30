@@ -446,6 +446,7 @@ func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
 	rig := newNodeOperationsRig(t)
 	requirement := rig.requirement("alice", rig.source())
 	id := requirement.Address[len(requirement.Address)-36:]
+	comment := rig.comment("alice", map[string]any{"body": "A thought of its own."})
 	storetest.RequireLockWaitsPastTheRolesDefault(t, rig.database, []storetest.LockWait{{
 		Name: "the node an operation changes (conversationnodes.Apply)",
 		Hold: func(ctx context.Context, tx pgx.Tx) error {
@@ -455,6 +456,18 @@ func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
 		Wait: func(ctx context.Context, tx pgx.Tx) error {
 			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
 				{Op: conversationnodes.OpText, Node: requirement.Address, Text: "Writes keep the order they came in."},
+			})
+			return err
+		},
+	}, {
+		Name: "the comment that a move places (conversationnodes.Apply)",
+		Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, graphstore.NodeRowLockSQL, graphstore.KindComment, comment[len(comment)-36:])
+			return err
+		},
+		Wait: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
+				{Op: conversationnodes.OpMove, Node: comment, Under: requirement.Address},
 			})
 			return err
 		},
