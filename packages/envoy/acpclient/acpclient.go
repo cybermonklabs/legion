@@ -577,7 +577,7 @@ type agentInput struct {
 func (w agentInput) Write(p []byte) (int, error) {
 	line := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
 	if w.cursors {
-		line = askForCursors(p)
+		line = askForCursors(line)
 	}
 	if _, err := w.c.rw.Write(line); err != nil {
 		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))

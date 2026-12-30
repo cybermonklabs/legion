@@ -108,6 +108,7 @@ go_test(
         "message_queue_publish_test.go",
         "message_replay_release1_test.go",
         "message_reply_block_repeat_test.go",
+        "message_saved_test.go",
         "messages_test.go",
         "notice_comment_edits_test.go",
         "notice_comments_test.go",

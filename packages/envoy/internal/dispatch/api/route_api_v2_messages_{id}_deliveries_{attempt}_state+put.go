@@ -26,9 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this " +
 			"session. Dispatch must verify that handoff occurred within the past minute. Connected-only deliveries " +
 			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
-			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
+			"an older attempt without eligible proof (409 ACCEPT_STALE). A session that reports the message as saved says that its " +
+			"conversation already has it: the same checks hold, but no time limit, and first_handling is not read. Answers the attempt with accepted_at and accepted_as " +
 			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
-			"session accepting an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
+			"session accepting or saving an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
@@ -36,6 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
 			"accepted": reflect.TypeFor[acceptDeliveryStateInput](),
+			"saved":    reflect.TypeFor[acceptDeliveryStateInput](),
 		}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.AcceptedDelivery{}},
 		Scope: core.ScopeSessionForAPI,
