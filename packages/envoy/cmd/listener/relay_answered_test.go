@@ -710,3 +710,69 @@ func TestAMessageThatACrashedListenerNeverHandedOverComesOnce(t *testing.T) {
 	next.noneThroughMarker(t, rig.standIn, rig.sessionID)
 	next.requireConsumerKept(t)
 }
+
+func TestAStopKeepsItsAnsweredMailWhenTheRelayEndsDuringThePositionRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, rig *answerRig, proxy *testnats.Proxy) (reached <-chan struct{}, release func())
+	}{
+		{"while the server has not said where the consumer stands", func(t *testing.T, rig *answerRig, proxy *testnats.Proxy) (<-chan struct{}, func()) {
+			position := proxy.Withhold(causeInfoSubject(fixedConsumerName(t, rig.sessionID)), "")
+			t.Cleanup(position.Release)
+			return position.Held(), func() {
+				if asked := position.Requests(); asked != 1 {
+					t.Fatalf("UNKNOWN: the server was asked %d times where the consumer stands, want the stop's question alone", asked)
+				}
+				position.Release()
+			}
+		}},
+		{"before the server is asked", func(t *testing.T, rig *answerRig, _ *testnats.Proxy) (<-chan struct{}, func()) {
+			deletion := newCausePause(t, rig.sessionID)
+			rig.deps.consumers.beforeConsumerDelete = deletion.hold
+			return deletion.reached, deletion.release
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, proxy, stored := newOldMailRig(t, answerSettings{}, 2)
+			settled, lost := stored[0], stored[1]
+			streamID := rig.streamID(t)
+			ending := newCausePause(t, rig.sessionID)
+			rig.relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
+				if reason == relayCancelSessionGone {
+					ending.hold(sessionID)
+				}
+			}
+			rig.listen(t, answerSettings{answer: answerReceived})
+			first := rig.standIn.receive(t, 2)[0]
+			if first.seq != settled {
+				t.Fatalf("UNKNOWN: the host was sent the message at %d first, want the one at %d", first.seq, settled)
+			}
+			rig.awaitStartJudged(t)
+			rig.failWrites(1)
+			rig.standIn.reply(first, bus.RelayReplyDone)
+			rig.awaitFailed(t, 1)
+			awaitAckState(t, rig.consumers, rig.sessionID, 1, settled)
+			rig.requireOwed(t, "UNKNOWN: after an answer whose write failed", settled)
+
+			reached, release := row.hold(t, rig, proxy)
+			rig.deregisterWithoutWaiting(t, rig.sessionID, "")
+			testwait.Receive(t, "the stopped session's relay to begin its hand-over", ending.reached)
+			testwait.Receive(t, "the stop to reach the point where it is held", reached)
+			if rig.relays.expiryRelay(rig.sessionID, streamID) == nil {
+				t.Fatal("UNKNOWN: the relay had ended before the stop was held")
+			}
+			ending.release()
+			testwait.Eventually(t, "the relay to end, and to forget which messages were answered", func() bool {
+				return rig.relays.expiryRelay(rig.sessionID, streamID) == nil && !rig.relays.answeredExpiry(rig.sessionID, streamID)(settled)
+			})
+			release()
+			awaitConsumerDeletes(t, rig.deps.consumers, "the stopped session's record is read")
+			rig.awaitNoConsumer(t, rig.sessionID)
+			t.Logf("after the stop the record owes %v; the message at %d was answered and the one at %d was not", expirySequences(rig.readExpiry(t, rig.sessionID).Owed), settled, lost)
+			rig.ageOut(t, lost)
+			rig.requireLoss(t, "after the second message is lost", expiryReturn{}, lost)
+		})
+	}
+}
