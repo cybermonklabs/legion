@@ -605,12 +605,12 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
       };
     };
     await focusBranch.click();
-    await expect(focusBranch).toHaveAttribute("aria-pressed", "true");
+    await expect(focusBranch).toHaveAttribute("aria-checked", "true");
     await expect
       .poll(branch, { message: "Focus branch did not draw the entry's branch alone" })
       .toEqual({ first: question, outside: [] });
     await focusBranch.click();
-    await expect(focusBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(focusBranch).toHaveAttribute("aria-checked", "false");
     await expect
       .poll(async () => (await drawnRows(page)).find((row) => row.visible)?.id, {
         message: "Focus branch turned off did not draw the whole outline again",
@@ -662,9 +662,9 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
     const crumbs = issuePage(page).locator("[data-crumb]");
     const parentDepth = await settledValue("the outline the choice left", () => crumbs.count());
     const sheetBranch = focusBranchControl(outlineSheet(page));
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "false");
     await sheetBranch.click();
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "true");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "true");
     await expect
       .poll(branch, {
         message:
@@ -675,7 +675,7 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
       parentDepth + 1
     );
     await sheetBranch.click();
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "false");
     await expect(crumbs, "Focus branch turned off did not return to the parent").toHaveCount(
       parentDepth
     );
@@ -728,9 +728,9 @@ test("the Outline sheet opened again marks the entry the focus was last in rathe
       "the reopened Outline sheet marked its last choice, which the focus had left"
     ).toHaveAttribute("aria-selected", "false");
     const sheetBranch = focusBranchControl(outlineSheet(page));
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "false");
     await sheetBranch.click();
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "true");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "true");
     await expect
       .poll(async () => (await drawnRows(page)).find((row) => row.visible)?.id, {
         message: "Focus branch in the reopened Outline sheet did not draw the thread's branch",
