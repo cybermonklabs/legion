@@ -22,6 +22,7 @@ The webhook redelivery sweep takes a lease so that several processes do not each
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
+The passes that record their GitHub reads give `githubreads.Finish` the context from before their own deadline, so that a pass that meets its deadline still records the attempt.
 
 Keep the maintenance sweep's lease name `suggestion-outcomes` while a build that runs that work under that name can serve beside it, so that both builds exclude one another.
 
@@ -113,7 +114,7 @@ The start of a whole read is stored before the daemon is called, so that a proce
 ## The GitHub intake
 
 Messages about one pull request or one workflow run, except the job messages of a deploy run, are handled one after the other, in the order of their delivery.
-The handlers of a workflow run and of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
+The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
@@ -124,7 +125,7 @@ It hands a pull request's event back, or saves it for the reconcile, for a datab
 Some writes are exceptions, whose failure the intake only logs, such as a push's check for heads that a lost `closed` event left open, the record of a workflow run for the merge-group cancel, or `last_event_at`.
 The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 After `headWriteMaxDeliveries` deliveries the intake acknowledges most such events, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
-An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23) or the repository is in the merge window and that window's write failed too.
+An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23).
 It hands back, without a limit on the deliveries, a GitHub authority event whose change it could not store, because acknowledging it would leave an outdated visibility decision in force.
 After each take-over, the intake marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
@@ -148,9 +149,10 @@ With an `error`, the App could not read the row's repository, the one it names o
 The reconcile checks such a row again only after a write changes it.
 
 A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
-So the architecture import still reads each enabled source again once `syncCover` has passed since its last successful sync.
+So the architecture import still reads a source again once `syncCover` has passed since its last sync, if that sync succeeded.
+While an intake holds the durable, the import leaves a source whose notes were refused until a push marks it or a person syncs it.
 Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
-The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long.
+The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
 After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.

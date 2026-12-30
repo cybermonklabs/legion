@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -172,7 +173,7 @@ func ownFormCopies(t *testing.T, session string) []formsCopy {
 	wake.SourceEventID = "forms-broker-wake"
 	notice := contracts.Envelope{
 		Source: "envoy", SourceEventID: "forms-dropped-role-copy", Topic: contracts.LegacyAgentSubject(session),
-		DedupeKey:      deadLetterKeyPrefix + payloadPrivRole + ".4",
+		DedupeKey:      rolenotice.KeyPrefix + payloadPrivRole + ".4",
 		PayloadSummary: "Envoy dropped your message to role " + payloadPrivRole + ": no session took it.",
 		Payload:        "Envoy dropped a message that you published to role " + payloadPrivRole + ".\nThe event ID of the message is forms-dropped-role-copy.",
 	}
@@ -460,7 +461,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 			t.Fatalf("record the interest row A left: %v", err)
 		}
 		consumer := "listener-forms-" + id.New()
-		subscription, err := startListenerSubscription(t.Context(), client, consumer, jetStreamDeliveryHandler(cfg), nil)
+		subscription, err := startListenerSubscription(t.Context(), client, consumer, uncancelled(jetStreamDeliveryHandler(cfg)), nil)
 		if err != nil {
 			t.Fatalf("start the durable: %v", err)
 		}

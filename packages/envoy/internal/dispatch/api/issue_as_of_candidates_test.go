@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+var issueRowWithProgressStatementAtCut = issueRowStatements[issueRowForm{progress: true, atCut: true}]
+
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
@@ -461,7 +463,7 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		statements = append(statements, cutBulkStatement{`with appended as (
 			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			select ` + key + `, ` + fmt.Sprint(index+1) + `, '` + kind + `', $1::jsonb,
-				$2::jsonb || jsonb_build_object('key', ` + key + `, 'parent', ` + state.parent + `, 'blocked_by', ` + state.blocked + `, 'title', ` + b.title + `),
+				$2::jsonb || jsonb_build_object('key', ` + key + `, 'parent', ` + state.parent + `, 'blocked_by', ` + state.blocked + `, 'title', ` + b.title + `, 'rank', lpad(n::text, 12, '0')),
 				$3::boolean, ` + state.at + series + `
 			returning issue_key, id
 		)

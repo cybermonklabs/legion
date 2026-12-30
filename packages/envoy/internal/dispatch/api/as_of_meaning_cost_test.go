@@ -7,14 +7,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,9 +24,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,19 +43,6 @@ type asOfSyntheticCounts struct {
 	results, childStatuses, handoffs                      int
 	issueWindows, documentWindows, commentWindows         int
 	messageWindows, askWindows                            int
-}
-
-var asOfProductionCounts = asOfSyntheticCounts{
-	projects: 22, issues: 13_493,
-	documents: 30_417, files: 29_870, images: 5_377,
-	versions: 321_077, versionedDocuments: 26_714,
-	issueComments: 146_936, documentComments: 861,
-	messages: 29_642, messageAnswers: 2_716,
-	asks: 10_388, askAnswers: 6_647, askEdits: 5_268, askResolutions: 3_613,
-	issueUpdates: 99_681, issueCloses: 10_585, issueClaims: 16_941, issueReleases: 7_222,
-	results: 209_287, childStatuses: 70_343, handoffs: 46_995,
-	issueWindows: 13_490, documentWindows: 1_280_668, commentWindows: 279_605,
-	messageWindows: 56_166, askWindows: 17_717,
 }
 
 func (c *asOfSyntheticCounts) all() []*int {
@@ -154,49 +136,6 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 	for index := range components {
 		components[index] /= length
 	}
-}
-
-func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
-	t.Helper()
-	ctx := t.Context()
-	started := time.Now()
-	corpus := newAsOfSyntheticCorpus(t, counts)
-	corpus.copyEvents(t, database)
-	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
-
-	started = time.Now()
-	if derived, _ := deriveAsOfCorpus(t, database); !derived {
-		t.Fatalf("derived no present table from corpus.events")
-	}
-	tag, err := database.Pool.Exec(ctx, `
-		update public.events e
-		   set published_destinations = array[$1 || (a.author->>'id')]
-		  from public.asks a
-		 where e.type = 'ask.answered' and e.payload->>'id' = a.id::text and a.author->>'kind' = 'session'`,
-		contracts.LegacyAgentSubject(""))
-	if err != nil {
-		t.Fatalf("record the destinations of the answers: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.events`); err != nil {
-		t.Fatalf("vacuum the events: %v", err)
-	}
-	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
-		tag.RowsAffected())
-	steps = append(steps, fmt.Sprintf("derivation %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.search_text_versions`); err != nil {
-		t.Fatalf("vacuum the keyword table: %v", err)
-	}
-	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	dropAsOfSyntheticVectorIndexes(t, database)
-	var windows int
-	withMeaningVectorsFilledAfter(t, ctx, database, func() { windows = corpus.loadEmbeddings(t, database) })
-	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
-	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
 var asOfSyntheticVectorIndexes = []string{
@@ -802,9 +741,13 @@ func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
 		next++
 		return stream.row(int64(next), c.events[next-1])
 	})
-	copied, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"corpus", "events"},
-		[]string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "payload", "created_at"}, rows)
-	if err != nil {
+	var copied int64
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		copied, err = tx.CopyFrom(ctx, pgx.Identifier{"corpus", "events"},
+			[]string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "payload", "created_at"}, rows)
+		return err
+	}); err != nil {
 		t.Fatalf("write corpus.events: %v", err)
 	}
 	if copied != int64(len(c.events)) {
@@ -1054,66 +997,6 @@ func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 				project: c.issues[ask.issue].project, text: ask.text}
 		}},
 	}
-}
-
-func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store) int {
-	t.Helper()
-	kinds := c.windowKinds()
-	total := 0
-	for _, kind := range kinds {
-		total += kind.count
-	}
-	loaders := min(asOfSyntheticLoaders, runtime.GOMAXPROCS(0))
-	failures := make([]error, loaders)
-	var loading sync.WaitGroup
-	for loader := range loaders {
-		loading.Go(func() {
-			failures[loader] = c.copyWindows(t.Context(), database, kinds, total*loader/loaders, total*(loader+1)/loaders)
-		})
-	}
-	loading.Wait()
-	if err := errors.Join(failures...); err != nil {
-		t.Fatalf("load the embeddings: %v", err)
-	}
-	return total
-}
-
-func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.Store, kinds []asOfSyntheticWindowKind, from, to int) error {
-	source := rand.NewPCG(0, 0)
-	random := rand.New(source)
-	components := make([]float64, embed.Dimension)
-	vector := make([]byte, 4+4*embed.Dimension)
-	binary.BigEndian.PutUint16(vector, embed.Dimension)
-	identity := (&fakeEmbedder{}).Identity()
-	next := from
-	rows := pgx.CopyFromFunc(func() ([]any, error) {
-		if next == to {
-			return nil, nil
-		}
-		place := next
-		next++
-		source.Seed(asOfSyntheticSeed, asOfSyntheticWindowStream+uint64(place))
-		index := place
-		kind := kinds[0]
-		for _, kind = range kinds {
-			if index < kind.count {
-				break
-			}
-			index -= kind.count
-		}
-		window := kind.window(index%kind.owners, index/kind.owners+1, random)
-		row := c.windowRow(random, kind.kind, window, identity, vector)
-		asOfSyntheticUnit(random, components)
-		for component, value := range components {
-			binary.BigEndian.PutUint32(vector[4+4*component:], math.Float32bits(float32(value)))
-		}
-		return row, nil
-	})
-	_, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
-	if err != nil {
-		return fmt.Errorf("copy windows %d to %d: %w", from, to, err)
-	}
-	return nil
 }
 
 var asOfSyntheticWindowColumns = []string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding",

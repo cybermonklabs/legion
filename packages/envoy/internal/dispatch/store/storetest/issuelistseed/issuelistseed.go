@@ -1,12 +1,12 @@
-// Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on
-// (dispatch://INFRA-7548, plan task 1): production's projects, issue trees, priorities and
-// per-issue fields at production's sizes of 2026-12-03 (Production) and at ten times the data
+// Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on:
+// production's projects, issue trees, priorities and per-issue fields at production's sizes of
+// 2026-12-03 (Production), scaled to any count of issues (ProductionAt) and at ten times the data
 // (Tenfold), a tree of two projects, one of them private, for the access rule and the descendants
 // filter (AccessTree), and one project of any size in Production's per-issue shape for the
 // streamed listing (Scale). The api package's issue list tests and the built-server tests of
 // cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
-// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the tree
-// of the base commit, whose tests run against it there.
+// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the
+// tree of the base commit, whose tests run against it there.
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
 // the shapes the server's own writers write those rows, and through no Go writer of the server, so
@@ -59,7 +59,8 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// Profile is a corpus Seed writes: Production, Tenfold, Tenth, AccessTree or Scale(n).
+// Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree,
+// Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -131,10 +132,22 @@ var (
 // row that the events before it left, so that trigger's time grows with the square of the events.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
+// ProductionAt is Production's shape at n issues (productionAtLayout): its 25 projects P01 to P25,
+// each holding its production size scaled from 17,502 to n, the sizes summing to n, and its open
+// issues, trees and priority lists Production's scaled to n as Scale's are. At Tenfold's 163,710
+// issues or more its two large subtrees are Tenfold's too, 8,690 and 5,250 issues below their
+// roots, and Seed writes the open asks and read marks it writes on Tenfold's projects. Its largest
+// project's ranks keep their numbers' order up to maxRankedNumber (147,763) issues, and Seed
+// refuses an n whose P01 would hold more.
+func ProductionAt(n int) Profile { return Profile{name: "production-at", issues: n} }
+
+// Sized is Production's shape at n issues in its 25 projects, its trees at their sizes there.
+func Sized(n int) Profile { return Profile{name: "sized", issues: n} }
+
 // String names the profile as the corpus does.
 func (p Profile) String() string {
-	if p.name == "scale" {
-		return fmt.Sprintf("scale(%d)", p.issues)
+	if p.issues != 0 {
+		return fmt.Sprintf("%s(%d)", p.name, p.issues)
 	}
 	return p.name
 }
@@ -237,12 +250,18 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		l = tenfoldLayout()
 	case profile == Tenth:
 		l = tenthLayout()
+	case profile.name == "sized":
+		l = sizedLayout(profile)
 	case profile == AccessTree:
 		l = accessTreeLayout()
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
 		return Corpus{}, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
 	case profile.name == "scale" && profile.issues > 0:
 		l = scaleLayout(profile.issues)
+	case profile.name == "production-at" && profile.issues > 0 && productionAtSizes(profile.issues)[0] > maxRankedNumber:
+		return Corpus{}, fmt.Errorf("issuelistseed: %s's largest project holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
+	case profile.name == "production-at" && profile.issues > 0:
+		l = productionAtLayout(profile.issues)
 	default:
 		return Corpus{}, fmt.Errorf("issuelistseed: no profile %s", profile)
 	}

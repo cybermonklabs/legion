@@ -2,7 +2,7 @@
 name: dispatch-writing-specs
 description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch."
 metadata:
-  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Writing specs
@@ -15,6 +15,7 @@ Brainstorming covers the design.
 ## The conversation
 
 1. **Read the sources.** Read the issue, the code and what the person wrote.
+   Read `skill://dispatch-writing-specs/references/anti-patterns.md` before the first draft, and again before you request approval.
 
 2. **Resolve the open questions.** Send the person your findings and a few open questions at a time before writing or revising the design.
    Read `skill://asking-well` before asking a person.
@@ -39,11 +40,15 @@ Part | Content
 `Decisions` | The choices the spec rests on (Decisions below)
 
 - **Write checks that can show a real failure.**
-  Use a `:::check` block with `serves`, `surface`, `run`, `when` and `negative_control`.
+  Use a `:::check` block with `serves`, `surface`, `run` and `when`.
   Use `browser`, `cli` or `api` for `surface`.
-  In `negative_control`, state what to break and what failure the check must show.
   When `run` names tests, name specific tests or files.
   One model run is no check.
+
+- **A check that runs code is a test that ran red.**
+  Write it with `skill://test-driven-development`: the test fails before the code exists, that run is its control, and the block needs no `negative_control`.
+
+- Dispatch requires a `negative_control` on a `ci_check` block and on a recorded pass. It says what the reading shows.
 
 - When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
   Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.
@@ -70,6 +75,10 @@ Part | Content
   A parent architect's approval does not make it one, and neither does the same text in another child's spec.
   Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
   An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
+
+- **Price what costs time.**
+  A requirement or check that names a wait of hours or days, a soak, a recurring job or alert, a production re-read of what a `before_merge` check proved, or a dependency on another change merging first states in its own text what it costs and what is lost without it.
+  Delete it where nothing is lost.
 
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.

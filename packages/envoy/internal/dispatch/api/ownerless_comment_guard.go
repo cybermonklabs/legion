@@ -82,6 +82,50 @@ func ownerlessCommentRefusal(id string) error {
 	return errorf(apicode.ThreadForbidden, "comment %s has no issue and no document, and no route of this server answers such a comment", id)
 }
 
+const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
+
+func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
+	later, err := namesLaterPost(r.Context(), q, r.PathValue("id"))
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case later:
+		s.sendOnToTheLaterBuild(w, r)
+	default:
+		s.writeHandlerError(w, r, missing)
+	}
+}
+
+func (s *server) sendOnToTheLaterBuild(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Connection", "close")
+	s.writeHandlerError(w, r, errorf(apicode.RecoveryUnreadable,
+		"this server does not read this post: send the request again, and a server that reads it can answer"))
+}
+
+func namesLaterPost(ctx context.Context, q queryer, requested string) (bool, error) {
+	id, ok := postgresUUID(requested)
+	if !ok {
+		return false, nil
+	}
+	var later bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from public.comments c where c.id = $1 and `+model.OwnerlessCommentSQL("c")+`)
+		   and not exists (select 1 from public.messages m where m.id = $1)
+	`, id).Scan(&later); err != nil {
+		return false, fmt.Errorf("read whether %s is a post of a later build: %w", id, err)
+	}
+	return later, nil
+}
+
+func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
+	caller, human, ok := admittedCallerOf(r)
+	if !ok || human {
+		return false
+	}
+	_, err := s.bearerSessionActor(r, caller, supplied)
+	return err == nil
+}
+
 func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()

@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -147,25 +147,25 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 	return found
 }
 
-func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) bus.StoredMessage {
+func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) envoybustest.StoredMessage {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
-		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+uuid.NewString())
-	item.SourceEventID = bus.DispatchPostEventID(post)
+		contracts.RoleTopicPrefix+role, envoybustest.PublishDedupePrefix+uuid.NewString())
+	item.SourceEventID = envoybustest.DispatchPostEventID(post)
 	return keepCopy(t, rig, role, item)
 }
 
-func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) bus.StoredMessage {
+func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) envoybustest.StoredMessage {
 	t.Helper()
 	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack, err := rig.client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+	ack, err := rig.client.JS().Publish(envoybustest.KeptRoleSubject(role), data, natsgo.MsgId(envoybustest.KeptMsgID(item.DedupeKey, role)))
 	if err != nil {
 		t.Fatalf("keep the copy %s (source event %s) on role %s's kept lane: %v", item.EventID, item.SourceEventID, role, err)
 	}
-	stored, err := rig.client.NextStoredMessage(context.Background(), bus.KeptRoleSubject(role), ack.Sequence)
+	stored, err := rig.client.NextStoredMessage(context.Background(), envoybustest.KeptRoleSubject(role), ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the kept copy at %d back: sequence %d, %v", ack.Sequence, stored.Sequence, err)
 	}
@@ -355,11 +355,11 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 					carried, settled = append(carried, queued), append(settled, expiredAttempt(queued))
 				}
 				seedRoleAttempts(t, rig.database, post, role, carried...)
-				outbox := holding(t, rig.deps())
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				expire(t, rig.client, role, kept)
-				notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+				notice := lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 
 				passExpiries(t, outbox)
 
@@ -398,11 +398,11 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
 			}
 			seedRoleAttempts(t, rig.database, post, role, append([]roleAttempt{carried}, untouched...)...)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			expire(t, rig.client, role, kept)
-			notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+			notice := lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 
 			passExpiries(t, outbox)
 
@@ -429,7 +429,7 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, carried)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			notice := expire(t, rig.client, role, kept)
@@ -437,17 +437,17 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			second, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), data, natsgo.MsgId("another listener's store"))
+			second, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(role), data, natsgo.MsgId("another listener's store"))
 			if err != nil {
 				t.Fatalf("store the same notice under a second message id: %v", err)
 			}
-			if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
+			if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); notices != 2 {
 				t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
 			}
 
 			passExpiries(t, outbox)
 			expire(t, rig.client, role, kept)
-			if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
+			if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); notices != 2 {
 				t.Fatalf("the stream holds %d notices of the copy after the walk that took the claim over stored it, want still two", notices)
 			}
 			passExpiries(t, outbox)
@@ -497,7 +497,7 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			expire(t, rig.client, role, kept)
-			notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+			notice := lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 
 			passExpiries(t, outbox)
 
@@ -522,37 +522,37 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		role  string
-		forge func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64
+		forge func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64
 	}{
-		{"its role is no role name", "Not-A-Role", func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64 {
+		{"its role is no role name", "Not-A-Role", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			expire(t, rig.client, role, kept)
-			return lastNotice(t, rig, bus.KeptExpiredSubject(role))
+			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
-		{"stored on another role's expiry subject", "kept-delivery-misfiled", func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64 {
+		{"stored on another role's expiry subject", "kept-delivery-misfiled", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			data, err := json.Marshal(expiryNoticeOf(t, role, kept))
 			if err != nil {
 				t.Fatal(err)
 			}
-			ack, err := rig.client.JS().Publish(bus.KeptExpiredSubject("kept-delivery-elsewhere"), data)
+			ack, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject("kept-delivery-elsewhere"), data)
 			if err != nil {
 				t.Fatalf("store the notice on another role's expiry subject: %v", err)
 			}
 			return ack.Sequence
 		}},
-		{"its lane holds another post's copy at the sequence it names", "kept-delivery-other-copy", func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64 {
+		{"its lane holds another post's copy at the sequence it names", "kept-delivery-other-copy", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			other := keepDelivery(t, rig, role, seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role))
 			notice := expiryNoticeOf(t, role, kept)
 			notice.Sequence = other.Sequence
 			if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
 				t.Fatalf("store the notice naming the other post's copy: %v", err)
 			}
-			return lastNotice(t, rig, bus.KeptExpiredSubject(role))
+			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
-		{"its key is the outbox's while its source event id names a post", "kept-delivery-crossed", func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64 {
+		{"its key is the outbox's while its source event id names a post", "kept-delivery-crossed", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			item := envelopeOf(t, kept)
 			item.DedupeKey = "dispatch-" + uuid.NewString()
 			expire(t, rig.client, role, keepCopy(t, rig, role, item))
-			return lastNotice(t, rig, bus.KeptExpiredSubject(role))
+			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -618,6 +618,15 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
+func keptDeliveryEnds(t *testing.T, database *store.Store) map[string]keptDeliveryExpiryRow {
+	t.Helper()
+	ends := map[string]keptDeliveryExpiryRow{}
+	for _, end := range keptDeliveryExpiryRows(t, database) {
+		ends[end.envelope] = end
+	}
+	return ends
+}
+
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -639,7 +648,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 					state: model.DeliveryStateQueued, failure: sqlNull,
 				}
 				seedRoleAttempts(t, rig.database, post, role, carried)
-				outbox := holding(t, rig.deps())
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				notice := expiryNoticeOf(t, role, kept)
@@ -681,7 +690,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, later, role, queued)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			notice := expiryNoticeOf(t, role, earlyCopy)
@@ -690,7 +699,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("store the early notice: %v", err)
 			}
 			expire(t, rig.client, role, laterCopy)
-			last := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+			last := lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 
 			passExpiries(t, outbox)
 
@@ -705,10 +714,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("the expiry cursor is %d, want it at the last notice's sequence %d: the pending attempt held nothing back", cursor, last)
 			}
 			earlyEnvelope := envelopeOf(t, earlyCopy).EventID
-			ends := map[string]keptDeliveryExpiryRow{}
-			for _, end := range keptDeliveryExpiryRows(t, rig.database) {
-				ends[end.envelope] = end
-			}
+			ends := keptDeliveryEnds(t, rig.database)
 			if len(ends) != 2 ||
 				ends[earlyEnvelope] != (keptDeliveryExpiryRow{envelope: earlyEnvelope, role: role, kind: kind.post, post: early.ID, forward: true}) ||
 				ends[queued.envelope] != (keptDeliveryExpiryRow{envelope: queued.envelope, role: role, kind: kind.post, post: later.ID, forward: false}) {
@@ -763,7 +769,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 					seedRoleAttempts(t, rig.database, post, forger, mentioned)
 					standing = append(standing, mentioned)
 				}
-				var forged bus.KeptCopyExpiry
+				var forged envoybustest.KeptCopyExpiry
 				var forgedEnds []keptDeliveryExpiryRow
 				if tc.carriesEnvelope {
 					forged = expiryNoticeOf(t, forger, keepCopy(t, rig, forger, envelopeOf(t, homeCopy)))
@@ -774,13 +780,13 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 					forged = expiryNoticeOf(t, forger, forgerCopy)
 					forged.EventID = carried.envelope
 				}
-				outbox := holding(t, rig.deps())
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				if err := rig.client.PublishKeptCopyExpiry(context.Background(), forged); err != nil {
 					t.Fatalf("store the forged notice: %v", err)
 				}
-				forgery := lastNotice(t, rig, bus.KeptExpiredSubject(forger))
+				forgery := lastNotice(t, rig, envoybustest.KeptExpiredSubject(forger))
 
 				passExpiries(t, outbox)
 

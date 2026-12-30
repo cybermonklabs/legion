@@ -12,10 +12,12 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
+    "//packages/envoy/internal/dispatch/webcaps:reads_contracts",
     "//packages/envoy/internal/prtext:reads_contracts",
     "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
+    "//packages/envoy/rolecaller:reads_contracts",
 ]
 
 _GENERATED = [
@@ -35,11 +37,15 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/dispatch-events/step-recorded.json",
     "fixtures/envelope-blank-fields.json",
     "fixtures/envoy-native/dead-letter.json",
+    "fixtures/envoy-native/delivery-mode.json",
     "fixtures/envoy-native/envelope.json",
     "fixtures/envoy-native/lane-message-id.json",
+    "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-push.json",
+    "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
     "fixtures/go-unicode-isspace.json",
+    "fixtures/legion-wake-report/delivery-ready.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
@@ -240,10 +246,17 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/envoy-native/envelope.json",
+        "fixtures/envoy-native/heartbeat.json",
+        "fixtures/envoy-native/role-calls.json",
+        "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-mail-runs.json",
+        "fixtures/envoy-native/role-push.json",
+        "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/launcher/lines.json",
+        "fixtures/native-session-grant.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
@@ -427,6 +440,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/legion-wake-report/delivery-ready.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "fixtures/dispatch-events/check-state-changed.json",
     ],
@@ -504,6 +523,7 @@ exports_files(
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",
@@ -521,6 +541,17 @@ exports_files(
 exports_files(
     ["fixtures/envoy-native/role-mail-runs.json"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+exports_files(
+    ["fixtures/envoy-native/delivery-mode.json"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/role-question.json"],
+    visibility = ["//packages/envoy/rolecaller:__pkg__"],
 )
 
 # keep

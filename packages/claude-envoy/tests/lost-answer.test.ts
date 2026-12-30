@@ -468,6 +468,7 @@ for (const { post, error, settlement, notice } of [
         router: {
           prepare: async () => undefined,
           observe: () => undefined,
+          answersPosted: async () => undefined,
           idle: async () => undefined,
         },
         state,

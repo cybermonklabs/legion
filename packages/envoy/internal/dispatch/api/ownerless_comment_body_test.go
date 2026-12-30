@@ -18,13 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk []ownerlessWalkStep) {
+func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk) {
 	tour := thread.tour
 	const edit = "PATCH /api/v1/comments/{id}"
 	followers := []string{"PUT /api/v1/comments/{id}/followers/{session_id}", "DELETE /api/v1/comments/{id}/followers/{session_id}"}
 	onDocument := map[string]bool{}
 	for _, name := range append(slices.Clone(followers), edit) {
-		if !slices.ContainsFunc(walk, func(step ownerlessWalkStep) bool { return step.route.Method+" "+step.route.Pattern == name }) {
+		if !slices.ContainsFunc(walk.steps, func(step ownerlessWalkStep) bool { return step.route.Method+" "+step.route.Pattern == name }) {
 			t.Fatalf("the walk holds no %s, whose body policy a comment on the project document is held to", name)
 		}
 		onDocument[name] = true
@@ -68,7 +68,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk []ownerlessWal
 		saved          bool
 	}
 	const opening, cut = `{"body":"`, `{"body":"x"`
-	for _, step := range walk {
+	for _, step := range walk.steps {
 		name := step.route.Method + " " + step.route.Pattern
 		if step.route.Method == http.MethodGet || step.route.columns {
 			continue
@@ -107,10 +107,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk []ownerlessWal
 				continue
 			}
 			keyed := owner.request
-			keyed.As = tourPerson("alice")
-			if step.route.Caller.Kind == callerBearer {
-				keyed.As = tourBearer(tour.personToken)
-			}
+			keyed.As = walk.person(step.route)
 			whole, err := json.Marshal(keyed.Body)
 			if err != nil {
 				t.Fatal(err)
