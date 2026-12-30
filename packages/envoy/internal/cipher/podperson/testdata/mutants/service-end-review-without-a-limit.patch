@@ -1,0 +1,15 @@
+# service-end-review-without-a-limit: nothing bounds the time between the judgement and a TokenReview.
+# package: ./internal/cipher/podperson/
+# must fail: TestAReviewLeavesInTimeOrNotAtAll/a_connection_that_comes_too_late
+# must fail: TestAReviewLeavesInTimeOrNotAtAll/a_second_send_too_late
+--- a/packages/envoy/internal/cipher/podperson/apiserver.go
++++ b/packages/envoy/internal/cipher/podperson/apiserver.go
+@@ -24,7 +24,7 @@
+ 
+ const (
+ 	answerLimit = 1 << 20
+-	sendLimit   = 5 * time.Second
++	sendLimit   = time.Hour
+ )
+ 
+ const (

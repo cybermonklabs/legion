@@ -57,8 +57,10 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/grants": [
@@ -70,8 +72,10 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/launcher-credentials": [
@@ -83,13 +87,16 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/nats-hold": [
       "400 bad_request",
       "403 not_operator",
+      "403 service_ended",
       "404 no_row",
       "409 bad_signature",
       "409 below_floor",
@@ -157,8 +164,10 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 REQUEST_ENDED"
     ],
@@ -170,8 +179,10 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/project-repositories": [
@@ -182,7 +193,9 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 NOT_AN_EDGE_LISTENER",
       "403 PROJECT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 REPOSITORIES_BUSY",
       "503 REPOSITORIES_UNKNOWN"
@@ -228,6 +241,7 @@
       "403 DECIDE_ON_BROKER_PAGE",
       "403 JUDGE_DECIDES",
       "403 NOT_APPROVER",
+      "403 service_ended",
       "404 NOT_FOUND",
       "409 KEY_BINDS_READ_TOKEN",
       "409 KEY_HOLDS_LIVE_CREDENTIAL",
@@ -265,6 +279,7 @@
       "403 DECIDE_ON_BROKER_PAGE",
       "403 JUDGE_DECIDES",
       "403 NOT_APPROVER",
+      "403 service_ended",
       "404 NOT_FOUND",
       "409 KEY_BINDS_READ_TOKEN",
       "409 KEY_HOLDS_LIVE_CREDENTIAL",
@@ -289,12 +304,14 @@
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
       "403 NOT_APPROVER",
+      "403 service_ended",
       "404 NOT_FOUND",
       "409 RECORD_PENDING",
       "409 RECORD_TERMINAL",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE"
@@ -358,6 +375,7 @@
       "403 POD_TOKEN_EXPIRED",
       "403 POD_TOKEN_REQUIRED",
       "403 POD_UNOWNED",
+      "403 service_ended",
       "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
       "503 CLUSTER_UNAVAILABLE",
@@ -375,6 +393,7 @@
       "403 ACCOUNT_NOT_LISTED",
       "403 APP_OPERATION_NOT_PERMITTED",
       "403 APP_REPOSITORY_NOT_PERMITTED",
+      "403 service_ended",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 APP_OPERATION_REPOSITORY_UNNAMED",
@@ -386,6 +405,7 @@
       "503 APP_OPERATIONS_UNBOUND",
       "503 APP_SOURCE_UNREADABLE",
       "503 APP_SOURCE_UNSERVED",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 KMS_UNAVAILABLE",
       "503 REQUEST_ENDED"
@@ -415,11 +435,13 @@
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
       "403 NOT_APPROVER",
+      "403 service_ended",
       "404 NOT_FOUND",
       "409 GRANT_MOVING",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE",
@@ -437,6 +459,7 @@
       "403 MEMBERSHIP_HELD",
       "403 MINTED_ONLY",
       "403 NOT_YOURS",
+      "403 service_ended",
       "404 SECRET_NOT_IN_STORE",
       "413 REQUEST_TOO_LARGE",
       "422 PROFILE_MINT_REFUSED",
@@ -469,6 +492,7 @@
       "429 RATE_LIMITED",
       "500 INTERNAL",
       "503 CLUSTER_UNAVAILABLE",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 REQUEST_ENDED",
       "503 ROSTER_UNAVAILABLE"
@@ -485,10 +509,12 @@
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
       "403 NOT_APPROVER",
+      "403 service_ended",
       "404 NOT_FOUND",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/machine-logins/lookup": [
@@ -501,10 +527,12 @@
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
       "403 BROWSER_SIGN_IN_REQUIRED",
+      "403 service_ended",
       "404 NO_SUCH_CODE",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/nats-hold/restore": [
@@ -552,6 +580,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/exchange/actor-bindings/end": [
@@ -570,6 +599,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/exchange/actor-bindings/{id}/renew": [],
@@ -622,6 +652,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/exchange/pod-sessions/release": [
@@ -633,9 +664,11 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_NOT_LISTED",
       "403 PERSON_ACCOUNT",
+      "403 service_ended",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/introspect": [
@@ -647,6 +680,7 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "500 STORED_CLAIM_MALFORMED",
       "503 DATABASE_UNAVAILABLE",
@@ -661,6 +695,7 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
@@ -672,7 +707,9 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/token": [],
@@ -720,10 +757,12 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "404 NOT_FOUND",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/person-subjects/revoke": [
@@ -740,9 +779,11 @@
       "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_LACKS_POWER",
       "403 ACCOUNT_NOT_LISTED",
+      "403 service_ended",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/requests": [
@@ -762,6 +803,7 @@
       "403 MEMBERSHIP_HELD",
       "403 PROFILE_REFUSED",
       "403 SERVED_ONLY_AS_PROFILES",
+      "403 service_ended",
       "404 NOT_FOUND",
       "409 PENDING_REQUEST_LIMIT",
       "409 REQUEST_PENDING",
@@ -883,204 +925,723 @@
     ]
   },
   "bodies": {
-    "DECIDE_ON_BROKER_PAGE": [
-      "approve_url",
-      "code",
-      "error"
-    ],
-    "GRANT_REQUIRES_LIFETIME": [
-      "code",
-      "error",
-      "max_lifetime_seconds"
-    ],
-    "REQUEST_PENDING": [
-      "code",
-      "error",
-      "reason",
-      "request_id",
-      "session_id",
-      "session_title",
-      "this_session"
-    ],
-    "SUCCESSOR_NOT_LATER": [
-      "code",
-      "error",
-      "replaced_expires_at"
-    ],
-    "bad_request": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "bad_signature": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "bad_transition": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "below_floor": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "change_open": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "clock_skew": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "cut_off": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "gen_mismatch": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "hold_mismatch": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "invalid": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "issuer_unavailable": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "kubernetes_account": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "no_path": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "no_row": [
-      "answer_id",
-      "current",
-      "error",
-      "hold_id",
-      "hold_read",
-      "message",
-      "restore_gen"
-    ],
-    "not_offered": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "not_operator": [
-      "change",
-      "current",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "hold_id",
-      "message",
-      "path",
-      "restore_gen"
-    ],
-    "other_path": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "program_too_old": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "row_exists": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "service_ended": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "too_large": [
-      "current",
-      "error",
-      "hold_id",
-      "message",
-      "restore_gen"
-    ],
-    "transfer_used": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "try_again": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ]
+    "DELETE /v1/nats-hold/records": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_signature": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "gen_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "hold_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "GET /v1/nats-hold": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_signature": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "no_row": [
+        "answer_id",
+        "error",
+        "hold_read",
+        "message"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "GET /v1/nats-hold/cutover": {
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "GET /v1/nats-hold/records": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "GET /v1/nats/sessions": {
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    },
+    "GET /v1/nats/sessions/{session}/path": {
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    },
+    "POST /v1/credential-requests/{record}/approve": {
+      "DECIDE_ON_BROKER_PAGE": [
+        "approve_url",
+        "code",
+        "error"
+      ]
+    },
+    "POST /v1/credential-requests/{record}/deny": {
+      "DECIDE_ON_BROKER_PAGE": [
+        "approve_url",
+        "code",
+        "error"
+      ]
+    },
+    "POST /v1/nats-hold/restore": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_signature": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_transition": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "clock_skew": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "gen_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "hold_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "row_exists": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "too_large": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "POST /v1/nats/ends": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "cut_off": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "kubernetes_account": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "too_large": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "POST /v1/requests": {
+      "GRANT_REQUIRES_LIFETIME": [
+        "code",
+        "error",
+        "max_lifetime_seconds"
+      ],
+      "REQUEST_PENDING": [
+        "code",
+        "error",
+        "reason",
+        "request_id",
+        "session_id",
+        "session_title",
+        "this_session"
+      ],
+      "SUCCESSOR_NOT_LATER": [
+        "code",
+        "error",
+        "replaced_expires_at"
+      ]
+    },
+    "PUT /v1/nats-hold": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_signature": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_transition": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "clock_skew": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "gen_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "hold_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "no_row": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "too_large": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "PUT /v1/nats-hold/cutover": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_signature": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "hold_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "too_large": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "PUT /v1/nats-hold/records": {
+      "bad_request": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "bad_signature": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "below_floor": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "gen_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "hold_mismatch": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "too_large": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ]
+    },
+    "PUT /v1/nats/sessions/{session}/path": {
+      "change_open": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "no_path": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "not_offered": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "not_operator": [
+        "change",
+        "current",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "hold_id",
+        "message",
+        "path",
+        "restore_gen"
+      ],
+      "other_path": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "program_too_old": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "service_ended": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "transfer_used": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    }
   }
 }

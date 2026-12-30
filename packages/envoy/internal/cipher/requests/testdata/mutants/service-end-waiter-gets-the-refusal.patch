@@ -1,0 +1,24 @@
+# service-end-waiter-gets-the-refusal: a release that waits for the mint of an ended one is refused with it.
+# package: ./internal/cipher/requests/
+# must fail: TestNothingNewStartsAfterAnEnd/a_release_that_waits_for_the_mint_of_another/ended
+# must fail: TestNothingNewStartsAfterAnEnd/a_release_that_waits_for_the_mint_of_another/ends_unread
+--- a/packages/envoy/internal/cipher/requests/scope_tokens.go
++++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
+@@ -20,7 +20,6 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+ 	"github.com/sjawhar/envoy/internal/cipher/policy"
+ 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+-	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
+ 
+@@ -212,9 +211,6 @@
+ 			<-fill.done
+ 		case <-fill.done:
+ 		}
+-		if errors.Is(fill.err, serviceends.ErrEnded) || errors.Is(fill.err, serviceends.ErrUnjudged) {
+-			return c.serve(ctx, key, names, clock, mint)
+-		}
+ 		return fill.minted, true, true, fill.err
+ 	}
+ 	fill := &scopeFill{done: make(chan struct{}), names: withNames(nil, names)}

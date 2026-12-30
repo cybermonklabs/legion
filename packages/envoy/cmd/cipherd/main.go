@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -78,6 +79,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -541,15 +543,11 @@ func main() {
 	if cfg.NATS.Enabled() {
 		deps.LoginReady = loginReady(&callout)
 	}
+	deps.OpenAnswers = openanswer.New(serviceends.Store{Pool: st.Pool})
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
-	srv := &http.Server{
-		Handler:           withRequestDeadline(answer.Middleware(mux, answers), requestDeadline),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      writeTimeout,
-		IdleTimeout:       2 * time.Minute,
-	}
+	srv := newAPIServer(mux, answers)
+	deps.OpenAnswers.Watch(srv)
 	var proxyServer *proxy.Server
 	if started.AirlockListener != nil {
 		podKey, err := proof.NewKey()
@@ -593,7 +591,9 @@ func main() {
 		edgeMux := http.NewServeMux()
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
+		deps.OpenAnswers.Watch(edgeServer)
 	}
+	go deps.OpenAnswers.Run(serving)
 	metricsServer := &http.Server{
 		Handler:           metricsHandler(registry, &callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
@@ -817,6 +817,16 @@ const shutdownTimeout = writeTimeout
 // terminationGracePeriodSeconds, which is counted in seconds and nothing else. Every duration it
 // is given is a whole number of them.
 func wholeSeconds(d time.Duration) string { return strconv.Itoa(int(d/time.Second)) + "s" }
+
+func newAPIServer(mux http.Handler, answers *metrics.Counter) *http.Server {
+	return &http.Server{
+		Handler:           withRequestDeadline(answer.Middleware(mux, answers), requestDeadline),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       2 * time.Minute,
+	}
+}
 
 // withRequestDeadline hands next the request with deadline on its context. It writes no answer,
 // so it sits outside the answer recorder, which wraps the mux itself.

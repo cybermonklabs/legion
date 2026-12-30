@@ -1375,7 +1375,9 @@ A `nats-*.patch` or a `service-end-*.patch` is a NATS mutant. It lives in the `t
 one of the packages the script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
 `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/enroll`, `internal/cipher/sessionlist`,
 `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipher/oauthstore`, `internal/cipher/proxy`,
-`internal/cipher/store/serviceends`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`internal/cipher/store/serviceends`, `internal/cipher/openanswer`, `internal/cipher/secrets`,
+`internal/cipher/requests`, `internal/cipher/natshold`, `internal/cipher/podperson`, `cmd/cipherd`,
+`internal/cipherclient`, `natscred`, `internal/bus`,
 `infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
 
 ```text

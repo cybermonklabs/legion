@@ -34,6 +34,33 @@ const (
 // ErrEnded refuses a right to a caller whose pod or account has ended.
 var ErrEnded = errors.New("serviceends: the operator has ended this pod or this account's tokens")
 
+// ErrUnjudged is Judge's answer where the ends could not be read, so nobody knows whether the caller has ended.
+var ErrUnjudged = errors.New("serviceends: whether the caller's pod or account has ended could not be read")
+
+type judgeKey struct{}
+
+// WithJudge gives the work under ctx the question whether its caller has ended meanwhile, which answers nil,
+// ErrEnded, or why the ends could not be read. A nil judge takes the question away again, for work that has to
+// finish whoever began it: a revocation, or the care of something that other callers share.
+func WithJudge(ctx context.Context, judge func(context.Context) error) context.Context {
+	return context.WithValue(ctx, judgeKey{}, judge)
+}
+
+// Judge asks whether the caller that ctx works for has ended. Call it directly before each effect that an ended
+// caller must not have any more: a write to another service, each repeat of one, and the commit of a write to
+// another database. It answers nil for work that has no caller, ErrEnded, or ErrUnjudged.
+func Judge(ctx context.Context) error {
+	judge, _ := ctx.Value(judgeKey{}).(func(context.Context) error)
+	if judge == nil {
+		return nil
+	}
+	err := judge(ctx)
+	if err == nil || errors.Is(err, ErrEnded) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnjudged, err)
+}
+
 // Store reads the ends in the table service_ends of Pool's database.
 type Store struct {
 	Pool *pgxpool.Pool
