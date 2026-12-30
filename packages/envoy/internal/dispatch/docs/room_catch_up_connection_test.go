@@ -230,13 +230,14 @@ func TestABusyRoomsCatchUpLeavesTheRoomsConnectionsToOtherDocuments(t *testing.T
 			name: "a background catch-up",
 			busy: func(lagging laggingRoom, _ *lossCheck) error {
 				lagging.service.catchUps.catchUp(context.Background(), lagging.room)
-				if wake := lagging.service.catchUps.wakeIn(); wake <= 0 {
-					return fmt.Errorf("the catch-up that found the room busy armed no retry (wakeIn = %s)", wake)
-				}
 				return nil
 			},
 			again: func(lagging laggingRoom, _ *lossCheck) error {
-				lagging.clock.Advance(lagging.service.catchUps.wakeIn())
+				wake := lagging.service.catchUps.wakeIn()
+				if wake <= 0 {
+					return fmt.Errorf("the catch-ups that found the room busy armed no retry (wakeIn = %s)", wake)
+				}
+				lagging.clock.Advance(wake)
 				lagging.service.catchUps.woke(context.Background())
 				if wake := lagging.service.catchUps.wakeIn(); wake != 0 {
 					return fmt.Errorf("the retry of a room no longer busy left another armed (wakeIn = %s)", wake)

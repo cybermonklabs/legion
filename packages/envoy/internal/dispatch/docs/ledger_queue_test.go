@@ -278,10 +278,15 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 		})
 	}
 	commitAfterItsClientLeft := func(t *testing.T, _ context.Context, ledger *Ledger) error {
+		written := make(chan struct{})
 		request := aborttest.Serve(t, func(ctx context.Context) error {
-			<-ctx.Done()
-			return ledger.Commit(ctx)
+			return ledger.CommitReading(ctx, func(ctx context.Context, _ pgx.Tx) error {
+				close(written)
+				<-ctx.Done()
+				return nil
+			})
 		})
+		testwait.Receive(t, "the rebuild to have only its COMMIT left", written)
 		request.End()
 		return request.Answer(t, "the rebuild whose client left")
 	}
