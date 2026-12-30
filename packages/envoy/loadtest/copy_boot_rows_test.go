@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,6 +126,8 @@ var copyBootWork = map[string]copyBootWorkRun{
 		_, err := database.FillSearchWordCounts(ctx, map[string]int{})
 		return err
 	}},
+	"search_upkeep":                  {run: runCopyFirstCount},
+	"search_upkeep_marks":            {skip: copyQueueOfALoop},
 	"search_coverage_deltas":         {skip: copyQueueOfALoop},
 	"refs_forms_owed":                {skip: copyQueueOfALoop},
 	"refs_decisions_forms_owed":      {skip: copyQueueOfALoop},
@@ -154,6 +157,20 @@ var copyBootWork = map[string]copyBootWorkRun{
 	"doc_settlements_pending":       {skip: copyQueueOfALoop},
 	"reference_excerpt_owed":        {skip: copyQueueOfALoop},
 	"meaning_vectors_owner_repairs": {skip: copyQueueOfALoop},
+}
+
+func runCopyFirstCount(t *testing.T, ctx context.Context, database *store.Store) error {
+	leases := storetest.RawLeases(t, database.Pool)
+	countCtx, stop := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		upkeep.Run(countCtx, upkeep.Config{Leases: leases})
+	}()
+	settled := awaitCopyWorkSettled(t, ctx, database, "search_upkeep")
+	stop()
+	testwait.Receive(t, "the search upkeep to stop", stopped)
+	return settled
 }
 
 func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store) error {
