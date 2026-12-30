@@ -213,16 +213,31 @@ func GitHubCICopyReference(copy, receipt Envelope) Envelope {
 	return receipt
 }
 
-func GitHubCICopyReferenceStreamSubject(subject string) string {
+func githubCICopySubjectParts(subject string) (owner, repo, delivery string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	parts := strings.SplitN(rest, ".", 4)
+	if !ok || len(parts) != 4 || parts[2] != GithubCIKind || !strings.Contains(parts[3], ".") {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[3], true
+}
+
+func GitHubCICopyReferenceStreamSubject(subject string) string {
+	owner, repo, delivery, ok := githubCICopySubjectParts(subject)
 	if !ok {
 		return ""
 	}
-	parts := strings.SplitN(rest, ".", 4)
-	if len(parts) != 4 || parts[2] != GithubCIKind || !strings.Contains(parts[3], ".") {
+	return cievidence.CopiesSubjectPrefix + owner + "." + repo + "." + delivery
+}
+
+// GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
+// reference is on subject, stored right behind that reference. A subject that is no copy's has none.
+func GitHubCICopyReceiptSubject(subject string) string {
+	owner, repo, _, ok := githubCICopySubjectParts(subject)
+	if !ok {
 		return ""
 	}
-	return cievidence.CopiesSubjectPrefix + parts[0] + "." + parts[1] + "." + parts[3]
+	return githubCIReceiptSubject(owner, repo)
 }
 
 func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIReceipt, bool) {
@@ -236,6 +251,48 @@ func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIRec
 	owner, repo, ok := strings.Cut(reference.Repository.FullName, "/")
 	return reference, ok && strings.HasPrefix(subject, GithubRepositoryPrefix(owner, repo)+".") &&
 		reference.validate(githubCIReceiptSubject(owner, repo)) == nil
+}
+
+const githubCIBodyNotStored = "no longer stored"
+
+// GitHubCICopyWithoutBody is the copy that reference stands for, once its body is no longer stored.
+// It has the copy's own source, event id, delivery and dedupe key, so a reader that has handled the
+// copy whole knows it as the same message. Its payload is a GithubCIMarker of what named holds,
+// with no BodyBytes. named gives a pull request by its number and a status by its context, so the
+// ObjectID of both is left empty, and the summary has the number.
+func GitHubCICopyWithoutBody(reference Envelope, named GitHubCIReceipt) Envelope {
+	token := reference.Topic[strings.LastIndexByte(reference.Topic, '.')+1:]
+	marker := GithubCIMarker{
+		BodyOmitted:  githubCIBodyNotStored,
+		Event:        named.Kind,
+		Action:       token,
+		Delivery:     named.DeliveryGUID,
+		Repository:   named.Repository.FullName,
+		RepositoryID: githubIDText(named.Repository.ID),
+		ObjectID:     githubIDText(named.ObjectID),
+		ObjectName:   named.Context,
+		RunAttempt:   githubIDText(named.Attempt),
+		HeadSHA:      named.HeadSHA,
+	}
+	object := marker.ObjectID
+	switch named.Kind {
+	case "status":
+		object, marker.Action = first(named.Context, 90), ""
+	case "pull_request":
+		object, marker.ObjectID = "#"+marker.ObjectID, ""
+	}
+	payload, _ := json.Marshal(marker)
+	reference.Source, reference.Payload = "github", string(payload)
+	reference.PayloadSummary = OneLineSummary(fmt.Sprintf("%s %s %s: %s; body left out, %s", named.Kind, token, marker.Repository,
+		strings.TrimSpace(object+" at "+named.HeadSHA), githubCIBodyNotStored))
+	return reference
+}
+
+func githubIDText(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatUint(id, 10)
 }
 
 const GithubReadinessKind = "readiness"
@@ -402,9 +459,10 @@ func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes in
 	return item
 }
 
-// GithubCIMarker is the payload of a marker envelope (GithubCICopyMarker, GithubCIMarkerEnvelope):
-// the delivery it stands for, named without its body. BodyOmitted says why the body is left out; a
-// reader that needs a fact of the body reads the named object from GitHub once. Action is GitHub's,
+// GithubCIMarker is the payload of a marker envelope (GithubCICopyMarker, GithubCIMarkerEnvelope,
+// GitHubCICopyWithoutBody): the delivery it stands for, named without its body. BodyOmitted says why
+// the body is left out; a reader that needs a fact of the body reads the named object from GitHub
+// once. BodyBytes is left out where the body's size is not known. Action is GitHub's,
 // which a status has none of. ObjectID, ObjectName and HeadSHA are the delivery's object's id, name
 // and head commit (githubCIObject): a status's object is its context at its commit, which GitHub
 // reads by that name, so ObjectName is the context; every other object is read by its id, and
@@ -416,7 +474,7 @@ func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes in
 // owner/name (githubRepositoryIDs), each left out where GitHub sent none.
 type GithubCIMarker struct {
 	BodyOmitted      string         `json:"body_omitted"`
-	BodyBytes        int            `json:"body_bytes"`
+	BodyBytes        int            `json:"body_bytes,omitempty"`
 	Event            string         `json:"event"`
 	Action           string         `json:"action"`
 	Delivery         string         `json:"delivery"`
