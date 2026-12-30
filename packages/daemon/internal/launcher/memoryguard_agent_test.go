@@ -482,6 +482,59 @@ const (
 	runNamespace     = "pid:[4026532400]"
 )
 
+// Oh My Pi has no adapter, so what it starts is a command and not the agent.
+func TestTheGuardKnowsOhMyPiOfARunOverACP(t *testing.T) {
+	t.Parallel()
+	const omp = "/opt/omp/bin/omp.real"
+	const (
+		initPID = 3300 + iota
+		ompPID
+		helperPID
+		commandPID
+		orphanPID
+	)
+	exe := launcherExe(t)
+	run := func(pid int) *child {
+		active := agentRunOf(pid)
+		active.agent = omp
+		return active
+	}
+	for name, tc := range map[string]struct {
+		parent   int
+		classify func(*memoryguard.Table) map[int]memoryguard.Class
+		agent    bool
+	}{
+		"in a pod of roles":  {initPID, newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: run(initPID)}}, &pidGuard{}, guardSelf).classify, true},
+		"without namespaces": {guardSelf, newControllerClassifier(&manager{role: "tester", child: run(ompPID)}, &pidGuard{}, guardSelf).classify, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pod := newGuardPod(t)
+			pod.addLauncher(exe, 0)
+			if tc.parent == initPID {
+				pod.add(guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace})
+			}
+			pod.add(
+				guardProcess{pid: ompPID, ppid: tc.parent, exe: omp, args: []string{omp, "acp"}, ns: testerNamespace},
+				guardProcess{pid: helperPID, ppid: ompPID, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
+				guardProcess{pid: commandPID, ppid: ompPID, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}, ns: testerNamespace},
+				guardProcess{pid: orphanPID, ppid: tc.parent, exe: omp, args: []string{omp, "-p", "a question"}, ns: testerNamespace},
+			)
+			classes := tc.classify(scanTable(t, pod))
+			for pid, want := range map[int]memoryguard.Class{
+				ompPID:     {Role: "tester", Protected: true, Session: true, Agent: tc.agent},
+				helperPID:  {Role: "tester", Protected: true},
+				commandPID: {Role: "tester"},
+				orphanPID:  {Role: "tester"},
+			} {
+				if got := classes[pid]; got != want {
+					t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+				}
+			}
+		})
+	}
+}
+
 func agentRunOf(pid int) *child { return &child{pid: pid, runEnded: make(chan struct{})} }
 
 func agentRunTree(t *testing.T, sizes map[int]uint64, controller bool) *guardPod {
