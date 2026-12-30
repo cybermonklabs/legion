@@ -156,11 +156,9 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 				continue
 			}
 			p.ReleasedAt = nil
-			// A claim on another session, or a later generation that holds a process, no longer holds the captured
-			// process. The import keeps that process unbound, as an import of a live claim does, and the claim's own
-			// launch goes on. A released claim with no process on the captured session still owes the captured
-			// process's end, also after custody refused a release restart that advanced its generation.
-			if c.Session != p.Session || c.Generation != p.Generation && (!c.ProjectReleased() || c.Locator != nil) {
+			// A claim that no longer answers for the captured process keeps that process unbound, as an import of
+			// a live claim does, and the claim's own launch goes on.
+			if !answersForCapturedProcess(c, *p) {
 				continue
 			}
 			ended, err := w.releasedTaskImportEnd(ctx, c, p.Generation)
@@ -245,11 +243,19 @@ func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise
 	})
 }
 
+// answersForCapturedProcess says the claim still answers for a staged import's captured process: it holds that
+// process, or it is released with no process on the captured session, so the captured process's end comes only from
+// a release's evidence, also after custody refused a release restart that advanced the claim's generation.
+func answersForCapturedProcess(c supervise.Claim, p store.ImportedTaskProcess) bool {
+	return p.Issue == c.Issue && p.Claim == string(c.Token) && p.Session == c.Session &&
+		(p.Generation == c.Generation || p.Generation < c.Generation && c.ProjectReleased() && c.Locator == nil)
+}
+
 func pendingArchitectTaskImport(ctx context.Context, st *store.Store, c supervise.Claim) (bool, error) {
 	if c.Generation == 0 || c.Session == "" || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return false, nil
 	}
-	stages, err := store.PendingTaskImportsForClaim(ctx, st.Pool(), c.Issue, c.Token, c.Session, c.Generation)
+	stages, err := store.PendingTaskImportsForClaim(ctx, st.Pool(), c.Issue, c.Token, c.Session)
 	if err != nil {
 		return false, err
 	}
@@ -258,9 +264,7 @@ func pendingArchitectTaskImport(ctx context.Context, st *store.Store, c supervis
 		if err != nil {
 			return false, err
 		}
-		if slices.ContainsFunc(processes, func(p store.ImportedTaskProcess) bool {
-			return p.Issue == c.Issue && p.Claim == string(c.Token) && p.Session == c.Session && p.Generation == c.Generation
-		}) {
+		if slices.ContainsFunc(processes, func(p store.ImportedTaskProcess) bool { return answersForCapturedProcess(c, p) }) {
 			return true, nil
 		}
 	}

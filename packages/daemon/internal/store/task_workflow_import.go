@@ -596,8 +596,8 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 	})
 }
 
-// PendingTaskImportsForClaim reads unsettled stages that captured the exact process.
-func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64) ([]TaskWorkflowImportStage, error) {
+// PendingTaskImportsForClaim reads unsettled stages that captured a process of the claim on session.
+func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, token claim.Token, session string) ([]TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read unsettled task import for the retained process", func(ctx context.Context, tx pgx.Tx) ([]TaskWorkflowImportStage, error) {
 		rows, err := tx.Query(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
 			r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request
@@ -605,8 +605,8 @@ func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, 
 			left join task_workflow_continuations c on c.issue = r.issue and c.receipt is null
 			where r.issue = $1 and (r.imported_at is null or c.run is not null)
 			and coalesce(c.legacy, r.legacy)->'claims' @> jsonb_build_array(
-				jsonb_build_object('token', $2::text, 'session', $3::text, 'generation', $4::bigint))
-			order by c.captured_at, c.run`, issue, token, session, int64(generation))
+				jsonb_build_object('token', $2::text, 'session', $3::text))
+			order by c.captured_at, c.run`, issue, token, session)
 		if err != nil {
 			return nil, err
 		}
@@ -1380,8 +1380,9 @@ func bindImportedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProce
 		(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator, ended_at)
 		select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $4, $8::uuid, c.locator, $9::timestamptz
 		from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
-		where c.issue = $1 and c.token = $6 and c.session = $7 and c.generation = $4
-		and ($9::timestamptz is null or (c.state = 'queued' and c.release_stopped and c.locator is null and not c.over))
+		where c.issue = $1 and c.token = $6 and c.session = $7
+		and ($9::timestamptz is null and c.generation = $4 or $9::timestamptz is not null and c.generation >= $4
+			and c.state = 'queued' and c.release_stopped and c.locator is null and not c.over)
 		and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
 			and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $4))
 		on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
