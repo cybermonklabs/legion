@@ -300,18 +300,24 @@ func WithScopeTokenHandoff(ctx context.Context, check func(context.Context) erro
 
 type scopeTokenFenceKey struct{}
 
-// WithScopeTokenFence installs the airlock proxy's record of its handoff check on the connection
-// of a scope token's confirmation: holding answers true from the moment that check starts until it
-// passes. A confirmation that ends in an error while holding answers true ended in that check,
-// refused or out of time, before it sent GitHub anything, whatever the cause of its context. It
-// says nothing of the token, so it starts no quiet period and ScopeTokenChecks does not count it.
+// WithScopeTokenFence installs the airlock proxy's record of its handoff check on the connections
+// of a scope token's confirmation. The transport makes one attempt of the confirmation on each
+// connection it takes for it, and runs the check once it holds that connection: it retries a
+// replayable request on a new connection after the answer to an attempt on a reused one failed.
+// holding answers true from the moment the check of the latest attempt starts until that check
+// passes, and false from the moment the check of any attempt has passed, since that attempt may
+// have sent GitHub the token. A confirmation that ends in an error while holding answers true ended
+// in the check of its latest attempt, refused or out of time, and no attempt of it sent GitHub
+// anything, whatever the cause of its context. It says nothing of the token, so it starts no quiet
+// period and ScopeTokenChecks does not count it.
 func WithScopeTokenFence(ctx context.Context, holding func() bool) context.Context {
 	return context.WithValue(ctx, scopeTokenFenceKey{}, holding)
 }
 
-// fenced is whether a confirmation made under ctx that answered err ended in the proxy's handoff
-// check (WithScopeTokenFence).
-func fenced(ctx context.Context, err error) bool {
+// scopeTokenFenced is whether a confirmation made under ctx that answered err ended in the proxy's
+// handoff check of its latest attempt, the check of no attempt of it having passed
+// (WithScopeTokenFence).
+func scopeTokenFenced(ctx context.Context, err error) bool {
 	holding, _ := ctx.Value(scopeTokenFenceKey{}).(func() bool)
 	return err != nil && holding != nil && holding()
 }
@@ -326,8 +332,9 @@ func fenced(ctx context.Context, err error) bool {
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
 // nothing that says the token ended. A refusal whose recipient check refused it before the
 // confirm, or whose confirm ended in the proxy's handoff check once its transport held its
-// connection (WithScopeTokenFence), answers none too and leaves the token's quiet period as it
-// was, so the next refusal of another grant of the scope confirms at once.
+// connection, no attempt of it having passed that check (WithScopeTokenFence), answers none too
+// and leaves the token's quiet period as it was, so the next refusal of another grant of the scope
+// confirms at once.
 func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
@@ -355,7 +362,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 	}
 
 	alive, err := confirm(ctx, token, held.installation())
-	if fenced(ctx, err) {
+	if scopeTokenFenced(ctx, err) {
 		return nil
 	}
 
@@ -386,7 +393,7 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	}
 	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
 		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
-		if fenced(ctx, err) {
+		if scopeTokenFenced(ctx, err) {
 			return alive, err
 		}
 		result := "ended"
