@@ -64,7 +64,7 @@ func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachin
 				return identity.Caller{Account: services[0].Account, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
 			}
 			decision, err := natscallout.Decide(t.Context(), natscallout.Deps{ServiceToken: token}, services,
-				natscallout.Request{User: natscred.ServiceUser, Password: "token"})
+				natscallout.Request{User: natscred.ServiceUser, Password: "token", Received: time.Now()})
 			require.NoError(t, err, "%s", services[0].Text)
 			granted[string(kind)] = decision.Grant
 		}
