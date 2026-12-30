@@ -18,8 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
@@ -66,7 +66,7 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 			t.Errorf("receipt with missing stream identity: %+v, want receipt refusal", r)
 		}
 	}
-	raw.Stream = bus.Stream
+	raw.Stream = testnatsstream.NotificationsStream
 	if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != RefusedSubject {
 		t.Errorf("dedicated receipt on notification transport: %+v, want subject refusal", r)
 	}
@@ -98,15 +98,15 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
-	cfg := bus.StreamConfig()
+	cfg := envoybustest.StreamConfig()
 	cfg.Replicas, cfg.MaxBytes = 1, 1<<20
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
+		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('applied-in-the-range', 'ci_check_run')`); err != nil {
@@ -203,7 +203,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		t.Fatalf("purge left copy state %+v, %v; want first sequence 8", stream, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := CaptureCILoss(ctx, tx, bus.DispatchCIDurable, copyInfo.Epoch, 4, receiptInfo.Now, stream)
+		_, err := CaptureCILoss(ctx, tx, envoybustest.DispatchCIDurable, copyInfo.Epoch, 4, receiptInfo.Now, stream)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,4,now(),now())`, bus.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
+		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	pass(0)
@@ -245,7 +245,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	pass(2)
 	for seq := uint64(1); seq <= 2; seq++ {
 		var data []byte
-		answer, err := js.GetMsg(bus.Stream, seq)
+		answer, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err == nil {
 			data = answer.Data
 		}
@@ -258,7 +258,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Fatalf("repair answer %d has %+v, %v; want copy boundary epoch %d, sequence 9", seq, r, err, copyInfo.Epoch)
 		}
 		msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, seq)
-		msg.Stream = bus.Stream
+		msg.Stream = testnatsstream.NotificationsStream
 		decoded, err := Decode(msg)
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +296,7 @@ func TestRecordedPurgeRequiresLostCopyPrefix(t *testing.T) {
 			t.Fatalf("recovery ranges = %d (err=%v), want %d", got, err, want)
 		}
 	}
-	stream := bus.NotificationStreamState{Epoch: 701, FirstSeq: 5, LastSeq: 8, Now: now}
+	stream := envoybustest.NotificationStreamState{Epoch: 701, FirstSeq: 5, LastSeq: 8, Now: now}
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
@@ -334,12 +334,12 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := js.DeleteConsumer(cievidence.ReceiptsStream, cievidence.ReceiptsDurable); err != nil {
@@ -384,8 +384,8 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		var consumer bus.CIConsumerState
-		testwait.Until(t, row.name+": the durable's floor at the tail", func() (bus.CIConsumerState, bool) {
+		var consumer envoybustest.CIConsumerState
+		testwait.Until(t, row.name+": the durable's floor at the tail", func() (envoybustest.CIConsumerState, bool) {
 			consumer, err = client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 			return consumer, err == nil && consumer.AckFloorStreamSeq == state.LastSeq
 		})
@@ -439,7 +439,7 @@ func TestDedicatedLossRefusesAnUncoveredReceiptWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest, phase: "waiting"}, receiptCoverage{
-		stream: bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
+		stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 			FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-time.Minute), Now: now},
 		caughtUp: true,
 	})
@@ -491,7 +491,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 			values (701,5,7,8,$1,$2,'waiting') returning id`, earliest, now).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		r := receiptCoverage{stream: bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
+		r := receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 			FirstSeq: 2, LastSeq: 4, FirstTime: row.oldest, Now: now}, caughtUp: true, coveredAt: now}
 		if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest,
 			receiptThrough: earliest, phase: "waiting"}, r); err != nil {
@@ -525,7 +525,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 		values ($1,1,3,4,$2,$3,'waiting') returning id`, created.UnixMicro(), earliest, now).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	r := receiptCoverage{stream: bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
+	r := receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 		FirstSeq: 2, LastSeq: 4, FirstTime: earliest.Add(-2 * time.Minute), Now: now}, caughtUp: true, coveredAt: now}
 	if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: created.UnixMicro(), first: 1, last: 3, earliest: earliest,
 		receiptThrough: earliest, phase: "waiting"}, r); err != nil {
@@ -544,7 +544,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 		values (701,5,7,8,$1,$2,'waiting') returning id`, recent, now).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	r = receiptCoverage{stream: bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
+	r = receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 		FirstSeq: 1, LastSeq: 4, MaxAge: 5 * time.Minute, Now: now}, caughtUp: true, coveredAt: now}
 	if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: recent,
 		receiptThrough: recent, phase: "waiting"}, r); err != nil {
@@ -569,7 +569,7 @@ func TestDedicatedLossRechecksCoverageAfterAnotherOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := receiptCoverage{
-		stream:   bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(), FirstSeq: 1, LastSeq: 1, Now: now},
+		stream:   envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(), FirstSeq: 1, LastSeq: 1, Now: now},
 		caughtUp: true, coveredAt: now,
 	}
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, first); err != nil || !ready {
@@ -609,7 +609,7 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := receiptCoverage{
-		stream:   bus.NotificationStreamState{Epoch: replacement, FirstSeq: 1, LastSeq: 4, Now: now},
+		stream:   envoybustest.NotificationStreamState{Epoch: replacement, FirstSeq: 1, LastSeq: 4, Now: now},
 		caughtUp: true, coveredAt: now,
 	}
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil || ready {
@@ -707,7 +707,7 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 			readerSHA, rawSeq)
 		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "legacy", Topic: subject, Payload: payload,
 			DedupeKey: contracts.GitHubCIReceiptDedupeKey("legacy")}, 700, seq)
-		raw.Stream = bus.Stream
+		raw.Stream = testnatsstream.NotificationsStream
 		return raw
 	}
 	apply(legacy(3, 10))
@@ -735,7 +735,7 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	epoch := now.Add(-2 * time.Hour).UnixMicro()
 	coverage := func(at time.Time, receiptEpoch int64) receiptCoverage {
-		return receiptCoverage{stream: bus.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, coveredAt: at}
+		return receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, coveredAt: at}
 	}
 	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour), phase: "waiting"}
 	observed := now.Add(time.Hour)
@@ -1021,18 +1021,18 @@ func newCIAllowanceRepairRig(t *testing.T, receipts []exactCIReceipt, unknown ui
 	t.Helper()
 	rig := newExactCIRepairRig(t, receipts...)
 	for _, seq := range deleted {
-		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+		if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, seq); err != nil {
 			t.Fatal(err)
 		}
 	}
 	rig.step.ReadsPerPass = 2
-	rig.fault.Before(func(read bustest.StoredRead) {
-		if read.Kind != bustest.SequenceRead {
+	rig.fault.Before(func(read envoybustest.StoredRead) {
+		if read.Kind != envoybustest.SequenceRead {
 			return
 		}
 		rig.fault.Heal()
 		if read.Seq+1 == unknown {
-			rig.fault.Fail(bustest.SequenceRead, "", -1)
+			rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 		}
 	})
 	return rig
@@ -1056,7 +1056,7 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 	}
 	rig.fault.Heal()
 	if uint64(page[0].rawSeq) == unknown {
-		rig.fault.Fail(bustest.SequenceRead, "", -1)
+		rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	}
 	before, snapshots := len(rig.fault.Reads()), rig.info.Detailed()
 	passErr := rig.step.recoverLoss(githubreads.WithBudget(testwait.Context(t), budget))
@@ -1065,7 +1065,7 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 		t.Errorf("allowance presence reads = %+v, want raw sequences %v", reads, wantReads)
 	}
 	for i, read := range reads {
-		if i < len(wantReads) && (read.Kind != bustest.SequenceRead || read.Seq != wantReads[i] ||
+		if i < len(wantReads) && (read.Kind != envoybustest.SequenceRead || read.Seq != wantReads[i] ||
 			!read.NoHeader || read.Unread != (read.Seq == unknown)) {
 			t.Errorf("allowance exact read %d = %+v, want sequence %d and unread=%v", i, read, wantReads[i], wantReads[i] == unknown)
 		}
@@ -1123,7 +1123,7 @@ func requireCIAllowanceDebts(t *testing.T, rig *exactCIRepairRig, claimed, answe
 				receipt.guid, gotClaimed, gotAnswered, checked, wantClaimed, wantAnswered)
 		}
 	}
-	stream, err := rig.js.StreamInfo(bus.Stream)
+	stream, err := rig.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1141,7 +1141,7 @@ func requireCIAllowanceDebts(t *testing.T, rig *exactCIRepairRig, claimed, answe
 
 func settleCIAllowanceAnswers(t *testing.T, rig *exactCIRepairRig) {
 	t.Helper()
-	stream, err := rig.js.StreamInfo(bus.Stream)
+	stream, err := rig.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1312,8 +1312,8 @@ func TestCIInteriorErrorsWithUnknownDoNotWrap(t *testing.T) {
 			if name == "cancellation" {
 				ctx, cancel := context.WithCancel(testwait.Context(t))
 				defer cancel()
-				rig.fault.Before(func(read bustest.StoredRead) {
-					if read.Kind == bustest.SequenceRead && read.Seq == 132 {
+				rig.fault.Before(func(read envoybustest.StoredRead) {
+					if read.Kind == envoybustest.SequenceRead && read.Seq == 132 {
 						cancel()
 					}
 				})
@@ -1331,7 +1331,7 @@ func TestCIInteriorErrorsWithUnknownDoNotWrap(t *testing.T) {
 					for each row execute function refuse_ci_checked()`); err != nil {
 					t.Fatal(err)
 				}
-				rig.fault.Fail(bustest.SequenceRead, "", -1)
+				rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 				var pgErr *pgconn.PgError
 				if err := rig.pass(t); !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
 					t.Errorf("covered-row database failure = %v, want injected P0001 error", err)
@@ -1379,7 +1379,7 @@ func coverCIPageReceipts(t *testing.T, rig *exactCIRepairRig, first, last uint64
 
 func recreateCIPageStep(rig *exactCIRepairRig) {
 	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{
-		Bus: rig.step.Publisher.Bus, GitHub: rig.app.client, Readers: Readers(), RawStream: bus.Stream,
+		Bus: rig.step.Publisher.Bus, GitHub: rig.app.client, Readers: Readers(), RawStream: testnatsstream.NotificationsStream,
 	}, rig.step.Logger)
 	rig.step.ReadsPerPass = 2
 }
@@ -1471,7 +1471,7 @@ func TestCIUnknownWithoutEligibleEarlierDebtKeepsSavedCursor(t *testing.T) {
 func TestCIUnknownAtSweepStartDoesNotWriteCursor(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	requireUnresolvedCISequence(t, 4, rig.pass(t))
 	rig.requireUntouchedDebt(t)
 	var saved int
@@ -1631,7 +1631,7 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			if got := rig.objects.Load(); got != 0 {
 				t.Errorf("unsent object read sent %d object requests, want zero", got)
 			}
-			stream, err := rig.js.StreamInfo(bus.Stream)
+			stream, err := rig.js.StreamInfo(testnatsstream.NotificationsStream)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1844,7 +1844,7 @@ func requireCIStopCauseReadableFirstPage(t *testing.T, rig *exactCIRepairRig) {
 		t.Fatalf("first page exact reads = %d, want 128", len(reads))
 	}
 	for i, read := range reads {
-		if read.Kind != bustest.SequenceRead || read.Seq != uint64(i+4) || read.Unread || !read.NoHeader {
+		if read.Kind != envoybustest.SequenceRead || read.Seq != uint64(i+4) || read.Unread || !read.NoHeader {
 			t.Errorf("first page exact read %d = %+v, want readable %d", i, read, i+4)
 		}
 	}
@@ -2003,7 +2003,7 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 				}
 			})
 			rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.step.Publisher.Bus, GitHub: rig.app.client,
-				Readers: Readers(), RawStream: bus.Stream}, rig.step.Logger)
+				Readers: Readers(), RawStream: testnatsstream.NotificationsStream}, rig.step.Logger)
 			rig.step.ReadsPerPass = 2
 			if _, err := rig.app.client.RepositoryToken(testwait.Context(t), "octo-org", "octo-repo"); err != nil {
 				t.Fatal(err)
@@ -2015,7 +2015,7 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 			receipt := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "status-version",
 				Topic: "notifications.github.octo-org.octo-repo.ci.receipt", Payload: payload,
 				DedupeKey: contracts.GitHubCIReceiptDedupeKey("status-version")}, rig.epoch, 7)
-			receipt.Stream = bus.Stream
+			receipt.Stream = testnatsstream.NotificationsStream
 			if r := applyCommitted(t, rig.pool, NewRegistry(), receipt)[0]; r.Refused != "" || r.Parked != "" {
 				t.Fatalf("apply the status receipt: %+v", r)
 			}

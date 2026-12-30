@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -315,7 +315,7 @@ func (s *Server) gateResultSupersession(route ApiRoute, next http.HandlerFunc) h
 
 func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 	if key, present, err := RequestKeyHeader(r); present && err == nil {
-		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		key.Echo(w)
 	}
 }
 
@@ -338,7 +338,7 @@ const (
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
-	if project == "" || !writer.ProvesProjectDaemon(project) || HidesIssue(ctx, issue) {
+	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
 	switch route.OutsideTeam {

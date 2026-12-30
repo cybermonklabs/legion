@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func withMountedRoute(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
@@ -17,6 +18,7 @@ func withAPIVersion(version core.ApiVersion, handler http.HandlerFunc) http.Hand
 
 func withMount(served *core.Mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(context.WithValue(r.Context(), core.MountKey{}, served)))
+		ctx := context.WithValue(r.Context(), core.MountKey{}, served)
+		handler(w, r.WithContext(apiform.WithLoneCRs(ctx, func(field string) { served.WarnOfALoneCR(r, field) })))
 	}
 }
