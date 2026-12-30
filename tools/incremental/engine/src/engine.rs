@@ -1599,21 +1599,31 @@ impl<'a> Engine<'a> {
         self.held.get(unit).is_some_and(|held| held.on_load)
     }
 
-    /// Whether this record rests on the load of the project, by the answers of this attempt.
-    fn rests_on_load(&self, candidate: &Candidate, record: &Record) -> bool {
+    /// Whether each of these units rests on the load of the project, by the answers of this attempt and by the record on which
+    /// it was decided. The answers of an asker are gone through once for all its units.
+    fn rest_on_load<'d>(
+        &self,
+        decided: impl Iterator<Item = (&'d Candidate<'d>, &'d (Verdict, Option<Rc<Record>>))>,
+    ) -> Vec<bool> {
         let facts = &self.store.facts;
         let is_load = |question: QuestionNo| matches!(facts.questions.get(question), Question::Load(_));
-        // What the engine answers itself rests on nothing else.
-        let rests = |grounds: &mut Grounds, note: &NoteNo| {
+        let mut grounds: Map<Option<AskerNo>, Grounds> = Map::default();
+        let mut rests = |asker: Option<AskerNo>, note: &NoteNo| {
             let question = facts.notes.get(*note).question;
+            // What the engine answers itself rests on nothing else.
             match World::answers(facts.questions.get(question)) {
                 true => is_load(question),
-                false => grounds.have(question, is_load),
+                false => grounds.entry(asker).or_insert_with(|| self.today.grounds(asker)).have(question, is_load),
             }
         };
-        let (mut own, mut of_all) = (self.today.grounds(candidate.asker), self.today.grounds(None));
-        record.notes.iter().flat_map(|list| list.iter()).any(|note| rests(&mut own, note))
-            || candidate.sight.loose.iter().any(|note| rests(&mut of_all, note))
+        let on_load = |(candidate, (_, record)): (&Candidate, &(Verdict, Option<Rc<Record>>))| {
+            let Some(record) = record else { return false };
+            // Of a unit that ran and stays, all counts that its run asked.
+            let ran = candidate.ran.as_ref().filter(|_| candidate.is_own(record)).map(|(ran, _)| ran);
+            ran.unwrap_or(record).notes.iter().flat_map(|list| list.iter()).any(|note| rests(candidate.asker, note))
+                || candidate.sight.loose.iter().any(|note| rests(None, note))
+        };
+        decided.map(on_load).collect()
     }
 
     /// The outputs of a unit that is settled.
@@ -2206,19 +2216,18 @@ impl<'a> Engine<'a> {
                 continue;
             }
             self.runs |= runs;
+            let on_load = self.rest_on_load(candidates.iter().zip(&decided));
             let (mut verdicts, mut later) = (Vec::with_capacity(units.len()), Vec::new());
             let mut lists = Map::default();
-            for (candidate, (mut verdict, mut record)) in candidates.into_iter().zip(decided) {
+            for ((candidate, (mut verdict, mut record)), on_load) in candidates.into_iter().zip(decided).zip(on_load) {
                 if let Some(question) = record.as_ref().and_then(|record| self.first_of(&changed, &candidate, record)) {
                     let why = format!("{} changed while it was decided", self.text(question));
                     let kind = NotUsed::Moved { question: self.question(question) };
                     verdict = Verdict::Run(Why::Excluded(Excluded::new(kind, why)));
                     record = None;
                 }
-                // Of a unit that ran and stays, all counts that its run asked.
                 let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
-                let whole = candidate.ran.as_ref().filter(|_| is_own).map(|(record, _)| record).or(record.as_ref());
-                let on_load = whole.is_some_and(|one| self.rests_on_load(&candidate, one));
+                let on_load = on_load && record.is_some();
                 // The record of one that ran here says itself whether it is good, and the next run asks anew what rests on the load.
                 let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load && !is_own);
                 let refused = refused.map(|why| {
