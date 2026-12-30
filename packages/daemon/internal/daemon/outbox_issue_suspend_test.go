@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -324,7 +325,8 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	}
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
-	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
+	applyFact(t, pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}), engine, admission)
+	startFirstPhaseOf(t, pool, engine, done.Key)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
 	run("the re-entered child's planner start")
@@ -659,6 +661,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		}
 
 		applyFact(t, rig.pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, rig.pool, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}), rig.engine, rig.admission)
+		startFirstPhaseOf(t, rig.pool, rig.engine, child.Key)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
@@ -792,6 +795,13 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
+	var mu sync.Mutex
+	reads := map[string]int{}
+	admission.UseTaskReader(func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[key]++
+	})
 	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
@@ -800,31 +810,28 @@ func checkReopenedMembers(t *testing.T) {
 	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
 		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
 	}
+	mu.Lock()
+	asked := reads[member.Key]
+	mu.Unlock()
+	if queued := startRequestsOf(t, pool, member.Key); asked == 0 || len(queued) != 0 {
+		t.Fatalf("the re-admission asked for %d reads of the member's tasks and queued %+v for it, want a read and no start: the read of its tasks starts its step's worker", asked, queued)
+	}
 	resume := resumeTaskOf(t, pool, engine, member.Key)
-	taskless := map[claim.Role]bool{}
+	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("start the member's implementer from the read of its tasks: %v", err)
+	}
 	var owed *record.SuperviseRequest
 	for _, row := range startRequestsOf(t, pool, member.Key) {
-		wantPhase := phase.Phase("")
-		if row.Role == claim.RoleImplementer {
-			wantPhase = carried.Phase
-		}
-		if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
-			t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
-		}
-		if row.Role != claim.RoleImplementer {
-			taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
-			continue
+		if row.Role != claim.RoleImplementer || row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
+			t.Fatalf("the read of the member's tasks queued %+v, want its implementer's start alone, in its own run, tree and phase %q", row, carried.Phase)
 		}
 		if owed != nil {
-			t.Fatalf("the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
+			t.Fatalf("the read of the member's tasks queued a second start of its implementer, %+v: its start is one row that carries the task", row)
 		}
 		owed = &row
 	}
-	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
-		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
-	}
 	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
+		t.Fatalf("the member's start row = %+v, want the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
 	}
 
 	run("the re-admitted tree's branches and relaunches")
@@ -834,7 +841,7 @@ func checkReopenedMembers(t *testing.T) {
 	for _, tc := range []struct {
 		token   claim.Token
 		session string
-	}{{worker, "/tmp/implementer.jsonl"}, {earlier, "/tmp/planner.jsonl"}} {
+	}{{worker, "/tmp/implementer.jsonl"}} {
 		machine, found := sup.Machine(tc.token)
 		if !found {
 			t.Fatalf("re-admission did not restore %s", tc.token)
@@ -850,8 +857,8 @@ func checkReopenedMembers(t *testing.T) {
 	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
 		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
 	}
-	if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
-		t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
+	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
+		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'`, member.Key).Scan(&left); err != nil {
