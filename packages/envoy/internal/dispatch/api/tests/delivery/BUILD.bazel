@@ -11,6 +11,7 @@ go_test(
         "advances_inheritance_test.go",
         "advances_relation_test.go",
         "agents_known_mention_test.go",
+        "ci_reconcile_history_owner_test.go",
         "ci_reconcile_passes_test.go",
         "closed_settlement_hooks_test.go",
         "closed_settlement_reopen_approval_hooks_test.go",
@@ -165,6 +166,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -185,8 +187,8 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

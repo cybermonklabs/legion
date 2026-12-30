@@ -384,14 +384,16 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 
 var turnCases = []carryCase{attributeRemovalCase}
 
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
 		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		tree = parsed
+		tree, overtaken = parsed, false
+	} else if overtaken && !textSaysTree(stored.Text, tree) {
+		return false, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
@@ -406,6 +408,15 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
+}
+
+func textSaysTree(markdown string, tree *pmdoc.Node) bool {
+	parsed, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return false
+	}
+	same, err := renderSame(parsed, tree)
+	return err == nil && same
 }
 
 func renderSame(a, b *pmdoc.Node) (bool, error) {

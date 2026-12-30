@@ -29,8 +29,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	}
 	var staged stagedVersion
 	if err == nil {
-		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
-		staged, err = s.stageVersion(ctx, room, rendered, nil)
+		staged, err = s.stageVersion(ctx, room, renderedTree{
+			tree: st.versioned, markdown: markdown, offsets: offsets,
+			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
+		}, nil)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -38,7 +40,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		}
 		return settleDone, st.abandon(err)
 	}
-	st.staged, ledger.fixed = staged, true
+	st.staged = staged
 
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
@@ -90,6 +92,14 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
 	return settleDone, settleOutcome{}
+}
+
+func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
+	if err := st.readVersion(ctx, true); err != nil {
+		return renderedTree{}, err
+	}
+	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
+	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, err
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {

@@ -578,8 +578,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if err := run.BindLaunch(ctx, write.tx, launch); err != nil {
-		var duplicate *pgconn.PgError
-		if errors.As(err, &duplicate) && duplicate.Code == pgerrcode.UniqueViolation {
+		if store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 			return nil, core.Errorf(apicode.RunReportConflict, "the launch binding is already registered")
 		}
 		return nil, err

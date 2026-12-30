@@ -188,11 +188,11 @@ func sharedWriteState(t *testing.T, l *Ledger) string {
 }
 
 type writeStepWatch struct {
-	ledger  *Ledger
-	start   string
-	fresh   bool
-	respelt bool
-	checked int
+	ledger   *Ledger
+	start    string
+	fresh    bool
+	installs int
+	checked  int
 }
 
 func watchWriteSteps(t *testing.T, service *Service) *writeStepWatch {
@@ -216,13 +216,9 @@ func watchWriteSteps(t *testing.T, service *Service) *writeStepWatch {
 			return
 		}
 		watch.fresh = false
-		since := pmdoc.BuiltSchemaVersion() + 1
-		if !watch.respelt {
-			since = 1
-		}
-		watch.respelt = !watch.respelt
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema that makes callout's kind creatable from %d: %v", since, err)
+		watch.installs++
+		if err := pmdoc.Install(calloutWithOneMoreDefault(t)); err != nil {
+			t.Errorf("install %d, which adds a default to every callout: %v", watch.installs, err)
 		}
 	})
 	testcleanup.Add(t, func() {
@@ -230,6 +226,20 @@ func watchWriteSteps(t *testing.T, service *Service) *writeStepWatch {
 		service.OnWriteSchemaCheckForTest(nil)
 	})
 	return watch
+}
+
+func calloutWithOneMoreDefault(t *testing.T) pmdoc.BlockSchema {
+	t.Helper()
+	schema := installedSchema(t)
+	for index := range schema.Types {
+		if typ := &schema.Types[index]; typ.Name == "callout" {
+			typ.Attributes = append(typ.Attributes, pmdoc.BlockAttribute{
+				Name:                 fmt.Sprintf("added%d", len(typ.Attributes)),
+				BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Default: "yes"},
+			})
+		}
+	}
+	return schema
 }
 
 func insertStoredVersion(ctx context.Context, t *testing.T, tx pgx.Tx, id string, number int, markdown string) {

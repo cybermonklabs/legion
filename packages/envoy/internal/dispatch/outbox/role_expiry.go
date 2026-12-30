@@ -291,7 +291,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 			continue
 		}
-		forward := eventRoleForward(deps, event.event, held.role, event.item, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
+		forward := eventRoleForward(deps, event, held.role, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":

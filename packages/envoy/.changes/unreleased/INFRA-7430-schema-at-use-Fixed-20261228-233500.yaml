@@ -1,12 +1,13 @@
 kind: Fixed
 body: |-
   After a block schema install that changes how a document renders, Dispatch no longer serves the
-  rendering made under the previous schema: a resident room's reads, the cold-read cache, a
+  rendering made under the previous schema: the texts that a resident room renders, the cold-read cache, a
   version's block texts, the question map's cache and the list answers' and question map's tags
   now name the schema they were made under, and each is rendered again once under the installed
   schema. A read or a write that an install overtakes keeps nothing made under two schemas: a
   read runs again, and a write repeats its whole schema-dependent step, including its
-  judgments and staged metadata, under the installed schema. A write of
+  judgments and staged metadata, under the installed schema. A version that an install overtakes
+  reads its document again, so its text, its token and its defaults are of one schema. A write of
   several operations goes on after an install also where a browser edited the document between
   two of them. Approval
   requests follow that rule too. An issue create that an install overtakes checks for duplicates

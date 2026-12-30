@@ -201,7 +201,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: tree, markdown: canonical, offsets: offsets}, actor, &versionWrite{
+	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{
+		tree: tree, markdown: canonical, offsets: offsets,
+		again: func() (renderedTree, error) {
+			return renderStorable(ctx, tx, artifactID, func() (*pmdoc.Node, error) { return stateTree(rebuilt.seed) })
+		},
+	}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
 	})

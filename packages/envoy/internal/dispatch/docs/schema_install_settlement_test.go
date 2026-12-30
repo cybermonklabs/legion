@@ -61,9 +61,6 @@ func TestAnInstallBeforeASettlementsVersionKeepsWhoTypedTheQuestion(t *testing.T
 		{"once the settlement has read the room", 1, func(service *Service, install func()) {
 			service.afterSettleRead = func(string) { install() }
 		}},
-		{"after a count of its stamp's items", 1, func(service *Service, install func()) {
-			service.afterSettleItemsCounted = install
-		}},
 		{"after as many counts of its stamp's items as edits may outrun", itemCountAttempts, func(service *Service, install func()) {
 			service.afterSettleItemsCounted = install
 		}},
@@ -146,6 +143,29 @@ func TestAnInstallAfterTheItemCountKeepsADocumentWithinItsItemLimit(t *testing.T
 			}
 			full.requireLoads(test.roomAfter, test.withoutIDs)
 		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallDuringTheItemCountHasTheItemsCountedAgain(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	const limit = 4
+	service := &Service{roomItemLimit: limit}
+	doc := newDocumentCopy()
+	array := doc.GetArray("items")
+	runs := 0
+	if err := service.transactWithinItemLimit(t.Context(), doc, func(transaction *crdt.Transaction, _ func() error) error {
+		items := 1
+		if runs++; runs == 1 {
+			items = limit + 1
+			installRespellingSchema(t)
+		}
+		for range items {
+			array.Insert(transaction, 0, []any{1})
+		}
+		return nil
+	}, nil); err != nil || runs != 3 || array.Len() != 1 {
+		t.Errorf("a write whose first count an install overtook answered %v after %d runs with %d items, want it stored with 1 item after two counts and the write", err, runs, array.Len())
 	}
 }
 

@@ -37,7 +37,6 @@ type Ledger struct {
 	schemas         map[string]pmdoc.Schema
 	pinned          bool
 	stepping        bool
-	fixed           bool
 	staged          stagedWrites
 	events          []model.Event
 	live            map[string]*liveWrite

@@ -41,17 +41,16 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	if err != nil {
 		return err
 	}
-	keepsTurn := false
+	keepsTurn, overtaken := false, false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		unread := tree
 		if keepsTurn, err = underDocumentSchema(ctx, artifactID, func() (bool, error) {
-			read := unread
-			unread = nil
+			ranBefore := overtaken
+			overtaken = true
 			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
 			if err != nil || restored {
 				return restored, err
 			}
-			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, read)
+			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree, ranBefore)
 		}); err != nil {
 			return err
 		}

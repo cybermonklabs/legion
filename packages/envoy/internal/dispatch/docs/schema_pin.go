@@ -41,7 +41,7 @@ func UnderWriteSchema[T any](ctx context.Context, step func() (T, error)) (T, er
 
 func underDocumentSchema[T any](ctx context.Context, artifactID string, step func() (T, error)) (T, error) {
 	ledger := ledgerFrom(ctx)
-	if ledger == nil || !ledger.pinned || ledger.stepping || ledger.fixed {
+	if ledger == nil || !ledger.pinned || ledger.stepping {
 		return step()
 	}
 	ledger.stepping = true
