@@ -177,6 +177,10 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+t.TempDir())
 	withCompiler(&cc, "1.2", "2")(w.host)
 	w.settled()
+	// The older result. The plug-in compiles for its recorder, and that leaves nothing for go test in the cache.
+	if said := w.goTest("TestForeign"); said != "PASS" {
+		t.Fatalf("go test says %s before the edit", said)
+	}
 	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
 	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
 		t.Errorf("the test fails with another compiler that says the same version, and the engine says %q", lines)
@@ -203,6 +207,10 @@ func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
 	w.env = append(w.env, "CGO_ENABLED=1", "CPATH="+dir, "GOCACHE="+t.TempDir())
 	withC("#include <count.h>\nstatic int count(void) { return COUNT; }\n")(w.host)
 	w.settled()
+	// The older result. The plug-in compiles for its recorder, and that leaves nothing for go test in the cache.
+	if said := w.goTest("TestForeign"); said != "PASS" {
+		t.Fatalf("go test says %s before the edit", said)
+	}
 	header("1")
 	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
 		t.Errorf("the test fails with another header, and the engine says %q", lines)
