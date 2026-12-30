@@ -635,7 +635,7 @@ A select of a function that writes is a write, and one of a function that locks 
 `cmd/sqlfunctions` lists both kinds from the `create`, `alter ... rename` and `drop function` statements of the migrations, and passes over the baselines, whose files it reads.
 `TestTheFunctionListIsTheMigratedDatabases` reads each function of a migrated database with libpg_query, so it fails where a migration makes or replaces a function in another way, such as an `EXECUTE` of a built string, and the list lacks it or has another class for it.
 
-A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes, and no delete or update of its rows cascades to a table that is not on that list: such a write would not show in the statement's class.
+A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes a table that is not on that list, and no delete or update of its rows cascades to a table that is not on that list: such a write would not show in the statement's class.
 
 `testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, but none that differs from a shorter one only in a constant or a repeated clause, and no utility statement, such as a `create` or a `savepoint`, that is a write.
 A test holds `ClassOf` to the class and to libpg_query's parse of each one.

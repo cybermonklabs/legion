@@ -27,7 +27,7 @@ func TestTheBookkeepingTablesKeepTheirRules(t *testing.T) {
 	if n != len(tables) {
 		t.Fatalf("migrated database holds %d of the bookkeeping tables %q", n, tables)
 	}
-	for _, offence := range bookkeepingTableOffences(t, db, migrationFunctions(t, "")) {
+	for _, offence := range bookkeepingTableOffences(t, db, migrationFunctionsBy(t, functionlist.ReadExact, "")) {
 		t.Error(offence)
 	}
 }
@@ -94,7 +94,7 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 			if tc.migration == "same" {
 				migration = tc.apply
 			}
-			offences := bookkeepingTableOffences(t, db, migrationFunctions(t, migration))
+			offences := bookkeepingTableOffences(t, db, migrationFunctionsBy(t, functionlist.ReadExact, migration))
 			if len(offences) != 1 || !strings.Contains(offences[0], "has trigger "+tc.trigger+" ") {
 				t.Fatalf("offences %q, want one naming trigger %s", offences, tc.trigger)
 			}
@@ -103,6 +103,11 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 }
 
 func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class {
+	t.Helper()
+	return migrationFunctionsBy(t, functionlist.Read, fixture)
+}
+
+func migrationFunctionsBy(t *testing.T, read func(fs.FS, string) (map[string]sqlclass.Class, error), fixture string) map[string]sqlclass.Class {
 	t.Helper()
 	files := fstest.MapFS{}
 	if err := fs.WalkDir(migrationFiles, "migrations", func(name string, entry fs.DirEntry, err error) error {
@@ -118,7 +123,7 @@ func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class 
 	if fixture != "" {
 		files[path.Join("migrations", "99999999999999_bookkeeping_fixture.up.sql")] = &fstest.MapFile{Data: []byte(fixture)}
 	}
-	classes, err := functionlist.Read(files, "migrations")
+	classes, err := read(files, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}

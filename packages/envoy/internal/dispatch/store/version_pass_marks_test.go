@@ -20,6 +20,9 @@ var demotionSkippingTriggers = []string{
 	"artifact_versions_question_revisions_changed",
 	"artifact_versions_search",
 	"search_coverage_artifact_versions_rows",
+	"zz_row_security_propagate",
+	"zz_row_security_stamp",
+	"zz_row_security_stamp_unfilled",
 }
 
 // Every trigger of artifact_versions that fires on an update is one of

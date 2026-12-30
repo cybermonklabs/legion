@@ -21,7 +21,6 @@ alter function public.artifact_versions_question_revisions() security invoker;
 alter function public.artifact_versions_question_revisions() reset search_path;
 alter function public.artifact_versions_search_items_queue() security invoker;
 alter function public.artifact_versions_search_items_queue() reset search_path;
-grant execute on function public.artifact_versions_search_items_queue() to public;
 alter function public.artifact_versions_version_count() security invoker;
 alter function public.artifact_versions_version_count() reset search_path;
 alter function public.asks_search_term_queue() security invoker;

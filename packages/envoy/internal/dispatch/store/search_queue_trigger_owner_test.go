@@ -7,12 +7,13 @@ import (
 )
 
 // TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch closes the search queue to requests, as its policy will,
-// and writes a version of an issue's primary document as a request.
+// and writes a version of an issue's primary document as a request. The version holds no text, whose trigger queues the
+// issue too.
 func TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedQueueRows(t, database)
-	const write = `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`
+	const write = `insert into artifact_versions (artifact_id, number) values ('@d1', 1)`
 	asRequest := func(run func(pgx.Tx), before ...string) {
 		inQueueTx(t, database, "", func(tx pgx.Tx) {
 			for _, statement := range append([]string{
@@ -26,19 +27,25 @@ func TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch(t *testing.T)
 			run(tx)
 		})
 	}
-
-	asRequest(func(tx pgx.Tx) {
+	queues := func(tx pgx.Tx) (queued bool) {
 		queueExec(t, tx, write)
 		queueExec(t, tx, "reset role")
-		var queued bool
 		if err := tx.QueryRow(t.Context(), `select exists (select from search_items_queue where kind = 'issue' and item_id = 'CORE-1')`).Scan(&queued); err != nil {
 			t.Fatal(err)
 		}
-		if !queued {
+		return queued
+	}
+
+	asRequest(func(tx pgx.Tx) {
+		if !queues(tx) {
 			t.Error("the version of the issue's document queues no read of the issue")
 		}
 	})
-
+	asRequest(func(tx pgx.Tx) {
+		if queues(tx) {
+			t.Error("control: the version queues its issue without the trigger")
+		}
+	}, "drop trigger artifact_versions_search_items_queue on artifact_versions")
 	asRequest(func(tx pgx.Tx) {
 		_, err := tx.Exec(t.Context(), queueSQL(write))
 		wantQueueRefusal(t, "the version while the trigger has the rights of its caller", err)
