@@ -262,6 +262,17 @@ func main() {
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
+	pathPool, holdPool := login.Pool, login.Pool
+	if cfg.NATS.Enabled() {
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
+		fatal(err)
+		defer pathPool.Close()
+	}
+	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
+		fatal(err)
+		defer holdPool.Close()
+	}
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -440,12 +451,6 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool := login.Pool
-	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
-		fatal(err)
-		defer pathPool.Close()
-	}
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
@@ -488,10 +493,6 @@ func main() {
 		fatal(err)
 	}
 
-	wakes, err := openWakes(cfg, st)
-	fatal(err)
-	defer wakes.Close()
-	reqMachine.Wakes = wakes
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
@@ -583,7 +584,6 @@ func main() {
 			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
-		reqMachine.AirlockPod = proxyServer
 	}
 	var edgeServer *http.Server
 	if started.EdgeListener != nil {
@@ -604,6 +604,8 @@ func main() {
 			stopNotify()
 		}
 	}()
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
@@ -613,12 +615,10 @@ func main() {
 			DaemonProjects: identities.Registry.ProjectsForAccount,
 			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
-			fatal(err)
-			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
@@ -643,6 +643,16 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	closeCallout := func() {
+		if service := callout.Load(); service != nil {
+			service.Close()
+		}
+	}
+	if wakes.Lane != nil {
+		fatal(wakes.Lane.Dial())
+	}
+	defer wakes.Close()
+	reqMachine.Wakes = wakes
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {
 		replica.held = hubHolds(&callout)
@@ -658,6 +668,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
+		closeCallout()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -706,9 +717,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	if service := callout.Load(); service != nil {
-		service.Close()
-	}
+	closeCallout()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -979,10 +988,10 @@ func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *reques
 func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
 	wakes := &wake.Wakes{Pool: st.Pool, OnLane: cfg.EnvoyWakeOnLane}
 	if cfg.EnvoyURL != "" {
-		wakes.Listener = &wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
+		wakes.Listener = wake.NewEnvoy(cfg.EnvoyURL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile)
 	}
 	if cfg.EnvoyWakeTokenFile != "" {
-		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		lane, err := wake.NewLane(cfg.EnvoyWakeURLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 		if err != nil {
 			return nil, err
 		}
@@ -1019,6 +1028,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", cfg.AirlockTestGoogleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", cfg.AirlockTestAnthropicTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", cfg.AirlockTestIAMCredentialsURL != ""},
+		{"BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL", cfg.AirlockTestTailscaleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", cfg.AirlockTestKubernetesAddress != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", cfg.AirlockTestKubernetesTokenFile != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", cfg.AirlockTestKubernetesCAFile != ""},
@@ -1338,8 +1348,9 @@ func personContainers(cfg config.Config, writer secretstore.BrokerWriter) api.Pe
 }
 
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on
-// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file declares no kind and
-// holds no dpop block, proxied naming those it does (config.AirlockSubjects). Nil rather than a
+// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file holds no kind, declared
+// or derived from a legacy proxy block, and no dpop block, proxied naming those it does
+// (config.AirlockSubjects). Nil rather than a
 // bind of the default address, because a broker with no airlock holds back no name, so a proxy
 // port there would be a port that authenticates nobody and carries nothing.
 func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, error) {
@@ -1430,8 +1441,8 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
 // intermediate. retry is the one retry policy and process-wide retry budget of the minters
-// that retry a call over HTTP: the GitHub App, Google login, Google service account and Slack login
-// minters, and the azure-login minter's calls to the cluster's Kubernetes API (main's is
+// that retry a call over HTTP: the GitHub App, Google login, Google service account and Slack
+// login minters, and the azure-login minter's calls to the cluster's Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. kms is the broker's one Cloud KMS
@@ -1463,6 +1474,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 			Retry:         retry,
 		},
+		secrets.TailscaleFederation{Binding: cfg.TailscaleFederationSecret, TokenFile: cfg.TailscaleTokenFile, TokenURL: cfg.AirlockTestTailscaleTokenURL, Retry: retry},
 		slackLogin,
 		&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry})
 	m := &requests.Machine{
@@ -1483,6 +1495,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                   groupReader,
+		BoxRequesterRoles:        cfg.BoxRequesterRoles,
+		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
@@ -1844,12 +1858,12 @@ func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
 // all mints no secret of that type. The google-service-account, anthropic-federation and userdata
 // minters are pointers: a method value would otherwise copy the credentials each caches away from
 // the minter every later mint reads. The Slack login minter is a pointer too: it tracks background
-// stores on its instance. The other three are copied, and each Retry and the GitHub App listing
+// stores on its instance. The other four are copied, and each Retry and the GitHub App listing
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
 // KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
 // it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, tailscaleFederation secrets.TailscaleFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
 	installations := secrets.GitHubInstallations{}
 	return map[string]requests.TypeMinter{
 		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
@@ -1859,6 +1873,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
 		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
 		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
+		policy.TypeTailscaleFederation:  {Mint: tailscaleFederation.Mint, Metadata: tailscaleFederation.Metadata},
 		policy.TypeSlackLogin:           {Mint: slackLogin.Mint, Metadata: slackLogin.Metadata},
 		policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 	}

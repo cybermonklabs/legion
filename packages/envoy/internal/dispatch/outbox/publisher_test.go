@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 
@@ -316,14 +317,14 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "ask.answered",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{
+		Payload: answeredPayload(model.Ask{
 			ID:       askID,
 			IssueKey: new("T-1"),
 			Question: "Should the dispatcher publish this answer?",
 			Urgency:  "blocking",
 			State:    "answered",
 			Answer:   &model.AskAnswer{User: "alice", Selected: []string{"Keep the limits"}, Text: new("No, agents are stuffing too much text into asks.")},
-		},
+		}),
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
@@ -370,8 +371,8 @@ func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "issue.deployed",
 		Actor:    model.Actor{Kind: "system", ID: "delivery-timeline"},
-		Payload: map[string]any{
-			"repo": "acme/widgets", "number": 501, "run_id": 900, "completed_at": "2024-01-01T02:10:00Z",
+		Payload: model.IssueDeployedEventPayload{
+			Repo: "acme/widgets", Number: 501, RunID: 900, CompletedAt: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC),
 		},
 	})
 	if event.Notify {
@@ -432,7 +433,7 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 			eventType: "ask.answered",
 			actor:     model.Actor{Kind: "user", ID: "alice"},
 			payload: func(askID string) any {
-				return model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}
+				return answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"})
 			},
 			wantTopics: []string{
 				"notifications.dispatch.issue.T-1.ask.answered",
@@ -543,7 +544,7 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 			event := model.Event{
 				Type:    eventType,
 				Actor:   model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{"ask_id": "5a660655-04ad-4ce0-8a9b-93dd03c412b7", "session_id": "session-asker"},
+				Payload: model.AskFollowerEventPayload{AskID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", SessionID: "session-asker"},
 			}
 			if got := routeTopics(t, database, event, addAuthorRoutes); !reflect.DeepEqual(got, []string{"notifications.agent.session-asker"}) {
 				t.Fatalf("%s routes = %#v, want the named session's own topic only", eventType, got)
@@ -554,43 +555,43 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 
 func TestPublishPreviousClaimantTellsTheSessionThatLostTheClaim(t *testing.T) {
 	t.Parallel()
-	previous := map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "session-one"},
-		"at":    "2026-09-24T05:00:00Z",
+	previous := &model.IssueClaim{
+		Actor: model.Actor{Kind: "session", ID: "session-one"},
+		At:    time.Date(2026, 9, 24, 5, 0, 0, 0, time.UTC),
 	}
 	for _, tc := range []struct {
 		name      string
 		eventType string
 		actor     model.Actor
-		payload   map[string]any
+		payload   model.IssueClaimEventPayload
 		want      []string
 	}{
 		{
 			name:      "takeover",
 			eventType: "issue.claimed",
 			actor:     model.Actor{Kind: "session", ID: "session-two"},
-			payload:   map[string]any{"reason": "takeover", "previous_claim": previous},
+			payload:   model.IssueClaimEventPayload{Reason: "takeover", Previous: previous},
 			want:      []string{"notifications.agent.session-one"},
 		},
 		{
 			name:      "human release",
 			eventType: "issue.released",
 			actor:     model.Actor{Kind: "user", ID: "alice"},
-			payload:   map[string]any{"reason": "released", "previous_claim": previous},
+			payload:   model.IssueClaimEventPayload{Reason: "released", Previous: previous},
 			want:      []string{"notifications.agent.session-one"},
 		},
 		{
 			name:      "holder releases its own claim",
 			eventType: "issue.released",
 			actor:     model.Actor{Kind: "session", ID: "session-one"},
-			payload:   map[string]any{"reason": "released", "previous_claim": previous},
+			payload:   model.IssueClaimEventPayload{Reason: "released", Previous: previous},
 			want:      []string{},
 		},
 		{
 			name:      "first claim on an unclaimed issue",
 			eventType: "issue.claimed",
 			actor:     model.Actor{Kind: "session", ID: "session-one"},
-			payload:   map[string]any{"reason": "claimed"},
+			payload:   model.IssueClaimEventPayload{Reason: "claimed"},
 			want:      []string{},
 		},
 	} {
@@ -905,7 +906,7 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	if items[0].Topic != "notifications.dispatch.issue.T-1.comment.created" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
-	if items[1].Topic != "notifications.role.CONTROLLER.legion-controller-x" {
+	if items[1].Topic != subjectnamestest.RoleTopic("legion-controller-x") {
 		t.Fatalf("issue route topic = %q, want the issue's own route", items[1].Topic)
 	}
 	if items[2].Topic != "notifications.agent.session-asker" {
@@ -1012,7 +1013,7 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	items := publisher.all()
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.message.answered",
-		"notifications.role.CONTROLLER.legion-controller-x",
+		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-writer",
 		"notifications.dispatch.issue.TT.T-1.message.answered",
 	}
@@ -1122,7 +1123,7 @@ func TestAddAuthorRoutesSkipsAgentReplyingToItself(t *testing.T) {
 	event := model.Event{
 		Type:    "comment.created",
 		Actor:   model.Actor{Kind: "session", ID: "session-writer"},
-		Payload: map[string]any{"reply_to": rootID},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new(rootID)}},
 	}
 	if got := routeTopics(t, database, event, addAuthorRoutes); len(got) != 0 {
 		t.Fatalf("added %d author route(s) for an agent replying to itself, want 0: %#v", len(got), got)
@@ -1136,7 +1137,7 @@ func TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID(t *testing.T) 
 	event := model.Event{
 		Type:    "subscription.removed",
 		Actor:   model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"by": map[string]any{"kind": "user", "id": "alice"}, "topics": []any{}},
+		Payload: model.SubscriptionRemovedEventPayload{By: model.Actor{Kind: "user", ID: "alice"}, Topics: []string{}},
 	}
 	if got := routeTopics(t, database, event, addAuthorRoutes); len(got) != 0 {
 		t.Fatalf("added %d author route(s) with no session_id, want 0: %#v", len(got), got)
@@ -1152,10 +1153,10 @@ func TestRunPublishesSubscriptionRemovedAndRoutesItDirectlyToTheUnsubscribedSess
 		IssueKey: new("T-1"),
 		Type:     "subscription.removed",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "planner",
-			"by":         map[string]any{"kind": "user", "id": "alice"},
-			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "planner",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
 	publisher := &recordingPublisher{}
@@ -1183,10 +1184,10 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 		IssueKey: new("T-1"),
 		Type:     "subscription.removed",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "planner",
-			"by":         map[string]any{"kind": "user", "id": "alice"},
-			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "planner",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
@@ -1262,7 +1263,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 		{
 			name:            "human resolution",
 			actor:           model.Actor{Kind: "user", ID: "alice"},
-			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", "notifications.role.CONTROLLER.legion-controller-x", "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
+			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", subjectnamestest.RoleTopic("legion-controller-x"), "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
 			wantRouteNotify: true,
 		},
 		{
@@ -1283,7 +1284,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 				IssueKey: new("T-1"),
 				Type:     "ask.resolved",
 				Actor:    tc.actor,
-				Payload:  model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved"},
+				Payload:  model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved"}},
 			})
 			publisher := &recordingPublisher{}
 			stop := run(t, database, publisher, broker)
@@ -1344,8 +1345,7 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
 			publisher := &recordingPublisher{}
@@ -1384,7 +1384,7 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "ask.resolved",
 		Actor:    person,
-		Payload: model.Ask{
+		Payload: model.AskEventPayload{Ask: model.Ask{
 			ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved",
 			Resolution: &model.AskResolution{
 				Kind:          "declined",
@@ -1393,11 +1393,11 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 				Actor:         person,
 				At:            time.Unix(1, 0).UTC(),
 			},
-		},
+		}},
 	})
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.ask.resolved",
-		"notifications.role.CONTROLLER.legion-controller-x",
+		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-asker",
 		"notifications.agent.session-replier",
 		"notifications.dispatch.issue.TT.T-1.ask.resolved",
@@ -1440,7 +1440,7 @@ func TestRunAddsBoundRoutePublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, wantTopic string
 	}{
-		{"role", "role:legion-controller-x", "notifications.role.CONTROLLER.legion-controller-x"},
+		{"role", "role:legion-controller-x", subjectnamestest.RoleTopic("legion-controller-x")},
 		{"session", "session:5a660655-04ad-4ce0-8a9b-93dd03c412b7", "notifications.agent.5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1450,7 +1450,7 @@ func TestRunAddsBoundRoutePublication(t *testing.T) {
 			seedIssue(t, database, "T-1", &tc.route)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route this update"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route this update"}},
 			})
 			publisher := &recordingPublisher{}
 			stop := run(t, database, publisher, broker)
@@ -1481,9 +1481,9 @@ func TestRunPublishesTargetedMessageToIssueSubscribersOnly(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "message.created",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{
+		Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Target this update", Target: &target,
-		},
+		}},
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
@@ -1506,11 +1506,11 @@ func TestRunPublishesQuietAnchorRefreshEventsOnlyToTheIssueTopic(t *testing.T) {
 	eventsToPublish := []model.Event{
 		appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "comment.anchor_refreshed", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": "comment-1", "body": "Now orphaned"},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "comment-1", Body: "Now orphaned"}},
 		}),
 		appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "ask.anchor_refreshed", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": "ask-1", "question": "Now orphaned"},
+			Payload: model.AskEventPayload{Ask: model.Ask{ID: "ask-1", Question: "Now orphaned"}},
 		}),
 	}
 	publisher := &recordingPublisher{}
@@ -1551,11 +1551,11 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 	silent := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created",
 		Actor:   model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
-		Payload: model.Message{ID: "d7657c0d-71b9-43d5-8783-a5d98f7812e0", IssueKey: new("T-1"), Body: "Agent-only update"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "d7657c0d-71b9-43d5-8783-a5d98f7812e0", IssueKey: new("T-1"), Body: "Agent-only update"}},
 	})
 	notifying := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Notify listeners"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Notify listeners"}},
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
@@ -1571,7 +1571,7 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 			issueTopic = append(issueTopic, item)
 		case "notifications.dispatch.issue.TT.T-1.message.created":
 			projectTopic = append(projectTopic, item)
-		case "notifications.role.CONTROLLER.legion-controller-x":
+		case subjectnamestest.RoleTopic("legion-controller-x"):
 			roleRoute = append(roleRoute, item)
 		}
 	}
@@ -1618,7 +1618,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 			name: "an agent's comment on an issue",
 			event: model.Event{
 				ID: 1, IssueKey: new("T-1"), Type: "comment.created", Actor: agent,
-				Payload: map[string]any{"id": "comment-9", "body": "Slice 3 is pushed."},
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: "comment-9", Body: "Slice 3 is pushed."}},
 			},
 			quiet: false,
 		},
@@ -1626,7 +1626,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 			name: "the delivery receipt of that comment",
 			event: model.Event{
 				ID: 2, IssueKey: new("T-1"), Type: "comment.delivery", Actor: agent,
-				Payload: map[string]any{"id": "comment-9", "state": "delivered"},
+				Payload: model.CommentDeliveryEventPayload{CommentID: "comment-9", State: model.DeliveryStateSent},
 			},
 			quiet: true,
 		},
@@ -1634,10 +1634,8 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 			name: "a person's write to T-1 moving the resolved priority of T-2, as the outbox scanned it",
 			event: model.Event{
 				ID: 3, IssueKey: new("T-2"), Type: "issue.updated", Actor: person,
-				Payload: map[string]any{
-					"key": "T-2", "priority": nil, "resolved_priority": 0, "priority_from": "T-1",
-					"changed": []any{"resolved_priority", "priority_from"},
-				},
+				Payload: readBack(t, "issue.updated",
+					`{"key":"T-2","priority":null,"resolved_priority":0,"priority_from":"T-1","changed":["resolved_priority","priority_from"]}`),
 			},
 			quiet: true,
 		},
@@ -1711,9 +1709,9 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry role delivery"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry role delivery"}},
 	})
-	publisher := &recordingPublisher{failTopic: "notifications.role.CONTROLLER.legion-controller-x"}
+	publisher := &recordingPublisher{failTopic: subjectnamestest.RoleTopic("legion-controller-x")}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
 	defer stop()
 
@@ -1732,8 +1730,8 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 	if items[0].Topic != "notifications.dispatch.issue.T-1.message.created" {
 		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.T-1.message.created", items[0].Topic)
 	}
-	if items[2].Topic != "notifications.role.CONTROLLER.legion-controller-x" {
-		t.Fatalf("retried route topic = %q, want notifications.role.CONTROLLER.legion-controller-x", items[2].Topic)
+	if items[2].Topic != subjectnamestest.RoleTopic("legion-controller-x") {
+		t.Fatalf("retried route topic = %q, want %s", items[2].Topic, subjectnamestest.RoleTopic("legion-controller-x"))
 	}
 }
 
@@ -1782,7 +1780,7 @@ func TestRunRetriesFailedIssuePublication(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry me"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry me"}},
 	})
 	publisher := &recordingPublisher{failures: 1, attempt: make(chan struct{}, 1)}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
@@ -1818,14 +1816,14 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 			IssueKey: new("T-1"),
 			Type:     "message.created",
 			Actor:    model.Actor{Kind: "session", ID: "worker"},
-			Payload:  model.Message{ID: "message", IssueKey: new("T-1"), Body: "poison"},
+			Payload:  model.MessageEventPayload{Message: model.Message{ID: "message", IssueKey: new("T-1"), Body: "poison"}},
 		}))
 	}
 	valid := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"),
 		Type:     "message.created",
 		Actor:    model.Actor{Kind: "session", ID: "worker"},
-		Payload:  model.Message{ID: "valid", IssueKey: new("T-2"), Body: "deliver"},
+		Payload:  model.MessageEventPayload{Message: model.Message{ID: "valid", IssueKey: new("T-2"), Body: "deliver"}},
 	})
 	publisher := &recordingPublisher{failSummary: "T-1 message created: poison"}
 
@@ -1884,13 +1882,13 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "message.created",
 		Actor:    model.Actor{Kind: "session", ID: "worker"},
-		Payload:  model.Message{ID: "unreadable", IssueKey: new("T-1"), Body: "unreadable"},
+		Payload:  model.MessageEventPayload{Message: model.Message{ID: "unreadable", IssueKey: new("T-1"), Body: "unreadable"}},
 	})
 	behind := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"),
 		Type:     "message.created",
 		Actor:    model.Actor{Kind: "session", ID: "worker"},
-		Payload:  model.Message{ID: "behind", IssueKey: new("T-1"), Body: "deliver"},
+		Payload:  model.MessageEventPayload{Message: model.Message{ID: "behind", IssueKey: new("T-1"), Body: "deliver"}},
 	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		update events set published_destinations = array[null]::text[] where id = $1
@@ -1931,7 +1929,7 @@ func TestRunReplacesOverflowedSubscriptionWithoutBusyLoop(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "message.created",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload:  model.Message{ID: "message-1", IssueKey: new("T-1"), Body: "Retry me"},
+		Payload:  model.MessageEventPayload{Message: model.Message{ID: "message-1", IssueKey: new("T-1"), Body: "Retry me"}},
 	})
 	publisher := &blockingFailPublisher{started: make(chan struct{}), release: make(chan struct{})}
 	outbox := outboxOn(database, publisher, broker)
@@ -2077,6 +2075,12 @@ func notify(wake chan<- struct{}) func() {
 		case wake <- struct{}{}:
 		default:
 		}
+	}
+}
+
+func answeredPayload(ask model.Ask, named ...string) model.AskAnsweredEventPayload {
+	return model.AskAnsweredEventPayload{
+		AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), NamedTargets: named,
 	}
 }
 

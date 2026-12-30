@@ -23,7 +23,7 @@ const askQuestionBlock = "b1"
 
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
-	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		batch := make([]askRow, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
@@ -70,20 +70,20 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("ask %s: encode its options: %w", ask.ID, err)
 			}
-			var answerJSON, resolutionJSON any
+			var answerJSON, resolutionJSON *string
 			if row.answer != nil {
 				encoded, err := json.Marshal(row.answer)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its answer: %w", ask.ID, err)
 				}
-				answerJSON = string(encoded)
+				answerJSON = new(string(encoded))
 			}
 			if row.resolution != nil {
 				encoded, err := json.Marshal(row.resolution)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its resolution: %w", ask.ID, err)
 				}
-				resolutionJSON = string(encoded)
+				resolutionJSON = new(string(encoded))
 			}
 			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked[position])
 			if _, err := tx.Exec(ctx, `
@@ -100,9 +100,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// holds writes none, its question being the document's to index
 			// (refs.AskIndexedText). The seed writes no ask block - each ask it makes points at a
 			// paragraph of a brief or notes document - and the server counts an ask as held only
-			// where the document's block index holds its block as an ask block
-			// (refs.AskBlockHeldSQL, refs.AskBlockType), so each of these asks is read whole, as
-			// refs.RebuildAll reads it.
+			// where the document's block index holds its block under a type that waits on a person
+			// (refs.AskBlockHeldSQL), so each of these asks is read whole, as refs.RebuildAll reads
+			// it.
 			question := refs.AskIndexedText(model.Ask{Question: row.question, BlockID: blockID}, false).Question
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
@@ -311,18 +311,23 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
 	held, _ := partIndex.HeldRefs()
-	_, err = writeAskParts(ctx, tx, ask, partIndex, held, at)
-	return err
+	if err := writeAskParts(ctx, tx, ask, partIndex, held, at); err != nil {
+		return err
+	}
+	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
+		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
+	}
+	return nil
 }
 
-func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.ItemIndex, held []refs.Target, at time.Time) (bool, error) {
+func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.ItemIndex, held []refs.Target, at time.Time) error {
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
 	// The seed writes no ask block, so no document block holds any ask of its own
 	// (writeAsks, refs.AskBlockHeldSQL): each is read whole.
 	indexed := refs.AskIndexedText(ask, false)
 	parts, err := refs.PlanAskParts(from, reader, ask, indexed, at)
 	if err != nil {
-		return false, err
+		return err
 	}
 	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
 	// nothing for an ask a document block holds, whose question the document indexes.
@@ -333,13 +338,9 @@ func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.Item
 		questionRefs.Queue(b)
 		return nil
 	}); err != nil {
-		return false, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
+		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	windowed, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID)
-	if err != nil {
-		return false, fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
-	}
-	return windowed, nil
+	return nil
 }
 
 func seedAskAnswer(options []model.AskOption, given string, at time.Time) model.AskAnswer {
@@ -400,17 +401,32 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 	if _, _, ok := graphstore.AuthorOf(seedAuthor); !ok {
 		return fmt.Errorf("the seed's author %s names nobody the store can name", seedAuthor.ID)
 	}
-	return r.inBatches(ctx, "comments", len(r.plan.comments), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "comments", len(r.plan.comments), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		nodes, tuples := r.commentStoreWrite(from, to)
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
 		}
 		mentions := newMentionRows("comment")
+		batch := store.NewWriteBatch(ctx)
+		windowFrom := from
+		flush := func(end int) error {
+			if err := batch.Send(ctx, tx); err != nil {
+				return err
+			}
+			for index := windowFrom; index < end; index++ {
+				comment := r.plan.comments[index]
+				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+					return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+				}
+			}
+			windowFrom = end
+			return nil
+		}
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
 			var issueKey, artifactID, repliesTo, askID *string
-			var editedAt any
+			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -437,7 +453,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
 			if comment.Edited {
-				editedAt = comment.CreatedAt.Add(time.Hour)
+				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}
 			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
 				comment.CreatedAt, askID, repliesTo, editedAt}
@@ -445,30 +461,35 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				arguments = append(arguments, answers)
 			}
 			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
-				return fmt.Errorf("comment %s: %w", comment.ID, err)
-			}
+			batch.Queue("comment "+comment.ID, insert, arguments...)
+			located := text.ExtractAt(body, seedOrigins)
 			if comment.Edited {
+				if err := flush(index); err != nil {
+					return err
+				}
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-			}
-			at := comment.CreatedAt
-			if comment.Edited {
-				at = comment.CreatedAt.Add(time.Hour)
-			}
-			// Every reference the seed's own texts write is an address, which the code rule keeps
-			// wherever it stands (text.Located.Address), so the scan is what the index holds.
-			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
-				located, nil); err != nil {
-				return fmt.Errorf("index comment %s: %w", comment.ID, err)
-			}
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
-				return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
+					comment.CreatedAt.Add(time.Hour), located, nil); err != nil {
+					return fmt.Errorf("index comment %s: %w", comment.ID, err)
+				}
+				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+					return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+				}
+				windowFrom = index + 1
+			} else {
+				planned, err := refs.PlanNewItemIndex(refs.ItemComment, body, seedOrigins, located)
+				if err != nil {
+					return fmt.Errorf("index comment %s: %w", comment.ID, err)
+				}
+				planned.For(comment.ID, comment.CreatedAt).Queue(&batch)
 			}
 			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
+		}
+		if err := flush(to); err != nil {
+			return err
 		}
 		return mentions.write(ctx, tx)
 	})
@@ -513,7 +534,7 @@ func (r *seedRun) drawMessage(message messagePlan) (body, beforeReindex string) 
 }
 
 func (r *seedRun) writeMessages(ctx context.Context) error {
-	return r.inBatches(ctx, "messages", len(r.plan.messages), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "messages", len(r.plan.messages), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		mentions := newMentionRows("message")
 		nodes := make([]graphstore.Node, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
@@ -528,6 +549,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
 			return fmt.Errorf("the messages' nodes: %w", err)
 		}
+		batch := store.NewWriteBatch(ctx)
 		for index := from; index < to; index++ {
 			message := r.plan.messages[index]
 			body, beforeReindex := r.drawMessage(message)
@@ -539,28 +561,40 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "message/" + r.plan.messages[message.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			if _, err := tx.Exec(ctx, `
+			batch.Queue("message "+message.ID, `
 				insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block)
 				values ($1, $2, $3::jsonb, $4, $5, $6, $7)
 			`, message.ID, r.plan.issues[message.Issue].Key, seedActor, body, message.CreatedAt,
-				inReplyTo, repliesTo); err != nil {
-				return fmt.Errorf("message %s: %w", message.ID, err)
-			}
-			if message.Reindexed {
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, beforeReindex, seedOrigins,
-					message.CreatedAt, text.ExtractAt(beforeReindex, seedOrigins), nil); err != nil {
-					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
-				}
-			}
+				inReplyTo, repliesTo)
 			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
-				message.CreatedAt, located, nil); err != nil {
+			indexedBody, indexedLocated := body, located
+			if message.Reindexed {
+				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
+			}
+			planned, err := refs.PlanNewItemIndex(refs.ItemMessage, indexedBody, seedOrigins, indexedLocated)
+			if err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)
 			}
+			indexing := planned.For(message.ID, message.CreatedAt)
+			indexing.Queue(&batch)
+			if message.Reindexed {
+				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemMessage, message.ID, body, seedOrigins,
+					message.CreatedAt, located, nil)
+				if err != nil {
+					return fmt.Errorf("reindex message %s: %w", message.ID, err)
+				}
+				reindexed.Queue(&batch)
+			}
+			mentions.add(message.ID, text.Refs(located), message.CreatedAt)
+		}
+		if err := batch.Send(ctx, tx); err != nil {
+			return err
+		}
+		for index := from; index < to; index++ {
+			message := r.plan.messages[index]
 			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemMessage, message.ID); err != nil {
 				return fmt.Errorf("write the windows of message %s: %w", message.ID, err)
 			}
-			mentions.add(message.ID, text.Refs(located), message.CreatedAt)
 		}
 		if err := mentions.write(ctx, tx); err != nil {
 			return err

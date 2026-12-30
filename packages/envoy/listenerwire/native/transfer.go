@@ -82,6 +82,12 @@ func ValidTransferID(id string) bool {
 	return isRandomID(id)
 }
 
+// ValidLink reports whether link is the id of a session's stored path: 64 lower-case hexadecimal
+// characters.
+func ValidLink(link string) bool {
+	return isDigestHex(link)
+}
+
 func checkTransferID(transferID string) error {
 	if !isRandomID(transferID) {
 		return fmt.Errorf("native: %q is not a transfer id", transferID)

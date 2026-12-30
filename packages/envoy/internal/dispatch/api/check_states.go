@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
@@ -66,8 +68,8 @@ type checkStatesSettler struct {
 }
 
 func readReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
-	held, err := cievents.Read(ctx, q, repo, head)
-	return workflowstore.ReviewCIEvidence{Known: held.Known, Runs: held.Runs, Statuses: held.Statuses}, err
+	held, err := cievents.ReadEvidence(ctx, q, repo, head)
+	return workflowstore.ReviewCIEvidence(held), err
 }
 
 type refusedIssues struct {
@@ -137,10 +139,8 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 		slog.Warn("dispatch: read the check states no event carried", "error", err)
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, c.schedule.Retry) != nil {
 			return
-		case <-time.After(c.schedule.Retry):
 		}
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Waiting: c.hooks.Waiting, Pass: c.pass})
@@ -1152,7 +1152,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		serial++
 		payload.Serial = serial
-		event, err := c.events.Append(ctx, tx, owner.Event(model.CheckStateChangedEventType, model.CheckStatesActor, payload))
+		event, err := c.events.Append(ctx, tx, model.CheckStateChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, payload))
 		if err != nil {
 			return 0, err
 		}
@@ -1420,7 +1420,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 			if len(part) == 0 {
 				for _, task := range changed {
-					wake, err := c.events.Append(ctx, tx, owner.Event(report.TaskChangedEvent, model.CheckStatesActor, report.TaskChanged{Task: task}))
+					wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, report.TaskChanged{Task: task}))
 					if err != nil {
 						return settled, err
 					}
@@ -1435,7 +1435,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 	}
 	for _, payload := range windowWakes {
-		wake, err := c.events.Append(ctx, tx, owner.Event(report.TaskGitHubReadinessChangedEvent, model.CheckStatesActor, payload))
+		wake, err := c.events.Append(ctx, tx, model.WorkflowTaskGitHubReadinessChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, payload))
 		if err != nil {
 			return settled, err
 		}
@@ -1484,14 +1484,7 @@ func deleteCheckStateSets(ctx context.Context, tx pgx.Tx, issue string, gone []c
 }
 
 func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
-	wait := c.schedule.Retry
-	for range failures {
-		if wait >= c.schedule.RetryMax {
-			break
-		}
-		wait *= 2
-	}
-	return min(wait, c.schedule.RetryMax)
+	return retry.Backoff{Base: c.schedule.Retry, Cap: c.schedule.RetryMax}.Ceiling(int(failures) + 1)
 }
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {

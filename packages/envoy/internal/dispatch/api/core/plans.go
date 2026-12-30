@@ -112,7 +112,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 				return
 			}
 		} else {
-			actor, _, err := s.ResolveRecordedActor(r, caller, human, input.Actor)
+			actor, _, err := s.resolveRecordedActor(r, caller, human, input.Actor)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -224,6 +224,19 @@ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 		changed = task.FilterReferenceIssues(sees) || changed
 	}
 	return changed, nil
+}
+
+// RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
+// request's viewer cannot see.
+func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
+	var tasks []*workflowstore.PlanTask
+	for i := range versions {
+		for j := range versions[i].Plan.Tasks {
+			tasks = append(tasks, &versions[i].Plan.Tasks[j])
+		}
+	}
+	_, err := RedactVisiblePlanReferences(ctx, q, tasks)
+	return err
 }
 
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {

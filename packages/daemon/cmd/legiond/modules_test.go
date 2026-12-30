@@ -51,7 +51,6 @@ github.com/coder/acp-go-sdk
 github.com/coreos/go-oidc/v3
 github.com/davecgh/go-spew
 github.com/dsnet/compress
-github.com/emicklei/go-restful/v3
 github.com/envoyproxy/go-control-plane/envoy
 github.com/envoyproxy/protoc-gen-validate
 github.com/fatih/semgroup
@@ -64,18 +63,10 @@ github.com/go-logr/logr
 github.com/go-logr/stdr
 github.com/go-openapi/jsonpointer
 github.com/go-openapi/jsonreference
-github.com/go-openapi/swag
-github.com/go-openapi/swag/cmdutils
 github.com/go-openapi/swag/conv
-github.com/go-openapi/swag/fileutils
 github.com/go-openapi/swag/jsonutils
-github.com/go-openapi/swag/loading
-github.com/go-openapi/swag/mangling
-github.com/go-openapi/swag/netutils
 github.com/go-openapi/swag/pools
-github.com/go-openapi/swag/stringutils
 github.com/go-openapi/swag/typeutils
-github.com/go-openapi/swag/yamlutils
 github.com/golang/groupcache
 github.com/google/gnostic-models
 github.com/google/s2a-go
@@ -94,7 +85,6 @@ github.com/jackc/pgpassfile
 github.com/jackc/pgservicefile
 github.com/jackc/pgx/v5
 github.com/jackc/puddle/v2
-github.com/json-iterator/go
 github.com/klauspost/compress
 github.com/klauspost/pgzip
 github.com/lucasb-eyer/go-colorful
@@ -107,8 +97,6 @@ github.com/minio/minlz
 github.com/mitchellh/copystructure
 github.com/mitchellh/mapstructure
 github.com/mitchellh/reflectwalk
-github.com/modern-go/concurrent
-github.com/modern-go/reflect2
 github.com/muesli/termenv
 github.com/munnerz/goautoneg
 github.com/nats-io/nats.go
@@ -131,6 +119,8 @@ github.com/spf13/pflag
 github.com/spf13/viper
 github.com/spiffe/go-spiffe/v2
 github.com/subosito/gotenv
+github.com/swaggest/jsonschema-go
+github.com/swaggest/refl
 github.com/synadia-io/orbit.go/jetstreamext
 github.com/synadia-io/orbit.go/natsext
 github.com/therootcompany/xz
@@ -180,7 +170,7 @@ k8s.io/kube-openapi
 k8s.io/utils
 sigs.k8s.io/json
 sigs.k8s.io/randfill
-sigs.k8s.io/structured-merge-diff/v6
+sigs.k8s.io/structured-merge-diff/v7
 sigs.k8s.io/yaml
 `
 

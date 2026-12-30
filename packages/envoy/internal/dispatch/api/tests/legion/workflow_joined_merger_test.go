@@ -1155,9 +1155,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if err != nil || recordedHead.RepositoryID != repositoryID || recordedHead.PullRequestID != pullID {
 					t.Fatalf("protected finalization lost the original pull identity %d/%d: head=%+v err=%v", repositoryID, pullID, recordedHead, err)
 				}
-				var final delivery.PullRequestFinalizedEventPayload
+				var final model.PullRequestFinalizedEventPayload
 				var finalizedAt, storedMergeAt time.Time
-				wantFinal := delivery.PullRequestFinalizedEventPayload{
+				wantFinal := model.PullRequestFinalizedEventPayload{
 					Repository: repo, Number: joinPull, Head: joinHead, Merge: merge, State: "merged", Base: "main", Protected: true,
 				}
 				if err := pool.QueryRow(ctx, `
@@ -1673,4 +1673,16 @@ type joinedGateCIReader func(context.Context, string, string) (cievents.Head, er
 
 func (read joinedGateCIReader) Read(ctx context.Context, repo, head string) (cievents.Head, error) {
 	return read(ctx, repo, head)
+}
+
+func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
 }

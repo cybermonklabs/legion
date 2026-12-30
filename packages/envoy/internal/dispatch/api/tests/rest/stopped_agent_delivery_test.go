@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 )
 
 const (
@@ -149,9 +150,13 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 
 			queued := func(name string, message model.Message) {
 				t.Helper()
-				if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != tc.session ||
-					got[0].Error != nil || got[0].EnvelopeID == nil {
-					t.Fatalf("%s: deliveries = %#v, want queued for %s by Dispatch, naming its envelope and no error", name, got, tc.session)
+				if len(message.Deliveries) != 1 {
+					t.Fatalf("%s: deliveries = %#v, want one initial delivery attempt", name, message.Deliveries)
+				}
+				got := testserver.SettledMessageDelivery(t, database, message.ID, message.Deliveries[0].Attempt)
+				if got.State != model.DeliveryStateQueued || got.SessionID != tc.session ||
+					got.Error != nil || got.EnvelopeID == nil {
+					t.Fatalf("%s: settled delivery = %#v, want queued for %s by Dispatch, naming its envelope and no error", name, got, tc.session)
 				}
 			}
 			queued("an issue message", apitest.CreateIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
@@ -221,7 +226,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			}
 			if wantPublished == 1 {
 				post, ok := published[0]["dispatch_post"].(map[string]any)
-				if published[0]["topic"] != contracts.RoleSubject("TEST", tc.role) || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
+				if published[0]["topic"] != subjectnamestest.RoleTopic(tc.role) || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
 					t.Fatalf("the role publish = %#v, want the comment for %s's first holder", published[0], tc.role)
 				}
 			}
