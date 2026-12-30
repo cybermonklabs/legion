@@ -342,6 +342,34 @@ func repointSignInStoreAlias(t *testing.T, alias, target SignInStore) {
 	}
 }
 
+func TestABoundRenewalKeepsTheFileTheStoreSelected(t *testing.T) {
+	t.Parallel()
+	store := storeFor(t)
+	record := signedIn(t, "ada@example.com")
+	record.EnrollmentID = "original-enrollment"
+	if err := store.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(store.Dir, "saved-sign-in.json")
+	if err := os.Rename(store.Path(record.Person), original); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := store.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateBoundEnrollment(prior, "renewed-enrollment"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Read(original)
+	if err != nil || after.EnrollmentID != "renewed-enrollment" || after.Binding().Lineage != prior.Binding().Lineage {
+		t.Fatalf("the selected file did not retain its renewed enrollment and lineage: %v", err)
+	}
+	if _, err := os.Stat(store.Path(record.Person)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("renewal created another record for this login: stat error %v", err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNobodySignedInNamesTheCommandThatSignsOneIn(t *testing.T) {
 	t.Parallel()

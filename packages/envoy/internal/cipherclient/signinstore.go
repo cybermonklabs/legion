@@ -40,7 +40,8 @@ type SignInRecord struct {
 	EnrollmentID string    `json:"enrollment_id,omitempty"`
 	SignedInAt   time.Time `json:"signed_in_at"`
 
-	binding SignInBinding
+	binding  SignInBinding
+	fileName string
 }
 
 // SignInBinding identifies a selected record and the fields that survive an enrollment renewal.
@@ -116,6 +117,14 @@ func (s SignInStore) Path(person string) string {
 	return filepath.Join(s.Dir, signInFileName(person))
 }
 
+// PathOf returns the location of a record, preserving its filename when read from this store.
+func (s SignInStore) PathOf(record SignInRecord) string {
+	if record.fileName == "" {
+		return s.Path(record.Person)
+	}
+	return filepath.Join(s.Dir, record.fileName)
+}
+
 func (s SignInStore) RenewalDir(person string) string {
 	return strings.TrimSuffix(s.Path(person), ".json") + ".renewal"
 }
@@ -171,7 +180,7 @@ func (s SignInStore) whileWriteLocked(write func(signInDirectory) error) error {
 
 func (s SignInStore) Write(record SignInRecord) error {
 	return s.whileWriteLocked(func(dir signInDirectory) error {
-		return dir.write(record)
+		return dir.write(signInFileName(record.Person), record)
 	})
 }
 
@@ -203,21 +212,21 @@ func (s SignInStore) updateEnrollment(prior SignInRecord, enrollment string, bou
 			return errSignInChanged
 		}
 		current.EnrollmentID = enrollment
-		if err := dir.write(current); err != nil {
+		if err := dir.write(current.fileName, current); err != nil {
 			return err
 		}
-		renewed, err = dir.read(signInFileName(current.Person))
+		renewed, err = dir.read(current.fileName)
 		return err
 	})
 	return renewed, err
 }
 
-func (s signInDirectory) write(record SignInRecord) error {
+func (s signInDirectory) write(name string, record SignInRecord) error {
 	raw, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := s.writeFileAtomic(signInFileName(record.Person), append(raw, '\n')); err != nil {
+	if err := s.writeFileAtomic(name, append(raw, '\n')); err != nil {
 		return fmt.Errorf("keep %s's sign-in in %s: %w", record.Person, SignInStoreName, redact.File(err))
 	}
 	return nil
@@ -279,6 +288,7 @@ func (s signInDirectory) read(name string) (SignInRecord, error) {
 	if err != nil {
 		return SignInRecord{}, fmt.Errorf("could not identify a sign-in record in %s", SignInStoreName)
 	}
+	record.fileName = name
 	return record, nil
 }
 
@@ -311,9 +321,6 @@ func (s signInDirectory) list() ([]SignInRecord, error) {
 		record, err := s.read(entry.Name())
 		if err != nil {
 			return nil, err
-		}
-		if entry.Name() != signInFileName(record.Person) {
-			return nil, fmt.Errorf("a sign-in record has an unexpected file name in %s", SignInStoreName)
 		}
 		records = append(records, record)
 	}

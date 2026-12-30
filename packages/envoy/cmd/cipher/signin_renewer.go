@@ -97,7 +97,7 @@ func renewalFor(store cipherclient.SignInStore, record cipherclient.SignInRecord
 	// Refusals and pending requests belong to the login at this broker, even when request IDs match.
 	owner := identityDigest(broker.Raw() + "\x00" + lineage)
 	return keptSignIn{
-		person: record.Person, record: store.Path(record.Person),
+		person: record.Person, record: store.PathOf(record),
 		dir: filepath.Join(store.RenewalDir(record.Person), owner), lineage: lineage, broker: broker,
 	}
 }
