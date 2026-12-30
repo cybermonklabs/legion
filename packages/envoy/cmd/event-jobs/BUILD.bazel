@@ -184,9 +184,12 @@ go_test(
     embed = [":event-jobs_lib"],
     shards = 3,
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_google_go_github_v93//github",
     ],

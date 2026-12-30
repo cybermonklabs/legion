@@ -1307,13 +1307,11 @@ func ArtifactVersionEventPayload(
 	version model.Version,
 	diff *string,
 	changes model.ReferenceChanges,
-) map[string]any {
-	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
-	if diff != nil {
-		payload["diff"] = *diff
+) model.ArtifactVersionEventPayload {
+	return model.ArtifactVersionEventPayload{
+		ArtifactID: artifactID, Name: name, Version: version, Diff: diff,
+		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 	}
-	model.NameReferenceChanges(payload, changes)
-	return payload
 }
 
 type stampedDocument struct {
@@ -1510,7 +1508,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
-		if !exposedRepair && store.CommitWasNotSent(err) {
+		if !exposedRepair && store.CommitStoredNothing(err) {
 			return false, err
 		}
 		if advanced {

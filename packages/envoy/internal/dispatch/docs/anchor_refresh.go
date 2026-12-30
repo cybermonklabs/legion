@@ -615,10 +615,8 @@ func (anchor changedAnchor) commentEvent(comments map[string]model.CommentEventP
 	}
 	orphanedBefore := anchor.refresh.OrphanedBefore
 	payload.ClearedBlockID, payload.OrphanedBefore = anchor.refresh.ClearedBlockID, &orphanedBefore
-	return model.Event{
-		IssueKey: payload.IssueKey, ArtifactID: payload.ArtifactID,
-		Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,
-	}, nil
+	return model.CommentAnchorRefreshed.New(
+		model.Event{IssueKey: payload.IssueKey, ArtifactID: payload.ArtifactID}, actor, payload), nil
 }
 
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {

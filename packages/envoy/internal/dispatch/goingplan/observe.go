@@ -227,7 +227,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
-func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args arguments, answer *Response) (Observation, error) {
+func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args goingtools.Arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {
 		return Observation{}, refusal("observe the change before reading its response")
@@ -303,7 +303,7 @@ func followingValue(following bool) map[string]bool {
 	return map[string]bool{"following": following}
 }
 
-func observedFields(tool string, class goingtools.WriteClass, args arguments) []string {
+func observedFields(tool string, class goingtools.WriteClass, args goingtools.Arguments) []string {
 	switch class {
 	case goingtools.CreatePlain:
 		return []string{"issue"}
@@ -336,39 +336,39 @@ func observedFields(tool string, class goingtools.WriteClass, args arguments) []
 	return fields
 }
 
-func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) (arguments, error) {
+func proposedIssueValues(issue *issueSnapshot, fields []string, body goingtools.Arguments) (goingtools.Arguments, error) {
 	after := pickFields(body, fields...)
-	if added, ok := argumentList[string](body["labels_add"]); ok {
+	if added, ok := goingtools.ArgumentList[string](body["labels_add"]); ok {
 		labels := append([]string{}, issue.Labels...)
 		for _, label := range added {
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		}
-		if err := after.put("labels", labels); err != nil {
+		if err := after.Put("labels", labels); err != nil {
 			return nil, err
 		}
 	}
-	if added, ok := argumentList[string](body["needs_add"]); ok {
+	if added, ok := goingtools.ArgumentList[string](body["needs_add"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		for _, key := range added {
 			if !slices.Contains(blockers, key) {
 				blockers = append(blockers, key)
 			}
 		}
-		if err := after.put("blocked_by", blockers); err != nil {
+		if err := after.Put("blocked_by", blockers); err != nil {
 			return nil, err
 		}
 	}
-	if removed, ok := argumentList[string](body["needs_remove"]); ok {
+	if removed, ok := goingtools.ArgumentList[string](body["needs_remove"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
-		if err := after.put("blocked_by", blockers); err != nil {
+		if err := after.Put("blocked_by", blockers); err != nil {
 			return nil, err
 		}
 	}
 	if ids, ok := body["advances"]; ok {
-		if err := after.put("advances", struct {
+		if err := after.Put("advances", struct {
 			IDs json.RawMessage `json:"ids"`
 		}{ids}); err != nil {
 			return nil, err

@@ -2753,16 +2753,29 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if m.repositories == nil {
 		return m.privateWithholds(sessionID, msg)
 	}
-	projects, admitted := m.delivery.admissions.of(sessionID)
-	if !admitted {
-		return frameHolds()
+	projects, verdict := m.edgeProjects(sessionID)
+	if verdict.action != framePass {
+		return verdict
 	}
 	scope := messageScope(sessionID, msg)
-	verdict := edgeFrameVerdict(m.repositories, projects, scope)
+	verdict = edgeFrameVerdict(m.repositories, projects, scope)
 	if verdict.action == framePass && scope.text.Event != nil {
 		verdict.judgedBy = oauthwire.JoinProjects(projects)
 	}
 	return verdict
+}
+
+func (m *sessionRelays) edgeProjects(sessionID string) ([]string, frameVerdict) {
+	projects, admitted := m.delivery.admissions.of(sessionID)
+	if !admitted {
+		return nil, frameHolds()
+	}
+	if m.sessions != nil {
+		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entryScope(entry).mail().receives) {
+			return nil, frameGivesBack()
+		}
+	}
+	return projects, framePasses()
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

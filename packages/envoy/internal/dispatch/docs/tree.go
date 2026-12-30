@@ -292,19 +292,23 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 	return encodeDocumentTreeHolding(tree, nil, nil)
 }
 
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin *crdt.YMap) ([]byte, error) {
 	return encodeDocumentTreeInto(crdt.New(), tree, held, margin)
 }
 
 // encodeDocumentTreeInto writes margin and tree, holding held, into doc, a new document, and
 // encodes doc whole. encodeDocumentTreeHolding gives it crdt.New(), whose client id is random;
 // SeededUpdateAsStoredForTest gives it the client id a stored update names.
-func encodeDocumentTreeInto(doc *crdt.Doc, tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+func encodeDocumentTreeInto(doc *crdt.Doc, tree, held *pmdoc.Node, margin *crdt.YMap) ([]byte, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
+	if margin == nil {
+		margin = marks
+	}
+	records := margin.Entries()
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
-		for _, key := range slices.Sorted(maps.Keys(margin)) {
-			marks.Set(transaction, key, margin[key])
+		for _, key := range slices.Sorted(maps.Keys(records)) {
+			marks.Set(transaction, key, records[key])
 		}
 		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {

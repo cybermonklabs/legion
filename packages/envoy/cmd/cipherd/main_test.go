@@ -183,6 +183,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", func(c *config.Config) { c.AirlockTestGoogleTokenURL = "http://127.0.0.1:18081/token" }, "http://127.0.0.1:18081/token", nil},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", func(c *config.Config) { c.AirlockTestAnthropicTokenURL = "http://127.0.0.1:18082/v1/oauth/token" }, "http://127.0.0.1:18082/v1/oauth/token", nil},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", func(c *config.Config) { c.AirlockTestIAMCredentialsURL = "http://127.0.0.1:18083" }, "http://127.0.0.1:18083", nil},
+		{"BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL", func(c *config.Config) { c.AirlockTestTailscaleTokenURL = "http://127.0.0.1:18086/token" }, "http://127.0.0.1:18086/token", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", func(c *config.Config) { c.AirlockTestKubernetesAddress = "127.0.0.1:18085" }, "127.0.0.1:18085", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", func(c *config.Config) { c.AirlockTestKubernetesTokenFile = "/run/stack/kubernetes/token" }, "/run/stack/kubernetes/token", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", func(c *config.Config) { c.AirlockTestKubernetesCAFile = "/run/stack/kubernetes/ca.crt" }, "/run/stack/kubernetes/ca.crt", nil},
