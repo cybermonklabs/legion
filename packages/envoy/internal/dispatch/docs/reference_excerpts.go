@@ -100,9 +100,11 @@ const (
 func (s *Service) mostIndexWrites(part indexPart) int {
 	switch part {
 	case indexUnlessLarge:
-		// The first version of a document of blockIndexBound blocks with a link in each.
+		// The first version of a small document with a link in each block takes two for each: nobody should wait
+		// for the pass to name a block of it.
 		return 2 * s.blockIndexBound
 	case indexUnlessMuchChanged:
+		// An agent's edit is to hold the owner's lock for at most 1 s, and it writes more than its index.
 		return s.blockIndexBound
 	default:
 		return 0
