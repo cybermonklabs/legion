@@ -3,6 +3,7 @@ package core
 import (
 	"strings"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -87,12 +88,13 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 	ask := searchAsOfCutArm{present: meaningVectorAskArm, columns: postColumns,
 		prelude: searchAsOfHiddenItems("meaning_ask_hidden", "ask", seen) + searchAsOfItemMap("meaning_ask_items", "k.id",
 			`jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)`, `
-    from public.asks k
+    from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
+				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt))+` k
     join `+searchAsOfVersionThen("ask", "k", cut)+`
-      on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
+      on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
    where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")),
 		arm: searchAsOfArm(meaningVectorAskArm, "meaning_ask_cut", postSelection,
-			searchAsOfPostTest("meaning_ask_items", "meaning_ask_hidden", searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut)),
+			searchAsOfPostTest("meaning_ask_items", "meaning_ask_hidden", searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), cut)),
 			searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`)+`,

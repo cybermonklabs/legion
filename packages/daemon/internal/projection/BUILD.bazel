@@ -4,6 +4,7 @@ go_library(
     name = "projection",
     srcs = [
         "project.go",
+        "selected_claims.go",
         "waiting_line_reason.go",
         "why.go",
     ],

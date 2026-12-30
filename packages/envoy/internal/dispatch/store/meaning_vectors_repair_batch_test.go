@@ -6,52 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const repairedDocument = "11111111-1111-4111-8111-111111111111"
-
-func seedOwnerToRepair(t *testing.T, ctx context.Context, db *Store, document string, windows int) {
-	t.Helper()
-	execFixture(t, ctx, db, "seed a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1::text::uuid, 'LABL', 'doc-' || left($1::text, 1), 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
-	execFixture(t, ctx, db, "seed its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		select 'document_block', $1 || '#b' || n, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
-	withoutTriggers(t, ctx, db, `update embeddings set model = 'second' where split_part(id, '#', 1) = '`+document+`'`)
-	execFixture(t, ctx, db, "queue its repair alone", `with gone as (delete from meaning_vectors_owner_repairs where owner_id = $1)
-		insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ('document_block', $1, clock_timestamp())`, document)
-}
-
-func withoutTriggers(t *testing.T, ctx context.Context, db *Store, statement string) {
-	t.Helper()
-	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func copiesOf(t *testing.T, db *Store, document, model string) int {
-	t.Helper()
-	return repairCount(t, db, `select count(*) from meaning_vectors where owner_id = $1 and model = $2`, document, model)
-}
-
-func finishRepairs(t *testing.T, ctx context.Context, db *Store) {
-	t.Helper()
-	testwait.Until(t, "every queued repair to end", func() (int, bool) {
-		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 10); err != nil {
-			t.Fatal(err)
-		}
-		left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`)
-		return left, left == 0
-	})
-}
 
 func TestTheReleaseBeforesMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHiddenOwners(t *testing.T) {
 	t.Parallel()
@@ -135,7 +91,7 @@ func TestMeaningVectorRepairKeepsRepeatQueueAndDerivedColumns(t *testing.T) {
 		t.Errorf("after repeat marking %d repaired copies are repeats, want 2", n)
 	}
 	if n := repairCount(t, db, `select count(*) from meaning_vectors where text_repeat and
-		(id = $1 || '#b2' or id = 'comment/' || $2 || '#b2')`, repairedDocument, comment); n != 2 {
+		(id = $1 || '#b02' or id = 'comment/' || $2 || '#b2')`, repairedDocument, comment); n != 2 {
 		t.Errorf("%d repaired repeats are the later windows, want 2", n)
 	}
 	if n := repairCount(t, db, `select count(*) from meaning_vectors where owner_id in ($1, $2) and
@@ -233,7 +189,7 @@ func TestMeaningVectorRepairOfANewlyAttachedOwnerAndMissingCopies(t *testing.T) 
 	if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
-	execFixture(t, ctx, db, "delete a few copies beside the graph", `delete from meaning_vectors where owner_id = $1 and id in ($1 || '#b2', $1 || '#b4')`, repairedDocument)
+	execFixture(t, ctx, db, "delete a few copies beside the graph", `delete from meaning_vectors where owner_id = $1 and id in ($1 || '#b02', $1 || '#b04')`, repairedDocument)
 	execFixture(t, ctx, db, "queue the missing copies", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
 	finishRepairs(t, ctx, db)
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_p_atrp where owner_id = $1 and model = 'second'`, repairedDocument); n != 5 {
