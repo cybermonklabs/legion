@@ -293,10 +293,16 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
+// v2RouteTourRefusalsAreListedOnTheirOperations walks the steps of its part of the route tour
+// (tourParts) and the refusals of tourRefusals whose route that part holds. A step's own refusals (an
+// undeclared query key, each missing object, no credential) share one setup of the step; each
+// refusal of tourRefusals is sent on a setup of its own. Each must be answered its own code, listed
+// in its operation's x-refusal-codes (TourContract.HoldRefusal).
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
+	parts, part := tourPartOf(t)
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 	contract := testserver.NewTourContract(t)
-	steps := testserver.TourSteps()
+	steps := part.steps(parts)
 	first := map[string]testserver.TourStep{}
 	for _, step := range steps {
 		if _, seen := first[step.Route()]; !seen {
@@ -326,6 +332,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
+		if _, pattern, _ := strings.Cut(name, " "); !part.holds(parts, pattern) {
+			continue
+		}
 		step, stepped := first[name]
 		if !stepped {
 			t.Errorf("tourRefusals names %s, which no step of the route tour calls", name)

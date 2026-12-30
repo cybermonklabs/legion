@@ -123,6 +123,7 @@ go_test(
         "routes_v2_tour_logs_test.go",
         "routes_v2_tour_me_test.go",
         "routes_v2_tour_misc_test.go",
+        "routes_v2_tour_parts_hooks_test.go",
         "routes_v2_tour_probes_hooks_test.go",
         "routes_v2_tour_projects_test.go",
         "routes_v2_tour_refusals_test.go",

@@ -23,13 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
-// and holds each step to what every route answers alike:
+// TestV2RouteTourPart1 to TestV2RouteTourPart7 walk every /api/v2 route the rules of /api/v2 bind,
+// one step at least each. Each part walks the steps of its part of the route tour (tourParts): the
+// steps whose route's first segment under /api/v2 its row names, and for the last part every other
+// step. Each part first holds the parts to holding each step once (requireTourParts). Each step
+// makes in its own setup what it reads, so it answers alike in any part. A part holds each of its
+// steps to what every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
 //     members and content type. A step whose setup sets Holds reads a list or a count of what its
-//     own setup made, and its answer must hold that (TourRequest.Holds).
+//     own setup made, and its answer must hold that (TourRequest.Holds). The part visits every
+//     route the rules of /api/v2 bind that the part holds, judged on the route's own pattern.
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
@@ -38,7 +43,7 @@ import (
 //     exist, is answered 404 with that object's code (decision 11, R7).
 //   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own
 //     writer naming an issue key no issue has, is answered the rule's 403, and every /api/v2 such
-//     write is sent.
+//     write that the part holds is sent.
 //   - unauthenticated: each step of a route that is not public, sent with no credential, is
 //     answered 401 with the identity layer's code.
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
@@ -50,13 +55,17 @@ import (
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
+//
+// The part that holds /api/v2/going-runs also runs command-sign-in-replays.
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+	parts, part := tourPartOf(t)
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		contract := testserver.NewTourContract(t)
-		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
+		inPart := part.inPart(parts)
+		visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool { return core.ApiRouteV2BoundForTest(route) && inPart(route) })
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
@@ -78,7 +87,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		testserver.EnsureRelayBeside(t, tour.Database)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
@@ -120,7 +129,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -161,7 +170,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
@@ -202,7 +211,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		sent := map[string]bool{}
-		for _, step := range testserver.TourSteps() {
+		for _, step := range part.steps(parts) {
 			for _, missing := range step.Missing {
 				route := tour.StepRoute(t, step)
 				if !testserver.JudgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
@@ -224,7 +233,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		var daemonWrites []string
 		for _, route := range apptest.ReadOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
+			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") &&
+				part.holds(parts, route.Pattern) {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
@@ -238,7 +248,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
 				continue
@@ -259,7 +269,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
 			if !core.KeyedMethodForTest(route) {
@@ -295,14 +305,16 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		}
 	})
 
-	t.Run("command-sign-in-replays", func(t *testing.T) {
-		t.Parallel()
-		testCommandSignInReplays(t)
-	})
+	if part.holds(parts, "/api/v2/going-runs/{id}/plan-review") && part.holds(parts, "/api/v2/going-runs/{id}/reversal") {
+		t.Run("command-sign-in-replays", func(t *testing.T) {
+			t.Parallel()
+			testCommandSignInReplays(t)
+		})
+	}
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		steps := part.steps(parts)
 		held := 0
 		for _, step := range steps {
 			if step.Method != http.MethodGet || step.Status != http.StatusOK {

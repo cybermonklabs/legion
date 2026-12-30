@@ -9,13 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// V2RouteTour is TestV2RouteTour's walk.
+// V2RouteTour is the walk of TestV2RouteTourPart1 to TestV2RouteTourPart7.
 func V2RouteTour(t *testing.T, hooked []core.Route) {
 	v2RouteTour(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
-// V2RouteTourRefusalsAreListedOnTheirOperations is
-// TestV2RouteTourRefusalsAreListedOnTheirOperations's walk.
+// V2RouteTourRefusalsAreListedOnTheirOperations is the walk of
+// TestV2RouteTourRefusalsAreListedOnTheirOperationsPart1 to
+// TestV2RouteTourRefusalsAreListedOnTheirOperationsPart7.
 func V2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, hooked []core.Route) {
 	v2RouteTourRefusalsAreListedOnTheirOperations(t, api.ComposedRoutesForTest(hooked, nil))
 }
