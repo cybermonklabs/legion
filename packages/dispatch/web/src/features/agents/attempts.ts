@@ -19,7 +19,9 @@ export function withdrawnFromSession(
   deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): boolean {
-  const newest = attemptsAsMade(deliveries).findLast((attempt) => attempt.session_id === sessionId);
+  const newest = attemptsAsMade(deliveries)
+    .filter((attempt) => attempt.session_id === sessionId)
+    .at(-1);
   return newest?.withdrawn_at != null;
 }
 

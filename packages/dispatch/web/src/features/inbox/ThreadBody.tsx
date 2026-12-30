@@ -613,9 +613,9 @@ function AgentThreadBody({
   const replies = read?.replies ?? NO_REPLIES;
   const turn = (post: AgentComment): ThreadTurn => {
     const withdrawn = withdrawnFromSession(post.deliveries, sessionId);
-    const latest = attemptsAsMade(post.deliveries).findLast(
-      (attempt) => attempt.accepted_as === "user_turn"
-    );
+    const latest = attemptsAsMade(post.deliveries)
+      .filter((attempt) => attempt.accepted_as === "user_turn")
+      .at(-1);
     const accepted = latest !== undefined;
     const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
     const answered =

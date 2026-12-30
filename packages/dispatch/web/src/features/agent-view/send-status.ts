@@ -33,12 +33,14 @@ export interface SendStatusContext {
 
 function latestAttempt(source: AgentComment, sessionId: string): CommentDelivery | undefined {
   const toSession = attemptsToSession(source.deliveries, sessionId);
-  return attemptsAsMade(source.deliveries).findLast(
-    (tried) =>
-      toSession.includes(tried) ||
-      (keptForRole(tried.target, tried.session_id) &&
-        (toSession.length === 0 || toSession.some((reached) => reached.target === tried.target)))
-  );
+  return attemptsAsMade(source.deliveries)
+    .filter(
+      (tried) =>
+        toSession.includes(tried) ||
+        (keptForRole(tried.target, tried.session_id) &&
+          (toSession.length === 0 || toSession.some((reached) => reached.target === tried.target)))
+    )
+    .at(-1);
 }
 
 export function queuedLineEnd(source: AgentComment, sessionId: string): number | undefined {

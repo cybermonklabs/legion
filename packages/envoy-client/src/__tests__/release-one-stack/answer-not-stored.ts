@@ -252,7 +252,7 @@ export async function tellsWhatWasNotStored(
     expect(notice).toContain(text);
     expect(triesOf(post, text)).toEqual(Array(ROUTE_TRIES).fill(404));
     expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
-    again.push({ post, text, args: commandOf(notice, text) });
+    again.push({ post, text, args: commandOf(notice) });
   }
 
   await scene.releaseOneServesAgain();
@@ -307,7 +307,7 @@ export async function storesWhatWaited(
   scene.answersGet(() => "forward");
   expect(notice).toContain(refused.text);
   expect(triesOf(refused.post, refused.text)).toEqual([403]);
-  const args = commandOf(notice, refused.text);
+  const args = commandOf(notice);
   const result = await scene.runs(args);
   await scene.expectOneStoredAnswer(
     refused,
