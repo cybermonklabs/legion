@@ -1138,7 +1138,8 @@ _FULL_MARGIN_MEMORY_SMALL = {
     "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_delimiters_test": "TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_tables_links_test_shard_2": "TestAutolinksWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_breaks_footnotes_test": "TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound",
 }
 

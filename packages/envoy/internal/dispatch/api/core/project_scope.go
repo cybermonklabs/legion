@@ -145,7 +145,7 @@ func Unaddressed(err error) bool {
 }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it
-// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
+// (refuseRetractionOfUncoveredCheck), and planStatusChangeOn answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
