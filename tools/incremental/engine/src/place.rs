@@ -7,13 +7,16 @@
 //! more question of the unit: [`Question::Place`].
 
 use crate::message::Question;
+use crate::start::read_link;
 use crate::{Error, Result};
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Display};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+/// What `readlink` says of what is no link.
+const EINVAL: i32 = 22;
 
 /// The name of the first place.
 pub const ROOT: &str = "";
@@ -126,6 +129,7 @@ impl Places {
     /// if it has the whole path. A whole path names a place also where it reaches it by a link, as its real parent shows.
     pub fn named_by<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {
         let mut real: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut seen = Real::default();
         let mut named = BTreeSet::new();
         for question in questions {
             let (Question::File(path)
@@ -148,7 +152,7 @@ impl Places {
             name(&path);
             if let Some(parent) = path.parent().filter(|_| is_whole) {
                 let real =
-                    real.entry(parent.to_owned()).or_insert_with(|| real_path(parent).filter(|real| real != parent));
+                    real.entry(parent.to_owned()).or_insert_with(|| seen.end_of(parent).filter(|real| real != parent));
                 if let Some(real) = real {
                     name(&real.join(path.strip_prefix(parent).unwrap_or(&path)));
                 }
@@ -224,9 +228,44 @@ fn is_below(place: &Path, path: &str) -> bool {
     parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// A path with no link in it, as far as it is there: the rest of it stays as it is.
-fn real_path(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find_map(|at| Some(fs::canonicalize(at).ok()?.join(path.strip_prefix(at).ok()?)))
+/// The kernel follows this many links on one way, and no more.
+const LINKS: usize = 40;
+
+/// Where paths lead, and over how many links, each part of them looked at once.
+#[derive(Default)]
+struct Real(HashMap<PathBuf, (PathBuf, usize)>);
+
+impl Real {
+    /// A path with no link in it, as far as it is there: the rest of it stays as it is.
+    fn end_of(&mut self, path: &Path) -> Option<PathBuf> {
+        path.ancestors().find_map(|at| Some(self.at(at, LINKS)?.0.join(path.strip_prefix(at).ok()?)))
+    }
+
+    /// The same as `canonicalize`, for a path that begins at `/`, over no more links than `left`.
+    fn at(&mut self, path: &Path, left: usize) -> Option<(PathBuf, usize)> {
+        if let Some((end, links)) = self.0.get(path) {
+            return (*links <= left).then(|| (end.clone(), *links));
+        }
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Some((path.to_owned(), 0)) };
+        let (dir, links) = self.at(parent, left)?;
+        let next = dir.join(name);
+        let end = match read_link(&next) {
+            Ok(to) if links < left => {
+                let start = if to.is_absolute() { PathBuf::from("/") } else { dir };
+                to.components().try_fold((start, links + 1), |(at, links), part| match part {
+                    Component::ParentDir => Some((at.parent().unwrap_or(&at).to_owned(), links)),
+                    Component::Normal(name) => {
+                        self.at(&at.join(name), left - links).map(|(end, more)| (end, links + more))
+                    }
+                    _ => Some((at, links)),
+                })?
+            }
+            Err(error) if error.raw_os_error() == Some(EINVAL) => (next, links), // no link is there, and something is
+            _ => return None,
+        };
+        self.0.insert(path.to_owned(), end.clone());
+        Some(end)
+    }
 }
 
 /// A path without `.` and `..`, by its text alone.
@@ -245,11 +284,62 @@ pub fn lexical(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn places() -> Places {
         let mut places = Places::new(PathBuf::from("/work/a"));
         places.name(BTreeMap::from([("lib".to_owned(), "build/lib".to_owned())])).unwrap();
         places
+    }
+
+    /// One look at each part serves all paths of a unit, and they lead where the kernel leads them.
+    #[test]
+    fn paths_lead_where_the_kernel_leads_them() {
+        let root = std::env::temp_dir().join(format!("incremental-real-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a/b/c")).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("a/file"), "").unwrap();
+        let link = |name: &str, to: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        for (name, to) in [
+            ("to_a", "a"),
+            ("a/up", "../a/b"),
+            ("a/b/up", "../../to_a/b"),
+            ("whole", root.join("to_a/b").to_str().unwrap()),
+            ("gone", "nowhere/b"),
+            ("circle", "circle"),
+            ("one", "two"),
+            ("two", "one"),
+            ("to_file", "a/file"),
+            ("a/b/top", "../../../.."),
+            ("dots", "./a/./b/"),
+            ("slash", "/"),
+            ("n40", "a"),
+        ] {
+            link(name, to);
+        }
+        (0..40).for_each(|n| link(&format!("n{n}"), &format!("n{}", n + 1)));
+        let parts = [
+            "", "a", "b", "c", "up", "to_a", "whole", "gone", "circle", "one", "to_file", "file", "top", "dots",
+            "slash", "n0", "n1", "n30", "none",
+        ];
+        let by_the_kernel = |path: &Path| {
+            path.ancestors().find_map(|at| Some(fs::canonicalize(at).ok()?.join(path.strip_prefix(at).ok()?)))
+        };
+        let (mut all, mut led) = (Real::default(), 0);
+        for one in parts {
+            for two in parts {
+                for three in parts {
+                    let path = lexical(&root.join(one).join(two).join(three));
+                    let end = by_the_kernel(&path);
+                    led += usize::from(end.as_ref() != Some(&path));
+                    assert_eq!(Real::default().end_of(&path), end, "{path:?}");
+                    assert_eq!(all.end_of(&path), end, "{path:?}, after others");
+                }
+            }
+        }
+        assert!(led > 1000, "only {led} of them went through a link");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
