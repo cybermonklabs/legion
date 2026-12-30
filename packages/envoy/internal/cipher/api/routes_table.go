@@ -114,6 +114,10 @@ const (
 	// group-owned secret, and the sync that reads the identity provider alone holds it, under a
 	// name of its own, group-sync, which holds nothing else.
 	setsGroups
+	// servesSessions is telling the broker that the caller is about to serve a session on its old mail
+	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
+	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
+	servesSessions
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -149,22 +153,24 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
 // person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
-// the Envoy listener, which reads a token back and relays no decision; access-review is the
-// identity a quarterly access review calls as, which reads the grant log and nothing else;
-// legion-daemond is the Legion daemons' service, which makes the App operations that read the App
-// and its installations and nothing else; group-sync is the sync that tells the broker each
-// group's members (PUT /v1/groups) and does nothing else. The review is a name of its own rather than another of
-// Dispatch's powers because Dispatch's server already holds approval authority over every person's
-// secrets: giving the whole audit trail to that same name would widen what one stolen token reads,
-// while the review identity decides nothing and so is safe to hand to whoever runs the review. A
-// new caller is a deliberate row here, since a name is an authority and not a label: a name this
-// table does not know refuses the broker's boot.
+// the Envoy listener, which reads a token back, says which session it is about to serve and relays
+// no decision; token-reader is any other service that reads a token back, and does nothing else;
+// access-review is the identity a quarterly access review calls as, which reads the grant log and
+// nothing else; legion-daemond is the Legion daemons' service, which makes the App operations that
+// read the App and its installations and nothing else; group-sync is the sync that tells the broker
+// each group's members (PUT /v1/groups) and does nothing else. The review is a name of its own
+// rather than another of Dispatch's powers because Dispatch's server already holds approval
+// authority over every person's secrets: giving the whole audit trail to that same name would widen
+// what one stolen token reads, while the review identity decides nothing and so is safe to hand to
+// whoever runs the review. A new caller is a deliberate row here, since a name is an authority and
+// not a label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
 	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
 	"group-sync":     setsGroups,
 	"legion-daemond": githubAppOperations,
-	"listener":       readsTokensBack,
+	"listener":       readsTokensBack | servesSessions,
+	"token-reader":   readsTokensBack,
 }
 
 // appOperations is, for each caller name holding githubAppOperations, the App operations it may
@@ -312,11 +318,11 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 // introspectorAuth is accountAuth for the routes whose answer depends on which listed account
 // calls: scalar and batch introspection, which answer a token BROKER_EXCHANGE_INTROSPECTORS binds
 // to other accounts not live (oauth.Provider.IntrospectAs, oauth.Provider.IntrospectBatch). Its
-// handler is given the account the caller's token proved, as BROKER_API_ACCOUNTS lists it, in
-// place of the caller's name.
-func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, identity.Account)) routeHandler {
+// handler is given the caller's entry, as BROKER_API_ACCOUNTS lists it, and the account that the
+// caller's token proved.
+func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, Account, identity.Account)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.proved)
+		h(s, w, r, who.account, who.proved)
 	}}
 }
 
@@ -505,9 +511,11 @@ func routes() []apiRoute {
 		// is, the session, the person and the projects it carries, and the key it is bound to. A
 		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
 		// alone. With envoy_path=stored in the form, the answer also names the mail path of the
-		// token's session as it is stored now. Mounted only when the broker runs its OAuth
-		// provider. Its declared readsTokensBack power selects the separate introspection bucket,
-		// once per request before verification.
+		// token's session as it is stored now. With envoy_serves=legacy beside it, which listener
+		// alone may send, a session without a path first gets legacy where the hub would store that
+		// for the token. Mounted only when the broker runs its OAuth provider. Its declared
+		// readsTokensBack power selects the separate introspection bucket, once per request before
+		// verification.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
 		// Read up to 50,000 access tokens in one primary statement, then ask the hold gate once
 		// per distinct person. Results preserve every input position, including duplicates,
