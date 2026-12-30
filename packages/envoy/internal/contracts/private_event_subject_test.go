@@ -20,7 +20,9 @@ func TestPrivateProjectAndDocumentSubjectsKeepTheirWrapperAndOwner(t *testing.T)
 		{"private.BB.notifications.dispatch.document.BB.design-md", "", "", ""},
 		{"private.BB.notifications.dispatch.document.BB..artifact.version", "", "", ""},
 		{"private.BB.notifications.dispatch.document.BB.design-md.", "", "", ""},
-		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "", "", ""},
+		{"private.AA.notifications.dispatch.record.BB.BB-1.plan.recorded", "", "", ""},
+		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded.extra", "", "", ""},
+		{"notifications.dispatch.record.BB.BB-1.plan.recorded", "", "", ""},
 		{"notifications.dispatch.project.BB.project.updated", "", "", ""},
 	} {
 		project, kind, isProject := PrivateDispatchProjectSubjectParts(row.subject)
@@ -35,8 +37,17 @@ func TestPrivateProjectAndDocumentSubjectsKeepTheirWrapperAndOwner(t *testing.T)
 			t.Errorf("IsPrivateDispatchEventSubject(%q) = %t", row.subject, got)
 		}
 	}
-	if !IsPrivateDispatchEventSubject("private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated") {
-		t.Error("a private issue event's subject is no private event's")
+	for _, subject := range []string{
+		"private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated",
+		"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded",
+		"private.BB.notifications.dispatch.record.BB.BB-1.step.recorded",
+	} {
+		_, _, project := PrivateDispatchProjectSubjectParts(subject)
+		_, _, _, document := PrivateDispatchDocumentSubjectParts(subject)
+		if project || document || !IsPrivateDispatchEventSubject(subject) {
+			t.Errorf("subject %q: a project event's %t, a document event's %t, a private event's %t, want the last alone",
+				subject, project, document, IsPrivateDispatchEventSubject(subject))
+		}
 	}
 }
 

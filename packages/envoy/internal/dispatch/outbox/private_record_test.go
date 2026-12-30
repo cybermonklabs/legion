@@ -247,8 +247,8 @@ func TestPrivateRecordSubjectsJoinTheOwnersTopicFamily(t *testing.T) {
 		if got := destinationKey(subject); got != ownerTopicKey {
 			t.Errorf("destinationKey(%q) = %q, want the owner's topic family", subject, got)
 		}
-		if got := subjectnames.OldForm(subject); got != subject {
-			t.Errorf("OldForm(%q) = %q, want the private subject, which names the stored message", subject, got)
+		if got, want := subjectnames.OldForm(subject), contracts.PublicForm(subject); got != want {
+			t.Errorf("OldForm(%q) = %q, want %q, which names the stored message", subject, got, want)
 		}
 		if !recordedSetOf([]string{subject}).has(contracts.PublicForm(subject)) {
 			t.Errorf("a record stored on %s does not count as sent on its public subject", subject)
@@ -261,6 +261,9 @@ func TestPrivateRecordSubjectsJoinTheOwnersTopicFamily(t *testing.T) {
 	} {
 		if got := destinationKey(subject); got == ownerTopicKey {
 			t.Errorf("%q is no private record's subject and entered the owner's topic family", subject)
+		}
+		if got := subjectnames.OldForm(subject); got != subject {
+			t.Errorf("OldForm(%q) = %q, want the name itself, since it is no private record's subject", subject, got)
 		}
 	}
 }

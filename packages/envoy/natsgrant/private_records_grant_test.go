@@ -20,19 +20,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestDispatchGrantPublishesOnlyThePrivateRecordFamily(t *testing.T) {
+func TestDispatchPublishesOnItsOwnPrivateFamiliesAlone(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch("private-record-dispatch")
-	withoutPrivateRecords := natsgrant.Dispatch("private-record-dispatch")
-	privateRecords := contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">")
-	withoutPrivateRecords.Publish = slices.DeleteFunc(slices.Clone(withoutPrivateRecords.Publish), func(subject string) bool {
-		return subject == privateRecords
+	grant := natsgrant.Dispatch("private-families-dispatch")
+	withoutPrivate := natsgrant.Dispatch("private-families-dispatch")
+	withoutPrivate.Publish = slices.DeleteFunc(slices.Clone(withoutPrivate.Publish), func(subject string) bool {
+		return strings.HasPrefix(subject, contracts.PrivatePrefix)
 	})
 	seed, public := testnats.User(t)
 	deniedSeed, deniedPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)},
-		testnats.GrantedUser{Public: deniedPublic, Grant: streamNamesServerGrant(withoutPrivateRecords)},
+		testnats.GrantedUser{Public: deniedPublic, Grant: streamNamesServerGrant(withoutPrivate)},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -45,8 +44,11 @@ func TestDispatchGrantPublishesOnlyThePrivateRecordFamily(t *testing.T) {
 	bustest.CarryPrivateRecords(t, js)
 
 	conn, refusals := streamNamesConnection(t, server.URL(), seed, "dispatch")
-	denied, deniedRefusals := streamNamesConnection(t, server.URL(), deniedSeed, "dispatch without private records")
+	denied, deniedRefusals := streamNamesConnection(t, server.URL(), deniedSeed, "dispatch without private families")
 	allowed := []string{
+		"private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+		"private.PRIV.notifications.dispatch.project.PRIV.project.updated",
+		"private.PRIV.notifications.dispatch.document.PRIV.notes.artifact.version",
 		"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded",
 		"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded",
 		"private.OTHER.notifications.dispatch.record.OTHER.OTHER-2.plan.recorded",
@@ -56,7 +58,6 @@ func TestDispatchGrantPublishesOnlyThePrivateRecordFamily(t *testing.T) {
 		requireDispatchPublishDenied(t, denied, deniedRefusals, subject)
 	}
 	for _, subject := range []string{
-		"private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
 		"private.PRIV.notifications.legion.PRIV.state",
 		"private.PRIV.notifications.role.PRIV.controller",
 		"private.PRIV.notifications.agent.PRIV.session",
@@ -88,7 +89,7 @@ func TestDispatchGrantPublishesOnlyThePrivateRecordFamily(t *testing.T) {
 		ack := dispatchCIRequest(t, conn, refusals, subject, []byte(subject))
 		var published natsgo.PubAck
 		require.NoError(t, json.Unmarshal(ack.Data, &published))
-		require.Equal(t, bus.Stream, published.Stream, "the private record was not stored: %s", ack.Data)
+		require.Equal(t, bus.Stream, published.Stream, "the private message was not stored: %s", ack.Data)
 		require.NotZero(t, published.Sequence)
 		stored, err := js.GetMsg(bus.Stream, published.Sequence)
 		require.NoError(t, err)

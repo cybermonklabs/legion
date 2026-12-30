@@ -59,7 +59,7 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 
 				agent := "notifications.agent." + s.holder
 				subject, topic := agent, agent
-				if form && !path.kept {
+				if bool(form) && !path.kept {
 					subject, topic = "notifications.dispatch.agent.TT."+s.holder, "notifications.agent.TT."+s.holder
 				}
 				recorded := subject

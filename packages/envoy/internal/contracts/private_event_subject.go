@@ -48,16 +48,22 @@ func literalTokens(rest string) bool {
 }
 
 // IsPrivateDispatchEventSubject reports whether subject is the one subject of an issue, project or
-// document event of a private project. A Legion record's private subject is none of them.
+// document event, or of a Legion record, of a private project.
 func IsPrivateDispatchEventSubject(subject string) bool {
+	if !strings.HasPrefix(subject, PrivatePrefix) {
+		return false
+	}
 	if _, _, _, issue := PrivateDispatchIssueSubjectParts(subject); issue {
 		return true
 	}
 	if _, _, project := PrivateDispatchProjectSubjectParts(subject); project {
 		return true
 	}
-	_, _, _, document := PrivateDispatchDocumentSubjectParts(subject)
-	return document
+	if _, _, _, document := PrivateDispatchDocumentSubjectParts(subject); document {
+		return true
+	}
+	_, _, _, record := DispatchRecordSubjectParts(subject)
+	return record
 }
 
 // PrivateDispatchFilters is the filters AppendPrivateDispatchFilters appends for topic.
