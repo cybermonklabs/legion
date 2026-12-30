@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
+const freshSubscriptionGrace = 2 * time.Minute
+
 func (s *Sender) reconcile(ctx context.Context, now time.Time) ([]WaitingPair, error) {
 	var pairs []WaitingPair
 	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -163,19 +165,22 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 	if err != nil || c == nil {
 		return err
 	}
-	if !s.cfg.Clock.Now().Before(c.until.Add(requestTimeout - claimLapse)) {
+	startedAt := s.cfg.Clock.Now()
+	if !startedAt.Before(c.until.Add(requestTimeout - claimLapse)) {
 		return nil
 	}
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, requestTimeout)
 	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, c.body, c.authorization, c.topic)
 	cancel()
 	s.logDelivery(d, status)
-	return s.record(ctx, d, c, status)
+	return s.record(ctx, d, c, startedAt, status)
 }
 
 type claimed struct {
 	until                time.Time
 	registration         registration
+	created              time.Time
+	lastSuccess          *time.Time
 	body                 []byte
 	authorization, topic string
 }
@@ -193,14 +198,15 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		var registered registration
 		var origin string
 		var current int64
-		var lastRequest *time.Time
+		var lastRequest, lastSuccess *time.Time
+		var created time.Time
 		var attempts int
 		err := tx.QueryRow(ctx, `
-			select s.p256dh, s.auth, s.origin, s.session_generation, p.last_request_at
+			select s.p256dh, s.auth, s.origin, s.session_generation, s.created_at, s.last_success_at, p.last_request_at
 			from push_subscriptions s join people p on p.email = s.login
 			where s.endpoint = $1 and s.login = $2
 			for no key update of s
-		`, d.endpoint, d.login).Scan(&registered.keys.p256dh, &registered.keys.auth, &origin, &registered.generation, &lastRequest)
+		`, d.endpoint, d.login).Scan(&registered.keys.p256dh, &registered.keys.auth, &origin, &registered.generation, &created, &lastSuccess, &lastRequest)
 		if err == nil {
 			err = tx.QueryRow(ctx, `
 				select attempts from push_deliveries
@@ -252,7 +258,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		if err != nil {
 			return fmt.Errorf("claim the push delivery: %w", err)
 		}
-		prepared.registration = registered
+		prepared.registration, prepared.created, prepared.lastSuccess = registered, created, lastSuccess
 		c = prepared
 		return nil
 	})
@@ -285,7 +291,7 @@ func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson,
 	return &claimed{body: body, authorization: authorization, topic: base64.RawURLEncoding.EncodeToString(id[:])}
 }
 
-func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int) error {
+func (s *Sender) record(ctx context.Context, d delivery, c *claimed, startedAt time.Time, status int) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	return pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -319,6 +325,9 @@ func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int)
 			_, err := tx.Exec(ctx, `update push_subscriptions set last_success_at = $3 where endpoint = $1 and login = $2`, d.endpoint, d.login, stamp)
 			return err
 		case http.StatusNotFound, http.StatusGone:
+			if c.lastSuccess == nil && startedAt.Before(c.created.Add(freshSubscriptionGrace)) {
+				return s.failed(ctx, tx, d, attempts, true)
+			}
 			_, err := pushstore.Delete(ctx, tx, d.login, d.endpoint)
 			return err
 		default:
