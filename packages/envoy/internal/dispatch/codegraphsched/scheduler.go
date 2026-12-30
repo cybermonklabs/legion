@@ -606,18 +606,6 @@ func (s *Scheduler) settleTerminalJob(ctx context.Context, attempt attemptRow, n
 
 func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
 	result, err := s.ports.RunResult(ctx, attempt.request)
-	if result != nil && buildKind(attempt.request.Kind) {
-		var observations [2]BucketState
-		for i, region := range indexRegions {
-			observations[i].HighestRunSequence = result.Buckets[region].ObservedIndexSequence
-		}
-		if ownerErr := ownsLease(); ownerErr != nil {
-			return errors.Join(err, ownerErr)
-		}
-		request := attempt.request
-		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
-		err = errors.Join(err, s.checkSequenceHistory(ctx, chain, observations))
-	}
 	if err != nil {
 		return err
 	}
