@@ -20,6 +20,7 @@ func TestARewriteKeepsAReceivingCredentialOnlyForItsOwnRegistration(t *testing.T
 	}{
 		{name: "another registration time", rewritten: map[string]string{"updated_at": `1`, "credential_at": `1`}},
 		{name: "the same millisecond under another admission token", rewritten: map[string]string{"admission_token": `"second"`}},
+		{name: "narrower projects under the same millisecond and token", rewritten: map[string]string{"projects": `[]`}},
 		{name: "the same millisecond under the same admission token (control)", rewritten: map[string]string{"admission_token": `"first"`}, known: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -61,13 +62,22 @@ func TestARewriteKeepsAReceivingCredentialOnlyForItsOwnRegistration(t *testing.T
 			if _, err := kv.Put("receiving-stamp", data); err != nil {
 				t.Fatal(err)
 			}
-			rewritten, found, err := registry.StoredByWriter(testwait.Context(t), "receiving-stamp")
-			if err != nil || !found {
-				t.Fatalf("read rewritten registration: found=%t err=%v", found, err)
+			requireCredential := func(when string) {
+				t.Helper()
+				rewritten, found, err := registry.StoredByWriter(testwait.Context(t), "receiving-stamp")
+				if err != nil || !found {
+					t.Fatalf("read the registration %s: found=%t err=%v", when, found, err)
+				}
+				if got, known := rewritten.ReceivingCredential(); known != row.known || known && !got.Equal(credential) {
+					t.Fatalf("a rewrite with %s has the credential %+v, known=%t %s; want known=%t", row.name, got, known, when, row.known)
+				}
 			}
-			if got, known := rewritten.ReceivingCredential(); known != row.known || known && !got.Equal(credential) {
-				t.Fatalf("a rewrite with %s has the credential %+v, known=%t; want known=%t", row.name, got, known, row.known)
+			requireCredential("after the rewrite")
+			now.Advance(time.Second)
+			if _, _, _, err := registry.PutClearingGap(testwait.Context(t), "receiving-stamp", "listener-a", true); err != nil {
+				t.Fatal(err)
 			}
+			requireCredential("after the next write that keeps the registration")
 		})
 	}
 }
@@ -79,14 +89,14 @@ func TestAStaleClaimCompletionCannotReplaceANewerReceivingCredential(t *testing.
 	ctx := testwait.Context(t)
 	first := ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true}, Settled: true}
 	second := ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "bob@example.com", Projects: []string{"PUB"}, Broker: true}, Settled: true}
-	if _, _, err := registry.PutWithin(ctx, "receiving-claim", SessionEntry{MachineID: "listener-a", AdmissionToken: "first", Receiving: &first}, nil); err != nil {
+	if _, _, err := registry.PutWithin(ctx, "receiving-claim", SessionEntry{MachineID: "listener-a", AdmissionToken: "first", Projects: first.Credential.Projects, Receiving: &first}, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, _, registration, err := registry.PutClearingGap(ctx, "receiving-claim", "listener-a", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := registry.PutWithin(ctx, "receiving-claim", SessionEntry{MachineID: "listener-a", AdmissionToken: "second", Receiving: &second}, nil); err != nil {
+	if _, _, err := registry.PutWithin(ctx, "receiving-claim", SessionEntry{MachineID: "listener-a", AdmissionToken: "second", Projects: second.Credential.Projects, Receiving: &second}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.ClaimCredentialWithin(ctx, "receiving-claim", registration, first.Credential.Projects, true, first); err != nil {

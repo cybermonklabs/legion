@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const withheldPrivateProject = "private_project_not_named"
@@ -26,15 +27,19 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil {
 		return framePasses()
 	}
-	held, service := m.privateScope(sessionID)
+	return m.private.withholds(m.sessions, sessionID, func() copyScope { return m.scopeOf(sessionID, msg) })
+}
+
+func (p *privateProjects) withholds(sessions *session.SessionRegistry, sessionID string, scope func() copyScope) frameVerdict {
+	held, service := registeredScope(sessions, sessionID)
 	if service {
 		return framePasses()
 	}
-	return privateFrameVerdict(held, m.private.current, m.scopeOf(sessionID, msg))
+	return privateFrameVerdict(held, p.current, scope())
 }
 
-func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
-	entry, err := m.sessions.Get(sessionID)
+func registeredScope(sessions *session.SessionRegistry, sessionID string) (scope sessionScope, service bool) {
+	entry, err := sessions.Get(sessionID)
 	if err != nil {
 		return sessionScope{}, false
 	}

@@ -21,6 +21,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "expired_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"expired_unconfirmed"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode_unconfirmed"}`},
 		{bus.KeptRoleCursor{Kept: 11, Passed: []bus.PassedKeptCopy{{Sequence: 9}, {Sequence: 10, ForwardUnconfirmed: true}}}, `{"kept":11,"claiming":0,"passed":[{"seq":9},{"seq":10,"forward_unconfirmed":true}]}`},
+		{bus.KeptRoleCursor{Kept: 11, Claiming: 9, Passed: []bus.PassedKeptCopy{{Sequence: 9, DeadLetter: "expired"}}}, `{"kept":11,"claiming":9,"passed":[{"seq":9,"dead_letter":"expired"}]}`},
 	} {
 		body, err := json.Marshal(tc.written)
 		if err != nil {

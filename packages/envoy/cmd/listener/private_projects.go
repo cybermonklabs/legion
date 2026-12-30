@@ -245,6 +245,9 @@ func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerCon
 }
 
 func (p *privateProjects) fresh() *privateProjectsView {
+	if p == nil {
+		return nil
+	}
 	view := p.view.Load()
 	if view == nil || !view.known || p.now().Sub(view.readAt) > p.stale {
 		return nil

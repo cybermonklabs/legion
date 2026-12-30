@@ -227,7 +227,7 @@ func (cfg listenerDeliveryHandlerConfig) copyUnanswered(ctx context.Context, rol
 		_, err := (&privateHold{source: cfg.private, acts: true}).refuses(claim.Project)
 		return errors.Is(err, bus.ErrAuthorizationAnswerMissing)
 	}
-	_, err := cfg.keptRecipientAllows(ctx, holder, item, origin)
+	_, err := cfg.judgeKeptRecipient(ctx, holder, item, origin)
 	return errors.Is(err, bus.ErrAuthorizationAnswerMissing)
 }
 

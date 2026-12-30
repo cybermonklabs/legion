@@ -132,7 +132,7 @@ func (m tooLargeMessage) beforeHolderEpoch() tooLargeMessage {
 }
 
 func (m tooLargeMessage) byIDsAlone() tooLargeMessage {
-	m.held.sourceSession, m.held.payloadSummary = "", ""
+	m.held.sourceSession, m.held.payloadSummary, m.held.repo = "", "", ""
 	return m
 }
 

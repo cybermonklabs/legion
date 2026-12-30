@@ -65,7 +65,7 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	claimed, more := f.claim(rows)
 	l := f.assign(claimed)
 	u := f.findImportUse(l)
-	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.doclessWholeBlocks(l), f.namedEmbeds(u))
+	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.namedEmbeds(u))
 	if len(problems) > 0 {
 		return nil, problems
 	}
@@ -172,7 +172,26 @@ func (f *sharedFile) assign(claimed map[ast.Node]row) *layout {
 	return &layout{decls: decls, partOf: partOf, pieces: pieces, cut: cut}
 }
 
+type partKind struct {
+	part string
+	tok  token.Token
+}
+
+func cutBetweenParts(g *ast.GenDecl, partOf map[ast.Node]string) bool {
+	return slices.ContainsFunc(g.Specs, func(s ast.Spec) bool { return partOf[s] != partOf[g.Specs[0]] })
+}
+
 func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]piece, []*ast.GenDecl) {
+	// A part file shows a run of a cut block and a whole block without a doc comment in one form, so
+	// the joiner cannot tell them apart there: the skeleton keeps such a whole block's parentheses.
+	hasInnerRun := map[partKind]bool{}
+	for _, d := range decls {
+		if g, ok := d.(*ast.GenDecl); ok && isBlock(g) && cutBetweenParts(g, partOf) {
+			for _, s := range g.Specs {
+				hasInnerRun[partKind{partOf[s], g.Tok}] = true
+			}
+		}
+	}
 	below := func(above, own int) int {
 		for _, c := range f.file.Comments {
 			if at := f.line(c.Pos()); at > above && at < own && isBlank(f.lines[at-1]) {
@@ -190,7 +209,7 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		}
 		g := d.(*ast.GenDecl)
 		first := partOf[g.Specs[0]]
-		if !slices.ContainsFunc(g.Specs, func(s ast.Spec) bool { return partOf[s] != first }) {
+		if !cutBetweenParts(g, partOf) && (g.Doc != nil || !hasInnerRun[partKind{first, g.Tok}]) {
 			pieces = append(pieces, piece{start: f.line(firstPos(g)), part: first})
 			continue
 		}
@@ -234,27 +253,8 @@ func (f *sharedFile) partLines(l *layout) []string {
 func (f *sharedFile) placeBoundCuts(l *layout) []string {
 	var problems []string
 	for _, g := range l.cut {
-		if g.Tok == token.CONST && slices.ContainsFunc(g.Specs, placeBound) {
+		if g.Tok == token.CONST && cutBetweenParts(g, l.partOf) && slices.ContainsFunc(g.Specs, placeBound) {
 			problems = append(problems, fmt.Sprintf("%s:%d: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it: such a value depends on its place in the block", f.path, f.line(g.Pos())+1))
-		}
-	}
-	return problems
-}
-
-func (f *sharedFile) doclessWholeBlocks(l *layout) []string {
-	cutKinds := map[string]map[token.Token]bool{}
-	for _, pc := range l.pieces {
-		if pc.kind == inside && pc.part != "-" {
-			if cutKinds[pc.part] == nil {
-				cutKinds[pc.part] = map[token.Token]bool{}
-			}
-			cutKinds[pc.part][pc.block.Tok] = true
-		}
-	}
-	var problems []string
-	for _, d := range l.decls {
-		if g, ok := d.(*ast.GenDecl); ok && isBlock(g) && g.Doc == nil && !slices.Contains(l.cut, g) && cutKinds[l.partOf[g.Specs[0]]][g.Tok] {
-			problems = append(problems, fmt.Sprintf("%s:%d: a %s block with no doc comment that part %s holds whole, beside a run of that part inside a %s block the table cuts: its part file could not tell the two apart, so give the block a doc comment", f.path, f.line(g.Pos())+1, g.Tok, l.partOf[g.Specs[0]], g.Tok))
 		}
 	}
 	return problems

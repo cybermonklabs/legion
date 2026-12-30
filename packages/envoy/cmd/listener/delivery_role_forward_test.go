@@ -151,7 +151,7 @@ func TestARoleMessageWithheldFromItsHolderIsKeptUnderItsCause(t *testing.T) {
 			t.Run(verdict.name+" "+check.name, func(t *testing.T) {
 				t.Parallel()
 				harness := newListenerDeliveryHarness(t)
-				claimRoleWith(t, harness, holder, check.role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+				claimRoleWith(t, harness, holder, check.role, passedEntry())
 				cfg := withRoleRecipientChecks(t, harness.config, check.allowed, verdict.unread)
 				item := listenerTestEnvelope(contracts.RoleTopicPrefix+check.role, "dispatch-7")
 				item.Source, item.SourceEventID = "dispatch", "7"
@@ -176,44 +176,5 @@ func TestARoleMessageWithheldFromItsHolderIsKeptUnderItsCause(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestAKeptCopyWithheldAfterItsForwardStaysKept(t *testing.T) {
-	t.Parallel()
-	const (
-		role   = "forward-withheld-recheck"
-		holder = "ses_forward_withheld_recheck"
-	)
-	for _, verdict := range []struct {
-		name     string
-		unread   error
-		warnings int
-	}{
-		{name: "refused"},
-		{name: "unread", unread: errors.New("the authorization store did not answer"), warnings: 1},
-	} {
-		t.Run(verdict.name, func(t *testing.T) {
-			t.Parallel()
-			harness := newListenerDeliveryHarness(t)
-			claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-			cfg := withRoleRecipientChecks(t, harness.config, 1, verdict.unread)
-			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-7")
-			item.Source, item.SourceEventID = "dispatch", "7"
-			kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
-			if err != nil {
-				t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
-			}
-
-			if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
-				t.Fatalf("the drain reported %v, want the lane walked past the copy", err)
-			}
-
-			requireRecipientUnreadWarnings(t, harness.logs.String(), role, holder, item, verdict.warnings)
-			cursor, err := harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
-			if want := (bus.KeptRoleCursor{Kept: kept.sequence, Passed: []bus.PassedKeptCopy{{Sequence: kept.sequence, ForwardUnconfirmed: true}}}); err != nil || !cursor.Cursor.Equal(want) {
-				t.Fatalf("role %s's cursor is %+v, %v; want %+v:\n%s", role, cursor.Cursor, err, want, harness.logs.String())
-			}
-		})
 	}
 }

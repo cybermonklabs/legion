@@ -47,7 +47,8 @@ type privacyAnswer struct {
 	read    func(context.Context, *bus.Client) (bus.LeaderEntry, error)
 	view    atomic.Pointer[privacySnapshot]
 
-	stored atomic.Bool
+	stored         atomic.Bool
+	lastRestricted atomic.Bool
 
 	mu            sync.Mutex
 	held          bool
@@ -86,11 +87,15 @@ func (p *privacyAnswer) snapshot() *privacySnapshot {
 	if p == nil {
 		return nil
 	}
-	view := p.view.Load()
-	if !p.isCurrent(view) {
-		return nil
+	for {
+		view := p.view.Load()
+		if p.isCurrent(view) {
+			return view
+		}
+		if p.view.Load() == view {
+			return nil
+		}
 	}
-	return view
 }
 
 func (p *privacyAnswer) current() string {
@@ -108,6 +113,13 @@ func (p *privacyAnswer) unknown() int64 {
 }
 
 func (p *privacyAnswer) everStored() bool { return p != nil && p.stored.Load() }
+
+func (p *privacyAnswer) olderListenersMayRun() bool {
+	if view := p.snapshot(); view != nil {
+		return view.value != bus.PrivacyAnswerRestricted
+	}
+	return p == nil || !p.lastRestricted.Load()
+}
 
 func (p *privacyAnswer) personRefusal(r *http.Request) *edgeRefusal {
 	if caller, broker := brokerCaller(r); p != nil && broker && caller.Person != "" && p.current() == "" {
@@ -212,6 +224,7 @@ func (p *privacyAnswer) reportUnknown() {
 func (p *privacyAnswer) recordRead(view *privacySnapshot) {
 	recovering := p.failing || !p.unknownLogged.IsZero()
 	p.held = true
+	p.lastRestricted.Store(view.value == bus.PrivacyAnswerRestricted)
 	p.view.Store(view)
 	if !p.isCurrent(view) {
 		return

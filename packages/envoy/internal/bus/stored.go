@@ -724,9 +724,12 @@ type KeptRoleCursor struct {
 }
 
 // PassedKeptCopy is one copy that a walk of a role's kept lane passed over because its holder could not be given it.
+// DeadLetter says why a walk began to end the copy, as KeptRoleCursor's does for a copy of the lane: the notice of that
+// end can be stored, so no later walk may forward the copy.
 type PassedKeptCopy struct {
 	Sequence           uint64 `json:"seq"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+	DeadLetter         string `json:"dead_letter,omitempty"`
 }
 
 // PassedAt is the place of the copy at seq in the list of passed copies, or -1.

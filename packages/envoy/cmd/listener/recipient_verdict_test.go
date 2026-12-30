@@ -268,6 +268,7 @@ func TestAnItemTooLargeToAskAboutReachesItsSessionAsANoticeWithoutItsWords(t *te
 		subject = "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated"
 		writer  = "ses_hidden_writer"
 		summary = "what the writer says"
+		repo    = "hidden-owner/hidden-repo"
 	)
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", limit), []string{"-js"}, true)
 	rig := newPrivateRigWith(t, privateRigOptions{url: url, nakDelay: time.Millisecond})
@@ -291,6 +292,7 @@ func TestAnItemTooLargeToAskAboutReachesItsSessionAsANoticeWithoutItsWords(t *te
 	event := func(eventID, title string) []byte {
 		return alteredEvent(t, routed(t, issueEvent("INFRA", "issue.updated", map[string]string{"title": title}), subject, ""), func(item *contracts.Envelope) {
 			item.EventID, item.SourceSession, item.PayloadSummary = eventID, writer, summary
+			item.Payload = strings.Replace(item.Payload, `{`, `{"repo":"`+repo+`",`, 1)
 		})
 	}
 	relayed := func(data []byte) relayedFrame {
@@ -321,7 +323,7 @@ func TestAnItemTooLargeToAskAboutReachesItsSessionAsANoticeWithoutItsWords(t *te
 	if notice.Source != "envoy" || detail.Reason != "too_large" || detail.EventID != "dispatch-42" || detail.StreamSeq != frame.seq || detail.Size != len(large) {
 		t.Fatalf("the frame of an item too large to ask about = %.500s, want its too-large notice", frame.msg.Data)
 	}
-	for _, words := range []string{writer, summary} {
+	for _, words := range []string{writer, summary, repo} {
 		if bytes.Contains(frame.msg.Data, []byte(words)) {
 			t.Errorf("the notice of an item that Dispatch did not read holds %q: %s", words, frame.msg.Data)
 		}
@@ -392,7 +394,7 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		answer                  bus.DispatchSessionAccessAnswer
 		err                     error
 		before, during, reading func(rigState)
-		away, own               bool
+		away, own, unasked      bool
 		form                    bool
 		holder                  string
 		outcome                 recipientOutcome
@@ -405,10 +407,12 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		{name: "an allowed item (control)", answer: allows, outcome: recipientAllowed, action: framePass},
 		{name: "Dispatch fails", answer: allows, err: errors.New("the database is unavailable"), action: frameGiveBack},
 		{name: "nothing answers", away: true, action: frameGiveBack},
+		{name: "this process has no way to ask", unasked: true, action: frameGiveBack},
 		{name: "the privacy answer is unknown", answer: allows, before: func(state rigState) { state.answer.view.Store(nil) }, action: frameGiveBack},
 		{name: "the registration cannot be read", answer: allows, before: stored(nil, false, unread), action: frameGiveBack},
 		{name: "no registration is stored", answer: allows, before: stored(nil, false, nil), action: frameGiveBack},
 		{name: "a refusal without a recorded credential", before: stored(func(entry *session.SessionEntry) { entry.Receiving = nil }, true, nil), action: frameGiveBack},
+		{name: "an allowed item without a recorded credential", answer: allows, before: stored(func(entry *session.SessionEntry) { entry.Receiving = nil }, true, nil), action: frameGiveBack},
 		{name: "a refusal whose registration cannot be read again", during: stored(nil, false, unread), action: frameGiveBack},
 		{name: "a refusal whose registration ended", during: stored(nil, false, nil), action: frameGiveBack},
 		{name: "a refusal of an earlier registration", during: stored(replaced, true, nil), action: frameGiveBack},
@@ -486,6 +490,9 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 				}
 			}
 			arrange()
+			if row.unasked {
+				cfg.sessionAccess, relays.cfg.sessionAccess = nil, nil
+			}
 			if recipient, err := cfg.judgeRecipient(testwait.Context(t), privOwner, item); recipient.outcome != row.outcome {
 				t.Errorf("the recipient's outcome = %d (%v), want %d", recipient.outcome, err, row.outcome)
 			}
@@ -1024,7 +1031,7 @@ func TestAnOlderExpiryRecordFillsItsIdentityOnlyWhileTheMessageIsStored(t *testi
 	}
 }
 
-func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.T) {
+func TestAnExpiredItemWithoutAReceivingCredentialKeepsTheLoss(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	var questions atomic.Int32
@@ -1032,7 +1039,7 @@ func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.
 		if request.Named != nil {
 			questions.Add(1)
 		}
-		return bus.DispatchSessionAccessAnswer{}, nil
+		return bus.DispatchSessionAccessAnswer{Allowed: request.Named != nil}, nil
 	})
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the receiving registration")
 	awaitReceivingReports(t, rig)
@@ -1057,12 +1064,12 @@ func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.
 	}
 	permits := rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
 	if report, _ := expiry.Report(permits, session.ExpiryReportKey(8)); report != nil {
-		t.Fatalf("a refusal without a receiving credential authorized a notice: %+v", report)
+		t.Fatalf("a registration without a receiving credential authorized a notice: %+v", report)
 	}
 	if len(expiry.Lost) != 1 || len(expiry.Reports) != 1 || !slices.Equal(expiry.Reports[0].Losses, []session.ExpiryKey{key}) {
-		t.Fatalf("a refusal without a receiving credential cleared the loss or its report: %+v", expiry)
+		t.Fatalf("a registration without a receiving credential cleared the loss or its report: %+v", expiry)
 	}
-	if got := questions.Load(); got != 1 {
-		t.Fatalf("the expiry judgment asked %d questions, want one", got)
+	if got := questions.Load(); got != 0 {
+		t.Fatalf("the expiry judgment asked %d questions for a registration without a receiving credential, want none", got)
 	}
 }
