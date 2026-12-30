@@ -623,10 +623,12 @@ test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboar
       await page.keyboard.press("Shift+V");
       const view = page.getByRole("dialog", { name: "View", exact: true });
       await expect(
-        view.getByRole("group", { name: "Sort by" }).getByRole("radio").first()
+        view.getByRole("radiogroup", { name: "Sort by" }).getByRole("radio").first()
       ).toBeFocused();
       await page.keyboard.press("ArrowDown");
-      await expect(view.getByRole("group", { name: "Sort by" }).getByRole("radio").nth(1)).toBeChecked();
+      await expect(
+        view.getByRole("radiogroup", { name: "Sort by" }).getByRole("radio").nth(1)
+      ).toBeChecked();
       await page.keyboard.press("Escape");
       await expect(view).toHaveCount(0);
       await expect(next).toBeFocused();
