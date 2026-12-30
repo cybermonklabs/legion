@@ -435,3 +435,38 @@ test("a burst of changes says the first at once and the rest in one line after a
   });
   expect(heard()).toHaveLength(2);
 });
+
+test("when the pause ends a to-do that is no longer current and a question that got its answer are not said, and what still holds is", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(3, "Write the importer"));
+    live(plan(4, "Write the reader"));
+    live({
+      entries: [{ content: "Read the notes", status: "completed" }],
+      kind: "plan",
+      seq: 5,
+      v: 1,
+    });
+    live(question(6, "ask-1", 2_000));
+    live({
+      kind: "tool-result",
+      result: { at: 2_500, isError: false, output: "Yes", toolCallId: "ask-1", toolName: "ask" },
+      seq: 7,
+      v: 1,
+    });
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual(["Current to-do: Write the importer."]);
+
+    live(question(8, "ask-2", 3_000));
+    live(plan(9, "Write the writer"));
+    live(question(10, "ask-3", 4_000));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual([
+    "Current to-do: Write the importer.",
+    QUESTION,
+    `${QUESTION} Current to-do: Write the writer.`,
+  ]);
+});

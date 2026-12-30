@@ -25,9 +25,9 @@ interface Seen {
 }
 
 interface News {
-  readonly current: string | undefined;
+  readonly asked: ReadonlySet<string>;
+  readonly currentMoved: boolean;
   readonly ended: ReadonlyMap<string, { readonly state: EndedState; readonly title: string }>;
-  readonly question: boolean;
   readonly turnEnded: boolean;
 }
 
@@ -61,7 +61,11 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
   );
 }
 
-function newsBetween(before: Seen, conversation: AgentConversation, asked: boolean): News {
+function newsBetween(
+  before: Seen,
+  conversation: AgentConversation,
+  asked: ReadonlySet<string>
+): News {
   const now = seenOf(conversation);
   const ended = new Map<string, { state: EndedState; title: string }>();
   if (before.subagentsKnown) {
@@ -79,9 +83,9 @@ function newsBetween(before: Seen, conversation: AgentConversation, asked: boole
   }
   const { turn } = before;
   return {
-    current: before.planKnown && now.current !== before.current ? now.current : undefined,
+    asked,
+    currentMoved: before.planKnown && now.current !== before.current,
     ended,
-    question: asked,
     turnEnded:
       turn?.running === true &&
       now.turn !== undefined &&
@@ -92,9 +96,9 @@ function newsBetween(before: Seen, conversation: AgentConversation, asked: boole
 function merged(earlier: News | null, later: News): News {
   if (earlier === null) return later;
   return {
-    current: later.current ?? earlier.current,
+    asked: new Set([...earlier.asked, ...later.asked]),
+    currentMoved: earlier.currentMoved || later.currentMoved,
     ended: new Map([...earlier.ended, ...later.ended]),
-    question: earlier.question || later.question,
     turnEnded: earlier.turnEnded || later.turnEnded,
   };
 }
@@ -103,9 +107,15 @@ function sentence(words: string): string {
   return /[.!?…]$/u.test(words) ? words : `${words}.`;
 }
 
-function wordsOf(news: News, lastCurrent: string | undefined): string[] {
+function wordsOf(
+  news: News,
+  conversation: AgentConversation,
+  lastCurrent: string | undefined
+): { readonly current: string | undefined; readonly words: readonly string[] } {
   const words: string[] = [];
-  if (news.question) words.push("The agent is waiting for your answer.");
+  if (waitingQuestions(conversation).some((id) => news.asked.has(id))) {
+    words.push("The agent is waiting for your answer.");
+  }
   const ended = [...news.ended.values()];
   if (ended.length > 2) {
     const tally = (["completed", "failed"] as const)
@@ -118,11 +128,12 @@ function wordsOf(news: News, lastCurrent: string | undefined): string[] {
       words.push(sentence(`Subagent ${firstWords(title)}: ${SUBAGENT_LOOKS[state].word}`));
     }
   }
-  if (news.current !== undefined && news.current !== lastCurrent) {
-    words.push(sentence(`Current to-do: ${firstWords(news.current)}`));
-  }
+  const { plan } = conversation;
+  const now = news.currentMoved && plan !== undefined ? currentEntry(plan)?.content : undefined;
+  const current = now === lastCurrent ? undefined : now;
+  if (current !== undefined) words.push(sentence(`Current to-do: ${firstWords(current)}`));
   if (news.turnEnded) words.push("The agent's turn ended.");
-  return words;
+  return { current, words };
 }
 
 export function useLiveAnnouncement(
@@ -145,6 +156,7 @@ export function useLiveAnnouncement(
   const [announcement, setAnnouncement] = useState<Announcement>({ count: 0, text: "" });
   const memory = useRef({
     asked: new Set<string>(),
+    conversation,
     lastCurrent: undefined as string | undefined,
     pending: null as News | null,
     prefix,
@@ -159,9 +171,9 @@ export function useLiveAnnouncement(
 
   useEffect(() => {
     const held = memory.current;
-    const waiting = waitingQuestions(conversation);
-    const asked = waiting.some((id) => !held.asked.has(id));
-    for (const id of waiting) held.asked.add(id);
+    held.conversation = conversation;
+    const asked = new Set(waitingQuestions(conversation).filter((id) => !held.asked.has(id)));
+    for (const id of asked) held.asked.add(id);
     const before = held.seen;
     held.seen = seenOf(conversation);
     if (before === null || status !== "live" || replays !== held.replays) {
@@ -170,9 +182,9 @@ export function useLiveAnnouncement(
     }
     const news = newsBetween(before, conversation, asked);
     const speak = (said: News): boolean => {
-      const words = wordsOf(said, held.lastCurrent);
+      const { current, words } = wordsOf(said, held.conversation, held.lastCurrent);
       if (words.length === 0) return false;
-      if (said.current !== undefined) held.lastCurrent = said.current;
+      if (current !== undefined) held.lastCurrent = current;
       const text = `${held.prefix}${words.join(" ")}`;
       setAnnouncement((previous) => ({ count: previous.count + 1, text }));
       return true;
