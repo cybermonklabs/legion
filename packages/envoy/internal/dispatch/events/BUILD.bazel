@@ -12,6 +12,7 @@ go_library(
         "horizon_sharing.go",
         "horizon_writers.go",
         "identity.go",
+        "nohooks.go",
         "observer.go",
         "owner_rows.go",
         "raise_ids.go",

@@ -12,6 +12,37 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
+type horizonHooks struct {
+	afterObservationBoundary func()
+	afterObservationParked   func()
+	afterObservationStarted  func()
+	beforeOwnRunAwaited      func()
+}
+
+func (h *horizonHooks) observationBoundaryRead() {
+	if h.afterObservationBoundary != nil {
+		h.afterObservationBoundary()
+	}
+}
+
+func (h *horizonHooks) observationParked() {
+	if h.afterObservationParked != nil {
+		h.afterObservationParked()
+	}
+}
+
+func (h *horizonHooks) observationStarted() {
+	if h.afterObservationStarted != nil {
+		h.afterObservationStarted()
+	}
+}
+
+func (h *horizonHooks) ownRunAwaited() {
+	if h.beforeOwnRunAwaited != nil {
+		h.beforeOwnRunAwaited()
+	}
+}
+
 // DialForTest has the relay's listener connect through dial. Call it before the first Subscribe, as
 // each hook below that replaces what the relay runs on.
 func (r *EventStreamRelay) DialForTest(dial func(ctx context.Context) (*pgx.Conn, error)) {

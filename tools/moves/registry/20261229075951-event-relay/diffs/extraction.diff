@@ -99,10 +99,10 @@ index c7107c7aed6f66940b97502656031a9e80a6032c..9e9d1b69f8148dad35ec3f646bbb347e
  
  Each account names the holder, so it is in the output;
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 67f2285ea5da60d52a1f6d5c1f629ec0e637874e..a0558cc07df74c74620750ca32aff5f0333344d4 100644
+index 767cbe26151082262ac155bc129bdc42a1fb01f3..4defa49db479a398eef2ab2884fa3975f57c4b4d 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -647,6 +647,11 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -655,6 +655,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
@@ -732,7 +732,7 @@ index 64ea2d92064d3b642eca06f8ee983c1d8a4ab823..b40c09ab435bf9809042d6bfef9d86f7
  }
  
 diff --git a/packages/envoy/internal/dispatch/api/core/server.go b/packages/envoy/internal/dispatch/api/core/server.go
-index 10ccaaf16d663631e0974ede6c0d0d3b33c5abb2..fd411f09d3e181ae2b6c392352fc02aa7b744ceb 100644
+index 732cf4a7ab528531483192f8047f459451c88582..71b836e342e260295c23b452da8c6b072a4eca82 100644
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
 @@ -237,7 +237,7 @@ type Deps struct {
@@ -1061,10 +1061,10 @@ index 7c53fc47311d4b18f0855385d688d68695908f9e..95523aeb6a174720a7e49dcdafa65d16
  	}
  	f.PublishOutbox(t)
 diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
-index a5211916c699526444c76494c6f39db03988ea29..195779499a09652e113059c2da9731b5b62d8441 100644
+index 249b7a3328ba90149aab9ee51223751d1b99ca87..4f77c79a15acd1a39d4e1738a9a51b085ba2aca2 100644
 --- a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
-@@ -66,8 +66,7 @@ go_test(
+@@ -67,8 +67,7 @@ go_test(
          "emoji_edits_test.go",
          "event_horizon_helpers_test.go",
          "event_server_fields_test.go",
@@ -1074,7 +1074,7 @@ index a5211916c699526444c76494c6f39db03988ea29..195779499a09652e113059c2da9731b5
          "event_stream_relay_test.go",
          "first_message_mention_test.go",
          "interaction_credential_test.go",
-@@ -200,6 +199,7 @@ go_test(
+@@ -202,6 +201,7 @@ go_test(
          "//packages/envoy/internal/dispatch/docs/docstest",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -1082,7 +1082,7 @@ index a5211916c699526444c76494c6f39db03988ea29..195779499a09652e113059c2da9731b5
          "//packages/envoy/internal/dispatch/files/filestest",
          "//packages/envoy/internal/dispatch/graphstore",
          "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
-@@ -231,7 +231,6 @@ go_test(
+@@ -233,7 +233,6 @@ go_test(
          "//packages/envoy/internal/legionclaim",
          "//packages/envoy/internal/logtest",
          "//packages/envoy/internal/metrics",
@@ -2199,10 +2199,10 @@ diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/no_databas
 deleted file mode 100644
 index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..0000000000000000000000000000000000000000
 diff --git a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
-index 2c7181c9c565abe5462e2ad1b395d336798ad1e3..188d1b496367055034a9f79ec0678c1ccb6fa2cb 100644
+index 00ca0ef3f0bcb8ff370191060ecbd96a745d9956..41046f0bf36928a5eed5a76a9184ffbea2e9e449 100644
 --- a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
-@@ -153,6 +153,7 @@ go_test(
+@@ -155,6 +155,7 @@ go_test(
          "//packages/envoy/internal/dispatch/duty",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -2431,10 +2431,10 @@ index 0dc3dd05a6fbd6fa3f9f7819d39290fa9dd4fa66..b8f0cd35baefe3f42e03738e1b81aad1
  					gate.armed.Store(true)
  					testserver.SendEventsSubscribe(t, socket, "events", &since)
 diff --git a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-index 09ff639b88bce0d2a98000bb90e859a6547ffa89..6d4b280db96191ba6c0f65169df89967640d246f 100644
+index 8cf437c6b4b078c09e00187ea81e42f67fd45eac..5646e2ea0b867be1f496c19eb20e50d303a07bda 100644
 --- a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-@@ -169,6 +169,8 @@ go_test(
+@@ -171,6 +171,8 @@ go_test(
          "//packages/envoy/internal/dispatch/displaymodel",
          "//packages/envoy/internal/dispatch/docs",
          "//packages/envoy/internal/dispatch/envoy",
@@ -2627,15 +2627,10 @@ index bbb4a1992317cf42e96e4d90407fc32854bc5940..6a7496d24d2d74e883652b586aabfac7
  	stopped := make(chan struct{})
  	go func() {
 diff --git a/packages/envoy/internal/dispatch/events/BUILD.bazel b/packages/envoy/internal/dispatch/events/BUILD.bazel
-index ca8a5dea52e6f857235e8f4abe00bbfc1ef2e0c5..490e5e7fb4537f9ea81fdbda9c7963e19d0a12da 100644
+index bc0abeb132657c6fe33a1ecce37f0adf9271b388..ffb4a57a67babacdda4f687e49f6feba8a1842f5 100644
 --- a/packages/envoy/internal/dispatch/events/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/events/BUILD.bazel
-@@ -1,9 +1,13 @@
- load("//bazel/go:defs.bzl", "go_library", "go_test")
- 
-+# gazelle:build_tags testhooks
-+
- go_library(
+@@ -6,6 +6,8 @@ go_library(
      name = "events",
      srcs = [
          "broker.go",
@@ -2644,15 +2639,7 @@ index ca8a5dea52e6f857235e8f4abe00bbfc1ef2e0c5..490e5e7fb4537f9ea81fdbda9c7963e1
          "horizon.go",
          "horizon_sharing.go",
          "horizon_writers.go",
-@@ -14,6 +18,7 @@ go_library(
-         "repository_projects.go",
-         "reset.go",
-         "stream.go",
-+        "testhooks.go",
-         "thread_logins.go",
-     ],
-     importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
-@@ -23,10 +28,13 @@ go_library(
+@@ -27,10 +29,13 @@ go_library(
          "//packages/envoy/dispatchwire/events",
          "//packages/envoy/internal/contracts",
          "//packages/envoy/internal/dispatch/asof",
@@ -2666,7 +2653,7 @@ index ca8a5dea52e6f857235e8f4abe00bbfc1ef2e0c5..490e5e7fb4537f9ea81fdbda9c7963e1
          "@com_github_jackc_pgx_v5//:pgx",
          "@com_github_jackc_pgx_v5//pgconn",
      ],
-@@ -40,9 +48,13 @@ go_test(
+@@ -44,9 +49,13 @@ go_test(
          "comment_delivery_test.go",
          "committed_test.go",
          "derived_test.go",
@@ -2680,7 +2667,7 @@ index ca8a5dea52e6f857235e8f4abe00bbfc1ef2e0c5..490e5e7fb4537f9ea81fdbda9c7963e1
          "issue_newest_event_test.go",
          "lock_waits_test.go",
          "observer_test.go",
-@@ -56,10 +68,14 @@ go_test(
+@@ -60,10 +69,14 @@ go_test(
      services = ["postgres_dispatch"],
      deps = [
          "//packages/envoy/clock/clocktest",
@@ -3172,18 +3159,18 @@ index f20cf0b2454af59f320d468058aca56fc7714b38..0f0277a97918e842a310ed395e7a1be1
  	var at time.Time
  	err := q.QueryRow(ctx, `select id, created_at from events where id <= $1 order by id desc limit 1`, through).Scan(&id, &at)
 diff --git a/packages/envoy/internal/dispatch/events/event_stream_relay_cadence_test.go b/packages/envoy/internal/dispatch/events/event_stream_relay_cadence_test.go
-index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb65829452c71b998 100644
+index bf3944d473ab4c92e35b955cc2d70fa4392251aa..fbdb62cd754ca4611804b3ca8558c517cbc270d9 100644
 --- a/packages/envoy/internal/dispatch/events/event_stream_relay_cadence_test.go
 +++ b/packages/envoy/internal/dispatch/events/event_stream_relay_cadence_test.go
-@@ -1,6 +1,4 @@
--//go:build testhooks
--
+@@ -1,6 +1,6 @@
+ //go:build testhooks
+ 
 -package conversations_test
 +package events
  
  import (
  	"context"
-@@ -14,12 +12,9 @@ import (
+@@ -14,12 +14,9 @@ import (
  
  	"github.com/jackc/pgx/v5"
  
@@ -3198,7 +3185,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	"github.com/sjawhar/envoy/internal/testcleanup"
  	"github.com/sjawhar/envoy/internal/testwait"
  )
-@@ -31,30 +26,30 @@ import (
+@@ -31,30 +28,30 @@ import (
  // without the horizon moving between; and no gap schedules nothing.
  func TestEventGapRereadCadence(t *testing.T) {
  	t.Parallel()
@@ -3245,7 +3232,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  			t.Fatalf("step %d (safe %d, gap %d): now %v, fallback %s; want %v, %s",
  				step+1, want.safe, want.gap, now, fallback, want.now, want.fallback)
  		}
-@@ -74,22 +69,21 @@ const cadenceXid = uint64(1) << 40
+@@ -74,22 +71,21 @@ const cadenceXid = uint64(1) << 40
  // Before the event and once it is published the relay is at rest, read from its state rather than
  // from a span it observed nothing in: its last read left no immediate re-read, no notification is
  // pending, and no timer of the relay's own is armed short of the hour (requireCadenceRelayAtRest).
@@ -3275,7 +3262,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	}
  	second := testwait.Receive(t, "the relay's second observation, at once, with its clock standing still", reads)
  	requireRelayPublishes(t, subscription, id)
-@@ -105,7 +99,7 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
+@@ -105,7 +101,7 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
  // higher one, and the immediate observation after it, find the write still open (the oldest event
  // writer their reads find is the write's id), so the gap is held. The write's commit notifies,
  // and the read it wakes proves both and publishes the two events in id order. The relay's timers,
@@ -3284,7 +3271,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  // coalescing window is production's (eventRelayCoalesce) and its fallback an hour, and after the
  // commit the fake stands still: the read the commit wakes must publish both events without arming
  // the window, and one that arms it fails the test at the arm, however short the window, since the
-@@ -116,12 +110,9 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
+@@ -116,12 +112,9 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
  // committed, so the script never claims the write ended before it did.
  func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
  	t.Parallel()
@@ -3300,7 +3287,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	settleCadenceRelay(t, relay, fake, reads)
  
  	var low atomic.Int64
-@@ -130,17 +121,17 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
+@@ -130,17 +123,17 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
  		id := low.Load()
  		return id != 0 && database.Pool.QueryRow(context.Background(), `select exists(select 1 from events where id = $1)`, id).Scan(&visible) == nil && visible
  	}
@@ -3322,7 +3309,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	}
  	if left := horizon.left(); left != 1 {
  		t.Fatalf("the relay's two reads left %d of its 3 scripted observations, want 1: they took the first two", left)
-@@ -153,7 +144,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
+@@ -153,7 +146,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
  	}
  
  	commitLow()
@@ -3331,7 +3318,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	if testwait.Until(t, "the relay to publish both events, or to arm its coalescing window", func() (string, bool) {
  		switch {
  		case len(subscription) >= 2:
-@@ -164,7 +155,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
+@@ -164,7 +157,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
  		return fmt.Sprintf("%d published, timers armed for %v", len(subscription), fake.Armed()), false
  	}) != "published" {
  		t.Fatalf("the read the write's commit notification woke waits the %s coalescing window (armed on the relay's clock for %s); want it read at once (eventGapReread.eager)",
@@ -3340,7 +3327,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	}
  	requireRelayPublishes(t, subscription, lowID, high)
  	if left := horizon.left(); left != 0 {
-@@ -172,30 +163,19 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
+@@ -172,30 +165,19 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
  	}
  }
  
@@ -3380,7 +3367,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  		select {
  		case reads <- relayRead{safe: safe, gap: gap}:
  		case <-lifetime.Done():
-@@ -203,19 +183,19 @@ func newCadenceRelay(t *testing.T, deps core.Deps, database *store.Store) (*core
+@@ -203,19 +185,19 @@ func newCadenceRelay(t *testing.T, deps core.Deps, database *store.Store) (*core
  	}
  	testcleanup.Add(t, func() {
  		stop()
@@ -3407,7 +3394,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  		return fake.Armed(), false
  	}
  	return fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-@@ -224,7 +204,7 @@ func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time,
+@@ -224,7 +206,7 @@ func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time,
  	})
  }
  
@@ -3416,7 +3403,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	t.Helper()
  	var taken relayRead
  	testwait.Until(t, what, func() (string, bool) {
-@@ -233,7 +213,7 @@ func nextCadenceRead(t *testing.T, relay *core.EventStreamRelayForTest, fake *re
+@@ -233,7 +215,7 @@ func nextCadenceRead(t *testing.T, relay *core.EventStreamRelayForTest, fake *re
  			return fmt.Sprintf("%+v", taken), true
  		default:
  		}
@@ -3425,7 +3412,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  			return fmt.Sprintf("no read; the fake at %s holds %v armed", fake.Now().Format(time.RFC3339Nano), armed), false
  		}
  		return "no read; moved the fake past the coalescing window", false
-@@ -241,7 +221,7 @@ func nextCadenceRead(t *testing.T, relay *core.EventStreamRelayForTest, fake *re
+@@ -241,7 +223,7 @@ func nextCadenceRead(t *testing.T, relay *core.EventStreamRelayForTest, fake *re
  	return taken
  }
  
@@ -3434,7 +3421,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	t.Helper()
  	var last relayRead
  	taken := 0
-@@ -249,27 +229,27 @@ func settleCadenceRelay(t *testing.T, relay *core.EventStreamRelayForTest, fake
+@@ -249,27 +231,27 @@ func settleCadenceRelay(t *testing.T, relay *core.EventStreamRelayForTest, fake
  		select {
  		case last = <-reads:
  			taken++
@@ -3469,7 +3456,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  		}
  	}
  	if untaken := len(reads); untaken != 0 {
-@@ -277,38 +257,6 @@ func requireCadenceRelayAtRest(t *testing.T, relay *core.EventStreamRelayForTest
+@@ -277,38 +259,6 @@ func requireCadenceRelayAtRest(t *testing.T, relay *core.EventStreamRelayForTest
  	}
  }
  
@@ -3508,7 +3495,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  type cadenceHorizonDB struct {
  	*store.Pool
  
-@@ -322,7 +270,7 @@ type cadenceObservation struct {
+@@ -322,7 +272,7 @@ type cadenceObservation struct {
  	when        func() bool
  }
  
@@ -3517,7 +3504,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	db.mu.Lock()
  	defer db.mu.Unlock()
  	db.from, db.script = from, script
-@@ -345,7 +293,7 @@ func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
+@@ -345,7 +295,7 @@ func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
  }
  
  type cadenceConn struct {
@@ -3526,7 +3513,7 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	db *cadenceHorizonDB
  }
  
-@@ -423,7 +371,7 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
+@@ -423,7 +373,7 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
  	return id
  }
  
@@ -3536,12 +3523,12 @@ index bf3944d473ab4c92e35b955cc2d70fa4392251aa..c275b35627b49c30b60ce8ddb6582945
  	for _, id := range ids {
  		if event := testwait.Receive(t, fmt.Sprintf("the relay to publish event %d (of %v)", id, ids), subscription); event.Event.ID != id {
 diff --git a/packages/envoy/internal/dispatch/events/event_stream_relay_lag_test.go b/packages/envoy/internal/dispatch/events/event_stream_relay_lag_test.go
-index 278c23abf09a9187903d4a6291af048c8ba0fb94..570b288c6d1057c868792959fd1a69ca76919386 100644
+index 278c23abf09a9187903d4a6291af048c8ba0fb94..ea97876ce234d6470d809ddcbb9251c68ce4db2f 100644
 --- a/packages/envoy/internal/dispatch/events/event_stream_relay_lag_test.go
 +++ b/packages/envoy/internal/dispatch/events/event_stream_relay_lag_test.go
-@@ -1,9 +1,8 @@
--//go:build testhooks
--
+@@ -1,9 +1,10 @@
+ //go:build testhooks
+ 
 -package conversations_test
 +package events
  
@@ -3551,7 +3538,7 @@ index 278c23abf09a9187903d4a6291af048c8ba0fb94..570b288c6d1057c868792959fd1a69ca
  	"regexp"
  	"strconv"
  	"strings"
-@@ -11,30 +10,22 @@ import (
+@@ -11,30 +12,22 @@ import (
  	"testing"
  	"time"
  
@@ -3589,7 +3576,7 @@ index 278c23abf09a9187903d4a6291af048c8ba0fb94..570b288c6d1057c868792959fd1a69ca
  	held, heldAt := waitForRelayLine(t, logs, before, "a held writer below the head makes the relay's lag positive", func(line relayLagLine) bool {
  		return line.lagIDs > 0
  	})
-@@ -54,20 +45,19 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
+@@ -54,20 +47,19 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
  // If this test fails because it is brittle, delete it.
  func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
  	t.Parallel()
@@ -3615,7 +3602,7 @@ index 278c23abf09a9187903d4a6291af048c8ba0fb94..570b288c6d1057c868792959fd1a69ca
  
  	before := len(relayLagLines(logs))
  	armed.Store(true)
-@@ -89,28 +79,35 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
+@@ -89,28 +81,35 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
  
  func TestEventStreamRelayLagIsLoggedAtMostOnceASecond(t *testing.T) {
  	t.Parallel()
@@ -3659,7 +3646,7 @@ index 278c23abf09a9187903d4a6291af048c8ba0fb94..570b288c6d1057c868792959fd1a69ca
  			continue
  		}
  		var line relayLagLine
-@@ -134,7 +131,7 @@ func relayLagLines(logged *apitest.LogBuffer) []relayLagLine {
+@@ -134,7 +133,7 @@ func relayLagLines(logged *apitest.LogBuffer) []relayLagLine {
  	return lines
  }
  
@@ -3670,10 +3657,12 @@ index 278c23abf09a9187903d4a6291af048c8ba0fb94..570b288c6d1057c868792959fd1a69ca
  	at := -1
 diff --git a/packages/envoy/internal/dispatch/events/event_stream_relay_test.go b/packages/envoy/internal/dispatch/events/event_stream_relay_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa325b184187059083488d7aee6ea8bee2e780e9
+index 0000000000000000000000000000000000000000..bf400b2a5c4803f6e36a0b104cbc3ecb77432260
 --- /dev/null
 +++ b/packages/envoy/internal/dispatch/events/event_stream_relay_test.go
-@@ -0,0 +1,579 @@
+@@ -0,0 +1,581 @@
++//go:build testhooks
++
 +package events
 +
 +import (
@@ -4605,15 +4594,13 @@ index 0000000000000000000000000000000000000000..ec6fe0d84c3780401a77c1d696da4268
 +	})
 +}
 diff --git a/packages/envoy/internal/dispatch/events/testhooks.go b/packages/envoy/internal/dispatch/events/testhooks.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..5bdea24721d1ae5d0b404e847bc989f2ba54e4c9
---- /dev/null
+index 095dc008aaf02d1008ef3e304547f1af94f84075..198a52cdca22edd58655e1abef4918acc5cc728e 100644
+--- a/packages/envoy/internal/dispatch/events/testhooks.go
 +++ b/packages/envoy/internal/dispatch/events/testhooks.go
-@@ -0,0 +1,77 @@
-+//go:build testhooks
-+
-+package events
-+
+@@ -2,6 +2,16 @@
+ 
+ package events
+ 
 +import (
 +	"context"
 +	"sync"
@@ -4623,6 +4610,14 @@ index 0000000000000000000000000000000000000000..5bdea24721d1ae5d0b404e847bc989f2
 +
 +	"github.com/sjawhar/envoy/clock"
 +)
++
+ type horizonHooks struct {
+ 	afterObservationBoundary func()
+ 	afterObservationParked   func()
+@@ -32,3 +42,67 @@ func (h *horizonHooks) ownRunAwaited() {
+ 		h.beforeOwnRunAwaited()
+ 	}
+ }
 +
 +// DialForTest has the relay's listener connect through dial. Call it before the first Subscribe, as
 +// each hook below that replaces what the relay runs on.

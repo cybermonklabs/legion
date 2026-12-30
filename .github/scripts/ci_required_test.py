@@ -158,12 +158,13 @@ case "$*" in
         cat results
         case "$*" in
             *'//bazel/go:check_go_'*)
-                guard=${*#*'//bazel/go:'}
-                guard=${guard%%[ )]*}
                 pattern=${*#*'attr(size, "'}
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard"
+                    for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
+                        case "$*" in *"//bazel/go:$guard"*) printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}' "$guard" ;; esac
+                    done
+                    echo
                 fi
                 ;;
         esac
@@ -321,6 +322,114 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(['//:unit'], self.select(unrelated, root).stdout.splitlines())
         self.git('checkout', '-q', '--detach', changed)
         self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
+
+    def test_broker_check_follows_each_runtime_input(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        paths = (
+            'scripts/e2e/lib/go-tests-passed.sh',
+            'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
+            'packages/envoy/internal/cipher/ciphertest/rig.go',
+            'packages/envoy/dispatchwire/report/report.go',
+            'packages/envoy/internal/contracts/generated.go',
+            'packages/daemon/internal/dispatch/BUILD.bazel',
+            'packages/daemon/internal/dispatch/blockref/blockref.go',
+            'packages/daemon/internal/daemon/daemon_credentials.go',
+        )
+        for path in paths:
+            self.write(str(Path(path).parent / 'BUILD.bazel'))
+            self.write(path)
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path in paths:
+                with self.subTest(path=path):
+                    self.write(path, 'changed')
+                    head = self.commit()
+                    self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
+                    base = head
+
+    def test_broker_launcher_and_runfiles_declarations_select_their_checks(self):
+        selector = runpy.run_path(str(SCRIPT))
+        (self.root / 'bazel').unlink()
+        self.write('bazel/sh/BUILD.bazel')
+        self.write('scripts/e2e/lib/BUILD.bazel')
+        self.write('bazel/sh/deadline.sh')
+        self.write('bazel/go/BUILD.bazel')
+        self.write('bazel/go/services.bzl')
+        self.write('bazel/nats/BUILD.bazel')
+        self.write('bazel/patches/BUILD.bazel')
+        self.write('bazel/postgres/BUILD.bazel')
+        self.write('packages/envoy/scripts/BUILD')
+        self.write('packages/envoy/scripts/child/BUILD')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            guard = {'//scripts:broker_role_inputs_test'}
+            for path, tests in (
+                ('bazel/sh/deadline.sh', {'//scripts:dispatch_broker_role_test'}),
+                ('scripts/e2e/lib/BUILD.bazel', guard),
+                ('bazel/sh/timed_service.bzl', guard),
+                ('bazel/go/services.bzl', guard),
+                ('bazel/nats/BUILD.bazel', guard),
+                ('bazel/postgres/BUILD.bazel', guard),
+                ('BUILD.bazel', guard),
+                ('bazel/go/BUILD.bazel', guard),
+                ('bazel/patches/service.patch', guard),
+                ('packages/envoy/scripts/BUILD', guard),
+                ('packages/envoy/scripts/lib/service.bzl', guard),
+                ('packages/envoy/scripts/child/BUILD', set()),
+                ('packages/envoy/scripts/child/service.bzl', set()),
+                ('pkg/BUILD.bazel', set()),
+                ('scripts/e2e/lib/unrelated.sh', set()),
+            ):
+                self.write(path, 'changed')
+                head = self.commit()
+                with self.subTest(path=path):
+                    inputs = selector['changed_inputs'](base, head)
+                    self.assertEqual(tests, selector['related_targets'](inputs[1], inputs[6], inputs[-1]))
+                base = head
+
+    def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
+        broker = '//scripts:dispatch_broker_role_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule //scripts:other',
+                     path='script_tests')
+        client = 'packages/daemon/internal/dispatch'
+        daemon = 'packages/daemon/internal/daemon'
+        for directory in (client, daemon):
+            self.write(directory + '/BUILD.bazel')
+        self.write(client + '/client.go')
+        self.base = self.commit()
+        self.write(client + '/client.go', 'changed')
+        changed = self.commit()
+        (self.root / client / 'client.go').unlink()
+        deleted = self.commit()
+        self.write(client + '/client.go')
+        self.write(client + '/new.go')
+        added = self.commit()
+        self.write(daemon + '/dispatch_broker_live_test.go')
+        both = self.commit()
+        (self.root / client / 'new.go').unlink()
+        fixture = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(client + '-old/client.go')
+        self.write(daemon + '/other_test.go')
+        unrelated = self.commit()
+        dispatch_rows = f'source file //{client}:BUILD.bazel\n'
+        daemon_rows = f'source file //{daemon}:BUILD.bazel\n'
+        vets = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+        workspace = self.comparison('')
+        for head, rows, tests in (
+            (changed, dispatch_rows, [broker]),
+            (deleted, dispatch_rows, [broker]),
+            (added, dispatch_rows, [broker]),
+            (fixture, daemon_rows, [broker]),
+            (both, dispatch_rows + daemon_rows, [broker]),
+            (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', []),
+        ):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(vets + tests, self.select(head, rows).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', both)
+        self.assertEqual('', self.select(both, dispatch_rows + daemon_rows, mode=('larger',)).stdout)
 
     def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
@@ -1016,13 +1125,13 @@ class NativeVetTest(RequiredFixture):
 
 
 class WorkspaceInputsTest(RequiredFixture):
-    def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
+    def test_workspace_inputs_select_only_the_small_guards_outside_changed_packages(self):
         # go.work comes last: once it is deleted, a root go.mod selects the guard of the one module.
         inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile', 'go.work')
         self.write('go.work')
         self.base = self.commit()
-        guard = '//bazel/go:check_go_work_sum'
+        guards = ['//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum']
         rows = 'source file //:BUILD.bazel\n'
         comparison = self.comparison(rows)
         self.env['WORKSPACE_GUARD_SIZE'] = 'small'
@@ -1040,12 +1149,12 @@ class WorkspaceInputsTest(RequiredFixture):
                     for mode, size in (('required', '^small$'), ('larger', '^(medium|large|enormous)$')):
                         selected = related and mode == 'required'
                         result = self.select(head, rows, mode=(mode,))
-                        expected = [guard] if selected else []
+                        expected = [*guards] if selected else []
                         if path == 'packages/daemon/docker/worker.Dockerfile' and mode == 'required':
                             expected += ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
                         self.assertEqual(expected, result.stdout.splitlines())
                         query = (self.root / 'query').read_text()
-                        self.assertEqual(related, guard in query)
+                        self.assertEqual([related] * len(guards), [guard in query for guard in guards])
                         self.assertIn(f'attr(size, "{size}"', query)
                         self.assertNotIn('//bazel/go:*', query)
                         self.assertNotIn('//...', query)
