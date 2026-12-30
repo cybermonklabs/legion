@@ -549,7 +549,7 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 		{name: "its project was lost", life: time.Hour, want: &refused,
 			later: func(rig *relaySocketRig, session, token string) {
 				answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour)
-				answer.OmittedProjects = []string{relaySocketProject}
+				answer.IssuedProjects, answer.Projects = []string{relaySocketProject}, []string{}
 				rig.broker.Says(token, answer)
 			}},
 		{name: "its session changed", life: time.Hour, want: &refused,
