@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -213,6 +215,25 @@ func TestAStoppedCallIsNotShownAsRunning(t *testing.T) {
 assistant
   bash { "command": "sleep 60" } "sleep 60"
 result c1 failed: Stopped before it ended.`)
+}
+
+func TestAStopEndsTheCallThatCameBeforeTheStartOfItsTurn(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), person("d1", "Watch the build."),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"monitor","title":"the build","status":"pending","rawInput":{"job":"build"}}`,
+		turnEnded("t1", "end_turn"),
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"bash","title":"sleep 60","status":"pending","rawInput":{"command":"sleep 60"}}`,
+		turnStarted("t2"),
+		turnEnded("t2", "cancelled"),
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d1)
+  text: Watch the build.
+assistant
+  monitor { "job": "build" } "the build"
+assistant
+  bash { "command": "sleep 60" } "sleep 60"
+result c2 failed: Stopped before it ended.`)
 }
 
 func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
@@ -443,7 +464,9 @@ func longConversation() []string {
 		}
 		if i%6 == 5 {
 			lines = append(lines, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":"o%d","name":"Bash","rawInput":{"command":"wait"},"status":"pending"}`, i),
-				person(fmt.Sprint("w", i), "Wait."), said(fmt.Sprint("w", i), "I wait."), person(fmt.Sprint("x", i), "Stop."), turnEnded(turn, "cancelled"))
+				person(fmt.Sprint("w", i), "Wait."), said(fmt.Sprint("w", i), "I wait."), person(fmt.Sprint("x", i), "Stop."), turnEnded(turn, "cancelled"),
+				fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":"e%d","name":"Bash","rawInput":{"command":"early"},"status":"pending"}`, i),
+				turnStarted(fmt.Sprint("own", i)), said(fmt.Sprint("own", i), "By myself."), turnEnded(fmt.Sprint("own", i), "cancelled"))
 			continue
 		}
 		lines = append(lines, said(fmt.Sprint("z", i), "Answer "), said(fmt.Sprint("z", i), fmt.Sprint(i)), turnEnded(turn, "end_turn"))
@@ -854,6 +877,198 @@ func TestALongOutputIsNotReadToItsStart(t *testing.T) {
 	earlier, _ := page(t, source, *replay.Earlier)
 	if text := shown.apply(earlier).text(); !strings.Contains(text, "I run it.") || !strings.Contains(text, `bash { "command": "make" }`) || len(shown.results) != 1 {
 		t.Errorf("with the earlier rows the page shows\n%.900s", text)
+	}
+}
+
+func TestAStopEndsEveryCallOfALongTurn(t *testing.T) {
+	const beforeOpen, whileOpen, afterEarlierRows, andReadingFails = 0, 1, 2, 3
+	for name, stopped := range map[string]int{
+		"before a page opens": beforeOpen, "while a page is open": whileOpen, "after a page read the earlier rows": afterEarlierRows,
+		"after that, and the launcher refuses once": andReadingFails,
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, turnStarted("t0"), asked("watch"), turnEnded("t0", "end_turn"),
+				turnStarted("t1"), said("m1", "I run them."), asked("noisy"), asked("silent"), asked("done"))
+			for i := range 170 {
+				l.say(programSession, printed("noisy", strings.Repeat("x", 64<<10)))
+				if i == 150 {
+					l.say(programSession, printed("watch", "tick"))
+				}
+				if i == 60 {
+					l.say(programSession, `{"sessionUpdate":"tool_call_update","toolCallId":"done","status":"completed"}`)
+				}
+			}
+			source := newSource(t, l, agentstream.NewMemory())
+			viewer := watch(t, source)
+			if stopped == beforeOpen {
+				l.say(programSession, turnEnded("t1", "cancelled"))
+			}
+			replay := viewer.replay()
+			shown := newScreen(t).apply(replay.Frames)
+			if replay.Earlier == nil {
+				t.Fatal("the replay does not say that there is more")
+			}
+			earlier := *replay.Earlier
+			if stopped >= afterEarlierRows {
+				if failed := failedCalls(t, shown, source, earlier); len(failed) != 0 {
+					t.Errorf("before the stop the pages say that %q failed", failed)
+				}
+				earlier = ""
+			}
+			if stopped == andReadingFails {
+				l.mu.Lock()
+				l.refusals = 1
+				l.mu.Unlock()
+				l.say(programSession, turnEnded("t1", "cancelled"))
+				testwait.Eventually(t, "the view ends when it cannot read back", func() bool {
+					viewer.mu.Lock()
+					defer viewer.mu.Unlock()
+					return viewer.ended == 1
+				})
+				viewer.stop()
+				shown.apply(watch(t, source).replay().Frames)
+			} else if stopped != beforeOpen {
+				l.say(programSession, turnEnded("t1", "cancelled"))
+				viewer.waitFor("the end of the turn", shown, func() bool { return shown.state["turn"]["running"] == false })
+			}
+			if failed := failedCalls(t, shown, source, earlier); !slices.Equal(failed, []string{"noisy", "silent"}) {
+				t.Errorf("the page and its earlier rows say that %q failed", failed)
+			}
+			if text := shown.text(); !strings.Contains(text, "result silent failed: Stopped before it ended.") || !strings.Contains(text, "result done") {
+				t.Errorf("the page shows\n%.900s", text)
+			}
+		})
+	}
+}
+
+func TestAStopEndsNoCallOfAnEarlierTurn(t *testing.T) {
+	for name, open := range map[string]bool{"before a page opens": false, "while a page is open": true} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.partBytes = 600
+			for _, turn := range []string{"t1", "t2"} {
+				l.say(programSession, turnStarted(turn))
+				if turn == "t1" {
+					l.say(programSession, asked("watch"))
+				}
+				for i := range 8 {
+					l.say(programSession, person(fmt.Sprint(turn, "d", i), "More."), said(fmt.Sprint(turn, "m", i), "Yes."))
+				}
+				if turn == "t1" {
+					l.say(programSession, turnEnded(turn, "end_turn"))
+				}
+			}
+			source := newSource(t, l, agentstream.NewMemory())
+			source.rows = 2
+			viewer := watch(t, source)
+			stop := []string{turnEnded("t2", "cancelled"), person("d3", "Next")}
+			if !open {
+				l.say(programSession, stop...)
+			}
+			replay := viewer.replay()
+			shown := newScreen(t).apply(replay.Frames)
+			if open {
+				l.say(programSession, stop...)
+				viewer.waitFor("the message after the stop", shown, func() bool { return strings.Contains(shown.text(), "Next") })
+			}
+			if failed := failedCalls(t, shown, source, *replay.Earlier); len(failed) != 0 || !strings.Contains(shown.text(), `"watch"`) {
+				t.Errorf("%q failed, and the page shows\n%s", failed, shown.text())
+			}
+		})
+	}
+}
+
+func TestAStopEndsMoreCallsThanAPageHolds(t *testing.T) {
+	for name, partBytes := range map[string]int{"all in one read": 1 << 20, "with calls that began before the lines read": 4000} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.partBytes = partBytes
+			l.say(programSession, turnStarted("t1"), said("m1", "I run them."))
+			for i := range 605 {
+				l.say(programSession, asked(fmt.Sprint("c", i)))
+			}
+			l.say(programSession, turnEnded("t1", "cancelled"))
+			source := newSource(t, l, agentstream.NewMemory())
+			replay := watch(t, source).replay()
+			shown := newScreen(t).apply(replay.Frames)
+			if failed := failedCalls(t, shown, source, *replay.Earlier); len(failed) != 605 {
+				t.Errorf("%d of 605 calls ended with the stop", len(failed))
+			}
+			if got := strings.Count(shown.text(), "  bash "); got != 605 {
+				t.Errorf("%d calls of 605", got)
+			}
+		})
+	}
+}
+
+func asked(call string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":"bash","status":"pending","rawInput":{"command":%q}}`, call, call)
+}
+
+func failedCalls(t *testing.T, shown *screen, source *Source, before string) []string {
+	t.Helper()
+	failed := map[string]bool{}
+	for id, frame := range shown.results {
+		failed[id] = frame.Result.IsError
+	}
+	for before != "" {
+		frames, earlier := page(t, source, before)
+		if earlier == before {
+			t.Fatalf("the page before %q names itself", before)
+		}
+		before = earlier
+		shown.apply(frames)
+		for _, raw := range frames {
+			var frame shownFrame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				t.Fatal(err)
+			}
+			if frame.Kind == "tool-result" {
+				failed[frame.Result.ID] = failed[frame.Result.ID] || frame.Result.IsError
+			}
+		}
+	}
+	maps.DeleteFunc(failed, func(_ string, isError bool) bool { return !isError })
+	return slices.Sorted(maps.Keys(failed))
+}
+
+func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
+	for name, row := range map[string]struct {
+		before, after int64
+		want          string
+	}{
+		"before a page opened":                    {4, 4, "Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
+		"while a page is open":                    {0, 4, "Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
+		"all that are earlier than an open page":  {0, 8, "Ask 5 Answer 5 Ask 6 Answer 6"},
+		"and some of those that the page has too": {0, 10, "Ask 5 Answer 5 Ask 6 Answer 6"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			for i := range 6 {
+				l.say(programSession, person(fmt.Sprint("d", i+1), fmt.Sprint("Ask ", i+1)), said(fmt.Sprint("m", i+1), fmt.Sprint("Answer ", i+1)))
+			}
+			l.drop(row.before)
+			source := newSource(t, l, agentstream.NewMemory())
+			source.rows = 4
+			replay := watch(t, source).replay()
+			if replay.Earlier == nil {
+				t.Fatal("the replay does not say that there is more")
+			}
+			l.drop(row.after)
+			shown := newScreen(t).apply(replay.Frames)
+			for before := *replay.Earlier; before != ""; {
+				frames, earlier := page(t, source, before)
+				if earlier == before {
+					t.Fatalf("the page before %q names itself", before)
+				}
+				shown.apply(frames)
+				before = earlier
+			}
+			if got := strings.Join(regexp.MustCompile("(Ask|Answer) [0-9]").FindAllString(shown.text(), -1), " "); got != row.want {
+				t.Errorf("the whole conversation is %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 
