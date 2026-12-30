@@ -41,7 +41,6 @@ type admissionIssuesLive struct {
 	accepting                string
 	acceptingPR              int
 	architect                *admissionIssuesArchitect
-	seq                      int
 }
 
 type admissionIssuesArchitect struct {
@@ -71,7 +70,7 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	r := &admissionIssuesLive{
 		liveProof: proof, rt: rt, built: &built{},
 		root: proof.cfg.Project + "-1", childOne: proof.cfg.Project + "-2", childTwo: proof.cfg.Project + "-3",
-		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1, seq: 1,
+		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1,
 	}
 	r.seedTrees()
 	o := fakeRuntime(r.rt, r.built)
@@ -113,6 +112,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, true)
+		r.board.feed(child, 1)
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
@@ -331,8 +331,9 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 		r.publishStatus(child, "todo", r.root, r.architect.session)
 	}
 
-	state := r.waitForState("both children holding a slot", func(state api.State) bool {
-		return slices.Equal(holders(state), []string{r.childOne, r.childTwo})
+	state := r.waitForState("both children holding a slot and started past admission", func(state api.State) bool {
+		return slices.Equal(holders(state), []string{r.childOne, r.childTwo}) &&
+			state.Issues[r.childOne].Phase != phase.Admitted && state.Issues[r.childTwo].Phase != phase.Admitted
 	})
 	for _, child := range []string{r.childOne, r.childTwo} {
 		got := state.Issues[child]
@@ -405,18 +406,20 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, true)
-	r.seq++
 	actor := map[string]string{"kind": "session", "id": session}
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
-		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
-			"labels": liveDispatchLabels(true), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"changed": []string{"status"},
-		},
+	seq, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
+		return map[string]any{
+			"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+			"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"payload": map[string]any{
+				"key": key, "status": status, "title": key, "parent": parent, "rank": "U",
+				"labels": liveDispatchLabels(true), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+				"changed": []string{"status"},
+			},
+		}
 	})
-	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)
+	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", eventID, string(stored))
+	r.note("drove Dispatch's own event of that write: %s is %s under %s at its revision %d, actor %s", key, status, parent, seq, session)
 }
 
 func (r *admissionIssuesLive) sendBackFromAccepting() {
