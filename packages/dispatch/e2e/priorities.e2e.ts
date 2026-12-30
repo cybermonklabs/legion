@@ -2107,6 +2107,55 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
+test("a table drawn before the page's font arrives takes the widths of that font once it does", async ({
+  browser,
+}) => {
+  await createProject({ key: "OPS", name: "Operations" });
+  await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
+  const issue = await createIssue({ project: "OPS", title: "Write the weekly report" });
+  await patchIssue(issue.key, { status: "in_progress" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const release = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(/\/InterVariable-subset[^/]*\.woff2$/, async (route) => {
+      held++;
+      await release.promise;
+      await route.continue();
+    });
+    await page.setViewportSize(DESKTOP);
+    await page.goto(PRIORITIES_PATH);
+    await chooseTab(page, "none");
+    const table = page.getByRole("table", { exact: true, name: NO_PRIORITY_TABLE });
+    await expect(table.locator(`tr[data-issue-row][aria-label^="${issue.key} "]`)).toBeVisible();
+    const widths = (when: string) =>
+      settledValue(`the column widths ${when}`, () =>
+        table
+          .locator("thead th[data-column]")
+          .evaluateAll((headers) =>
+            headers.map((header) => [
+              header.getAttribute("data-column"),
+              header.getBoundingClientRect().width,
+            ])
+          )
+      );
+    const early = await widths("before the font");
+    expect(held, "UNKNOWN: the page asked for no font").toBeGreaterThan(0);
+    release.resolve();
+    await page.evaluate(() => document.fonts.ready);
+    const late = await widths("after the font");
+    await page.setViewportSize({ ...DESKTOP, width: DESKTOP.width + 1 });
+    await widths("in a window 1 px wider");
+    await page.setViewportSize(DESKTOP);
+    const measured = await widths("measured again in the font");
+    expect(measured, "UNKNOWN: both fonts give the same widths").not.toEqual(early);
+    expect(late).toEqual(measured);
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("on a phone 360 px wide the status strip under a priority's work draws every status's name whole in its legend", async ({
   browser,

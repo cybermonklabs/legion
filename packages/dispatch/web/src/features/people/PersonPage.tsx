@@ -95,7 +95,7 @@ export function PersonPage(): ReactNode {
                   source={textSourceOf(
                     textSourceKind(row.kind),
                     row.id,
-                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key,
+                    parseIssuePath(row.href)?.key,
                     row.question_document
                   )}
                   surface="person-node-title"
