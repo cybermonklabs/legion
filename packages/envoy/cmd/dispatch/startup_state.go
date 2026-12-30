@@ -155,6 +155,7 @@ type startupState struct {
 }
 
 type startupWakes struct {
+	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing, ciReconcile                            <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
