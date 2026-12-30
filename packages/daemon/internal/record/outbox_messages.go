@@ -129,7 +129,7 @@ func parseRowAt(part string) (row int64, createdAt time.Time, refusals int, ok b
 	if row, ok = keyNumber(digits); !ok {
 		return 0, time.Time{}, 0, false
 	}
-	if !timed && refusals > 0 {
+	if refusals > 0 {
 		return 0, time.Time{}, 0, false
 	}
 	if !timed {
