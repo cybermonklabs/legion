@@ -461,6 +461,16 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, outsideTake.Plain)
 	require.False(t, outsideTake.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
+	for input, item := range map[string]string{"signingKeys": "DispatchSigningKey", "agentTokenSecrets": "DispatchSecretKey"} {
+		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
+		require.Equal(t, "#/types/envoy-infra:gcp:"+item, dispatch.InputProperties[input].Items.Ref, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	for _, input := range []string{"pushKeySecretName", "pushKeySecretKey", "signInClientSecretName", "signInClientSecretKey", "listenerSharedToken"} {
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)
