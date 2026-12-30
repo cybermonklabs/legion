@@ -147,6 +147,34 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	return workspace, nil
 }
 
+const (
+	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
+	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
+)
+
+// A pod can start several roles for the same outside repository. Hold the existing working
+// copy lock even before its repository has a git directory of its own to lock.
+func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request) (Workspace, error) {
+	place, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(place.Dir), 0o755); err != nil {
+		return Workspace{}, err
+	}
+	unlock, err := lockTaskCopy(ctx, place.Dir, request.Log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlock()
+	unprovisioned, err := Unprovisioned(ctx, run, place)
+	if err != nil || unprovisioned == "" {
+		return place, err
+	}
+	request.StoreLock = CloneLock(place.Clone)
+	return Provision(ctx, run, request)
+}
+
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
 	if workspace.Clone != "" {
 		cloneRoot := filepath.Dir(filepath.Dir(workspace.Clone))
@@ -507,6 +535,25 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, err
 	} else if !cloned {
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
+	}
+	if restore {
+		if exists, err := pathExists(task.Dir); err != nil {
+			return Workspace{}, err
+		} else if !exists {
+			rows, err := readBookmark(ctx, run, task, task.Bookmark)
+			if err != nil {
+				return Workspace{}, err
+			}
+			if !rows.origin.present {
+				return Workspace{}, nil
+			}
+			if err := workspaceBookmarkRefusal(task, rows); err != nil {
+				return Workspace{}, err
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+		return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
 	}
 
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)

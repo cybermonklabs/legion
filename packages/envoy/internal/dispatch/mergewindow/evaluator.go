@@ -36,10 +36,8 @@ const (
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	postSendBy            = time.Minute
-	postSettled           = 2 * time.Minute
 	githubWorks           = 10 * time.Second
-	clockSkew             = 5 * time.Second
-	createLands           = githubWorks + clockSkew
+	createLands           = githubWorks + GitHubClockSkew
 	createHeld            = postSendBy + createLands
 	questionsPerRequest   = 64
 	requestsAtOnce        = 4
@@ -48,7 +46,13 @@ const (
 	verdictRules          = 22
 )
 
-const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
+// GitHubClockSkew is the allowance when comparing local and GitHub timestamps.
+const GitHubClockSkew = 5 * time.Second
+
+// CheckCreateSettledAfter is the interval before a complete check-run listing can settle a lost create.
+const CheckCreateSettledAfter = 2 * time.Minute
+
+const _ = uint64(CheckCreateSettledAfter - postSendBy - githubWorks - GitHubClockSkew)
 
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
@@ -59,6 +63,8 @@ type Evaluator struct {
 	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
 	GitHub         *githubapp.Client
 	Worker         *conflicts.Client
+	ContentsTokens githubapp.RepositoryTokenSource
+	ReadOnly       bool
 	Repos          []string
 	ClaimRepos     []string
 	QueueCaps      QueueCaps
@@ -152,7 +158,7 @@ func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass fun
 		return false
 	}
 	defer e.leaseMu.Unlock()
-	return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
+	return duty.ExclusiveOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, pass)
 }
 
 func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
@@ -163,7 +169,7 @@ func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass fun
 	}
 	defer e.leaseMu.Unlock()
 	var err error
-	ran := duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+	ran := duty.ExclusiveOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
 		err = pass(ctx)
 	})
 	if err == nil && ctx.Err() != nil {
@@ -179,7 +185,9 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
 	labels := e.newLabelBudget()
-	e.removeOwnLabels(ctx, lease, &labels)
+	if !e.ReadOnly {
+		e.removeOwnLabels(ctx, lease, &labels)
+	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -197,6 +205,16 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 			}
 		}
 		members = append(members, m)
+	}
+	if e.ReadOnly {
+		for _, m := range members {
+			next = sooner(next, m.wake)
+			if m.class == classDue {
+				_, due := e.judge(lease, m, nil, nil)
+				next = sooner(next, due)
+			}
+		}
+		return next
 	}
 	groups := e.installations(lease, members)
 	for _, m := range members {
@@ -413,7 +431,8 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 }
 
 type publication struct {
-	peerWake time.Time
+	peerWake      time.Time
+	resultsUnread bool
 	*member
 	journal          publicationJournal
 	appID            int64
@@ -491,7 +510,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if recordedInput == "" {
 		recordedInput = state.completed
 	}
-	mintHeld := m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
+	mintHeld := !e.ReadOnly && m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
 	switch {
 	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
 		m.class = classDue
@@ -503,22 +522,19 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		}
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
 		m.class, m.wake = classHeld, sooner(m.wake, state.retryAt)
-	case mintHeld:
-		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	default:
 		m.class = classDue
 	}
-	if state.pending != m.fingerprint {
+	if state.pending != m.fingerprint && state.completed != m.fingerprint {
 		state.failures = 0
 	}
-	if len(m.undecided) > 0 && (m.class == classCurrent || m.class == classHeld) {
-		switch {
-		case state.decided == m.fingerprint:
-			m.fill = true
-		case m.class == classCurrent:
-			m.class = classDue
-		}
+	if len(m.undecided) > 0 && state.decided != m.fingerprint && m.class == classCurrent {
+		m.class = classDue
 	}
+	if mintHeld && m.class == classDue {
+		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
+	}
+	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
 }
 
@@ -526,14 +542,14 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
 	}
 	settle := func(due time.Time) time.Time {
 		m.logPass()
-		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures, nil)
+		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures, false, nil)
 	}
 	if m.mintErr != nil {
 		e.logMintFailure(log, m.repo, m.mintErr)
@@ -545,8 +561,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	defer cancel()
 	fetch := ""
 	if e.Worker != nil && len(s.PullRequests) > 0 && s.BaseSHA != "" {
+		token := e.GitHub.RepositoryContentsToken
+		if e.ReadOnly {
+			token = e.readOnlyContentsToken
+		}
 		var err error
-		fetch, err = e.repoToken(workerCtx, m.owner, m.name, m.repo, &e.fetchTokens, e.GitHub.RepositoryContentsToken)
+		fetch, err = e.repoToken(workerCtx, m.owner, m.name, m.repo, &e.fetchTokens, token)
 		if err != nil {
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
@@ -557,7 +577,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.approvalCarry = carry
 		w = newWindow(s)
 	}
+	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
+		for _, take := range takes {
+			resultsUnread = resultsUnread || take.ResultsUnread
+		}
 		bot := *s.Bot
 		bot.Takes = takes
 		s.Bot = &bot
@@ -580,10 +604,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
-		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
+	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if decisionErr != nil {
+		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
-			peerWake, peerErr = time.Time{}, err
+			peerWake, peerErr = time.Time{}, decisionErr
 			for i := range evaluation.Heads {
 				for j := range evaluation.Heads[i].PullRequests {
 					evaluation.Heads[i].PullRequests[j].PeerReadUntil = time.Time{}
@@ -592,6 +617,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	} else if !peerWake.IsZero() {
 		keepPeerReadPublications(s, evaluation, decisionAt)
+	}
+	if e.ReadOnly {
+		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
+		m.logPass()
+		done := asked && carryRead && peerErr == nil && decisionErr == nil
+		return nil, e.finishPass(lease, m.repo, m.fingerprint, done, peerWake, m.state.failures, resultsUnread, w.stackLending())
 	}
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
@@ -608,11 +639,25 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, peerWake: peerWake, resultsUnread: resultsUnread}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
 	return p, time.Time{}
+}
+
+func (e *Evaluator) readOnlyContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	if e.ContentsTokens == nil {
+		return "", time.Time{}, errors.New("the broker Contents token source is not configured")
+	}
+	token, installation, expires, err := e.ContentsTokens(ctx, owner, repo)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if token == "" || installation <= 0 || !expires.After(e.clock().Now()) {
+		return "", time.Time{}, errors.New("the broker Contents token source returned no live installation token")
+	}
+	return token, expires, nil
 }
 
 func (e *Evaluator) end(p *publication) time.Time {
@@ -629,16 +674,19 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	due := p.due
-	if p.all {
-		due = p.peerWake
-	} else if !p.peerWake.IsZero() {
-		if due.IsZero() {
-			due = p.now.Add(passRetryAfter(p.state.failures))
-		}
-		due = sooner(due, p.peerWake)
+	due, wake, retry := p.due, p.peerWake, e.clock().Now().Add(passRetryAfter(p.state.failures))
+	if p.resultsUnread {
+		wake = sooner(wake, retry)
 	}
-	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.lending)
+	if p.all {
+		due = wake
+	} else if !wake.IsZero() {
+		if due.IsZero() {
+			due = retry
+		}
+		due = sooner(due, wake)
+	}
+	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.resultsUnread, p.lending)
 }
 
 func (e *Evaluator) logMintFailure(log *slog.Logger, repo string, err error) {

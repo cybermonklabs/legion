@@ -69,7 +69,7 @@ func withWrittenReply(replies []model.Comment, written model.Comment) []model.Co
 func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestionKind string) docs.MarkRecord {
 	record := docs.MarkRecord{
 		Kind:      "comment",
-		By:        docs.ActorRef(comment.Author),
+		By:        docs.MarkWriter(comment.Author),
 		CreatedAt: timestampValue(comment.CreatedAt),
 		Text:      comment.Body,
 		Resolved:  comment.Resolved,
@@ -77,7 +77,7 @@ func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestio
 	}
 	for _, reply := range replies {
 		record.Replies = append(record.Replies, docs.MarkReply{
-			By:   docs.ActorRef(reply.Author),
+			By:   docs.MarkWriter(reply.Author),
 			Text: reply.Body,
 			At:   timestampValue(reply.CreatedAt),
 		})
@@ -227,6 +227,9 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 			return nil, fmt.Errorf("load refreshed comment %q: %w", comment.ID, err)
 		}
 		row = hydrated[0]
+		for index := range row.Deliveries {
+			row.Deliveries[index].FirstTriedAt, row.Deliveries[index].StoppedAt = nil, nil
+		}
 	}
 	anchor := *comment.Anchor
 	var payload model.CommentEventPayload

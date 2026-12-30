@@ -36,6 +36,7 @@ const tables = [
   "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
+  "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
   "ci_event_gaps",
@@ -80,6 +81,7 @@ const tables = [
   "doc_checkpoints",
   "doc_snapshots",
   "doc_updates",
+  "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
   "artifacts",
@@ -111,7 +113,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -135,7 +136,6 @@ const tables = [
   "route_roster",
   "access_groups",
   "machine_login_revocations",
-  "broker_revocations",
   "dpop_proofs",
   "going_requests",
   "spec_check_results",
@@ -194,6 +194,10 @@ const tables = [
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
   "outbox_role_copy_expiries",
+  "event_recipients",
+  "event_recipients_written",
+  "event_recipients_catch_up",
+  "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
@@ -211,8 +215,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -288,8 +290,6 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
-const keptRetiredFill =
-  "the record of a one-time fill this build neither runs nor reads: the build before it reads the record, so the reset leaves it as its migration or that build wrote it";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -333,28 +333,15 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  embeddings_project_key_backfill: keptRetiredFill,
-  search_items_fill: keptRetiredFill,
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
-    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
-  priority_members_fill: keptRetiredFill,
-  priority_members_fields_fill: keptRetiredFill,
-  priority_members_order_fill: keptRetiredFill,
-  issue_resolved_fill: keptRetiredFill,
+    "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  document_search_backfill: keptRetiredFill,
-  issue_sessions_fill: keptRetiredFill,
-  session_titles_backfill: keptRetiredFill,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled: keptRetiredFill,
-  parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
-  access_events_scrubbed:
-    "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",

@@ -135,7 +135,7 @@ Every word of that line is judged by one rule: it is an option this reader knows
 The value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit, and no UNKNOWN ever shows a value.
 The count of words the line held is recorded beside the options: a list of no option says nothing unless a reader knows how many words it is out of. The count is of both lines together, the parsed one and the words the canonical one adds to it, so it is at least as large as either.
 Where the events hold neither line, the run says nothing about whether it left tests out by name, and that is UNKNOWN; where they hold one of the two, the options are read from it and the line that is missing is named.
-An option this repository starts to pass, in `.bazelrc`, `.github/actions/setup-bazel` or `bazel/full-suite.sh`, makes every inventory and every observation UNKNOWN until `evidence.py` classifies it; `tools/testkeys/ci.go` reads the same line by the same rule.
+An option this repository starts to pass, in `.bazelrc`, `.github/actions/setup-bazel` or `bazel/full-suite.sh`, makes every inventory and every observation UNKNOWN until `evidence.py` classifies it.
 
 ### `compare`
 

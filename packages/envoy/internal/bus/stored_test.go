@@ -60,6 +60,78 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
+func TestAReadTakesNothingFromAStreamThatEndsBehindItsReach(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const subject = "notifications.agent.ses_reach"
+	ack, err := client.JS().Publish(subject, []byte("{}"))
+	if err != nil {
+		t.Fatalf("publish on %s: %v", subject, err)
+	}
+	for _, row := range []struct {
+		name  string
+		reach []uint64
+		miss  error
+	}{
+		{"the stream's own end", []uint64{ack.Sequence}, nats.ErrMsgNotFound},
+		{"past the stream's end", []uint64{ack.Sequence + 1}, ErrStreamWentBack},
+		{"past the stream's end, then a nearer one", []uint64{ack.Sequence + 1, 1}, ErrStreamWentBack},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			for _, reach := range row.reach {
+				ctx = WithStreamReach(ctx, reach)
+			}
+			wentBack := func(err error) bool { return errors.Is(err, ErrStreamWentBack) == (row.miss == ErrStreamWentBack) }
+			if _, err := client.NextStoredMessage(ctx, subject, ack.Sequence+1); !errors.Is(err, row.miss) {
+				t.Errorf("a read past the subject's end answered %v, want %v", err, row.miss)
+			}
+			if _, _, err := client.StoredSubjects(ctx, subject); !wentBack(err) {
+				t.Errorf("the list of the subject answered %v", err)
+			}
+			if _, err := client.LastStoredSequence(ctx, subject); !wentBack(err) {
+				t.Errorf("the read of the subject's end answered %v", err)
+			}
+			if stored, err := client.NextStoredMessage(ctx, subject, 1); err != nil || stored.Sequence != ack.Sequence {
+				t.Errorf("a message that the server holds answered %d, %v; want it, at %d", stored.Sequence, err, ack.Sequence)
+			}
+		})
+	}
+}
+
+func TestFirstSequenceSinceReadsEverySubjectFromATime(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	var stored []StoredMessage
+	for _, subject := range []string{"notifications.agent.ses_since_a", "notifications.dispatch.issue.KEY-1.ask.opened"} {
+		if _, err := client.JS().Publish(subject, []byte("{}")); err != nil {
+			t.Fatalf("publish on %s: %v", subject, err)
+		}
+		message, err := client.LastStoredMessage(ctx, subject)
+		if err != nil {
+			t.Fatalf("read the message on %s: %v", subject, err)
+		}
+		stored = append(stored, message)
+	}
+	for _, want := range stored {
+		if got, err := client.FirstSequenceSince(ctx, want.Time); err != nil || got != want.Sequence {
+			t.Errorf("the first message from %s on is at %d, %v; want %d", want.Time, got, err, want.Sequence)
+		}
+	}
+	if got, err := client.FirstSequenceSince(ctx, stored[1].Time.Add(time.Nanosecond)); got != 0 || !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the first message past the stream's end is at %d, %v; want nats.ErrMsgNotFound", got, err)
+	}
+}
+
 func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -91,13 +163,7 @@ func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
 	}
 }
 
-// StoredMessageExists reads the one sequence it is given: true for a message the stream holds,
-// false for one a DeleteMsg removed from inside the stream, though the stream holds the message
-// after it, and false for a sequence past the stream's last. The stream's state counts that hole
-// (sessionStreamState.numDeleted), and counted none before the delete, and so does the read the
-// presence observer makes of it (SessionConsumers.StreamPresence). A read the stream does not
-// answer with a message or its absence proves nothing, and is an error: here, with no stream.
-func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
+func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	var stored []uint64
@@ -119,25 +185,27 @@ func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
-		what string
-		seq  uint64
-		want bool
+		what      string
+		seq       uint64
+		want      bool
+		wantError bool
 	}{
-		{"the first message", stored[0], true},
-		{"the message deleted from inside the stream", stored[1], false},
-		{"the last message", stored[2], true},
-		{"the sequence past the stream's last", stored[2] + 1, false},
+		{"the first message", stored[0], true, false},
+		{"the message deleted from inside the stream", stored[1], false, false},
+		{"the last message", stored[2], true, false},
+		{"the sequence past the stream's last", stored[2] + 1, false, true},
 	} {
-		if exists, err := owner.StoredMessageExists(ctx, read.seq); err != nil || exists != read.want {
-			t.Errorf("StoredMessageExists of %s, %d = %t, %v; want %t", read.what, read.seq, exists, err, read.want)
+		result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
+		if (result.Err != nil) != read.wantError || (result.Presence == SequencePresent) != read.want {
+			t.Errorf("ReadSequencePresence of %s, %d = %+v; want present=%t, error=%t", read.what, read.seq, result, read.want, read.wantError)
 		}
 	}
-
 	if err := owner.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	if exists, err := owner.StoredMessageExists(ctx, stored[0]); !errors.Is(err, nats.ErrStreamNotFound) || exists {
-		t.Fatalf("StoredMessageExists without the stream = %t, %v; want false and nats.ErrStreamNotFound", exists, err)
+	result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
+	if !errors.Is(result.Err, nats.ErrStreamNotFound) || result.Presence != SequenceUnknown {
+		t.Fatalf("ReadSequencePresence without the stream = %+v; want unresolved nats.ErrStreamNotFound", result)
 	}
 }
 

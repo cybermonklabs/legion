@@ -135,7 +135,10 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			return
 		}
 	}
-	verdict := cfg.privateProjects.handOffVerdict(message.scope(sessionID))
+	verdict := framePasses()
+	if cfg.privateProjects != nil {
+		verdict = cfg.privateProjects.handOffVerdict(message.scope(sessionID))
+	}
 	if metadata := message.metadata; verdict.action == frameGiveBack && metadata != nil && metadata.NumDelivered < consumerMaxDeliver {
 		cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
 		sendAgentMessageBack(cfg, message, item, sessionID)

@@ -18,12 +18,15 @@ The dialect follows the URL scheme; Legion delivers Postgres.
 
 ## What Oh My Pi creates
 
-On the first start with `sql`, Oh My Pi's own `SqlSessionStorage` runs `CREATE TABLE IF NOT EXISTS omp_session_files` (columns `path TEXT PRIMARY KEY`, `content TEXT NOT NULL`, `mtime_ms BIGINT NOT NULL`, `title TEXT`, `title_source TEXT`, `title_updated_at TEXT`, `byte_len BIGINT`) and warms its index from every row.
+On the first start with `sql`, Oh My Pi's own `SqlSessionStorage` runs `CREATE TABLE IF NOT EXISTS omp_session_files` (columns `path TEXT PRIMARY KEY`, `content TEXT NOT NULL`, `mtime_ms BIGINT NOT NULL`, `title TEXT`, `title_source TEXT`, `title_updated_at TEXT`, `byte_len BIGINT`), but loads no index rows until a caller asks for a scope.
 It also makes `omp_session_leases` (one row per session a live process holds: `session_id`, `holder`, `host`, `pid`, `acquired_at`, `heartbeat_at`) and its index `omp_session_leases_holder` where they are missing, as whichever login starts it; a login that owns no table needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on that table, and its owner makes it first so that no agent login owns it (`docs/session.md` of the pinned tag gives the statements).
 It also makes the blob table `omp_session_files_blobs` (one row per image a session names and cannot draw again: `sha256`, `content`, `byte_len`, `mime_type`, `created_ms`) and the reference table `omp_session_files_refs` (`path`, `sha256`) with its index `omp_session_files_rhash` on `sha256` the same way, and it refuses to start unless the reference table has an index on `sha256` and its login holds `INSERT`, `UPDATE` and `DELETE` on both tables.
-If the pod's session login cannot create tables, make all of the session tables as their owner first.
+It also makes the id table `omp_session_files_ids` (`path`, `session_id`: one row per stored file whose session header names an id) with its index `omp_session_files_sid` on `session_id`, where its login may create them.
+A login that does not own that table needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on it.
+Oh My Pi fills in no row for a file that was there before the table.
+If the pod's session login cannot create tables, make all of the session tables as their owner first, `omp_session_files_ids` and its index `omp_session_files_sid` among them.
 Set `OMP_SESSION_SQL_CREATE_TABLE: "0"` in `runtime.kubernetes.pod.env`.
-Then neither Oh My Pi nor the Claude Code session keeper sends a `CREATE` statement, and startup refuses a missing table by name.
+Then neither Oh My Pi nor the Claude Code session keeper sends a `CREATE` statement, and startup refuses a missing table by name, except the id table: without it Oh My Pi and Legion find a session by its file's name.
 Legion manages no schema and no migration: the tables are Oh My Pi's.
 One row is one session; `path` is the same string the session would have had as a file, `content` is the JSONL transcript.
 
@@ -35,9 +38,12 @@ The second child keeps that `ompSessionFile` field and carries the row path in i
 The key embeds the home-relative sessions root, so the resuming pod must carry the same two `OMP_SESSION_*` variables and the same `HOME` (and `OMP_PROFILE`) as the pod that wrote it, and the same `OMP_CONFIG_ROOT` or none: that variable replaces the home-relative root.
 Nothing else about the resume's path changes: the daemon already relaunches a dead worker with `--resume=<recorded session file>`.
 
-The session store holds a lease per session, and a resume of a session another live process still holds waits up to 35 seconds for it and then moves the process onto a new session id, which the daemon never recorded.
-So every launch that resumes a recorded Oh My Pi session carries `OMP_SESSION_EXCLUSIVE=1`, in the generation's start command alone (a tmux pane carries it as one of its `-e` pairs), and a fresh launch or a Claude Code role carries nothing of it.
-Under it that resume exits non-zero after the wait and moves nothing, and a lease lost or a session another writer replaced ends the process rather than moving it.
+When an Oh My Pi resume finds another live process holding the session lease, it waits up to 35 seconds for the lease to become available.
+Every Oh My Pi launch that resumes a recorded session carries `OMP_SESSION_EXCLUSIVE=1`.
+A sandbox also sets it when the daemon assigns the ID for a fresh Oh My Pi session.
+The variable goes in the generation's start command, or in a `-e` pair for a tmux pane.
+With the variable set, Oh My Pi exits if the lease stays held at resume, if it loses its lease, or if another writer replaces its transcript.
+Once a role has registered its session, the supervisor can relaunch it with the recorded ID.
 A process that ends on SIGTERM or SIGINT gives its lease back before it exits, so a resume after an ordinary stop waits for no lease: measured on 2026-11-19 on `18.18.6-sami.20261119-162325` in an issue pod, an exclusive resume launched right after its holder ended on SIGTERM finished a one-turn run 4.0 and 4.8 seconds after its launch in two runs, and an RPC resume answered `get_state` 7.0 seconds after its launch in one, where the holder's own first start had taken 3.9 seconds.
 A resume after the process that held the session was killed (the memory guard, an out-of-memory kill, a stop grace that ran out) waits, up to 30 seconds after the dead process's last heartbeat, before the agent starts: measured the same way, an exclusive resume launched right after such a kill finished a one-turn run 24.1 and 25.6 seconds after its launch, and an RPC resume answered `get_state` 28.7 seconds after its launch, well inside the registration deadline (`worker_boot_timeout_seconds` × `worker_boot_registration_deadline_intervals`, 360 seconds by default).
 The runtime sets the variable after the operator's: neither `runtime.kubernetes.pod.env` nor `runtime.tmux.pane_env` may name it, and neither runtime's `provider_keys` may name it either.
@@ -93,3 +99,4 @@ Read a role's log from its pod's container while its pod is there; the pod that 
 The Legion plugin (`@sjawhar/pi-legion`) recognises a `task` subagent inside a Legion worker without looking for the parent's transcript on disk:
 its claim session records which session it bootstrapped on the interface the two plugins share, and a later session start in the same process with a different transcript path is a subagent (the check in `packages/pi-shared/src/subagent-session.ts`, which both plugins run).
 Nothing in either plugin reads the two variables, and neither needs any other change for SQL storage.
+The Envoy plugin reads a subagent's transcript for Dispatch's live view through the session's own storage (`sessionManager.getStorage()`), never by opening the path itself, so a transcript in a SQL store reads the same as one in a file.

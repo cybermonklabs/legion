@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -89,70 +88,6 @@ type requestWindow struct {
 	name    string
 	between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
 	want    func(read, now record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal
-}
-
-func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
-	t.Parallel()
-	for _, request := range architectsRequests {
-		windows := []requestWindow{
-			{"control: the request of the record its route read", nil, nil},
-			{"an adoption took the sub-architect's own issue out of the tree", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-				adoptInto(t, pool, engine, "LEGION-209", otherRoot(t, pool))
-			}, func(read, _ record.Issue, _ record.StepEntry, _ intake.Fact) *intake.Refusal {
-				return intake.IssueOutsideTree(read.Key, subArchitect(t, "LEGION-209"), request.name)
-			}},
-			{"a person's todo re-entered the issue at its next generation and its work came back to the same place", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-				personsTodoOnChild(t, pool, engine, "LEGION-211", "LEGION-209")
-				walkTargetToAccepting(t, pool, engine, "LEGION-211")
-			}, func(_, now record.Issue, _ record.StepEntry, fact intake.Fact) *intake.Refusal {
-				return staleGenerationOf(fact, now.Generation)
-			}},
-			{"a move back sent the work back and accepting started again", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-				move(t, pool, engine, "LEGION-211", TriggerBackward, stepPlace(1), record.PhaseRow{})
-				move(t, pool, engine, "LEGION-211", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			}, func(_, _ record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal {
-				return staleEntryOf(fact, nowEntry)
-			}},
-		}
-		if request.name == "sign_off" {
-			windows = append(windows, requestWindow{"a person moved the issue under a sibling's sub-architect, the record as admission writes the re-parent", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-				moved := issueOf(t, pool, engine, "LEGION-211")
-				sibling := "LEGION-210"
-				moved.Parent = &sibling
-				seedIssue(t, pool, moved)
-			}, func(read, _ record.Issue, _ record.StepEntry, _ intake.Fact) *intake.Refusal {
-				return intake.IssueNotOwned(request.name, read.Key, subArchitect(t, "LEGION-209"))
-			}})
-		}
-		for _, window := range windows {
-			t.Run(request.name+": "+window.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				engine := returnEngine()
-				read := subTreeTarget(t, pool, engine)
-				readEntry := openStepOf(t, pool, engine, read.Key)
-				fact := request.fact(subArchitect(t, "LEGION-209"), read, readEntry)
-				if window.between != nil {
-					window.between(t, pool, engine)
-				}
-				before, standingEntry := standingOf(t, pool, engine, read.Key, true), openStepOf(t, pool, engine, read.Key)
-				result := applyFacts(t, pool, engine)("request", fact)
-				after := issueOf(t, pool, engine, read.Key)
-				if window.between == nil {
-					if result.Refusal != nil || !request.moved(after, readOnlyWalk(t, pool, engine, read.Key)) {
-						t.Fatalf("the %s = %+v, and %s stands in %s; want it taken", request.name, result.Refusal, read.Key, after.Phase)
-					}
-					return
-				}
-				want := window.want(read, before.issue, standingEntry, fact)
-				if !reflect.DeepEqual(result.Refusal, want) || !result.Unspent {
-					t.Fatalf("the %s = %+v (unspent %v), want the refusal %+v, unspent", request.name, result.Refusal, result.Unspent, want)
-				}
-				if now := standingOf(t, pool, engine, read.Key, true); !reflect.DeepEqual(now, before) {
-					t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", request.name, read.Key, before, now)
-				}
-			})
-		}
-	}
 }
 
 func staleGenerationOf(fact intake.Fact, now uint64) *intake.Refusal {

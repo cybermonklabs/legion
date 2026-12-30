@@ -7,8 +7,9 @@ description: >-
   .github/scripts/ci-tools.sh and held to the row's digest.
 
   Sets up the repository cache and Linux sandbox. With four R2 inputs from a same-repository run
-  that Dependabot did not start, starts bazel-remote on loopback. Its post step waits for queued
-  uploads. With require-remote-cache, such a run that lacks one of the four fails, naming it.
+  that Dependabot did not start, starts bazel-remote on loopback, and remote-cache-drain ends its
+  work after the job. With require-remote-cache, such a run that lacks one of the four fails,
+  naming it.
   For a job that uses the remote cache, LEGION_PLATFORM identifies the system programs and
   libraries that cacheable tests can read outside their declared tools.
 inputs:

@@ -27,11 +27,11 @@ export const ENVOY_CONTEXT_SYNC_SUBJECT =
   `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
-export const ENVOY_MARK_OWNER_PREFIX = "notifications.envoy.mark.owner." as const;
-export const ENVOY_OWNER_WAKE_PREFIX = "notifications.envoy.ownerwake." as const;
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
+export const ENVOY_CATCHUP_REPLY_TOKEN = "catchup" as const;
+export const ENVOY_HEARTBEAT_VERB = "heartbeat" as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
 export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "listener"] as const;
@@ -184,10 +184,19 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
+/** The most UTF-8 bytes a role holds: the longest role whose mailbox subject fits SUBJECT_MAX_BYTES. */
+export const ENVOY_ROLE_MAX_BYTES =
+  SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}${NO_PROJECT}.`.length;
+
 const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);
+}
+
+/** Whether `role` is one subject token of at most ENVOY_ROLE_MAX_BYTES, a role some project's mailbox subject can name. */
+export function isRole(role: string): boolean {
+  return utf8Bytes(role) <= ENVOY_ROLE_MAX_BYTES && isSubjectToken(role);
 }
 
 export function isNativeSessionId(sid: string): boolean {
@@ -379,6 +388,10 @@ export function dispatchEndpointSubject(endpoint: string, identity: string): str
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_INBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+export function sessionServiceReplyPrefix(sid: string, ctx: string): string {
+  return `${sessionReplyPrefix(sid, ctx)}.${ENVOY_CATCHUP_REPLY_TOKEN}`;
 }
 
 export function copyFenceSubject(partition: number | bigint): string {

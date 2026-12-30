@@ -76,11 +76,11 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
 }
 
 const (
@@ -88,7 +88,7 @@ const (
 	oneSend         = false
 )
 
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
 	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
@@ -120,6 +120,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
+		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
@@ -1275,6 +1276,7 @@ type StreamState struct {
 	FirstSeq   uint64
 	LastSeq    uint64
 	Msgs       uint64
+	LastTime   time.Time
 	Created    time.Time
 	MaxAge     time.Duration
 	FromLeader bool
@@ -1282,7 +1284,7 @@ type StreamState struct {
 
 func (s StreamState) Unchanged(other StreamState) bool {
 	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
-		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs
+		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
@@ -1292,7 +1294,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
+		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
+		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
+			return StreamState{}, MissingStore(name, true, own.holds(name), answer)
+		}
+		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w", kv.Bucket(), answer)
 	}
 	if err != nil {
 		return StreamState{}, err
@@ -1303,6 +1309,7 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		FirstSeq:   info.State.FirstSeq,
 		LastSeq:    info.State.LastSeq,
 		Msgs:       info.State.Msgs,
+		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
 		FromLeader: answeredByLeader(info.Cluster) == nil,

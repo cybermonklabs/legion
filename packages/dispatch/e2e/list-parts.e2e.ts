@@ -17,6 +17,7 @@ import {
   patchIssue,
   resolveAsk,
 } from "./api";
+import { failTooltip, holdTooltip, holdTooltipRequest, missingDescriptions } from "./cold-tooltip";
 import { control, controlRow } from "./filters";
 import { drawer } from "./inbox-drawer";
 import {
@@ -339,7 +340,7 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   );
   await expect(card).toHaveRole("article");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  await expect(card).toHaveClass(/(^| )border-l-dot-warning( |$)/);
+  await expect(card).toHaveClass(/(^| )border-l-ink-disabled( |$)/);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }
@@ -366,7 +367,7 @@ async function expectRecordNotch(
   const notch = listForm(strip ?? record, "urgency", "notch");
   await expect(notch).toHaveCount(1);
   await expect(notch).toHaveAttribute("data-ask-urgency-notch", "");
-  await expect(notch).toHaveText(seeded.urgency.toUpperCase());
+  await expect(notch).toHaveText(seeded.urgency === "blocking" ? "Blocking" : "High");
   await expectDecorative(notch);
   if (strip !== undefined) {
     await expect(listForm(record, "urgency", "notch")).toHaveCount(0);
@@ -467,7 +468,7 @@ test("Issues tab draws the status, priority, holder, labels and both ages of an 
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the whole board.
-test("Board column heads draw each full column's status pill, its dot hidden, and the rails draw Icebox and Done @phone", async ({
+test("Board column heads draw each full column's status pill, its rings icon hidden, and the rails draw Icebox and Done @phone", async ({
   browser,
 }) => {
   await seedMatrix();
@@ -538,6 +539,49 @@ test("Inbox short ask rows draw the priority tag, the urgency badge and one comp
         false
       );
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds an inherited priority on an Inbox row, then uses both tooltip triggers.
+test("the Inbox priority tooltip dismisses without moving focus from its tag", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await page.goto("/");
+    const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+    const tag = listForm(row, "priority", "tag");
+    const words = inheritedWords(seeded);
+    const tooltip = page.getByRole("tooltip").filter({ hasText: words });
+    await expect(tag).toHaveAccessibleName(words);
+    await page.keyboard.press("Tab");
+    await tag.focus();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await expect(tag).toBeFocused();
+
+    await tag.hover();
+    await expect(tooltip).toBeVisible();
+    const tagBox = await tag.boundingBox();
+    const tooltipBox = await tooltip.boundingBox();
+    if (tagBox === null || tooltipBox === null) throw new Error("the tooltip or tag is not drawn");
+    const below = tooltipBox.y > tagBox.y;
+    const gapTop = below ? tagBox.y + tagBox.height : tooltipBox.y + tooltipBox.height;
+    const gapBottom = below ? tooltipBox.y : tagBox.y;
+    expect(gapBottom).toBeGreaterThan(gapTop);
+    await page.mouse.move(tagBox.x + tagBox.width / 2, (gapTop + gapBottom) / 2);
+    await page.clock.runFor(300);
+    await expect(tooltip).toBeVisible();
+    await tooltip.hover();
+    await expect(tooltip).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(tooltip).toHaveCount(0);
+    await expect(tag).toBeFocused();
   } finally {
     await alice.close();
   }
@@ -627,14 +671,19 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
   const alice = await asUser(browser, READER);
   try {
     const page = await readerPage(alice, seeded.clock);
+    const split = hasReadingPane(page);
+    if (split) await page.setViewportSize({ ...DESKTOP, width: 1024 });
     await page.goto("/");
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      const wide = hasReadingPane(page);
       const card = await expectAskCard(inboxPane(page), seeded, side);
-      await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
-      if (!wide) {
+      await expectAskHeaderAge(card, seeded, side, "short");
+      if (split) {
+        await page.setViewportSize({ ...DESKTOP, width: 1920 });
+        await expectAskHeaderAge(card, seeded, side, "long");
+        await page.setViewportSize({ ...DESKTOP, width: 1024 });
+      } else {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
       await expectPriorityControl(await headControls(page), seeded, side);
@@ -791,6 +840,102 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     expect(await originalAnswer.evaluate((node) => node.isConnected)).toBe(true);
     await expect(answer).toHaveValue("Ship after the audit");
     await expect(ship).toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a suspended popup leaves inherited priority Escape available", async ({ browser }) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice);
+    const checkEscape = await holdTooltip(page);
+    await page.goto("/");
+    const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+    const tag = listForm(row, "priority", "tag");
+    await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
+    await page.keyboard.press("Tab");
+    await tag.focus();
+    await tag.hover();
+    await checkEscape(tag, row);
+    await page.mouse.move(0, 0);
+    await tag.focus();
+    await tag.hover();
+    const tooltip = page.getByRole("tooltip").filter({ hasText: inheritedWords(seeded) });
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await expect(tag).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+test("Escape reaches the focused row while a hovered priority's tooltip loads", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    const popup = await holdTooltipRequest(page);
+    await page.goto("/");
+    const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+    const tag = listForm(row, "priority", "tag");
+    await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
+    await row.focus();
+    await tag.hover();
+    await popup.held;
+    await page.clock.runFor(300);
+    await expect(row).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(row, "Escape clears the focused row").not.toBeFocused();
+    popup.release();
+    await page.evaluate((src) => import(src), await popup.finished);
+    await page.clock.runFor(1_000);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a priority's tooltip that cannot load leaves the page and its keys as they were", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    let loads = 0;
+    page.on("load", () => {
+      loads++;
+    });
+    await page.addInitScript(() => {
+      window.addEventListener("vite:preloadError", () => {
+        document.documentElement.setAttribute("data-reload-asked", "true");
+      });
+    });
+    const popup = await failTooltip(page);
+    await page.goto("/");
+    const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+    const tag = listForm(row, "priority", "tag");
+    await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
+    await page.keyboard.press("Tab");
+    await tag.focus();
+    await page.evaluate((src) => import(src).catch(() => undefined), await popup.failed);
+    await page.clock.runFor(1_000);
+    await expect(tag).toBeFocused();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    expect(await missingDescriptions(tag), "unresolved descriptions after a failed load").toEqual(
+      []
+    );
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await expect(page.locator("html")).not.toHaveAttribute("data-reload-asked");
+    expect(loads, "page loads").toBe(1);
   } finally {
     await alice.close();
   }

@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/asks",
 	Caller:  callerRule{Kind: callerSignedIn},
@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 		" " + limitedAssigneeDescription + limitedLinkMentionDescription +
 		" A new ask can carry an anchor. Use {artifact, quote, occurrence?} for a new quote mark or " +
 		"{artifact, mark_id} for an existing browser mark. The server writes the ask ID and author on a quote " +
-		"mark. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
+		"mark, with `unknown` as the author of an agent's ask. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
 		"increases the total size of comment, suggestion and ask mark IDs and authors past " + docs.MaxAnchorSizeText() + " returns 413 " +
 		"CAP_EXCEEDED with the limit and both sizes. A caller without the person scope may also name asked_of. " +
 		"An unknown asked_of email is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
@@ -28,4 +28,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: askMentionResponse{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},
+	DecisionBlockExempt: askExemption,
 })

@@ -292,9 +292,10 @@ func TestTheWordCountTriggersLeaveAListedProjectsRowsPastItsCursor(t *testing.T)
 // counted. A second walk runs batch by batch, and between its batches rows of the listed projects
 // and of one off the list are inserted, updated and deleted on both sides of the cursor; after
 // every batch and every write the counts are those of the rows they hold, and after the last batch
-// those of every row.
+// those of every row. The comments' ids sort before the last ask's.
 //
-// Negative controls: a walk that counts a row at or before its project's cursor counts the rows
+// Negative controls: a walk that starts a kind after the last id of the kind before finds no comment
+// to end a batch at and fails; one that counts a row at or before its project's cursor counts the rows
 // the triggers counted again and fails the first check after a batch; a walk that leaves the
 // cursors where they were counts each batch's rows again in the next; a walk that leaves the
 // projects listed at the end of the table fails the list's check.
@@ -312,9 +313,9 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		wordCountRow{"ask", "a10", "WORDA", "alpha early"},
 		wordCountRow{"ask", "a20", "WORDB", "beta early"},
 		wordCountRow{"ask", "a30", "WORDC", "gamma early"},
-		wordCountRow{"comment", "c10", "WORDA", "alpha"},
-		wordCountRow{"comment", "c20", "WORDA", ""},
-		wordCountRow{"comment", "c30", "", "alpha"},
+		wordCountRow{"comment", "010", "WORDA", "alpha"},
+		wordCountRow{"comment", "020", "WORDA", ""},
+		wordCountRow{"comment", "030", "", "alpha"},
 		wordCountRow{"document", "d10", "WORDB", "beta delta"},
 		wordCountRow{"document", "d20", "WORDA", "alpha delta"},
 		wordCountRow{"issue", "i10", "WORDA", "alpha late"},
@@ -460,7 +461,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
-			taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			taken, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, 3, false)
 			if err != nil {
 				t.Fatalf("%s, worker batch %d: %v", step, batch, err)
 			}

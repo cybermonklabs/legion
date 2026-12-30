@@ -17,7 +17,7 @@
 // the listener's endpoints for Dispatch (dispatch_endpoints.go) are not HTTP bodies either: they
 // are NATS requests and their answers.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
+// It imports the standard library, httpoutage and native, which import nothing else, so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
 // clients to these types: one that encodes or decodes a body of its own, even one field of one,
 // fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
@@ -48,15 +48,9 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
-
-// EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
-func EnvelopeSources() []string {
-	return slices.Clone(envelopeWireShape.properties["source"].values)
-}
 
 const MaxSessionQueryIDs = 200
 

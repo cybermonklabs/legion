@@ -19,10 +19,25 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const dispatchEndpointsEnv = "ENVOY_DISPATCH_ENDPOINTS"
+
+func dispatchEndpointsSetting(lookup func(string) (string, bool)) (bool, error) {
+	value, _ := lookup(dispatchEndpointsEnv)
+	on, err := onOffSetting(dispatchEndpointsEnv, value)
+	if err != nil || !on || !bus.ConnectsAsStaticUser(lookup) {
+		return on, err
+	}
+	seed := natscred.NkeySeedEnvVar
+	if _, set := lookup(natscred.NkeySeedFileEnvVar); set {
+		seed = natscred.NkeySeedFileEnvVar
+	}
+	return false, fmt.Errorf("%s=on with %s set: a static NATS user cannot read which projects are private, and without that list the endpoints could hand a private message to a Legion daemon; connect through the NATS auth service, with %s or %s in place of the seed",
+		dispatchEndpointsEnv, seed, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar)
+}
 
 const (
 	dispatchEndpointRequestsMetric = "envoy_dispatch_endpoint_requests_total"

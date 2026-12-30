@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const TakeoverSubjectPrefix = NotificationTopicPrefix + "envoy.takeover."
@@ -161,7 +163,9 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 }
 
 // TakeoverRecords returns readable records and ErrUnreadableSubject when another listed record
-// cannot be read, so an independent role's handover need not wait for that record to recover.
+// cannot be read, so an independent role's handover need not wait for that record to recover. It
+// leaves out a record whose former holder's agent subject ConcreteSubject refuses: a pass reads the
+// mail on that subject, which for a wildcard is every session's.
 func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
@@ -211,7 +215,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		if role, previous, _, handover := handoverOf(subject); handover {
 			record.Role, record.Previous = role, previous
 		}
-		if err != nil || record.Role == "" || record.Previous == "" {
+		if err != nil || record.Role == "" || record.Previous == "" || !ConcreteSubject(contracts.LegacyAgentSubject(record.Previous)) {
 			continue
 		}
 		read := StoredTakeoverRecord{Subject: subject, Sequence: stored.Sequence, Record: record, Written: stored.Time}
@@ -299,6 +303,6 @@ func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, si
 		return c.storedMessage(ctx, struct {
 			StartTime time.Time `json:"start_time"`
 			NextFor   string    `json:"next_by_subj"`
-		}{StartTime: since.UTC(), NextFor: subject})
+		}{StartTime: since.UTC(), NextFor: subject}, searchReadTry)
 	}, func(end storedEnd) bool { return end.seq != 0 && !end.time.Before(since) })
 }

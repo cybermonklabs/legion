@@ -19,6 +19,7 @@ const (
 )
 
 type Row struct {
+	Module  string `json:"module"`
 	Package string `json:"package"`
 	Mux     string `json:"mux"`
 	Method  string `json:"method"`
@@ -70,12 +71,12 @@ type table struct {
 
 var registry table
 
-func Mount(mux, method, pattern, serves string) Path {
-	return registry.mount(1, mux, method, pattern, serves)
+func Mount(module, mux, method, pattern, serves string) Path {
+	return registry.mount(1, module, mux, method, pattern, serves)
 }
 
-func (t *table) mount(skip int, mux, method, pattern, serves string) Path {
-	row := Row{Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
+func (t *table) mount(skip int, module, mux, method, pattern, serves string) Path {
+	row := Row{Module: module, Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.sorted != nil {

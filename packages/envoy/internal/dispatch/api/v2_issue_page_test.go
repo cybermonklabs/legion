@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -350,7 +351,11 @@ func eagerIssueListCorpora() ([]storetest.Filled, []storetest.From, error) {
 	case "production":
 		return []storetest.Filled{issueListCorpus(issuelistseed.Production)}, nil, nil
 	case "scale":
-		return nil, []storetest.From{scaleCorpus(7558), scaleCorpus(75580)}, nil
+		scales, err := issueListScales()
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, []storetest.From{scaleCorpus(scales[0]), scaleCorpus(scales[1])}, nil
 	default:
 		return nil, nil, fmt.Errorf("DISPATCH_API_ISSUE_LIST_CORPORA=%q names no corpus: want access-tree, production or scale", corpora)
 	}
@@ -1461,10 +1466,11 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	for rows.Next() {
 		var row issueListRowV2
 		var inPage bool
-		targets := row.targets()
+		var leading []any
 		if paged {
-			targets = row.targets(&total, &inPage)
+			leading = []any{&total, &inPage}
 		}
+		targets := append(frozenSummaryTargets(&row.issueSummaryRow, leading...), &row.lastEventID)
 		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan the gathering text's row: %v", err)
 		}
@@ -1479,6 +1485,13 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the gathering text's rows: %v", err)
+	}
+	summaries := make([]*displaymodel.IssueSummary, len(items))
+	for i := range items {
+		summaries[i] = &items[i].IssueSummary
+	}
+	if err := fillHistoricalSummaryFields(t.Context(), database, summaries); err != nil {
+		t.Fatalf("read the fields added since the gathering text: %v", err)
 	}
 	if !paged {
 		total = len(items)

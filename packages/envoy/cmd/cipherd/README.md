@@ -100,7 +100,7 @@ Those absolute fields remain readable, and NATS still uses them for its user's p
 The shared verifier retains up to 44,000 answers through an expiry index.
 Dispatch and the listener export distinct-live-token peak gauges independently of retained cache occupancy.
 Keep capacity at least twice the measured peak.
-The metrics are described in `cmd/dispatch/README.md` and the docs site's Dispatch/Envoy page.
+The gauges are named in the broker's [Operate](../../../../docs/site/src/content/docs/broker/operate.md) page.
 
 `POST /v1/oauth/introspect/batch` reads up to 50,000 access tokens for the same listed callers as scalar introspection.
 Each position enforces `BROKER_EXCHANGE_INTROSPECTORS` for the authenticated caller, as scalar introspection does.
@@ -193,7 +193,8 @@ cluster ranges.
 On a file it would serve it prints every field of each kind and each profile the file adds and
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
-source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
+source, whether it is a login alias and whether it takes its source's name (`loginAlias`), tier,
+requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
 rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
@@ -648,13 +649,14 @@ hold `mint`.
 
 ```sh
 cd packages/envoy
-go test ./internal/cipher/... ./cmd/cipherd/...
+go test -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
 ```
 
 Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
 They skip outside CI and fail in GitHub Actions when it is unset.
 `packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them.
-`FuzzAirlock` skips unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
+`FuzzAirlock` and `TestModelAgreesOnHostShapes` fail unless `AIRLOCK_MODEL` names a built Lean model
+(`internal/cipher/proxyrules/airlock_fuzz_test.go`).
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.

@@ -1,3 +1,4 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../api/client";
@@ -12,8 +13,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
-  secondaryButtonCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -53,20 +52,20 @@ function EmailForm({
         if (!held && address !== "") onSubmit(address);
       }}
     >
-      <label className={`grid min-w-0 flex-1 basis-48 gap-1 text-sm ${textSecondaryOnCanvas}`}>
-        {label}
-        <input
-          className={`min-h-11 w-full rounded-md px-3 py-2 md:min-h-9 ${inputClasses(false)}`}
-          {...heldField(held)}
-          onChange={(event) => onChange(event.target.value)}
-          required
-          type="email"
-          value={email}
-        />
-      </label>
-      <button aria-disabled={held || undefined} className={secondaryButtonCompact} type="submit">
+      <div className="min-w-0 flex-1 basis-48">
+        <Field label={label}>
+          <Input
+            {...heldField(held)}
+            onChange={(event) => onChange(event.target.value)}
+            required
+            type="email"
+            value={email}
+          />
+        </Field>
+      </div>
+      <Button pending={held} type="submit" variant="secondary-compact">
         {action}
-      </button>
+      </Button>
     </form>
   );
 }
@@ -257,19 +256,17 @@ export function ProjectAccessPanel({
                   ) : null}
                 </div>
                 {canEdit ? (
-                  <button
+                  <Button
                     aria-label={`Remove ${email}`}
-                    className={secondaryButtonCompact}
-                    aria-disabled={change.isPending || undefined}
                     onClick={(event) => {
-                      if (change.isPending) return;
                       removing.current = event.currentTarget;
                       submit({ kind: "remove-person", email });
                     }}
-                    type="button"
+                    pending={change.isPending}
+                    variant="secondary-compact"
                   >
                     Remove
-                  </button>
+                  </Button>
                 ) : null}
               </li>
             ))}

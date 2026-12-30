@@ -33,7 +33,10 @@ type knownRowPrincipal struct {
 }
 
 type knownRowExtra struct {
-	scope                  *KnownScope
+	scope *KnownScope
+	// shared is the entry that sharedExtras holds weakly. A row whose extra is its own keeps it here,
+	// since the scope alone does not keep the entry from the garbage collector.
+	shared                 *knownRowExtra
 	layout                 kvchunk.Layout
 	keyThumbprint          string
 	keyPrincipal           string
@@ -54,7 +57,8 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal,
 			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash}
 		if record.Scope != nil {
-			extra.scope = sharedScopeExtra(record.Scope).scope
+			extra.shared = sharedScopeExtra(record.Scope)
+			extra.scope = extra.shared.scope
 		}
 		row.extra = &extra
 	case record.Scope != nil:

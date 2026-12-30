@@ -1,0 +1,11 @@
+"Nothing waits" is a number alone, so nobody sees that the mailbox is another one.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -394,7 +394,6 @@
+     else if (entry.st == "end" and entry.log == x.ids.get("log") and op.mark.rev > 0) "ended"
+     else if (op.answer.id == op.mark.id and op.answer.st != "none") op.answer.st
+     else if (not(isListed(x, op.s))) "waits"
+-    else if (isAnswered and op.answer.stores != op.id) "waits"
+     else if (isAnswered and op.answer.upTo == newest) "none"
+     else if (place.box != 0 and not(isOfTheMailbox(x, place))) "waits"
+     else if (newest > place.n and x.posts.exists(m => m.s == op.s and m.c == newest)) "waits"

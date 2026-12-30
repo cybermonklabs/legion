@@ -179,9 +179,9 @@ start() {
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$LEGION_CACHE_R2_SECRET_ACCESS_KEY" \
     BAZEL_REMOTE_S3_SESSION_TOKEN="" \
     nohup "$binary" \
-      --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode=zstd \
+      --dir="$RUNNER_TEMP/bazel-remote" --max_size=6 --storage_mode=zstd \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=16 \
-      --s3.auth_method=access_key --s3.region=auto \
+      --s3.auth_method=access_key --s3.region=auto --s3.max_idle_conns=1024 \
       --s3.bucket="$LEGION_CACHE_R2_BUCKET" --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
   pid=$!
@@ -318,6 +318,17 @@ drain() {
   done
 }
 
+report() {
+  local seconds=${BAZEL_REMOTE_SIZE_SECONDS:-10} log="$RUNNER_TEMP/bazel-remote.log" level="" refused size
+  [ -r "$log" ] || return 0
+  refused=$(grep -cF "is larger than the cache's maximum size" "$log") || true
+  if [ "$refused" -gt 0 ]; then level=::warning::; fi
+  echo "${level}setup-bazel: calls bazel-remote refused because --max_size left no room: $refused"
+  size=$(timeout "$seconds" du -sm -- "$RUNNER_TEMP/bazel-remote" 2>/dev/null | cut -f1) || true
+  if [ -n "$size" ]; then size+=" MiB"; fi
+  echo "setup-bazel: bazel-remote's folder: ${size:-not measured}"
+}
+
 capture() {
   require RUNNER_TEMP GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB
   local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope pending
@@ -334,7 +345,7 @@ verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
-  drain) [ "$#" -eq 1 ] || usage; drain ;;
+  drain) [ "$#" -eq 1 ] || usage; drain; report ;;
   capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;

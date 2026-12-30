@@ -49,6 +49,11 @@ func Dial(t testing.TB, url string, header http.Header, artifactID string, doc *
 		t.Fatalf("%v", got.err)
 	}
 	testcleanup.Add(t, got.peer.Close)
+	if end, bounded := testwait.ReadingContext(t).Deadline(); bounded {
+		if err := got.peer.SetWriteDeadline(end); err != nil {
+			t.Fatalf("set the write deadline of the peer of document %s: %v", artifactID, err)
+		}
+	}
 	return &Peer{Peer: got.peer}
 }
 

@@ -2,11 +2,8 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -22,12 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -89,13 +85,6 @@ func onOwner(name string, open func(*testing.T) *ownerRig) writerRow {
 	}}
 }
 
-func inRunnerStandIn(ctx context.Context, rig *barrierRig, write func(context.Context, pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		treelock.HeldOf(ctx).MarkRunner()
-		return write(ctx, tx)
-	})
-}
-
 func inPlainTransaction(ctx context.Context, rig *barrierRig, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, write)
 }
@@ -111,7 +100,7 @@ func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *int
 		t.Fatalf("open JetStream: %v", err)
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+		Project: "CAPTURE",
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the writer rows"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the writer rows"),
@@ -142,53 +131,6 @@ func consumeUntil(ctx context.Context, consumers *intake.Consumers, handled <-ch
 	case <-ctx.Done():
 		return ended()
 	}
-}
-
-func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
-	records := record.NewStore()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 7, Branch: "legion/CAPTURE-1",
-			HeadSHA: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", State: record.PullRequestOpen, Generation: 1})
-	}); err != nil {
-		t.Fatalf("record CAPTURE-1's pull request acme/widgets#7: %v", err)
-	}
-	js, consumers := barrierConsumers(t, pool)
-	group := func(names ...string) map[string]any { return map[string]any{"count": len(names), "checks": names} }
-	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "f2f134541b30dfa5160a5d1ce5e17b76c967c661",
-		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": 1, "snapshot": "barrier-checks",
-		"settled_at": time.Now().UnixMilli(), "failed": group(), "passed": group("unit"), "running": group(), "queued": group(),
-		"cancelled": group(), "skipped": group(), "failing_checks": []any{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope, err := json.Marshal(map[string]any{"event_id": "barrier-checks", "source": "github", "source_event_id": "barrier-checks",
-		"topic": "checks", "dedupe_key": "barrier-checks", "issued_at": time.Now().UnixMilli(), "payload_summary": "checks settled",
-		"payload": string(payload), "trace_id": "barrier-checks"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.Publish(context.Background(), "notifications.github.acme.widgets.pr.7.checks", envelope); err != nil {
-		t.Fatalf("publish the checks settlement: %v", err)
-	}
-	handled := make(chan struct{})
-	var once bool
-	handler := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-		if _, ok := fact.(intake.PullRequestChecks); ok && !once {
-			once = true
-			close(handled)
-		}
-		return intake.Result{}, nil
-	})
-	return pool, func(ctx context.Context) error { return consumeUntil(ctx, consumers, handled, handler) }
 }
 
 func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
@@ -222,48 +164,16 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 	}
 }
 
-func listenerOK() outboxNotices { return &outboxPublisher{} }
-
-func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	runner, id, _ := queueNoReaderNotice(t, newListenerStandIn(t, 413, listenerTooLarge))
-	queued, ok := outboxRowOf(t, runner.pool, id)
-	if !ok {
-		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
-	}
-	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
-}
+func listenerOK() notify.Roles { return &outboxPublisher{} }
 
 func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	runner, id, _ := queueConflictNoticeOn(t, listenerOK())
 	queued, ok := outboxRowOf(t, runner.pool, id)
 	if !ok {
-		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
+		t.Fatalf("the outbox has no saved conflict row %d", id)
 	}
 	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
-}
-
-func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
-	entered := since.Add(time.Minute)
-	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: entered,
-		Withdrawn: []record.WaitWithdrawal{{ID: 3, Text: "the retry never stops", Reason: "same as defect 5", At: entered.Add(time.Hour)}},
-		Defects:   []record.WaitReason{{ID: 5, Kind: record.DefectKindDefect, Text: "the cache never expires", Since: entered}}}))
-	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records,
-		dispatch: &closeWaitBoard{outboxDispatch: &outboxDispatch{}}}
-	row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
-	row.ID = 81
-	return pool, func(ctx context.Context) error { return runner.execute(ctx, row) }
-}
-
-func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noReaderReholdRig) error) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, nil)
-	return rig.pool, func(ctx context.Context) error { return write(ctx, t, rig) }
 }
 
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
@@ -277,6 +187,26 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 		_, err := service.Pause(ctx, pauseOperator, "a barrier row")
 		return err
 	}
+}
+
+func resumeThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	r := newPauseRig(t, claim.RoleArchitect)
+	service := r.pauses.service
+	if _, err := service.Pause(r.ctx, pauseOperator, "a barrier row"); err != nil {
+		t.Fatalf("pause the project for its resume: %v", err)
+	}
+	return r.pool, func(ctx context.Context) error {
+		_, _, err := service.Resume(ctx, pauseOperator)
+		return err
+	}
+}
+
+func connectPastAGitHubConsumerGap(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	cfg := daemonGrantConfig(workflowNATS(t))
+	w := grantWorkflow(t, &syncBuffer{})
+	return w.pool, func(ctx context.Context) error { return w.connect(ctx, cfg, natsConnection{}) }
 }
 
 func leftPodPass(t *testing.T) *ownerRig {
@@ -311,7 +241,6 @@ func reconciled(t *testing.T) (*store.Pool, func(context.Context) error) {
 }
 
 var writerRows = []writerRow{
-	{name: "intake handler: a GitHub checks fact published to the consumer", prepare: checksThroughTheConsumer},
 	{name: "intake handler: a redelivered applied fact (recordDuplicate)", prepare: duplicateThroughTheConsumer},
 	onBarrierRig("supervise loop: a ClaimFailed", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "supervise", "barrier-failed", intake.ClaimFailed{})
@@ -343,50 +272,27 @@ var writerRows = []writerRow{
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.dropHandover(ctx, "TEST-1", record.StatusWrite{})
 	}),
-	{name: "outbox lane: closeWaitPublish", prepare: closeWaitWithWithdrawal},
 	onBarrierRig("outbox lane: writeSettlement", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.writeSettlement(ctx, "TEST-1", 1, func(context.Context, pgx.Tx) error { return nil })
 	}),
 	onBarrierRig("outbox lane: settleNews", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.settleNews(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, "TEST-1")
 	}),
-	onBarrierRig("outbox lane: noReaderNoticeDelivered", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.noReaderNoticeDelivered(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.Notice{Kind: record.WorkspaceNoReaderNotice}, "barrier-mark")
-	}),
-	{name: "outbox lane: the end of a no-reader notice (noReaderRecordEnded)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		return noReaderRecord(t, func(ctx context.Context, _ *testing.T, rig *noReaderReholdRig) error {
-			return rig.runner.noReaderRecordEnded(ctx, "LEGION-1", rig.row, rig.notice, store.NoReaderArchitect, "", "not delivered")
-		})
-	}},
-	{name: "outbox lane: the re-hold of a no-reader notice (reholdNotice)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		rig := newNoReaderReholdRig(t, false, nil)
-		report := rig.report(t, "evt-failed", 0)
-		return rig.pool, func(ctx context.Context) error { return rig.runner.rehold(ctx, report) }
-	}},
-	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
-	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
 	onOwner("store: ReleaseIdleIssue, through the left pod close", leftPodPass),
-	onBarrierRig("store: ReleaseIdleIssueTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := rig.st.ReleaseIdleIssueTx(ctx, tx, testpg.Project, "TEST-1", func(pods.IdleView) (store.IdleReleaseMark, error) {
-				return store.IdleReleaseMark{}, nil
-			})
-			return err
-		})
-	}),
-	onBarrierRig("store: declinePodDelete", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.DeclinePodReplacement(ctx, testpg.Project, "TEST-1", store.IdleReleaseDecline{At: time.Now(), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork})
-		return err
-	}),
 	onBarrierRig("store: the suspend", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.IssueSuspension(ctx, testpg.Project, store.IssueClose{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
 			func(string) bool { return false })
 		return err
 	}),
 	{name: "store: Pause, through the pause service", prepare: pauseThroughTheService},
+	{name: "store: the resume of a pause, through the pause service", prepare: resumeThroughTheService},
+	onBarrierRig("store: StartProjectRelease", nil, func(ctx context.Context, rig *barrierRig) error {
+		_, _, err := rig.st.StartProjectRelease(ctx, testpg.Project, time.Now, time.Minute)
+		return err
+	}),
 	onBarrierRig("store: ReopenTreeForRetro", func(t *testing.T, rig *barrierRig) {
 		t.Helper()
 		if _, err := rig.st.OpenTreeLifecycle(context.Background(), testpg.Project, "TEST-1", treelifecycle.AuthorityOperator); err != nil {
@@ -402,26 +308,6 @@ var writerRows = []writerRow{
 	onBarrierRig("store: ReserveWorkflowTreeCleanup", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, _, err := rig.st.ReserveWorkflowTreeCleanup(ctx, testpg.Project, "TEST-1", 1)
 		return err
-	}),
-	onBarrierRig("store: PodReleaseConfirmationNow", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, _, err := rig.st.PodReleaseConfirmationNow(ctx, testpg.Project, "TEST-1", "pod-1")
-		return err
-	}),
-	onBarrierRig("store: UsePodReleaseConfirmation", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.UsePodReleaseConfirmation(ctx, testpg.Project, "TEST-1", "pod-1", 1, store.PodReleaseLeftPodClose, time.Now())
-		return err
-	}),
-	onBarrierRig("store: EndNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, 1, store.NoReaderDelivered, time.Now())
-			return err
-		})
-	}),
-	onBarrierRig("store: ReopenNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.ReopenNoReaderNoticeTx(ctx, tx, 1)
-			return err
-		})
 	}),
 	onBarrierRig("store: the operator's tree open", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.OpenTreeLifecycle(ctx, testpg.Project, "TEST-1", treelifecycle.AuthorityOperator)
@@ -445,6 +331,14 @@ var writerRows = []writerRow{
 	onOwner("daemon: the rename pass", renameWriteOwner),
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),
 	onOwner("daemon: the backfill's naming of the records' repositories", backfillOwner("name")),
+	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
+		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project)
+	}),
+	{name: "boot: the reads owed after a GitHub consumer gap (connect)", prepare: connectPastAGitHubConsumerGap},
+	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
+		rig.runner.expediteReleaseHeldStarts(ctx)
+		return nil
+	}),
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
 	}),
@@ -456,6 +350,17 @@ var writerRows = []writerRow{
 	}),
 	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.recoverLateCounts(ctx, time.Minute)
+	}),
+	onBarrierRig("boot: the reconcile of the design news each tree is owed (reconcileDesignNewsAtBoot)", func(t *testing.T, rig *barrierRig) {
+		const root = "LEGION-601"
+		rig.w.gatedSteps = config.DesignGateRootIssues.Steps()
+		openTree(t, rig.pool, rig.w.dispatchProject, root)
+		putOutboxIssue(t, rig.pool, rig.w.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Project: rig.w.dispatchProject, Tree: root, Title: root, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: root})
+		putOutboxGate(t, rig.pool, rig.w.records, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-601",
+			LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true})
+	}, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.reconcileDesignNewsAtBoot(ctx, time.Minute)
 	}),
 	{name: "boot: the reconcile", prepare: reconciled},
 }

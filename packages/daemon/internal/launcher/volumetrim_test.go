@@ -134,6 +134,9 @@ func coverUnder(t *testing.T, root string) RoleCover {
 			continue
 		}
 		dir := filepath.Join(root, named.flag)
+		if named.at(&cover) == &cover.HomeLayers {
+			dir = filepath.Join(dir, "pod")
+		}
 		*named.at(&cover) = dir
 		mkdirFixture(t, dir)
 	}

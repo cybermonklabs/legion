@@ -124,6 +124,9 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	if err := json.Unmarshal([]byte(payload), &job); err != nil || job.Kind != "job" {
 		return
 	}
+	if j.tuning.repository != "" && !strings.EqualFold(job.Repo, j.tuning.repository) {
+		return
+	}
 	settings := j.settings.Load()
 	if settings == nil || !strings.EqualFold(job.Repo, settings.DeployRepo) {
 		return

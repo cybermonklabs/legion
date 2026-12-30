@@ -2,12 +2,15 @@ import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { githubSubject } from "@legion/contracts";
-import { type ConsumerInfo, connect, type NatsConnection, headers as natsHeaders } from "nats";
+import { type ConsumerInfo, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 
 import { webhookSecretVariable } from "./harness-github-events";
 import { harnessPorts, stackValue } from "./harness-ports";
 import { processLogLines } from "./process-control";
 import { sql } from "./psql";
+import { subjectMatches } from "./subject-matches";
 import { expect } from "./test";
 
 export function listenerOrigin(): string {
@@ -376,14 +379,15 @@ export async function stackBusConnection(): Promise<NatsConnection> {
 }
 
 export async function storedEnvelope(nc: NatsConnection, subject: string) {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const stream = await jsm.streams.find(subject);
   const stored = await jsm.streams.getMessage(stream, { last_by_subj: subject });
+  if (stored === null) throw new Error(`${stream} holds no message on ${subject}`);
   return { data: stored.data, header: stored.header, seq: stored.seq, stream };
 }
 
 export async function githubLaneMark(nc: NatsConnection): Promise<{ stream: string; seq: number }> {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const stream = await jsm.streams.find(githubSubject("e2e", "mark", "pr.1"));
   const info = await jsm.streams.info(stream);
   return { seq: info.state.last_seq, stream };
@@ -399,31 +403,20 @@ export async function deliveryEnvelopes(
   mark: { stream: string; seq: number },
   delivery: string
 ): Promise<StoredDeliveryEnvelope[]> {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const info = await jsm.streams.info(mark.stream);
   const found: StoredDeliveryEnvelope[] = [];
   for (let seq = mark.seq + 1; seq <= info.state.last_seq; seq++) {
-    const stored = await jsm.streams.getMessage(mark.stream, { seq }).catch(() => undefined);
-    if (stored === undefined || !stored.subject.startsWith("notifications.github.")) continue;
+    const stored = await jsm.streams.getMessage(mark.stream, { seq });
+    if (stored === null || !stored.subject.startsWith("notifications.github.")) continue;
     const envelope = JSON.parse(new TextDecoder().decode(stored.data)) as Record<string, unknown>;
     if (envelope.source_event_id === delivery) found.push({ envelope, subject: stored.subject });
   }
   return found;
 }
 
-function subjectMatches(filter: string, subject: string): boolean {
-  const filterTokens = filter.split(".");
-  const tokens = subject.split(".");
-  for (let index = 0; index < filterTokens.length; index++) {
-    const token = filterTokens[index];
-    if (token === ">") return tokens.length > index;
-    if (index >= tokens.length) return false;
-    if (token !== "*" && token !== tokens[index]) return false;
-  }
-  return filterTokens.length === tokens.length;
-}
-
-const consumerBound = /msg="dispatch delivery: NATS consumer bound" name=(\S+) subject=(\S+)/u;
+const consumerBound =
+  /dispatch delivery: NATS consumer bound"\W+name\W+([\w-]+)\W+subject"?[=:]"?([^\s"]+)/u;
 
 function durableDispatchBound(subject: string): string {
   const durables = new Set<string>();
@@ -441,7 +434,7 @@ export async function intakeConsumer(
   stream: string,
   subject: string
 ): Promise<ConsumerInfo> {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   return jsm.consumers.info(stream, durableDispatchBound(subject));
 }
 
@@ -458,7 +451,7 @@ export async function republishWithoutDedupe(
     if (key.toLowerCase().startsWith("nats-")) continue;
     for (const value of stored.header?.values(key) ?? []) copied.append(key, value);
   }
-  const ack = await nc.jetstream().publish(subject, stored.data, {
+  const ack = await jetstream(nc).publish(subject, stored.data, {
     headers: copied,
     msgID: `${randomUUID()}-duplicate`,
   });

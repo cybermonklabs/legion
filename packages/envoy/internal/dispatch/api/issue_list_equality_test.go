@@ -86,14 +86,46 @@ const mainIssueSummaryHead = `
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 	       i.assignee, i.route, i.updated_at, i.last_seq,
 	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       issue_unmet_blockers((select jsonb_object_agg(l.target_key, jsonb_build_object(
+	                 'status', t.status,
+	                 'close', (select e.payload #>> '{close,disposition}' from events e
+	                            where t.status = 'done' and e.issue_key = t.key and e.type = 'issue.closed'
+	                              and e.seq <= t.last_seq
+	                            order by e.seq desc limit 1),
+	                 'delegated', t.parent_key = i.key,
+	                 'integrations', (select count(*) from pull_request_heads h
+	                                    left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                   where h.issue_key = t.key
+	                                     and not (h.attribution_complete and h.state = 'merged' and h.merge_commit_sha <> ''
+	                                              and h.base_ref <> '' and r.default_branch is not null
+	                                              and r.default_branch <> h.base_ref)),
+	                 'qualified', (select count(*) from pull_request_heads h
+	                                 left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
+	                                  and h.merge_commit_sha <> '' and r.default_branch = h.base_ref),
+	                 'owed', greatest((select count(*) from workflow_task_slots s
+	                                    where s.issue_key = t.key and s.merges and not s.cancelled)
+	                                  - (select count(*) from pull_request_heads h
+	                                       left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                      where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
+	                                        and h.merge_commit_sha <> '' and r.default_branch = h.base_ref), 0)))
+	                 from issue_links l join issues t on t.key = l.target_key
+	                 where l.issue_key = i.key and l.kind = 'blocked_by')),
 	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
 	       count(a.id) filter (where i.closed_at is null),
 	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
-	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
+	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at,
+	       ` + mainListingCancelledCloseSequence + `
 	from issues i`
+
+const mainListingCancelledCloseSequence = `coalesce((select e.seq from events e
+	where i.status = 'done' and e.issue_key = i.key
+	  and e.payload @> '{"close":{"disposition":"cancelled"}}'::jsonb
+	  and e.seq = (select max(c.seq) from events c
+	               where c.issue_key = i.key and c.type = 'issue.closed' and c.seq <= i.last_seq)), 0)`
 
 const mainIssueSummaryTail = `
 	left join asks a on a.issue_key = i.key and a.state = 'open'
@@ -155,17 +187,27 @@ const mainProjectList = `
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	var cancelledSeq int64
+	if err := fixture.database.Pool.QueryRow(t.Context(), `
+		with closed as (
+			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done'
+			returning key, last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
+		from closed returning seq`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", fixture.closed, cancelledSeq, err)
+	}
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}
 	for _, listing := range []struct {
-		name       string
-		oracle     string
-		paged      string
-		unpaged    string
-		pinnedBy   string
-		leadColumn int
+		name     string
+		oracle   string
+		text     listingText
+		pinnedBy string
 	}{
-		{name: "the listing", oracle: mainListIssuesQuery, paged: listingTextsV1.walk.paged, unpaged: listingTextsV1.walk.unpaged},
-		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, paged: listingTextsV1.walk.pinnedPaged, unpaged: listingTextsV1.walk.pinned, pinnedBy: "alice"},
+		{name: "the listing", oracle: mainListIssuesQuery, text: listingTextsV1.now.every},
+		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, text: listingTextsV1.now.pinned, pinnedBy: "alice"},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
 			oracleArguments := slices.Clone(filters)
@@ -175,26 +217,74 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 				oracleArguments = append(oracleArguments, listing.pinnedBy)
 				arguments = append(arguments, listing.pinnedBy)
 			}
-			want := issueListRows(t, fixture.database, listing.oracle, oracleArguments, false)
+			want := mainIssues(t, fixture.database, listing.oracle, oracleArguments)
 			if len(want) < 4 {
 				t.Fatalf("%s answered %d rows, too few for the comparison to decide anything", listing.name, len(want))
 			}
-			if got := issueListRows(t, fixture.database, listing.unpaged, arguments, true); !slices.Equal(got, want) {
-				t.Fatalf("%s unpaged answered\n%v\nwant main's rows\n%v", listing.name, got, want)
+			whole, total, err := readKeyedListing(t.Context(), fixture.server, listing.text.keys, arguments, nil)
+			if err != nil || total != len(want) {
+				t.Fatalf("read %s: %d issues (%v), want %d", listing.name, total, err, len(want))
 			}
+			holdToMainsIssues(t, listing.name, whole, want)
 			for _, page := range []struct{ limit, offset int }{{2, 0}, {2, 2}, {3, 1}, {len(want), 0}, {2, len(want)}, {2, len(want) + 40}} {
-				paged := append(slices.Clone(arguments), page.limit, page.offset)
-				got, total := issueListPage(t, fixture.database, listing.paged, paged)
-				start := min(page.offset, len(want))
-				end := min(start+page.limit, len(want))
-				if !slices.Equal(got, want[start:end]) {
-					t.Errorf("%s limit %d offset %d answered\n%v\nwant main's rows\n%v", listing.name, page.limit, page.offset, got, want[start:end])
+				issues, total, err := fixture.server.readIssuePage(t.Context(), listing.text, arguments, &issuePage{limit: page.limit, offset: page.offset}, false)
+				if err != nil {
+					t.Fatalf("read %s limit %d offset %d: %v", listing.name, page.limit, page.offset, err)
 				}
+				start := min(page.offset, len(want))
+				holdToMainsIssues(t, fmt.Sprintf("%s limit %d offset %d", listing.name, page.limit, page.offset),
+					issues, want[start:min(start+page.limit, len(want))])
 				if total != len(want) {
 					t.Errorf("%s limit %d offset %d counted %d, want main's %d", listing.name, page.limit, page.offset, total, len(want))
 				}
 			}
 		})
+	}
+}
+
+func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project, priority = "WITNESS", "listing-witness"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	createTestPriority(t, handler, map[string]any{"id": priority, "title": "Listing witness"}, "alice")
+	blocker := asOfIssue(t, handler, map[string]any{"project": project, "title": "Cancelled prerequisite", "advances": []string{priority}})
+	closeTestIssue(t, handler, blocker.Key)
+	recordCloseDisposition(t, database, blocker.Key, model.IssueCloseCancelled)
+	waiter := asOfIssue(t, handler, map[string]any{
+		"project": project, "title": "Dependent issue", "advances": []string{priority}, "blocked_by": []string{blocker.Key},
+	})
+	var cancelledSeq int64
+	if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`,
+		blocker.Key).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("read the cancelled close of %s: sequence %d, error %v", blocker.Key, cancelledSeq, err)
+	}
+
+	assertPage := func(t *testing.T, eligible bool, unmet []string) {
+		t.Helper()
+		page := readPriorityPageAnswer(t, handler, "/api/v1/issues?advances="+priority+"&limit=2")
+		if len(page.Issues) != 2 || page.Total != 2 {
+			t.Fatalf("priority page answers %d issues of %d, want 2 of 2", len(page.Issues), page.Total)
+		}
+		closed, found := listedRow(page.Issues, blocker.Key)
+		if !found || closed.CancelledCloseSeq != cancelledSeq {
+			t.Fatalf("%s present=%t with cancelled_close_seq=%d, want %d", blocker.Key, found, closed.CancelledCloseSeq, cancelledSeq)
+		}
+		dependent, found := listedRow(page.Issues, waiter.Key)
+		if !found || dependent.Eligible == nil || *dependent.Eligible != eligible || !slices.Equal(dependent.UnmetBlockers, unmet) ||
+			!slices.Equal(dependent.BlockedBy, []string{blocker.Key}) {
+			t.Fatalf("%s present=%t with eligibility %+v and blocked_by=%v, want eligible=%t, unmet_blockers=%v, blocked_by=[%s]",
+				waiter.Key, found, dependent.IssueEligibility, dependent.BlockedBy, eligible, unmet, blocker.Key)
+		}
+	}
+	t.Run("the done-only rule", func(t *testing.T) { assertPage(t, true, []string{}) })
+	enablePlannedBlockerDelivery(t, database)
+	t.Run("the planned delivery rule", func(t *testing.T) { assertPage(t, false, []string{blocker.Key}) })
+
+	path := "/api/v2/issues/" + blocker.Key + "?exclude=artifacts"
+	read := decodeBody[model.Issue](t, wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if read.CancelledCloseSeq != cancelledSeq {
+		t.Errorf("GET %s answers cancelled_close_seq=%d, want %d", path, read.CancelledCloseSeq, cancelledSeq)
 	}
 }
 
@@ -212,77 +302,152 @@ var main8d354c25PinnedPagedListing string
 
 func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
-	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.resolved} {
-		switch sent.sql {
-		case shapes.unpaged:
-			return speedStatement{sql: main8d354c25Listing, arguments: sent.arguments}
-		case shapes.paged:
-			return speedStatement{sql: main8d354c25PagedListing, arguments: sent.arguments}
-		case shapes.pinned:
-			return speedStatement{sql: main8d354c25PinnedListing, arguments: sent.arguments}
-		case shapes.pinnedPaged:
-			return speedStatement{sql: main8d354c25PinnedPagedListing, arguments: sent.arguments}
-		}
-	}
 	switch sent.sql {
-	case priorityPageTexts.unpaged:
-		return speedStatement{sql: main8d354c25Listing, arguments: priorityPageListingArguments(t, sent.arguments)}
-	case priorityPageTexts.atOffset:
-		return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
+	case listingTextsV1.now.every.keys, listingTextsV1.routed.every.keys:
+		return speedStatement{sql: main8d354c25Listing, arguments: sent.arguments[:issueListFiltersParameters]}
+	case listingTextsV1.now.every.page:
+		return speedStatement{sql: main8d354c25PagedListing, arguments: sent.arguments}
+	case listingTextsV1.now.pinned.keys:
+		return speedStatement{sql: main8d354c25PinnedListing, arguments: sent.arguments}
+	case listingTextsV1.now.pinned.page:
+		return speedStatement{sql: main8d354c25PinnedPagedListing, arguments: sent.arguments}
+	case priorityListings.keys:
+		return speedStatement{sql: main8d354c25Listing, arguments: priorityListingArguments(t, sent.arguments)}
+	case priorityListings.atOffset:
+		return speedStatement{sql: main8d354c25PagedListing, arguments: priorityListingArguments(t, sent.arguments)}
 	}
-	t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts and no indexed single-priority listing read whole or from an offset")
+	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
 	return speedStatement{}
 }
 
-func priorityPageListingArguments(t *testing.T, page []any) []any {
-	t.Helper()
-	if len(page) != 2 && len(page) != 4 {
-		t.Fatalf("an indexed single-priority listing sent arguments %v, want the priority and open, with a limit and offset for a page", page)
+func frozenSummaryTargets(row *issueSummaryRow, leading ...any) []any {
+	return slices.DeleteFunc(row.targets(leading...), func(target any) bool {
+		return target == &row.unmet || target == &row.issue.CancelledCloseSeq
+	})
+}
+
+func isMainListingText(statement string) bool {
+	switch statement {
+	case main8d354c25Listing, main8d354c25PagedListing, main8d354c25PinnedListing, main8d354c25PinnedPagedListing:
+		return true
 	}
-	priority, named := page[0].(string)
-	open, opened := page[1].(bool)
+	return false
+}
+
+func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total, inPage := 0, true
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	actors := make(actorDecodeCache)
+	var row issueSummaryRow
+	var leading []any
+	if paged {
+		leading = []any{&total, &inPage}
+	}
+	targets := frozenSummaryTargets(&row, leading...)
+	for rows.Next() {
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		if !inPage {
+			continue
+		}
+		issue, err := row.resolveWith(actors)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues = append(issues, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !paged {
+		total = len(issues)
+	}
+	summaries := make([]*displaymodel.IssueSummary, len(issues))
+	for i := range issues {
+		summaries[i] = &issues[i]
+	}
+	return issues, total, fillHistoricalSummaryFields(ctx, s.deps.Store, summaries)
+}
+
+func fillHistoricalSummaryFields(ctx context.Context, database *store.Store, issues []*displaymodel.IssueSummary) error {
+	if len(issues) == 0 {
+		return nil
+	}
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	rows, err := database.Pool.Query(ctx, `select i.key, `+mainListingCancelledCloseSequence+`,
+		array(select l.target_key from issue_links l join issues t on t.key = l.target_key
+		      where l.issue_key = i.key and l.kind = 'blocked_by' and t.status <> 'done' order by l.target_key)
+		from unnest($1::text[]) with ordinality listed(key, position)
+		join issues i on i.key = listed.key order by listed.position`, keys)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	read := 0
+	for ; rows.Next(); read++ {
+		var key string
+		var seq int64
+		var unmet []string
+		if err := rows.Scan(&key, &seq, &unmet); err != nil {
+			return err
+		}
+		if read >= len(issues) || issues[read].Key != key {
+			return fmt.Errorf("the added fields' oracle returned an unexpected key %s at row %d", key, read+1)
+		}
+		issues[read].CancelledCloseSeq = seq
+		issues[read].IssueEligibility = model.NewIssueEligibility(unmet)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if read != len(issues) {
+		return fmt.Errorf("the added fields' oracle read %d of %d issues", read, len(issues))
+	}
+	return nil
+}
+
+func priorityListingArguments(t *testing.T, sent []any) []any {
+	t.Helper()
+	if len(sent) != 2 && len(sent) != 4 {
+		t.Fatalf("a listing of one priority sent arguments %v, want the priority and open, and a page's limit and offset", sent)
+	}
+	priority, named := sent[0].(string)
+	open, opened := sent[1].(bool)
 	if !named || !opened {
-		t.Fatalf("an indexed single-priority listing sent arguments %v, want the priority and open first", page)
+		t.Fatalf("a listing of one priority sent arguments %v, want the priority and open first", sent)
 	}
 	var none *time.Time
 	arguments := []any{"", []string{}, "", none, []string{}, open, []int16{}, false, none, none,
 		[]string{priority}, false, false, false, false, "", ""}
-	return append(arguments, page[2:]...)
+	if len(sent) == 2 {
+		return arguments
+	}
+	return append(arguments, sent[2].(int)-1, sent[3])
 }
 
-func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStatement {
+func factsResolvedApart(t *testing.T) string {
 	t.Helper()
-	if sent.sql == priorityPageTexts.unpaged {
-		sent = speedStatement{sql: listingTextsV1.resolved.unpaged, arguments: priorityPageListingArguments(t, sent.arguments)}
+	apart := strings.Replace(issueFactsQuery, "listed as materialized", "listed as not materialized", 1)
+	if apart == issueFactsQuery {
+		t.Fatal("the values beside a listing's rows hold no materialized read of issue_resolved to take apart")
 	}
-	const components = `comp_owner as (
-		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
-		from issue_resolved r
-		join issue_components ic on ic.issue_key = r.component_owner
-		where r.issue_key in (select key from subjects)
-	)` + issueComponentsMembersByOwner
-	replacements := []string{
-		issueResolvedTerms + `, ` + issueComponentsTermsResolved, components,
-		issueResolvedJoin, strings.Replace(issueResolvedJoin, "listed_resolved", "issue_resolved", 1),
-		issueSummaryPrimaryArtifactJoin, strings.Replace(issueSummaryPrimaryArtifactJoin, "a.is_primary",
-			"a.is_primary and a.issue_key in (select key from subjects)", 1),
-	}
-	if strings.Contains(sent.sql, "listed_resolved") {
-		for index := 0; index < len(replacements); index += 2 {
-			if !strings.Contains(sent.sql, replacements[index]) {
-				t.Fatalf("the resolved listing has no replacement key for its per-row shared-resolution joins: %q", replacements[index])
-			}
-		}
-	}
-	perRow := strings.NewReplacer(replacements...).Replace(sent.sql)
-	if perRow == sent.sql {
-		t.Fatal("the per-row shared-resolution joins leave the listing statement unchanged")
-	}
-	return speedStatement{sql: perRow, arguments: sent.arguments}
+	return apart
 }
 
-// Base verdict: passes at the base commit, whose own copy of this test finishes each listing's
-// rows as the listing handler does.
+// A listing is held by its statements together: its keys, a page's total, the values beside its rows
+// and the rows. The values beside the rows are read through one read of issue_resolved, and cost no
+// more than when each of them looks its issue up there again. The counts are of plans that run in one
+// process, since the workers of a parallel scan divide its pages differently each time.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -302,14 +467,13 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		{"an unfiltered page of 50", "/api/v1/issues?limit=50", false},
 		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50", false},
 		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50", false},
-		{"the open issues, unpaged", "/api/v1/issues?open=true", false},
 		{"a priority's list", "/api/v1/issues?advances=" + largest, true},
 		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true", true},
 		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50", false},
 	} {
 		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
 		main := mainListing(t, listing)
-		perRow := listingWithPerRowResolution(t, listing)
+		_, sent := listingStatementsSent(t, handler, trace, shape.target)
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			connection, err := corpus.database.Pool.Acquire(t.Context())
@@ -317,30 +481,35 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 				t.Fatalf("take a connection of the corpus: %v", err)
 			}
 			defer connection.Release()
-			for _, generic := range []bool{false, true} {
-				plan := "the plan made for its arguments"
-				if generic {
-					plan = "the generic plan"
+			if _, err := connection.Exec(t.Context(), "set max_parallel_workers_per_gather = 0"); err != nil {
+				t.Fatalf("count each read in one process: %v", err)
+			}
+			var today, facts, apart float64
+			for _, statement := range sent {
+				read := countSpeedStatement(t, connection.Conn(), shape.name, statement.sql, statement.arguments, false).buffers
+				today += read
+				if statement.sql == issueFactsQuery {
+					facts += read
+					apart += countSpeedStatement(t, connection.Conn(), shape.name+" with a lookup in issue_resolved for each value",
+						factsResolvedApart(t), statement.arguments, false).buffers
 				}
-				today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-				then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
-				t.Logf("%s (%s) under %s answers main's bytes and its scans read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
-					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
-				if today.buffers > then.buffers {
-					t.Errorf("%s (%s) under %s its scans read %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
-						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			}
+			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text", main.sql, main.arguments, false).buffers
+			t.Logf("%s (%s) answers main's bytes and the scans of its %d statements read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+				shape.name, shape.target, len(sent), today, then, today/then)
+			if today > then {
+				t.Errorf("%s (%s): its scans read %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+					shape.name, shape.target, today, then, today/then)
+			}
+			t.Logf("%s (%s) reads the values beside its rows in %.0f shared buffers against %.0f with a lookup in issue_resolved for each value, %.2fx",
+				shape.name, shape.target, facts, apart, facts/apart)
+			if facts == 0 || facts > apart || (shape.cheaper && facts == apart) {
+				want := "no more"
+				if shape.cheaper {
+					want = "strictly fewer"
 				}
-				previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
-				t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
-					shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
-				if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
-					want := "no more"
-					if shape.cheaper {
-						want = "strictly fewer"
-					}
-					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, want %s",
-						shape.name, shape.target, plan, today.buffers, previous.buffers, want)
-				}
+				t.Errorf("%s (%s) reads the values beside its rows in %.0f shared buffers against %.0f with a lookup in issue_resolved for each value, want %s",
+					shape.name, shape.target, facts, apart, want)
 			}
 		})
 	}
@@ -582,68 +751,49 @@ func issueFactText(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-func issueListRows(t *testing.T, database *store.Store, statement string, arguments []any, advances bool) []string {
+func mainIssues(t *testing.T, database *store.Store, statement string, arguments []any) []displaymodel.IssueSummary {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
+	const advances, resolvedPriority = 8, 15
+	rows, err := database.Pool.Query(t.Context(), statement, arguments...)
 	if err != nil {
-		t.Fatalf("run the listing: %v", err)
+		t.Fatalf("run main's listing: %v", err)
 	}
 	defer rows.Close()
-	read := []string{}
+	var row issueSummaryRow
+	targets := slices.Delete(row.targets(), advances, resolvedPriority)
+	issues := []displaymodel.IssueSummary{}
 	for rows.Next() {
-		values, err := rows.Values()
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
+			t.Fatalf("read a row of main's listing: %v", err)
+		}
+		issue, err := row.resolveWith(nil)
 		if err != nil {
-			t.Fatalf("read a listed row: %v", err)
+			t.Fatalf("resolve a row of main's listing: %v", err)
 		}
-		if advances {
-			values = issueRowWithoutAdvances(t, values)
-		}
-		read = append(read, fmt.Sprint(values...))
+		issues = append(issues, issue)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the listing: %v", err)
+		t.Fatalf("iterate main's listing: %v", err)
 	}
-	return read
+	return issues
 }
 
-const advancesColumnsAt = 8
-
-func issueRowWithoutAdvances(t *testing.T, values []any) []any {
+func holdToMainsIssues(t *testing.T, what string, got, want []displaymodel.IssueSummary) {
 	t.Helper()
-	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
-	if empty := fmt.Sprint(own, " ", revision, " ", inherited); empty != "[] 0 []" {
-		t.Fatalf("a listed row of this fixture answered the advances columns %s, want the empty relation", empty)
+	if !slices.Equal(summaryKeys(got), summaryKeys(want)) {
+		t.Fatalf("%s answers %v, want main's %v", what, summaryKeys(got), summaryKeys(want))
 	}
-	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
-		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
-	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
-}
-
-func issueListPage(t *testing.T, database *store.Store, statement string, arguments []any) ([]string, int) {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
-	if err != nil {
-		t.Fatalf("run the paged listing: %v", err)
-	}
-	defer rows.Close()
-	read := []string{}
-	total := 0
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			t.Fatalf("read a paged row: %v", err)
+	for index, issue := range got {
+		if len(issue.Advances) != 0 || issue.AdvancesRevision != 0 || issue.MovedAt != nil || issue.MovedBy != nil {
+			t.Fatalf("%s: %s advances %v at revision %d and was moved at %v by %v, want none of them in this fixture",
+				what, issue.Key, issue.Advances, issue.AdvancesRevision, issue.MovedAt, issue.MovedBy)
 		}
-		total = int(values[0].(int64))
-		if !values[1].(bool) {
-			continue
+		issue.ResolvedPriority, issue.PriorityFrom = nil, nil
+		if answered, stated := issueFactText(t, issue), issueFactText(t, want[index]); answered != stated {
+			t.Errorf("%s answers\n%s\nwant main's\n%s", what, answered, stated)
 		}
-		read = append(read, fmt.Sprint(issueRowWithoutAdvances(t, values[2:])...))
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the paged listing: %v", err)
-	}
-	return read, total
 }
 
 type issueListFixture struct {

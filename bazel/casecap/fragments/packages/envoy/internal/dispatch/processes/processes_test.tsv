@@ -35,4 +35,3 @@
 ["TestTheOwnerLockLegacyWindowIsThePruneAge"]	300
 ["TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce"]	300
 ["TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised"]	300
-["TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol"]	300

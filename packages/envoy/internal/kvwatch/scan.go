@@ -33,11 +33,18 @@ func (s *KeyScan) count(entry Entry) bool {
 type ScanOption func(*scanOptions)
 
 type scanOptions struct {
-	metaOnly bool
+	metaOnly     bool
+	failOnUnread bool
 }
 
 func ScanMetaOnly() ScanOption {
 	return func(opts *scanOptions) { opts.metaOnly = true }
+}
+
+// ScanFailOnUnread ends the scan with bus.ErrUnreadableSubject at a key that the stream's leader lists
+// and does not read (ReadListed). A scan without it leaves that key out, as it does a deleted one.
+func ScanFailOnUnread() ScanOption {
+	return func(opts *scanOptions) { opts.failOnUnread = true }
 }
 
 func ScanExistingKeys(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
@@ -55,17 +62,55 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 	return scan, err
 }
 
+// ScanWritesSince hands visitLive each put of keys that the bucket holds from revision from on, in
+// stream order. A watch made while a write replaces a message can end its first delivery before
+// that write, so the scan watches again from the last revision delivered until the stream's leader
+// holds no newer one. The scan ends with bus.ErrUnreadableSubject where the leader lists a write that it
+// cannot read: where it finds no newest revision of listed keys, or where two watches in a row deliver
+// nothing while the newest revision stays the same.
 func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	if from == 0 {
 		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
 	}
-	watchCtx, cancel := context.WithCancel(ctx)
-	watcher, err := kv.WatchKeys(watchCtx, keys, jetstream.ResumeFromRevision(from))
-	if err != nil {
-		cancel()
-		return KeyScan{}, err
+	var whole KeyScan
+	var undelivered uint64
+	for {
+		watchCtx, cancel := context.WithCancel(ctx)
+		watcher, err := kv.WatchKeys(watchCtx, keys, jetstream.ResumeFromRevision(from))
+		if err != nil {
+			cancel()
+			return KeyScan{}, err
+		}
+		var last uint64
+		scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, func(live Entry) bool {
+			if live.Revision < from {
+				return false
+			}
+			last = live.Revision
+			return true
+		})
+		if err != nil {
+			return KeyScan{}, err
+		}
+		whole.Puts += scan.Puts
+		whole.Markers += scan.Markers
+		from = max(from, last+1)
+		newest, err := newestRevision(ctx, kv, keys)
+		if err != nil {
+			return KeyScan{}, fmt.Errorf("%s: read the bucket's newest revision: %w", what, err)
+		}
+		if newest < from {
+			return whole, nil
+		}
+		if last != 0 {
+			undelivered = 0
+			continue
+		}
+		if newest == undelivered {
+			return KeyScan{}, fmt.Errorf("%s: two watches from revision %d delivered nothing, and the bucket's newest revision is %d: %w", what, from, newest, unreadable(kv, keys))
+		}
+		undelivered = newest
 	}
-	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
 }
 
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
@@ -119,18 +164,23 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		return KeyScan{}, err
 	}
 
-	scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) {
+	scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) bool {
 		settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
+		return true
 	})
 	if err != nil {
 		return KeyScan{}, err
 	}
 
+	read := kv.GetFromLeader
+	if options.failOnUnread {
+		read = func(ctx context.Context, key string) (nats.KeyValueEntry, error) { return ReadListed(ctx, kv, key) }
+	}
 	for _, key := range listed {
 		if settled[key] {
 			continue
 		}
-		entry, err := kv.GetFromLeader(ctx, key)
+		entry, err := read(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -145,7 +195,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	return scan, nil
 }
 
-func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
+func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, take func(Entry) bool) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()
 	}
@@ -188,8 +238,8 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 			}
 			timer.Reset(idle)
 			live := JetStreamEntry(entry)
-			if beforeCount != nil {
-				beforeCount(live)
+			if take != nil && !take(live) {
+				continue
 			}
 			if !scan.count(live) {
 				continue

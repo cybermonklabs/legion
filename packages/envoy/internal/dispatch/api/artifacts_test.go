@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1214,6 +1214,45 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 	}
 	if count := issueArtifactCount(t, database, issue.Key); count != before {
 		t.Fatalf("the issue holds %d artifacts (%d before the upload), want none added", count, before)
+	}
+}
+
+type lapsingKeyBody struct {
+	io.Reader
+	lapse func()
+	once  sync.Once
+}
+
+func (b *lapsingKeyBody) Read(p []byte) (int, error) {
+	b.once.Do(b.lapse)
+	return b.Reader.Read(p)
+}
+
+func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := createArtifactIssue(t, handler)
+	const key = "lapsing-upload"
+	if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
+		t.Fatalf("the upload that answers the key: status=%d body=%s", landed.Code, landed.Body.String())
+	}
+	unborn := nextIssueKey(t, database, "TEST")
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "lapsing.bin"}, "lapsing.bin", "application/octet-stream", []byte("lapsing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lapsing := &lapsingKeyBody{Reader: body, lapse: func() {
+		if tag, err := database.Pool.Exec(context.Background(), `delete from request_keys where idempotency_key = $1`, key); err != nil || tag.RowsAffected() != 1 {
+			t.Errorf("lapse the key %s: rows=%d err=%v", key, tag.RowsAffected(), err)
+		}
+	}}
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+unborn+"/artifacts", lapsing)
+	request.Header.Set("Content-Type", bodyType)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	response := answeredWhileHeld(t, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("the upload to %s: status=%d body=%s, want 404", unborn, response.Code, response.Body.String())
 	}
 }
 

@@ -69,16 +69,10 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 				t.Fatalf("the connection has ReconnectBufSize %d and MaxReconnect %d, want -1 and -1 as the bus sets them", buffer, reconnects)
 			}
 			fake := clocktest.New(time.Now())
-			known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t),
-				WithKnownSessionReplicas(1),
+			known := openKnownOn(t, client.Conn, time.Now,
 				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
 				WithKnownSessionTimers(fake),
-				withKnownSessionRetry(7*time.Second, time.Minute))...)
-			if err != nil {
-				t.Fatalf("open the known-session store: %v", err)
-			}
-			t.Cleanup(known.StopWatch)
-			cacheReady(t, "the known-session store's first servable read", known)
+				withKnownSessionRetry(7*time.Second, time.Minute))
 			if !known.Opened() {
 				t.Fatal("the store's watcher is not open once its first read ended; the case needs one open")
 			}

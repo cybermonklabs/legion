@@ -123,7 +123,6 @@
 ["TestEachBeginRefusalIsKeyedToItsCaller"]	1800
 ["TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway"]	1800
 ["TestEmbeddingsMigrationsLockOneTableAtATime"]	1800
-["TestEveryCheckConstraintHasAKind"]	1800
 ["TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements"]	1800
 ["TestEveryEnumerationCheckMatchesItsGoSet"]	1800
 ["TestEveryExistingPullRequestHeadReadsItsAttributionComplete"]	1800
@@ -363,7 +362,6 @@
 ["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800
 ["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800
 ["TestSearchMigrationsLockOneTableAtATime"]	1800
-["TestSearchTableFillCompleteFromTheMigration"]	1800
 ["TestSearchTableHoldsFixedValuesOnly"]	1800
 ["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800
 ["TestSearchTableNormalizesNames"]	1800

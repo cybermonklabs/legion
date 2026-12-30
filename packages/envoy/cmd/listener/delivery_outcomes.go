@@ -35,7 +35,7 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm}, bus.LaneRefusals()...)
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList}, bus.LaneRefusals()...)
 
 const (
 	expiryKeptHour      = "kept_hour"
@@ -67,13 +67,13 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
-			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), a copy on another session's per-session form (another_session_form), or a message on the broker's or the notice lane that its writer did not store (lane_header_block, lane_direct_get, lane_message_id), other",
+			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), a copy on another session's per-session form (another_session_form), a session's list, its own included (session_list), or a message on the broker's or the notice lane that its writer did not store (lane_header_block, lane_direct_get, lane_message_id), other",
 			metrics.Label{Name: "reason", Values: deliveryRefusalReasons}),
 		expiries: met.NewFixedCounter(deliveryExpiriesMetric,
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last had its consumer made again or its messages put back there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,

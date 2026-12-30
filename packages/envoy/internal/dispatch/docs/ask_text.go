@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -232,7 +233,7 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID string, store
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
 	lineFed := stored
-	lineFed.Text = pmdoc.LineFeeds(markdown)
+	lineFed.Text = lineending.ToLF(markdown)
 	tree, err := ReadStoredVersion(lineFed)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
@@ -371,11 +372,10 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 	for id, answer := range held {
 		answers[id] = *answer
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for _, id := range ids {
-			if settled, planned := ledger.settledAsks[id]; planned {
-				answers[id] = plannedAskNodeAnswer(settled.Ask)
-			}
+	unsent := unsentAsks(ctx, tx)
+	for _, id := range ids {
+		if settled, planned := unsent.Settled(id); planned {
+			answers[id] = plannedAskNodeAnswer(settled.Ask)
 		}
 	}
 	return answers, nil

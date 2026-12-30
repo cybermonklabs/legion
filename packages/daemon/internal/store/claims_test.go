@@ -1966,25 +1966,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the rules' role-claim read", reminder: true,
-			read: func(t *testing.T) activityReport {
-				t.Helper()
-				var held *record.RoleClaim
-				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-					claims, err := record.NewStore().RoleClaims(ctx, tx, []claim.Token{token})
-					held = claims[token]
-					return err
-				}); err != nil {
-					t.Fatalf("read the role claim of %s: %v", token, err)
-				}
-				if held == nil {
-					t.Fatalf("the record holds no claim of %s", token)
-				}
-				return activityReport{at: held.ActivityAt, background: held.ActivityBackground,
-					reminder: held.ActivityNextReminderAt}
-			},
-		},
-		{
 			name: "the pod pass's claim read", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()

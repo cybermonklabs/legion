@@ -52,6 +52,8 @@ func newEndpointsRig(t *testing.T, options ...bus.ConnectOption) *endpointsRig {
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
 	rig.deps.dispatchPrincipal = testDispatchPrincipal
+	rig.deps.privateProjects = listedCopy()
+	rig.deps.privateProjects.stale = time.Hour
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	rig.conn = testnats.Connect(t, rig.url, nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
 	t.Cleanup(rig.conn.Close)

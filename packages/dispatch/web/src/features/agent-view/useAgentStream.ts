@@ -42,7 +42,7 @@ import {
   liveFrame,
   resetStreamedTurns,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 
 export type AgentStreamStatus =
   | "connecting"
@@ -232,8 +232,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           }
           const observeReplay = timing?.beginReplay();
           const replayedIds = new Set<string>();
-          for (const frame of frames) {
-            if (!isRenderableFrame(frame)) continue;
+          for (const value of frames) {
+            const frame = readRenderableFrame(value);
+            if (frame === undefined) continue;
             observeReplay?.(frame);
             if (frame.kind === "message") replayedIds.add(frame.message.id);
           }

@@ -312,7 +312,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	cfg := refreshWaveConfig(t)
 	bootTokenOf := func(i int) string { return fmt.Sprintf("the-turn-of-%s-%d", cfg.Project, i) }
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, refreshWaveStale-1, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		switch {
 		case i <= refreshWaveTurns:
@@ -324,7 +324,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		return c
 	})
 	noInstall := waveClaimsFrom(t, cfg, refreshNoInstallRole, refreshWaveStale, 1, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		return c
 	})[0]
@@ -477,7 +477,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		if got := rt.launchesOf(each.token); got != 0 {
 			t.Fatalf("%s was relaunched %d times, want none: the lane passes it over while %s", each.token, got, each.why)
 		}
-		if c := d.claim(each.token); c.PluginContract != supervise.PodUpdateContract-1 || !claimHeldIn(c, supervise.StateIdle, d.stored(each.token)) {
+		if c := d.claim(each.token); c.PluginContract != podUpdateContract-1 || !claimHeldIn(c, supervise.StateIdle, d.stored(each.token)) {
 			t.Fatalf("%s is served %s (inTurn %t) on contract %d after the wave, want it left idle on the contract the boot found: %s", each.token, c.State, c.InTurn, c.PluginContract, each.why)
 		}
 	}
@@ -578,7 +578,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	paceStale := 3 * testWakeRate
 	const paceRoots = 4
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, paceStale, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		return c
 	})

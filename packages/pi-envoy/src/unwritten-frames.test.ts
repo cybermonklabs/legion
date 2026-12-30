@@ -447,6 +447,24 @@ describe("a replay notice", () => {
     expect(handed).toEqual([]);
   });
 
+  test("held during a turn is handed once at the turn's end, which hands no waiting card again", () => {
+    const { frames, state, notices, handed, claim } = harness();
+    const frame = dispatchFrame(1);
+    frames.sendCard("s1", "card", "aside", frame, claim(frame));
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    frames.handNotices();
+    expect(notices).toEqual([]);
+
+    state.settled = true;
+    frames.handNotices();
+    frames.handNotices();
+    expect(notices).toEqual(["retention gap"]);
+
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+  });
+
   test("sent while the host is settled is handed at once", () => {
     const { frames, notices } = harness();
 

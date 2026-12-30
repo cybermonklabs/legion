@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
@@ -20,8 +21,8 @@ import {
   type WatchedScroll,
   watchScrolls,
 } from "../../__tests__/scroll-box";
-import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
@@ -203,16 +204,18 @@ function Shell({ login }: { login: string }): ReactNode {
         <Route element={<LiveViewRoute />} path="/agents/:sessionId/live" />
         <Route element={<LiveViewRoute />} path="/agents/workspace" />
       </Routes>
-      <MountedLiveViews
-        collapsed={false}
-        compact={false}
-        onCollapsedChange={() => {}}
-        onSheetClose={() => {}}
-        onWidthChange={() => {}}
-        sheetOpen={false}
-        width={240}
-        workspace={workspace}
-      />
+      <main>
+        <MountedLiveViews
+          collapsed={false}
+          compact={false}
+          onCollapsedChange={() => {}}
+          onSheetClose={() => {}}
+          onWidthChange={() => {}}
+          sheetOpen={false}
+          width={240}
+          workspace={workspace}
+        />
+      </main>
     </AgentWorkspaceNavigation.Provider>
   );
 }
@@ -322,6 +325,97 @@ test("a live address opens that session's view, in front of everything else", as
   expect(watched(openSocket())).toEqual([PLANNER]);
 });
 
+test("a mounted workspace hands Stop focus to Delivery mode when a timed-out turn ends", async () => {
+  mockDispatch();
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+    answer.promise
+  );
+  const user = userEvent.setup();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  replay(socket, PLANNER, [
+    { kind: "turn", running: true, seq: 2, stoppable: true, turnId: "turn-1", v: 1 },
+  ]);
+  const view = within(viewOf(PLANNER));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  const mode = view.getByRole("combobox", { name: "Delivery mode" });
+  try {
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    await view.findByRole("button", { name: "Stopping…" });
+    await act(async () =>
+      answer.reject(
+        new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" })
+      )
+    );
+    expect(await view.findByTestId("agent-stop-outcome")).toHaveTextContent(
+      "The session did not answer. The turn may still stop."
+    );
+    await afterFrameAndTasks();
+    expect(stop).toHaveFocus();
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: subscriptionOf(socket, PLANNER),
+        event: "frame",
+        data: { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 },
+      })
+    );
+    await afterFrameAndTasks();
+    expect(stop.isConnected).toBe(false);
+    expect(mode.isConnected).toBe(true);
+    expect(view.getByRole("combobox", { name: "Delivery mode" })).toBe(mode);
+    expect(mode).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
+test("a mounted Stop landing leaves focus where the reader moved after its timeout", async () => {
+  mockDispatch();
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+    answer.promise
+  );
+  const user = userEvent.setup();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  replay(socket, PLANNER, [
+    { kind: "turn", running: true, seq: 2, stoppable: true, turnId: "turn-1", v: 1 },
+  ]);
+  const view = within(viewOf(PLANNER));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  try {
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    await view.findByRole("button", { name: "Stopping…" });
+    await act(async () =>
+      answer.reject(
+        new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" })
+      )
+    );
+    await view.findByTestId("agent-stop-outcome");
+    const reader = view.getByRole("textbox");
+    act(() => reader.focus());
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: subscriptionOf(socket, PLANNER),
+        event: "frame",
+        data: { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 },
+      })
+    );
+    await afterFrameAndTasks();
+    expect(stop.isConnected).toBe(false);
+    expect(reader).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
 test("a focus moved into the only pane draws the shell that holds the workspace no further", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live`);
@@ -357,6 +451,121 @@ test("leaving a live view hides it but keeps it watching, and coming back costs 
   await user.click(screen.getByRole("link", { name: "Open Planner" }));
   await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
   expect(watched(socket)).toEqual([PLANNER]);
+});
+
+function measurePages(width: (page: HTMLElement) => number): void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return width(this);
+    },
+  });
+  spies.push({
+    mockRestore: () => {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+    },
+  });
+}
+
+function paneOf(sessionId: string): HTMLElement | null {
+  return viewOf(sessionId).querySelector('[data-testid="agent-activity-pane"]');
+}
+
+const ONE_TODO: AgentStreamFrame = {
+  entries: [{ content: "Write the parser", status: "in_progress" }],
+  kind: "plan",
+  seq: 1,
+  v: 1,
+};
+
+function report(socket: FakeLiveSocket, session: string, frame: AgentStreamFrame): void {
+  const sub = subscriptionOf(socket, session);
+  act(() => socket.receive({ type: "agent", sub, event: "frame", data: frame }));
+}
+
+test("a view in the background takes a change of the activity pane only as it comes back, when it can hold the reader's line", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  spies.push({ mockRestore: () => window.localStorage.clear() });
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  report(socket, PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, REVIEWER, ONE_TODO);
+  await waitFor(() => expect(paneOf(REVIEWER) === null).toBe(false));
+  await user.click(within(viewOf(REVIEWER)).getByRole("button", { name: "Activity" }));
+  expect(paneOf(REVIEWER) === null).toBe(true);
+  expect(paneOf(PLANNER) === null).toBe(false);
+
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(true);
+});
+
+test("a view that fell asleep before it could draw its first list comes back without the pane, which opens with the next report", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, PLANNER, ONE_TODO);
+  await user.click(screen.getByRole("link", { name: "Open Tester" }));
+  await waitFor(() => expect(mountedSessions()).toEqual([REVIEWER, TESTER]));
+
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(true);
+  report(socket, PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+});
+
+test("a pane drawn for a list that came and went in the background is still there after the view was asleep", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, PLANNER, ONE_TODO);
+  report(socket, PLANNER, { ...ONE_TODO, entries: [], seq: 2 });
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await user.click(screen.getByRole("link", { name: "Open Tester" }));
+  await waitFor(() => expect(mountedSessions()).toEqual([REVIEWER, TESTER]));
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(false);
+});
+
+test("the width a view has in the background does not take its activity pane away as it comes back", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages((page) => (page.closest('[data-front="false"]') === null ? 1_000 : 500));
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  report(openSocket(), PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Leave for Agents" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("false"));
+  act(() => resize.resize());
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(false);
 });
 
 test("opening a third live view puts the first to sleep, where it renders nothing", async () => {

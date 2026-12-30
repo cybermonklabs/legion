@@ -63,7 +63,7 @@ func sessionsNamed(t *testing.T, prefix string, n int) []*session {
 func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_queued", 3)
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -153,9 +153,9 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
 	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
+	held := connectSessionInBackground(t, url, holder)
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	waited := connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t))
+	waited := connectSessionInBackground(t, url, waiter)
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == 1
@@ -243,11 +243,11 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1), replicaWaitingBound(2))
 	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
+	held := connectSessionInBackground(t, url, holder)
 	testwait.Receive(t, "holder entered the decision slot", entered)
 	var waited []<-chan error
 	for _, waiter := range waiters {
-		waited = append(waited, connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t)))
+		waited = append(waited, connectSessionInBackground(t, url, waiter))
 	}
 	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
@@ -406,14 +406,9 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
 	t.Helper()
-	return connectSessionInBackgroundWithin(t, url, s, 10*time.Second)
-}
-
-func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, timeout time.Duration) <-chan error {
-	t.Helper()
 	result := make(chan error, 1)
 	go func() {
-		nc, err := connectSessionWithin(t, url, s, nil, timeout)
+		nc, err := connectSession(t, url, s, nil)
 		if err == nil {
 			nc.Close()
 		}
@@ -449,23 +444,26 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
-	timeout := patientTimeout(t)
-	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
-	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
+	restartPatientCalloutServer(t, server, keys)
 	return server, url
 }
 
+func restartPatientCalloutServer(t *testing.T, server *testnats.Server, keys testnats.CalloutKeys) {
+	t.Helper()
+	timeout := patientTimeout(t)
+	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
+	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
+}
+
+const hubOutlastsItsClients = 2 * time.Second
+
 func patientTimeout(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, ok := t.Deadline()
-	if !ok {
-		return 24 * time.Hour
+	giveUp := testwait.UntilGiveUp(t).Truncate(time.Second)
+	if deployed := testnats.CalloutAuthTimeout * time.Second; giveUp <= deployed {
+		t.Fatalf("the test's give-up in %s leaves a patient hub no longer than the deployed %s", giveUp, deployed)
 	}
-	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
-	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
-		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
-	}
-	return timeout
+	return giveUp + hubOutlastsItsClients
 }
 
 func armedAt(fake *clocktest.Fake, at time.Time) int {
@@ -514,9 +512,9 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_held", 3)
-	service := startTuned(t, url, keys, Deps{Introspect: introspector(sessions...)}, Decide, replicaHoldDelivery(hold))
+	service := startTuned(t, url, keys, Deps{Clock: clocktest.New(time.Now()), Introspect: introspector(sessions...)}, Decide, replicaHoldDelivery(hold))
 	t.Cleanup(hold.release)
 	hold.arm()
 
@@ -924,7 +922,8 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 	t.Cleanup(hold.release)
 	hold.arm()
 
-	connect := func() { _, _ = nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)) }
+	giveUp := testwait.UntilGiveUp(t)
+	connect := func() { _, _ = nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)) }
 	go connect()
 	testwait.Receive(t, "the first delivery occupying the pending limit", hold.entered)
 	go connect()

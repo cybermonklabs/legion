@@ -117,7 +117,7 @@ type sessionDelivery struct {
 	registrationLocks      sessionLocks
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
-	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
+	// updates the consumer or deletes it and creates it again, and the one delete
 	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
 	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
@@ -152,16 +152,17 @@ type sessionDelivery struct {
 	// create the consumer in that window at the session's resume point, or at what the stream holds
 	// for the session, or run its own restart's calls between this one's, and across two tasks the
 	// delete's own read of the bucket narrows that window rather than closing it.
-	locks         sessionLocks
-	deleteMu      sync.Mutex
-	deletes       inflight
-	deletesOff    bool
-	failed        failedDeletes
-	grantMu       sync.Mutex
-	noGrantUntil  time.Time
-	noGrantLogged bool
-	grantedAt     time.Time
-	grantProbeMu  sync.Mutex
+	locks           sessionLocks
+	deleteMu        sync.Mutex
+	deletes         inflight
+	deletesOff      bool
+	failed          failedDeletes
+	noConsumerGrant bool
+	grantMu         sync.Mutex
+	noGrantUntil    time.Time
+	noGrantLogged   bool
+	grantedAt       time.Time
+	grantProbeMu    sync.Mutex
 	// createsMu guards the two maps below. creates holds each session whose consumer create is in
 	// flight (consumerCreate), from the moment a registration fixes its start under the session's
 	// lock until the create has landed or failed; kept holds the start of each session whose create
@@ -1292,8 +1293,12 @@ func (m *sessionDelivery) grantRefused() bool {
 	return m.refusingAt(m.now())
 }
 
+func (m *sessionDelivery) configuredNoGrant() bool {
+	return m != nil && m.noConsumerGrant
+}
+
 func (m *sessionDelivery) refusingAt(now time.Time) bool {
-	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
+	return m.noConsumerGrant || (!m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil))
 }
 
 func (m *sessionDelivery) granted() {

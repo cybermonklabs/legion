@@ -86,7 +86,7 @@ func stallWithALine(t *testing.T, server *testnats.Server, url string, log *stal
 func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, reason string) {
 	t.Helper()
 	before := len(server.Log())
-	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second))
+	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err == nil {
 		nc.Close()
 	}

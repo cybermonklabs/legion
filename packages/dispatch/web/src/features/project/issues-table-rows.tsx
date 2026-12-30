@@ -1,3 +1,4 @@
+import { Button, ListboxAction } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -6,7 +7,7 @@ import { ListGroupRow } from "../../components/list/ListFrame";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { issueStatusScale, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
+import { issueStatusScale, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -19,6 +20,8 @@ import {
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
+
+const NO_MERGE_TARGET = "Choose an epic first.";
 
 export function GroupRow({
   busy,
@@ -156,26 +159,24 @@ function EpicActions({
           const titles = new Map(others.map((epic) => [epic.key, epic.title]));
           return (
             <>
-              <button
-                className={`rounded px-2 py-1 text-left ${surfaceMutedHoverBg}`}
-                onClick={() => {
-                  close();
-                  onRename();
-                }}
-                type="button"
-              >
-                Rename
-              </button>
-              <button
-                className={`rounded px-2 py-1 text-left ${surfaceMutedHoverBg}`}
-                onClick={() => {
-                  close();
-                  onStartAll();
-                }}
-                type="button"
-              >
-                Start all its queued issues next
-              </button>
+              <div className="any-pointer-coarse:grid any-pointer-coarse:gap-2 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:py-1">
+                <ListboxAction
+                  onClick={() => {
+                    close();
+                    onRename();
+                  }}
+                >
+                  Rename
+                </ListboxAction>
+                <ListboxAction
+                  onClick={() => {
+                    close();
+                    onStartAll();
+                  }}
+                >
+                  Start all its queued issues next
+                </ListboxAction>
+              </div>
               {onMerge === undefined ? null : (
                 <>
                   {}
@@ -200,17 +201,18 @@ function EpicActions({
                       {target === "" ? "Choose an epic…" : undefined}
                     </MultiSelect>
                   </div>
-                  <button
-                    className={`mx-2 my-1 rounded border px-2 py-1 text-sm disabled:opacity-40 ${borderDefault} ${surfaceMutedHoverBg}`}
-                    disabled={target === ""}
-                    onClick={() => {
-                      close();
-                      onMerge(target, actionsRef.current);
-                    }}
-                    type="button"
-                  >
-                    Merge…
-                  </button>
+                  <div className="mx-2 my-1 grid">
+                    <Button
+                      onClick={() => {
+                        close();
+                        onMerge(target, actionsRef.current);
+                      }}
+                      refused={target === "" ? NO_MERGE_TARGET : undefined}
+                      title={target === "" ? NO_MERGE_TARGET : undefined}
+                    >
+                      Merge…
+                    </Button>
+                  </div>
                   <span className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
                     To split it, tick some of its issues and choose “New epic from these”.
                   </span>

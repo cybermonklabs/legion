@@ -21,10 +21,10 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
   return MARKDOWN_PATH.test(resolve(cwd, path));
 }
 
-export function artifactUnderName(
-  artifacts: readonly Artifact[],
+export function artifactUnderName<T extends Pick<Artifact, "slug" | "name">>(
+  artifacts: readonly T[],
   name: string
-): Artifact | undefined {
+): T | undefined {
   const written = uploadStoredName(name);
   return (
     artifacts.find((held) => held.slug === written) ??

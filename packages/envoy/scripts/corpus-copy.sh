@@ -81,7 +81,10 @@ done
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 admin_url="postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 database_url="postgresql://postgres@127.0.0.1:$port/dispatch_corpus?sslmode=disable"
-psql_copy() { "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse "$database_url" "$@"; }
+psql_copy() {
+  PGOPTIONS='-c statement_timeout=0' "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse \
+    "$database_url" "$@"
+}
 json() { jq -cn "$@" >> "$report"; }
 : > "$report"
 reporting=true
@@ -521,20 +524,15 @@ SQL
 rebuild_projections() {
   psql_copy >/dev/null <<'SQL'
 BEGIN;
-SET LOCAL statement_timeout = 0;
 SELECT public.priority_members_recompute(array_agg(key), NULL, false) FROM public.issues;
 SELECT public.issue_resolved_recompute(array_agg(key), false) FROM public.issues;
 COMMIT;
 SQL
 }
 
-reset_backfill() {
+reset_state() {
   psql_copy >/dev/null <<'SQL'
-BEGIN;
 TRUNCATE public.search_term_queue, public.embedding_window_states, public.block_index_event_cursors;
-INSERT INTO public.document_search_backfill (singleton, done) VALUES (true, true)
-ON CONFLICT (singleton) DO UPDATE SET done = true;
-COMMIT;
 SQL
 }
 
@@ -552,7 +550,7 @@ UPDATE public.embeddings SET model = :'identity'
 WHERE model = (SELECT identity FROM public.embedder_active) AND model <> :'identity';
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
-  public.search_coverage_issues, public.search_coverage_filled;
+  public.search_coverage_issues;
 COMMIT;
 VACUUM public.embeddings;
 SQL
@@ -579,13 +577,11 @@ restart_postgres() {
 probe_textsearch() {
   psql_copy >> "$report" <<'SQL'
 BEGIN;
-CREATE EXTENSION pg_textsearch;
+CREATE EXTENSION IF NOT EXISTS pg_textsearch;
 CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
 SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
   'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
-DROP INDEX public.copy_run_probe_bm25;
-DROP EXTENSION pg_textsearch;
-COMMIT;
+ROLLBACK;
 SQL
 }
 
@@ -600,7 +596,7 @@ run_stage sequences reset_sequences
 run_stage keys prune_and_validate
 run_stage labels refuse_unlabelled_vectors
 run_stage projections rebuild_projections
-run_stage state reset_backfill
+run_stage state reset_state
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes
 run_stage analyze psql_copy -c 'VACUUM ANALYZE'

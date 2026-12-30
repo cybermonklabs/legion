@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,11 +62,20 @@ func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
+// MarkWriter names the writer of a mark or of its record. Everybody who opens the document gets both as they are
+// stored, and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
+func MarkWriter(actor model.Actor) string {
+	if actor.Kind == "session" {
+		return "unknown"
+	}
+	return ActorRef(actor)
+}
+
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
 		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	id, by := pmdoc.Some(m.ID), pmdoc.Some(ActorRef(m.By))
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(MarkWriter(m.By))
 	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
 		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
@@ -125,7 +135,7 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 }
 
 func anchorQuote(covered string) string {
-	return pmdoc.LineFeeds(covered)
+	return lineending.ToLF(covered)
 }
 
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {

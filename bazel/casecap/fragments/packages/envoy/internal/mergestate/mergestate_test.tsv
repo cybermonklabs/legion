@@ -44,7 +44,7 @@
 ["TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession"]	300
 ["TestTheEventAndItsCopyCarryKeysTheStreamDeduplicatesBy"]	300
 ["TestTheQueryReadsEachPullRequestUnderItsAlias"]	300
-["TestTheReaderReadsDueRecordsFiveToAQuery"]	300
+["TestTheReaderReadsDueRecordsAHundredToAQuery"]	300
 ["TestTheRecordDecidesOneEventForEachConfirmedHead"]	300
 ["TestTheRecordKeepsATriggerAndWaitsOnUnknown"]	300
 ["TestTheRecordKeyIsItsOwn"]	300

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -27,10 +26,10 @@ type completionHeldSource struct {
 	release chan struct{}
 }
 
-func (s *completionHeldSource) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	state, claims, err := s.StateSource.Record(ctx, tx, key, caller)
+func (s *completionHeldSource) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {
+	state, err := s.StateSource.Record(ctx, tx, key)
 	if err != nil {
-		return api.State{}, nil, err
+		return api.State{}, err
 	}
 	s.once.Do(func() {
 		close(s.read)
@@ -40,9 +39,9 @@ func (s *completionHeldSource) Record(ctx context.Context, tx pgx.Tx, key string
 		}
 	})
 	if err := ctx.Err(); err != nil {
-		return api.State{}, nil, err
+		return api.State{}, err
 	}
-	return state, claims, nil
+	return state, nil
 }
 
 func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
@@ -150,8 +149,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if err := records.MarkRetroStarted(ctx, tx, key, 1, observedAt); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, key, 1, "LEGION-300", observedAt.Add(time.Minute),
-			observedAt.Add(time.Hour), token, 2)
+		return records.OpenRetroAfterClose(ctx, tx, key, 1, "LEGION-300", observedAt.Add(time.Minute), token, 2)
 	})
 	held.release <- struct{}{}
 	assertRecord := func(response *httptest.ResponseRecorder, standing, completion string, retroReport bool) {

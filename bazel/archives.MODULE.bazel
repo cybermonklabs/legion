@@ -34,7 +34,7 @@ http_archive(
 
 http_archive(
     name = "issue_create_cli",
-    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js"], visibility = ["//visibility:public"])',
+    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js", "package.json"], visibility = ["//visibility:public"])',
     integrity = "sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==",
     strip_prefix = "package",
     urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz"],

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -114,13 +116,4 @@ func armedBeyond(before, armed []time.Time) []time.Time {
 		gained = append(gained, at)
 	}
 	return gained
-}
-
-func appendWaiters(service *Service, room string) int {
-	state := service.lockExistingState(room)
-	if state == nil {
-		return 0
-	}
-	defer service.unlockState(room, state)
-	return state.appendWaiters
 }

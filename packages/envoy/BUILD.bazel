@@ -10,12 +10,14 @@ load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
+load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
+# gazelle:build_tags intake_image
 # gazelle:exclude intake_root_test.go
 # gazelle:exclude intake_inventory_test.go
 
@@ -98,10 +100,13 @@ envoy_images()
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
-    visibility = [
-        "//packages/envoy/internal/smoke:__pkg__",
-        "//scripts:__pkg__",
-    ],
+)
+
+# keep
+built_image_loader(
+    name = "dispatch_proof_image",
+    image = ":dispatch_proof_image",
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep
@@ -254,42 +259,40 @@ _CIPHER_VET_INPUTS = [
 
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
-_VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,conforacle,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,conforacle,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
-]
+_VET_TAG_SETS = vet_tag_sets()
 
 # keep
 go_vet(
     name = "go_vet_moto_cipher",
     data = ["//packages/envoy/cmd/cipher:vet_inputs"],
-    variants = {"host": ["moto"]},
+    variants = {"host": ["moto,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_kubernetes",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_kubernetes"]},
+    variants = {"host": ["cipher_no_kubernetes,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_google",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_google"]},
+    variants = {"host": ["cipher_no_google,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_github",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_github"]},
+    variants = {"host": ["cipher_no_github,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_darwin",
+    tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
     variants = {"darwin_arm64": _VET_TAG_SETS},
@@ -428,6 +431,7 @@ sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
+        "//packages/envoy/internal/cipher/logindb:files_migrations_any",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
@@ -516,7 +520,7 @@ static_binaries(
     name = "delivery_intents_binaries",
     binaries = {
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
@@ -631,10 +635,4 @@ go_module_seed(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/routes",
     ],
-)
-
-# keep
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
 )

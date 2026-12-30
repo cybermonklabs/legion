@@ -1,16 +1,12 @@
 package session
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -481,71 +477,6 @@ func TestAnUnrecordedPermissionRefusalWaitsTheClientsBackoff(t *testing.T) {
 	}
 }
 
-type denyingNATS struct {
-	mu    sync.Mutex
-	asked []string
-}
-
-func (d *denyingNATS) InProcessConn() (net.Conn, error) {
-	client, server := net.Pipe()
-	go d.serve(server)
-	return client, nil
-}
-
-func (d *denyingNATS) serve(conn net.Conn) {
-	defer conn.Close()
-	if _, err := io.WriteString(conn, `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
-		return
-	}
-	lines := bufio.NewReader(conn)
-	connected := false
-	for {
-		line, err := lines.ReadString('\n')
-		if err != nil {
-			return
-		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] == "CONNECT" {
-			continue
-		}
-		if connected {
-			d.record(strings.Join(fields[:min(len(fields), 2)], " "))
-		}
-		answer := ""
-		switch fields[0] {
-		case "PING":
-			connected = true
-			answer = "PONG\r\n"
-		case "PUB", "HPUB":
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			if _, err := io.CopyN(io.Discard, lines, int64(size+len("\r\n"))); err != nil {
-				return
-			}
-			answer = fmt.Sprintf("-ERR 'Permissions Violation for Publish to %q'\r\n", fields[1])
-		default:
-			continue
-		}
-		if _, err := io.WriteString(conn, answer); err != nil {
-			return
-		}
-	}
-}
-
-func (d *denyingNATS) record(line string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.asked = append(d.asked, line)
-}
-
-func (d *denyingNATS) recorded() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.asked)
-}
-
 // The listener's start waits for the open, and then for the cache gate, before it opens /v1. In a
 // testing/synctest bubble the clock moves only while every goroutine waits, so each span is exact
 // on a machine of any speed, and every wait shows, a bare sleep among them; a slow computation or a
@@ -566,7 +497,7 @@ func (d *denyingNATS) recorded() []string {
 func TestADeniedKnownBucketHoldsTheStartForOneLookupsWaitAndNoLonger(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		server := &denyingNATS{}
+		server := testnats.NewPipeServer(func(string) (string, bool) { return "", false })
 		conn, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(server), nats.NoReconnect(),
 			nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
 		if err != nil {
@@ -589,7 +520,7 @@ func TestADeniedKnownBucketHoldsTheStartForOneLookupsWaitAndNoLonger(t *testing.
 		answered := time.Now()
 
 		synctest.Wait()
-		sent := server.recorded()
+		sent := server.Sent()
 		if openErr != nil || gateErr != nil {
 			t.Fatalf("over a bucket its user may not open, the open answered %v and WaitForCacheReady %v, want nil from both", openErr, gateErr)
 		}

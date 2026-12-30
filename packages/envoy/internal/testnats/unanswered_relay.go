@@ -10,8 +10,28 @@ import (
 	"sync"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/testport"
 )
+
+// ConsumerReadUnavailable is the answer of a consumer read (CONSUMER.INFO) that a server refused
+// with error code 10008, JetStream temporarily unavailable.
+const ConsumerReadUnavailable = `{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
+
+// RespondOn answers each request sent on subject with answer, over conn, from the time it
+// returns. It is for tests of the line a 10008 answer writes: with ConsumerReadUnavailable as
+// answer, a consumer read that a relay misdirects to subject (UnansweredRelay.Misdirect) is
+// answered 10008 in place of the server's answer.
+func RespondOn(t testing.TB, conn *natsgo.Conn, subject, answer string) {
+	t.Helper()
+	if _, err := conn.Subscribe(subject, func(msg *natsgo.Msg) { _ = msg.Respond([]byte(answer)) }); err != nil {
+		t.Fatalf("answer %s: %v", subject, err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the answerer of %s: %v", subject, err)
+	}
+}
 
 type UnansweredRelay struct {
 	subject                   string
@@ -110,6 +130,11 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.sends = 0
 	r.to = ""
 	r.release = release
+}
+
+func (r *UnansweredRelay) rewrites(subject string) bool {
+	prefix, wild := strings.CutSuffix(r.subject, ">")
+	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
 }
 
 func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
@@ -237,7 +262,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if dropped {
 			continue
 		}
-		if r.rewrite != nil && fields[1] == r.subject {
+		if r.rewrites(fields[1]) {
 			var headerSize int
 			if strings.EqualFold(fields[0], "HPUB") {
 				headerSize, err = strconv.Atoi(fields[len(fields)-2])

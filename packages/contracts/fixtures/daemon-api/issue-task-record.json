@@ -9,31 +9,6 @@
   "defaultBranch": "main",
   "priority": null,
   "workers": {},
-  "pullRequest": {
-    "repo": "acme/widgets",
-    "number": 1250,
-    "head": "head-a",
-    "state": "open"
-  },
-  "pullRequests": [
-    {
-      "repo": "acme/widgets",
-      "number": 1250,
-      "head": "head-a",
-      "state": "open",
-      "task": "a",
-      "linked": false
-    },
-    {
-      "repo": "acme/widgets",
-      "number": 1251,
-      "head": "head-b",
-      "state": "open",
-      "mergeState": "draft",
-      "task": "b",
-      "linked": false
-    }
-  ],
   "gatedSteps": [
     {
       "step": "spec",
@@ -68,12 +43,6 @@
       "agent": "implementer",
       "claim": "legion-legion-legion-208-implementer",
       "stoppedReason": "its owner stopped it",
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1250,
-        "head": "head-a",
-        "state": "open"
-      },
       "counts": {
         "pass": 3
       }
@@ -91,23 +60,6 @@
       "claim": "legion-legion-legion-208-reviewer",
       "phaseEntry": 1,
       "phaseEntryRole": "reviewer",
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1251,
-        "head": "head-b",
-        "state": "open",
-        "mergeState": "draft",
-        "reviewDecision": "approved"
-      },
-      "mergeWait": {
-        "waitsOn": "head-b",
-        "mergeState": "draft",
-        "stateReadAt": "2126-11-22T09:00:00Z",
-        "headUpdatedAt": "2126-11-22T08:59:00Z",
-        "checkRuns": 2,
-        "toldHead": "head-b",
-        "toldState": "draft"
-      },
       "counts": {
         "pass": 0
       }

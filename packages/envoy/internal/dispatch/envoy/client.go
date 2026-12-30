@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -132,10 +133,10 @@ func (e noSessionError) Error() string { return e.text }
 
 func (e noSessionError) Is(target error) bool { return target == ErrNotFound }
 
-// ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
-// copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
-// followed it for longer than its stale bound (cmd/listener writeListRefilling). It is not
-// ErrUnavailable: the listener answered, and said exactly that a list from it now could be
+// ErrRefilling reports a list read (Sessions, SessionsByID, ListInterests) the listener refused
+// because its copy of the bucket cannot be served yet: it has not completed a read of the bucket,
+// or has not followed it for longer than its stale bound (cmd/listener writeListRefilling). It is
+// not ErrUnavailable: the listener answered, and said exactly that a list from it now could be
 // missing a live agent, so a caller says "refilling" rather than "unreachable", and never reads
 // it as an empty list. Every *RefillingError matches it under errors.Is; errors.As reaches the
 // RefillingError for the Retry-After the listener sent.
@@ -317,6 +318,31 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
+// where err holds the call's window error, or is a request's transport failure whose wording
+// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
+// while a response body is read, which its caller formats with %v, is not read back. It is
+// Dispatch's own bound, so a refusal may name it, where the call's error may carry the listener's
+// text.
+func EndedWindow(err error) (string, bool) {
+	var named windowNamed
+	if errors.As(err, &named) {
+		return named.window, true
+	}
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return ended.window, true
+	}
+	return "", false
+}
+
+type windowNamed struct {
+	error
+	window string
+}
+
+func (e windowNamed) Unwrap() error { return e.error }
+
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
 
@@ -324,7 +350,7 @@ func (e callWindowError) Timeout() bool { return true }
 func (e callWindowError) Temporary() bool { return true }
 
 func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
-	if err == nil || err == io.EOF || ctx.Err() == nil || parent.Err() != nil {
+	if err == nil || err == io.EOF || !c.windowPassed(ctx, parent) || parent.Err() != nil {
 		return err
 	}
 	window := c.window.String()
@@ -332,6 +358,20 @@ func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
 		window = "the end " + c.callDeadline.String()
 	}
 	return callWindowError{err: err, window: window}
+}
+
+func (c *Client) windowPassed(ctx, parent context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	end, bounded := ctx.Deadline()
+	if !bounded {
+		return false
+	}
+	if callerEnd, ok := parent.Deadline(); ok && !callerEnd.After(end) {
+		return false
+	}
+	return !c.clock.Now().Before(end)
 }
 
 // Option configures a Client.
@@ -489,7 +529,11 @@ func (c *Client) do(ctx context.Context, route string, identityAlone bool, build
 		}
 		response, err := c.roundTrip(request)
 		if err != nil {
-			return nil, transport(c.transportCause(err))
+			cause := c.transportCause(err)
+			if ended, ok := cause.(callWindowError); ok {
+				return nil, windowNamed{error: transport(cause), window: ended.window}
+			}
+			return nil, transport(cause)
 		}
 		return response, nil
 	}
@@ -590,19 +634,9 @@ func closeBody(response *http.Response) {
 // membership of the list: a list without the unresponsive rows reads every stalled session as
 // ended, which is the whole of dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
-	const route = "/v1/sessions"
-	response, err := c.get(ctx, route, includeUnresponsive)
+	rows, err := c.listSessions(ctx, includeUnresponsive)
 	if err != nil {
 		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, listFailure(response, "GET "+route)
-	}
-
-	var rows []listenerwire.SessionInfo
-	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
-		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	sessions := make([]Session, len(rows))
 	for index, row := range rows {
@@ -611,9 +645,60 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
+// SessionsByID returns the sessions of ids the listener holds a registration for, live and
+// unresponsive alike, each carrying its own State, read with GET /v1/sessions?ids= in groups of
+// at most listenerwire.MaxSessionQueryIDs ids, the most one read of the listener takes, in the
+// order each answer lists them. It asks nothing for no ids. A listener that ignores ids= answers
+// its whole list, sessions the read did not ask for among them: such an answer is refused as
+// ErrUnavailable, logged at Error naming the route, the first session not asked for and how many
+// the read asked for, so no caller takes a session it did not ask about for one it did. Its other
+// failures are Sessions'.
+func (c *Client) SessionsByID(ctx context.Context, ids []string) ([]Session, error) {
+	const route = "GET /v1/sessions"
+	sessions := make([]Session, 0, len(ids))
+	for group := range slices.Chunk(ids, listenerwire.MaxSessionQueryIDs) {
+		rows, err := c.listSessions(ctx, "?ids="+url.QueryEscape(strings.Join(group, ","))+"&"+strings.TrimPrefix(includeUnresponsive, "?"))
+		if err != nil {
+			return nil, err
+		}
+		asked := make(map[string]struct{}, len(group))
+		for _, id := range group {
+			asked[id] = struct{}{}
+		}
+		for _, row := range rows {
+			if _, ok := asked[row.SessionID]; !ok {
+				c.logger.Error("dispatch: the Envoy listener answered a session the sessions read did not ask for, so the answer is refused",
+					"route", route, "session", row.SessionID, "asked", len(group))
+				return nil, fmt.Errorf("%w: %s answered a session the read did not ask for among its %d ids",
+					ErrUnavailable, route, len(group))
+			}
+			sessions = append(sessions, sessionOf(row, row.SessionID))
+		}
+	}
+	return sessions, nil
+}
+
+func (c *Client) listSessions(ctx context.Context, query string) ([]listenerwire.SessionInfo, error) {
+	const route = "/v1/sessions"
+	response, err := c.get(ctx, route, query)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, listFailure(response, "GET "+route)
+	}
+	var rows []listenerwire.SessionInfo
+	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
+		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+	}
+	return rows, nil
+}
+
 // ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for
-// every row. A non-empty subject asks the listener for matching rows, but older listeners return
-// every row. Its failures are Sessions'.
+// every row. A non-empty subject asks the listener for the rows with a topic that delivers a
+// message published on subject, each narrowed to those topics, but older listeners return every
+// row whole. Its failures are Sessions'.
 func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	const route = "/v1/interests/"
 	query := ""
@@ -649,10 +734,16 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it, so a removal left pending on one completes once the interest is gone.
-func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.InterestRow, error) {
+// purges it. A non-empty subject asks for the record's topics that deliver a message published on
+// subject, by the rule of ListInterests, and the record then answers no topic where none does; an
+// older listener answers every topic whole.
+func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
 	route := "/v1/interests/" + url.PathEscape(sessionID)
-	response, err := c.get(ctx, route, "")
+	query := ""
+	if subject != "" {
+		query = "?subject=" + url.QueryEscape(subject)
+	}
+	response, err := c.get(ctx, route, query)
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}
@@ -844,7 +935,8 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 // the record holds none, and a session that is not running has no address to be reached at, so
 // a caller that needs one of those needs a running session.
 //
-// A delivery reads this one, and nothing else does. The listener takes a message for a stopped
+// A delivery reads this one, and so does the subscriber list for a session with an open unsubscribe
+// request; nothing else does. The listener takes a message for a stopped
 // session it knows, stores it for the session's own consumer and hands it over when that session
 // runs again, so refusing such a session here would throw a person's message away for a session
 // that is only suspended. StateStopped is never a registry state: Session, Sessions and Role

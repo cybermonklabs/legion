@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -481,7 +482,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
+			if _, err := s.projectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return nil, err
 			}
 		}
@@ -756,7 +757,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 			pa.project_key, pa.slug, pa.name, pa.is_primary
 		from asks a
-		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
+		left join artifacts aa on aa.id = `+inboxsql.AskAnchorArtifactID+`
 		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
 		where a.id::text = any($1)
 	`, askIDs)

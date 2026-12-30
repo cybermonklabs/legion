@@ -3,9 +3,9 @@
 # must fail: TestTheVerifierRefuses/prefix-authority-pass
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -266,12 +266,6 @@
- // function other than wildcard, a terminal > on one side alone) is refused here, before any
- // subject is judged by it.
+@@ -396,12 +396,6 @@
+ // {{wildcard(N)}} for an N from 1 to 9, since the server's readers differ on it. NamePlaceholders
+ // refuses a placeholder in i's other names.
  func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
 -	if prefix := i.Local.Prefix(); prefix != "" {
 -		if strings.ContainsAny(prefix, "*> \t") {

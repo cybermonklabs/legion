@@ -1,10 +1,11 @@
-// Command operatorcensus reads one census as the operator's Kubernetes ServiceAccount, for the census
-// integration test only. envoy-infra census read takes the Google reader's credential alone, so the
-// operator's credential reaches census.Start through this driver: it takes the command's flags, and
-// --operator-namespace, --operator-service-account and --hold-verify-keys (the hold verify keys, in
-// the form BROKER_NATS_HOLD_SIGNING_KEYS takes), builds census.OperatorReader, calls census.Start and
-// prints the envelope census.EncodeEnvelope writes, as the command does. It refuses an input the
-// command or census.OperatorReader refuses with exit status 2 and no envelope.
+// Command operatorcensus reads one census as the operator's Kubernetes ServiceAccount, for the
+// census integration test only. envoy-infra census read takes the Google reader's credential alone,
+// so the operator's credential reaches census.Start through this driver: it takes the command's
+// flags, and --operator-namespace, --operator-service-account, --hold-verify-keys (the hold verify
+// keys, in the form BROKER_NATS_HOLD_SIGNING_KEYS takes) and --hold-id (the operator's own hold),
+// builds census.OperatorReader, calls census.Start and prints the envelope census.EncodeEnvelope
+// writes, as the command does. It refuses an input the command or census.OperatorReader refuses
+// with exit status 2 and no envelope.
 package main
 
 import (
@@ -43,6 +44,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&namespace, "operator-namespace", "", "the operator's ServiceAccount namespace")
 	flags.StringVar(&name, "operator-service-account", "", "the operator's ServiceAccount name")
 	flags.StringVar(&keys, "hold-verify-keys", "", "the hold verify keys, as BROKER_NATS_HOLD_SIGNING_KEYS lists them")
+	flags.StringVar(&request.HoldID, "hold-id", "", "the id of the operator's own hold")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}

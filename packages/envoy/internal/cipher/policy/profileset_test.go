@@ -306,6 +306,138 @@ func TestLoginAliasServesExactlyItsSourcesAudience(t *testing.T) {
 	}
 }
 
+// TestALoginAliasThatReplacesItsSourceServesItAndNotTheSourcesName: an alias written with
+// replacesSource serves its source's login by the alias's name and no longer by the source's own:
+// the alias is served as an alias that leaves its source served is (the same stored value, owner,
+// tier and requesters, behind no kind), every requester is decided the same under both, and a
+// request of the source's own name is refused to every requester as a name served only through its
+// profiles, naming the alias to ask for.
+func TestALoginAliasThatReplacesItsSourceServesItAndNotTheSourcesName(t *testing.T) {
+	requesters := []struct {
+		name      string
+		requester policy.Requester
+	}{
+		{"the owner", policy.Requester{Operator: appOwner}},
+		{"another person", policy.Requester{Operator: "bob@example.com"}},
+		{"a service", policy.Requester{Service: daemonService}},
+		{"the owner, the alias withheld", policy.Requester{Operator: appOwner, Withheld: []string{"OWNER_LOGIN"}}},
+	}
+	for _, secretType := range []string{policy.TypeSlackLogin, policy.TypeGoogleLogin} {
+		t.Run(secretType, func(t *testing.T) {
+			source := policytest.TypeSecret("LOGIN", appOwner, policy.TierAgent, secretType, policytest.TypeValue(secretType))
+			source.Tags[policy.TagRequesters] = appOwner
+			kept, _ := profiled(t, []memory.Secret{source}, `{"name":"OWNER_LOGIN","source":"LOGIN","loginAlias":true}`)
+			replaced, _ := profiled(t, []memory.Secret{source}, `{"name":"OWNER_LOGIN","source":"LOGIN","loginAlias":true,"replacesSource":true}`)
+			keptSet, set := kept.Get(), replaced.Get()
+			if own, served := set.Secrets["LOGIN"]; served {
+				t.Fatalf("the source is served by its own name as %+v; want the alias alone to serve it", own)
+			}
+			got, want := servedProfile(t, set, "OWNER_LOGIN"), servedProfile(t, keptSet, "OWNER_LOGIN")
+			if got.Source != want.Source || got.Owner != want.Owner || got.Tier != want.Tier || got.Requesters != want.Requesters || got.Proxy != "" || got.Type() != secretType {
+				t.Fatalf("the replacing alias is served as %+v; want %+v's value, owner, tier and requesters, behind no kind", got, want)
+			}
+			for _, r := range requesters {
+				alias, aliasErr := set.Evaluate("OWNER_LOGIN", r.requester)
+				keptAlias, keptErr := keptSet.Evaluate("OWNER_LOGIN", r.requester)
+				if (aliasErr == nil) != (keptErr == nil) || !reflect.DeepEqual(alias, keptAlias) {
+					t.Errorf("for %s the replacing alias is decided %+v, %v and the alias that keeps its source %+v, %v; want the same decision", r.name, alias, aliasErr, keptAlias, keptErr)
+				}
+				if decision, err := set.Evaluate("LOGIN", r.requester); !errors.Is(err, policy.ErrServedOnlyAsProfiles) || err.Error() != "LOGIN is served only through its profiles: ask for OWNER_LOGIN" {
+					t.Errorf("for %s the replaced source's own name is decided %+v, %v; want it refused as served only through OWNER_LOGIN", r.name, decision, err)
+				}
+			}
+		})
+	}
+}
+
+// TestTwoLoginAliasesOfOneSourceOneReplacingServeBothAndNotTheSource: where one of two aliases of
+// a login replaces its source, both aliases are served and the source's own name is not; an alias
+// beside a profile that is no alias and replaces the source stays refused, replacesSource or not.
+func TestTwoLoginAliasesOfOneSourceOneReplacingServeBothAndNotTheSource(t *testing.T) {
+	source := policytest.TypeSecret("LOGIN", appOwner, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))
+	cur, _ := profiled(t, []memory.Secret{source},
+		`{"name":"OWNER_LOGIN","source":"LOGIN","loginAlias":true,"replacesSource":true}`,
+		`{"name":"SECOND_LOGIN","source":"LOGIN","loginAlias":true}`)
+	set := cur.Get()
+	servedProfile(t, set, "OWNER_LOGIN")
+	servedProfile(t, set, "SECOND_LOGIN")
+	if own, served := set.Secrets["LOGIN"]; served {
+		t.Fatalf("the source is served by its own name as %+v; want only its two aliases", own)
+	}
+	if _, err := set.Evaluate("LOGIN", policy.Requester{Operator: appOwner}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) || err.Error() != "LOGIN is served only through its profiles: ask for OWNER_LOGIN or SECOND_LOGIN" {
+		t.Fatalf("Evaluate(LOGIN) = %v; want it refused as served only through both aliases", err)
+	}
+	for _, alias := range []string{`"loginAlias":true`, `"loginAlias":true,"replacesSource":true`} {
+		t.Run(alias, func(t *testing.T) {
+			cur, _ := profiled(t, []memory.Secret{source},
+				`{"name":"OWNER_LOGIN","source":"LOGIN",`+alias+`}`,
+				`{"name":"SCOPED_LOGIN","source":"LOGIN",`+apiProxy+`}`)
+			refusedProfile(t, cur.Get(), "OWNER_LOGIN", policy.ReasonProfileBlockMismatch)
+		})
+	}
+}
+
+// TestAReplacingLoginAliasRefusedForItsNameKeepsItsSourcesNameUnserved: a login alias written with
+// replacesSource that a reload refuses for its name, here once a GitHub App of that name is
+// stored, still takes its source's name: the reload serves the source by its own name to nobody,
+// as it does while the alias is served.
+func TestAReplacingLoginAliasRefusedForItsNameKeepsItsSourcesNameUnserved(t *testing.T) {
+	for _, secretType := range []string{policy.TypeSlackLogin, policy.TypeGoogleLogin} {
+		t.Run(secretType, func(t *testing.T) {
+			source := policytest.TypeSecret("LOGIN", appOwner, policy.TierAgent, secretType, policytest.TypeValue(secretType))
+			cur, store := profiled(t, []memory.Secret{source}, `{"name":"github.ada","source":"LOGIN","loginAlias":true,"replacesSource":true}`)
+			servedProfile(t, cur.Get(), "github.ada")
+			if _, served := cur.Get().Secrets["LOGIN"]; served {
+				t.Fatalf("the source is served by its own name before the reload; want the alias alone to serve it")
+			}
+			app := policytest.TypeSecret("github.ada", appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+			app.Tags[policy.TagGitHubOwners] = "acme"
+			store.Put(app)
+			if err := cur.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			set := cur.Get()
+			refusedProfile(t, set, "github.ada", policy.ReasonGitHubAppByName)
+			if own, served := set.Secrets["LOGIN"]; served {
+				t.Fatalf("after the reload refused the replacing alias, the source is served by its own name as %+v; want it served to nobody", own)
+			}
+			if decision, err := set.Evaluate("LOGIN", policy.Requester{Operator: appOwner}); err == nil {
+				t.Fatalf("after the reload refused the replacing alias, Evaluate(LOGIN) for the owner = %+v; want a refusal", decision)
+			}
+		})
+	}
+}
+
+// TestReplacesSourceIsALoginAliasField: ParseProfiles reads replacesSource on a login alias, true
+// or false, and refuses it, whatever its value, on a profile that is no login alias, naming the
+// field.
+func TestReplacesSourceIsALoginAliasField(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  bool
+	}{{"true", true}, {"false", false}} {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFile(`{"name":"OWNER_LOGIN","source":"LOGIN","loginAlias":true,"replacesSource":` + c.value + `}`)))
+		if err != nil {
+			t.Fatalf("ParseProfiles of a login alias with replacesSource %s: %v", c.value, err)
+		}
+		if got := profiles.Lookup("OWNER_LOGIN").ReplacesSourceName; got != c.want {
+			t.Fatalf("replacesSource %s reads as %t, want %t", c.value, got, c.want)
+		}
+		if replaces := profiles.ReplacesSource("LOGIN"); replaces != c.want {
+			t.Fatalf("with replacesSource %s, ReplacesSource(LOGIN) = %t, want %t", c.value, replaces, c.want)
+		}
+	}
+	for _, entry := range []string{
+		`{"name":"OWNER_LOGIN","source":"LOGIN","replacesSource":true,` + apiProxy + `}`,
+		`{"name":"OWNER_LOGIN","source":"LOGIN","replacesSource":false,` + apiProxy + `}`,
+		`{"name":"OWNER_LOGIN","source":"LOGIN","loginAlias":false,"replacesSource":true,` + apiProxy + `}`,
+	} {
+		if _, err := policy.ParseProfiles([]byte(policytest.KindsFile(entry))); err == nil || !strings.Contains(err.Error(), "replacesSource") {
+			t.Fatalf("ParseProfiles(%s) = %v; want a refusal naming replacesSource", entry, err)
+		}
+	}
+}
+
 // TestLoginAliasRefusesAnOverrideWhateverItsValue: a login alias that writes a policy field is
 // refused for that field, whatever its value, an empty one or a JSON null among them, and
 // whatever the case it writes the field's name in, which the file's read matches case-blind.
@@ -1123,5 +1255,45 @@ func TestARereadMovesTheNamesOfAMintedSourceOnlyWhenItMovesItsValueVersion(t *te
 				t.Errorf("RefreshOne(%s).Moved = %v; want %v", row.reread, got, row.want)
 			}
 		})
+	}
+}
+
+// TestTheLegionSlackBotTokenIsKnownByItsSource: LEGION_SLACK_BOT_TOKEN serves the Legion Slack bot
+// token (Secret.ServesLegionSlackBotToken), which the airlock holds to posts in channels, whether
+// it is served as the stored secret, as a profile of its own name, or as a profile of it under
+// another name; a stored value of another name, and a profile of one, do not.
+func TestTheLegionSlackBotTokenIsKnownByItsSource(t *testing.T) {
+	t.Parallel()
+	token := policytest.Secret(policy.LegionSlackBotToken, policy.OwnerShared, policy.TierAgent, "xoxb-v1")
+	bare, _ := profiled(t, []memory.Secret{token})
+	if got, served := bare.Get().Secrets[policy.LegionSlackBotToken]; !served || got.Profile != nil || !got.ServesLegionSlackBotToken() {
+		t.Errorf("with no profile, %s is served %t as %+v; want the stored secret, serving the Legion Slack bot token", policy.LegionSlackBotToken, served, got)
+	}
+
+	cur, _ := profiled(t, []memory.Secret{
+		token,
+		policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1"),
+		policytest.Secret("OTHER_KEY", appOwner, policy.TierAgent, "other-v1"),
+	},
+		`{"name": "`+policy.LegionSlackBotToken+`", `+apiProxy+`}`,
+		`{"name": "SLACK_POSTER", "source": "`+policy.LegionSlackBotToken+`", `+apiProxy+`}`,
+		`{"name": "OTHER_READ", "source": "OTHER_KEY", `+apiProxy+`}`)
+	set := cur.Get()
+	for _, row := range []struct {
+		name string
+		want bool
+	}{
+		{policy.LegionSlackBotToken, true},
+		{"SLACK_POSTER", true},
+		{"PLAIN_KEY", false},
+		{"OTHER_READ", false},
+	} {
+		secret, served := set.Secrets[row.name]
+		if !served {
+			t.Fatalf("%s is not served; refused %+v, as a profile %+v", row.name, set.Refused[policytest.ID(row.name)], set.Refused[profileKey(row.name)])
+		}
+		if got := secret.ServesLegionSlackBotToken(); got != row.want {
+			t.Errorf("%s.ServesLegionSlackBotToken() = %t; want %t", row.name, got, row.want)
+		}
 	}
 }

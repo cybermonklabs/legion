@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
@@ -42,20 +43,13 @@ func isDispatchJudge(r *http.Request) bool {
 	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func servesDispatchJudge(r *http.Request, name string) bool {
+func judgeAdmits(admission *JudgeAdmission, r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
-	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
+	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
 		return false
 	}
-	switch name {
-	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
-		return true
-	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
-		return r.PathValue("slug") == "spec"
-	default:
-		return false
-	}
+	return admission.Slug == "" || r.PathValue("slug") == admission.Slug
 }
 
 type brokerSocketKeptKey struct{}
@@ -155,13 +149,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, s.verifyRefusal(err)
 	}
 	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
-		if err != nil {
-			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
-		}
-		if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
-			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+		if err := checkBrokerSessionAssignment(r.Context(), s.deps.Store.Pool, caller); err != nil {
+			return model.Actor{}, false, err
 		}
 	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
@@ -177,6 +166,51 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		kept.set(keptUntil)
 	}
 
+	actor := brokerSessionActor(caller)
+	writer := caller.Person
+	switch {
+	case caller.ResultsOnly:
+		writer = caller.Session
+	case writer == "":
+		writer = serviceLoginPrefix + caller.Service
+	}
+	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
+	return actor, false, nil
+}
+
+func checkBrokerSessionAssignment(ctx context.Context, q queryer, caller ciphertoken.Caller) error {
+	if !caller.PersonPod || caller.Session == "" {
+		return nil
+	}
+	current, err := currentSessionMove(ctx, q, caller.Session)
+	if err != nil {
+		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
+	}
+	if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
+		return errorf(apicode.BrokerTokenNotASession,
+			"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+	}
+	return nil
+}
+
+func (s *server) recheckBrokerWriter(r *http.Request, q queryer, prior model.Actor) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return nil
+	}
+	if s.deps.BrokerTokens == nil || prior.Credential == nil {
+		return errNoBrokerConfigured()
+	}
+	caller, err := s.deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
+	if err != nil {
+		return s.verifyRefusal(err)
+	}
+	if !reflect.DeepEqual(brokerSessionActor(caller), prior) {
+		return errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return checkBrokerSessionAssignment(r.Context(), q, caller)
+}
+
+func brokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
@@ -233,15 +267,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		project := caller.Projects[0]
 		actor.Project = &project
 	}
-	writer := caller.Person
-	switch {
-	case caller.ResultsOnly:
-		writer = caller.Session
-	case writer == "":
-		writer = serviceLoginPrefix + caller.Service
-	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
-	return actor, false, nil
+	return actor
 }
 
 func brokerTokenRefusal(err error) (*apiError, bool) {

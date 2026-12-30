@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -63,9 +64,9 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane+"catchup.witness", writerCatchupStore),
 		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
-		family(native.MarkOwnerPrefix+">", writerOwner),
+		family(envoyLane+"mark.owner.>", writerOwner),
 		family(envoyLane + "mark.*.*"),
-		family(native.OwnerWakePrefix+">", writerFanout, writerRoleService),
+		family(envoyLane+"ownerwake.>", writerFanout, writerRoleService),
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 		family(bus.KeptSessionPrefix+">", writerRoleService),
 		family(bus.KeptDaemonPrefix+">", writerRoleService),
@@ -116,25 +117,29 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
 // Envoy, by its builder's name without arguments. It lacks the protected-consumer denies
 // (ProtectedConsumers.Deny), which come from a deployment's own lists. Each phase of Operator is an
-// entry of its own, and so is each grant that a builder makes of another builder's grant, such as
-// HeldAPI(Measure).
+// entry of its own, and so are each consumer of DaemonGenerationGrant and each grant that a builder
+// makes of another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"})
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"},
+		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())
 	}
 	builders := make([]Builder, 0, len(grants))
 	for label, grant := range grants {
 		name, arguments, _ := strings.Cut(label, "(")
-		if built, wraps := strings.CutSuffix(arguments, "())"); wraps {
+		if built, _, wraps := strings.Cut(arguments, "()"); wraps {
 			name += "(" + built + ")"
 		} else if name == "Operator" {
 			name += "(" + arguments
+		} else if name == "DaemonGenerationGrant" {
+			consumer, _, _ := strings.Cut(arguments[strings.LastIndex(arguments, " ")+1:], "/")
+			name += "(" + consumer + ")"
 		}
 		family := FamilyGrantNone
 		switch {

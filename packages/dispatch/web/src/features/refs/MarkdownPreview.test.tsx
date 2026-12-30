@@ -149,7 +149,7 @@ test("a hit inside a dispatch:// reference keeps its highlight on the key the re
       (node) => node instanceof Text && node.data.trim() !== ""
     );
     if (glyph === null || authored === undefined) throw new Error("no glyph or no words drawn");
-    expect(glyph).toHaveAttribute("data-status-glyph", "◐");
+    expect(glyph).toHaveAttribute("data-status-glyph", "in_progress");
     expect(
       Boolean(glyph.compareDocumentPosition(authored) & Node.DOCUMENT_POSITION_FOLLOWING)
     ).toBeTrue();

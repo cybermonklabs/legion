@@ -73,6 +73,46 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 	}
 }
 
+func TestMergeBotViewRereadsCIWithTheSameIssueRevision(t *testing.T) {
+	t.Parallel()
+	r, evidence := ciGateStaging(t, true)
+	r.b.Modes[stagingRepo] = mergebot.ModePrint
+	view := mergebot.View{Bot: r.b, Store: r.s, Takes: new(mergebot.TakeCache)}
+	ctx := t.Context()
+	snapshot := r.readiness.Snapshot
+	pr := snapshot.PullRequests[0]
+	facts, err := view.Facts(ctx, snapshot)
+	if err != nil {
+		t.Fatalf("read the merge window's facts: %v", err)
+	}
+	revision := facts.Revisions[pr.Number]
+	if revision == "" {
+		t.Fatal("the merge window did not read the issue revision")
+	}
+	snapshot.Bot = facts
+	if got := view.WouldTake(ctx, snapshot, pr); !got.Take || got.Unread != "" {
+		t.Fatalf("with an available CI record at %s, WouldTake = %+v; want ready", pr.Head, got)
+	}
+
+	evidence.unavailable.Store(true)
+	uncached := mergebot.View{Bot: r.b, Store: r.s}
+	if got := uncached.WouldTake(ctx, snapshot, pr); got.Take || got.Unread == "" || !got.ResultsUnread || evidence.failures.Load() != 1 {
+		t.Fatalf("control with the failed CI read: WouldTake = %+v, failed reads = %d; want an unread answer of the results",
+			got, evidence.failures.Load())
+	}
+	current, err := view.Facts(ctx, snapshot)
+	if err != nil {
+		t.Fatalf("read the merge window's facts during the CI outage: %v", err)
+	}
+	if got := current.Revisions[pr.Number]; got != revision {
+		t.Fatalf("the issue revision moved from %q to %q during a CI-only read failure", revision, got)
+	}
+	if got := view.WouldTake(ctx, snapshot, pr); got.Take || got.Unread == "" {
+		t.Fatalf("WouldTake reused a ready answer at %s after the CI read failed with the same issue revision %q: %+v",
+			pr.Head, revision, got)
+	}
+}
+
 func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T) {
 	t.Parallel()
 	w, _ := takesWindow(t)

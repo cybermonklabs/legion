@@ -108,8 +108,8 @@ func readBridgeGateChecks(t *testing.T, served *server, repo string, pr mergewin
 		},
 	}}
 	snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !called {
-		t.Fatalf("merge window did not read the issue checks: would take=%t, unread=%q", take, unread)
+	if got := view.WouldTake(t.Context(), snapshot, pr); !called {
+		t.Fatalf("merge window did not read the issue checks: would take=%+v", got)
 	}
 	return body, readErr
 }

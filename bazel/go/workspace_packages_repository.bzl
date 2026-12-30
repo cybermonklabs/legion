@@ -36,9 +36,29 @@ def _workspace_packages_repository_impl(ctx):
     packages = {}
     gazelle_paths = []
     level = [(ctx.workspace_root.realpath, "", "", False)]
-    for _ in range(128):
+    level_breaks = ctx.path(Label("@bazel_tools//tools:BUILD")).dirname
+    for depth in range(128):
         if not level:
             break
+
+        # A directory that a checkout deleted must not fail the next build (bazelbuild/bazel#30883,
+        # fixed in Bazel 9.3.0 and later; no 8.x release has the fix). Bazel 8.9.0 rechecks the
+        # inputs this rule recorded in batches: it requests each batch's values together and stops
+        # at the first batch with a changed value (RepositoryFunction.java lines 267-286). A new
+        # batch starts only at an input Bazel may not request before the earlier batches pass: a
+        # path in another repository or a repository dependency (RepoRecordedInput.java lines
+        # 137-153, 495-499 and 852-855). Without a break, one batch would ask for every directory
+        # listing read below, and the listing of a deleted directory throws "is no longer an
+        # existing directory" (DirectoryListingFunction.java lines 42-47). This watch of a
+        # different absent file of @bazel_tools before each level starts a new batch there, so the
+        # parent's changed listing stops the check before Bazel asks for the deleted child. The line
+        # numbers are Bazel 8.9.0's, and this guard depends on how that Bazel batches its checks:
+        # after changing .bazelversion and the bazel row of .github/ci-tools.yaml, run
+        # bazel/go/deletion-check.sh. Remove these watches on Bazel 9.3.0 or
+        # later, and measure this rule's server-start cost then: 9.3.0 checks each directory listing
+        # in a batch of its own.
+        if depth:
+            ctx.watch(level_breaks.get_child("legion-workspace-packages-level-%d" % depth))  # keep: bazelbuild/bazel#30883. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
         for path, relative, module, embed_scope in level:
             entries = path.readdir(watch = "yes")
@@ -58,6 +78,7 @@ def _workspace_packages_repository_impl(ctx):
                 if child in ignored or name in ignored_basenames:
                     continue
                 if entry.is_dir and entry == entry.realpath:
+                    ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
                     below.append((entry, child, module, embed_scope))
                 elif embed_scope:
                     gazelle_paths.append(child)
@@ -66,6 +87,7 @@ def _workspace_packages_repository_impl(ctx):
         fail("could not enumerate the main repository's Bazel packages")
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
+    ctx.file("packages.json", json.encode(sorted(packages)) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)

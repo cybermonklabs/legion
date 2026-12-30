@@ -77,42 +77,6 @@ func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session
 	return found, true, nil
 }
 
-func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, "select token, issue, state, step_at, turn_started_at from claims where issue = any($1) and project = $2",
-		issues, project)
-	if err != nil {
-		return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
-	}
-	defer rows.Close()
-	var claims []TreeClaim
-	for rows.Next() {
-		var (
-			held                TreeClaim
-			token, state        string
-			stepAt, turnStarted *time.Time
-		)
-		if err := rows.Scan(&token, &held.Issue, &state, &stepAt, &turnStarted); err != nil {
-			return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
-		}
-		held.Token = claim.Token(token)
-		held.State = supervise.ClaimState(state)
-		if stepAt != nil {
-			held.StepAt = *stepAt
-		}
-		if turnStarted != nil {
-			held.TurnStartedAt = *turnStarted
-		}
-		claims = append(claims, held)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
-	}
-	return claims, nil
-}
-
 func (s *Postgres) ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -265,6 +229,17 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 		return "", "", fmt.Errorf("read the session of claim %s: %w", token, err)
 	}
 	return session, plan.AgentID(agent), nil
+}
+
+func (s *Postgres) ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error) {
+	var generation int64
+	if err := tx.QueryRow(ctx, "select generation from claims where token = $1 for share", string(token)).Scan(&generation); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read the generation of claim %s: %w", token, err)
+	}
+	return uint64(generation), nil
 }
 
 type IssueClaim struct {

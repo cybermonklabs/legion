@@ -1504,6 +1504,43 @@ test("rows the host names as leaving let the focused row below them move up into
   }
 });
 
+function Grows({ by, grown }: { by: number; grown: readonly string[] }): null {
+  useLayoutEffect(() => {
+    heights = Object.fromEntries(grown.map((id) => [id, ROW_HEIGHT + by]));
+  }, [by, grown]);
+  return null;
+}
+
+test("rows named as leaving that grow before they go move the rows after them, with no scroll", () => {
+  const going = (id: string) => id === "r3" || id === "r4";
+  const grown = ["r3", "r4"];
+  const view = render(<List leaving={going} rows={ids(12)} />);
+  try {
+    setScrollY(100);
+    buttonOf("r6").focus();
+    const place = viewportTop("r3");
+    const before = viewportTop("r6") ?? 0;
+
+    view.rerender(
+      <List leaving={going} rows={ids(12)}>
+        <Grows by={28} grown={grown} />
+      </List>
+    );
+    expect(window.scrollY).toBe(100);
+    expect(viewportTop("r6")).toBe(before + 56);
+
+    view.rerender(
+      <List leaving={going} rows={ids(12).filter((id) => !going(id))}>
+        <Grows by={28} grown={grown} />
+      </List>
+    );
+    expect(viewportTop("r5")).toBe(place);
+    expect(window.scrollY).toBe(100);
+  } finally {
+    view.unmount();
+  }
+});
+
 function AnchorsAnyway({ by }: { by: number }): null {
   useLayoutEffect(() => {
     setScrollY(window.scrollY + by);

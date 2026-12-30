@@ -1,3 +1,4 @@
+import { decodeSignInAuthority, type TokenAnswer } from "@legion/contracts/envoy-native";
 import { holdSecret, holdUrlUserinfo, scrub } from "@legion/contracts/held-secrets";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
@@ -37,11 +38,14 @@ import {
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
+  FORM_PATHS,
   FORM_PROJECTS,
+  FORM_REPLACES,
   FORM_REQUESTED_TOKEN_TYPE,
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
   SCOPE_READ,
   SUBJECT_TOKEN_TYPE_GOOGLE,
@@ -73,6 +77,17 @@ export interface BrokerToken {
     readonly expiresAt?: string;
     readonly verificationUri?: string;
   } | null;
+  readonly path: string;
+  readonly pathProblem: string;
+  /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
+   *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
+   *  release does, or one outside the form: such a token serves everything but a send to a role. */
+  readonly authority: TokenAnswer | null;
+}
+
+interface RawAnswer {
+  text: string;
+  body: unknown;
 }
 
 export interface ProxyPlaceholder {
@@ -86,6 +101,10 @@ export const RETRY_FIRST_WAIT_MS = 15_000;
 export const RETRY_MAX_WAIT_MS = 5 * 60_000;
 
 export const LIVE_RETRY_LEAST_MS = 1_000;
+
+export const PATH_ASK_EVERY_MS = 30_000;
+
+const REPLACED_NAMED = 16;
 
 export const PENDING_FIRST_WAIT_MS = 2_000;
 export const PENDING_MAX_WAIT_MS = 30_000;
@@ -154,6 +173,8 @@ export interface BrokerTokenClientOptions {
   readonly scope?: string | undefined;
   readonly asOf?: string | undefined;
   readonly approveRequest?: boolean;
+  readonly paths?: readonly string[] | undefined;
+  readonly replaces?: readonly string[] | undefined;
   readonly holderKey?: DpopKey | undefined;
   readonly now?: (() => number) | undefined;
   readonly attemptMs?: number | undefined;
@@ -182,6 +203,8 @@ export class BrokerTokenClient {
   readonly #scope: string;
   readonly #asOf: string;
   readonly #approveRequest: boolean;
+  readonly #paths: string;
+  #replaces: string;
   readonly #now: () => number;
   readonly #attemptMs: number;
   readonly #sleep: (ms: number, signal?: AbortSignal, holdsProcess?: boolean) => Promise<void>;
@@ -220,6 +243,8 @@ export class BrokerTokenClient {
     this.#scope = options.scope ?? "";
     this.#asOf = options.asOf ?? "";
     this.#approveRequest = options.approveRequest === true;
+    this.#paths = (options.paths ?? []).join(" ");
+    this.#replaces = (options.replaces ?? []).slice(0, REPLACED_NAMED).join(" ");
     this.#now = options.now ?? Date.now;
     this.#attemptMs = options.attemptMs ?? TRADE_ATTEMPT_MS;
     this.#sleep = options.sleep ?? sleep;
@@ -352,6 +377,10 @@ export class BrokerTokenClient {
     this.#held = null;
   }
 
+  admitted(): void {
+    this.#replaces = "";
+  }
+
   #jittered(ms: number): number {
     return Math.round(ms / 2 + this.#random() * (ms / 2));
   }
@@ -390,7 +419,10 @@ export class BrokerTokenClient {
           `the secrets broker answered this pod's session ${this.#session} once it was registered, ${Math.round((this.#now() - this.#since) / 1000)} s and ${this.#failed} failed trades after the first`
         );
       }
-      const renewsAt = renewalAt(token.expiresAt.getTime(), this.#now());
+      const landed = this.#now();
+      const half = renewalAt(token.expiresAt.getTime(), landed);
+      const renewsAt =
+        token.pathProblem === PATH_TRY_AGAIN ? Math.min(half, landed + PATH_ASK_EVERY_MS) : half;
       this.#held = { token, renewsAt };
       this.#last = null;
       this.#since = null;
@@ -433,7 +465,10 @@ export class BrokerTokenClient {
     const live = held !== null && now < held.token.expiresAt.getTime();
     if (live) {
       const half = Math.ceil((held.token.expiresAt.getTime() - now) / 2);
-      wait = Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
+      wait =
+        held.token.pathProblem === PATH_TRY_AGAIN
+          ? PATH_ASK_EVERY_MS
+          : Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
     }
     wait = Math.max(wait, this.#outageLeft(now));
     this.#nextAt = now + wait;
@@ -538,7 +573,11 @@ export class BrokerTokenClient {
     const { endpoint, answered, raw } = await this.#grant(
       subject,
       signal,
-      this.#approveRequest ? { [FORM_APPROVE]: "true" } : {},
+      {
+        ...(this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}),
+        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths }),
+        ...(this.#replaces === "" ? {} : { [FORM_REPLACES]: this.#replaces }),
+      },
       progress
     );
     return this.#read(endpoint, answered, raw);
@@ -549,7 +588,7 @@ export class BrokerTokenClient {
       const { endpoint, answered, raw } = await this.#grant(subject, signal, {
         [FORM_REQUESTED_TOKEN_TYPE]: TOKEN_TYPE_PROXY_PLACEHOLDER,
       });
-      return this.#readPlaceholder(endpoint, answered, raw);
+      return this.#readPlaceholder(endpoint, answered, raw.body);
     };
     const once = async (): Promise<ProxyPlaceholder> => {
       this.#gated();
@@ -589,7 +628,7 @@ export class BrokerTokenClient {
     signal: AbortSignal | undefined,
     asked: Readonly<Record<string, string>>,
     progress?: TradeProgress
-  ): Promise<{ endpoint: string; answered: TokenEndpointResponse; raw: unknown }> {
+  ): Promise<{ endpoint: string; answered: TokenEndpointResponse; raw: RawAnswer }> {
     this.#gated();
     holdSecret(subject.token, heldUntil(subject.token));
     const form: Record<string, string> = {
@@ -618,7 +657,7 @@ export class BrokerTokenClient {
         actor.tokenType === SUBJECT_TOKEN_TYPE_GOOGLE ? ACTOR_TOKEN_TYPE_MACHINE : actor.tokenType;
     }
     const endpoint = this.#brokerUrl + TOKEN_PATH;
-    const raw: { body: unknown } = { body: undefined };
+    const raw: RawAnswer = { text: "", body: undefined };
     const config = new Configuration(
       { issuer: this.#brokerUrl, token_endpoint: endpoint },
       EXCHANGE_CLIENT_ID,
@@ -647,14 +686,14 @@ export class BrokerTokenClient {
       }
       throw failed;
     }
-    return { endpoint: urlForText(endpoint, BROKER_URL_SETTING), answered, raw: raw.body };
+    return { endpoint: urlForText(endpoint, BROKER_URL_SETTING), answered, raw };
   }
 
   async #send(
     url: string,
     options: CustomFetchOptions,
     signal: AbortSignal | undefined,
-    raw: { body: unknown },
+    raw: RawAnswer,
     progress: TradeProgress | undefined
   ): Promise<Response> {
     const followed: SendProgress | undefined =
@@ -684,16 +723,20 @@ export class BrokerTokenClient {
       options,
       signal
     );
-    raw.body = await answer
+    raw.text = await answer
       .clone()
-      .json()
-      .catch(() => undefined);
+      .text()
+      .catch(() => "");
+    raw.body = parsed(raw.text);
     return answer;
   }
 
-  #read(endpoint: string, answered: TokenEndpointResponse, raw: unknown): BrokerToken {
+  #read(endpoint: string, answered: TokenEndpointResponse, raw: RawAnswer): BrokerToken {
+    const { body } = raw;
     const written =
-      typeof raw === "object" && raw !== null && "token_type" in raw ? raw.token_type : undefined;
+      typeof body === "object" && body !== null && "token_type" in body
+        ? body.token_type
+        : undefined;
     const tokenType = typeof written === "string" ? written : "";
     if (tokenType.toLowerCase() !== TOKEN_TYPE_DPOP.toLowerCase()) {
       throw new BrokerTradeFailedError(
@@ -724,6 +767,13 @@ export class BrokerTokenClient {
         );
       }
     }
+    const told = (name: string): string => {
+      const value = answered[name] ?? "";
+      if (typeof value === "string") return value;
+      throw new BrokerTradeFailedError(
+        `the broker at ${endpoint} answered a ${name} that is no text`
+      );
+    };
     const request = answered["approve_request"];
     const approveRequest =
       typeof request === "object" &&
@@ -751,6 +801,9 @@ export class BrokerTokenClient {
       credentialExpiresAt,
       scope: answered.scope ?? "",
       approveRequest,
+      path: told("envoy_path"),
+      pathProblem: told("envoy_path_problem"),
+      authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }
 
@@ -828,6 +881,14 @@ export class BrokerTokenClient {
       read[name] = { hosts: hosts as string[] };
     }
     return { placeholder, proxyPassword, proxyUrl, caCertificate, names: read };
+  }
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 

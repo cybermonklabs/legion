@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
@@ -24,6 +24,7 @@ import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
 const prefix = "claude-stop"
@@ -93,6 +94,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     rows: [],
   })
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     taken: async () => undefined,
     state,
     sessionId: () => SESSION,
@@ -688,6 +690,7 @@ function terminalStop(
     readonly sessionId?: () => string
     readonly signal?: AbortSignal
     readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
+    readonly stopState?: ModStopSession["stopState"]
   } = {},
 ) {
   const watchers = new Set<(event: ModStopEvent) => void>()
@@ -701,7 +704,7 @@ function terminalStop(
   let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
   const mod: ModStopSession = {
     connected: () => input.connected ?? true,
-    stopState: async () => state,
+    stopState: input.stopState ?? (async () => state),
     armStop: async (args) => {
       arms.push(args)
       if (args.turnId !== state.turnId) return false
@@ -787,7 +790,7 @@ test("tmux Stop requires an interactive reachable mod and a verified pane, and w
   }
 })
 
-test("tmux turn watchers see link loss and a fresh pane verification before Stop is available again", async () => {
+test("tmux turn watchers see a state report of another turn and a fresh pane verification before Stop is available again", async () => {
   const first = Promise.withResolvers<void>()
   const second = Promise.withResolvers<void>()
   const checks = [first.promise, second.promise]
@@ -799,8 +802,6 @@ test("tmux turn watchers see link loss and a fresh pane verification before Stop
     reports.push({ turn, capability: terminal.stop.capability })
   })
   try {
-    terminal.reportState(undefined)
-    expect(reports.at(-1)).toMatchObject({ turn: undefined, capability: { stoppable: false } })
     terminal.reportState({
       interactive: true,
       idle: false,
@@ -828,6 +829,7 @@ test("a stale turn gets no Esc, including a turn that ends during pane verificat
   const terminal = terminalStop()
   expect(await terminal.stop.stopTurn("another-turn")).toEqual({ outcome: "nothing" })
   expect(terminal.keys).toEqual([])
+  expect(terminal.arms).toEqual([])
   const checked = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const raced = terminalStop({
@@ -866,6 +868,28 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
   expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10)] })
   expect(terminal.logs[0]).toContain('"path":"tmux"')
+})
+
+test("a tmux stop sends its Esc without waiting for the mod to answer a state call", async () => {
+  const terminal = terminalStop({ stopState: () => new Promise(() => {}) })
+  await settled()
+  const stop = terminal.stop.stopTurn(TURN)
+  await waitSettled("the Esc or the stop's answer", Promise.race([terminal.keyed, stop]))
+  expect(terminal.keys).toEqual(["Escape"])
+  const { token } = await waitSettled("the mod arming the stop", terminal.armed)
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [] } })
+  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [] })
+})
+
+test("a tmux stop of a session its mod reports not interactive sends no Esc and says why", async () => {
+  const terminal = terminalStop({ interactive: false })
+  await settled()
+  expect(await terminal.stop.stopTurn(TURN)).toEqual({
+    outcome: "cannot_stop",
+    reason: "the Claude Code session is not interactive",
+  })
+  expect(terminal.keys).toEqual([])
+  expect(terminal.arms).toEqual([])
 })
 
 // If this test fails because it is brittle, delete it.
@@ -1028,6 +1052,7 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     rows: [],
   })
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     taken: async () => undefined,
     state,
     sessionId: () => SESSION,
@@ -1116,7 +1141,9 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
       const stopped = terminal.stop.stopTurn(TURN)
       await awaitFact("withdrawal readiness reaching the held key boundary", checking.promise)
       if (change === "turn") terminal.move("next-turn")
-      if (change === "state") terminal.reportState(undefined)
+      if (change === "state") {
+        terminal.reportState({ interactive: true, idle: false, turnId: "next-turn", unread: [] })
+      }
       if (change === "session") session = "another-session"
       if (change === "abort") abort.abort()
       if (change === "deadline") jest.advanceTimersByTime(3_000)
@@ -1146,3 +1173,274 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
   },
   150_000,
 )
+
+test.each([
+  ["a verified pane", false],
+  ["a pane check that fails after the press", true],
+] as const)(
+  "a state report that confirms the running turn does not cancel a Stop in flight, with %s",
+  async (_, paneFails) => {
+    const written = Promise.withResolvers<void>()
+    const paneCheck = Promise.withResolvers<void>()
+    let checks = 0
+    const terminal = terminalStop({
+      verify: async () => {
+        checks += 1
+        if (paneFails && checks === 2) await paneCheck.promise
+      },
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready())) return false
+        paneCheck.reject(new Error("tmux did not verify this session's pane"))
+        await settled()
+        terminal.reportState({ interactive: true, idle: false, turnId: TURN, unread: [] })
+        if (!current()) return false
+        beforeWrite()
+        written.resolve()
+        return true
+      },
+    })
+    paneCheck.promise.catch(() => undefined)
+    await settled()
+    if (paneFails) terminal.move(TURN)
+    const stop = terminal.stop.stopTurn(TURN)
+    await waitSettled("the Esc or the stop's answer", Promise.race([written.promise, stop]))
+    const { token } = await waitSettled("the mod arming the stop", terminal.armed)
+    terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [] } })
+    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [] })
+  },
+)
+
+test.each([
+  ["a running", { interactive: true, idle: false, turnId: TURN, unread: [] }],
+  ["an idle", { interactive: true, idle: true, unread: [] }],
+] as const)(
+  "a state report that shows no change of %s session reports the turn again and keeps Stop with no new pane check",
+  async (_, snapshot) => {
+    let checks = 0
+    const terminal = terminalStop({
+      verify: async () => {
+        checks += 1
+      },
+    })
+    const turns: unknown[] = []
+    const dispose = terminal.stop.watchTurns?.((turn) => turns.push(turn))
+    try {
+      await settled()
+      if (snapshot.idle) terminal.complete({ stopReason: "answer" })
+      const expected = snapshot.idle ? { running: false } : { running: true, turn: TURN }
+      expect(turns.at(-1)).toEqual(expected)
+      expect(terminal.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+      const reported = turns.length
+      const checked = checks
+      terminal.reportState(snapshot)
+      expect(terminal.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+      expect(turns.slice(reported)).toEqual([expected])
+      await settled()
+      expect(checks).toBe(checked)
+    } finally {
+      dispose?.()
+    }
+  },
+)
+
+test("a state report of the running turn checks a pane that failed its check again, and Stop comes back", async () => {
+  let fails = true
+  const terminal = terminalStop({
+    verify: async () => {
+      if (fails) throw new Error("tmux did not verify this session's pane")
+    },
+  })
+  await settled()
+  expect(terminal.stop.capability).toMatchObject({ stoppable: false })
+  fails = false
+  terminal.reportState({ interactive: true, idle: false, turnId: TURN, unread: [] })
+  await settled()
+  expect(terminal.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+})
+
+test("a state report of the running turn starts no pane check while one is still out", async () => {
+  const slow = Promise.withResolvers<void>()
+  let checks = 0
+  const terminal = terminalStop({
+    verify: async () => {
+      checks += 1
+      if (checks === 1) throw new Error("tmux did not verify this session's pane")
+      if (checks === 2) await slow.promise
+    },
+  })
+  await settled()
+  expect(terminal.stop.capability).toMatchObject({ stoppable: false })
+  terminal.move(TURN)
+  expect(checks).toBe(2)
+  terminal.reportState({ interactive: true, idle: false, turnId: TURN, unread: [] })
+  await settled()
+  expect(checks).toBe(2)
+  slow.resolve()
+  await settled()
+  expect(terminal.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+})
+
+test("a state report of the running turn that says the session is not interactive turns Stop off", async () => {
+  const terminal = terminalStop()
+  await settled()
+  expect(terminal.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+  terminal.reportState({ interactive: false, idle: false, turnId: TURN, unread: [] })
+  expect(terminal.stop.capability).toEqual({
+    stoppable: false,
+    reason: "the mod has not reported an interactive session",
+  })
+})
+
+function stateReads(answer: (read: number) => Promise<ModCallResults["session.state"]>) {
+  const reads: (number | undefined)[] = []
+  let linked = true
+  const session = modSession({
+    link: {
+      connected: () => linked,
+      request: <N extends ModCallName>(
+        call: N,
+        _args: ModCallArguments[N],
+        options?: { readonly timeoutMs?: number },
+      ): Promise<ModCallResults[N]> => {
+        if (call !== "session.state") return Promise.reject(new Error(`unexpected call: ${call}`))
+        reads.push(options?.timeoutMs)
+        return answer(reads.length) as Promise<ModCallResults[N]>
+      },
+    },
+    warn: () => undefined,
+  })
+  const turns: unknown[] = []
+  const stop = createClaudeStop({
+    inboxSocket: undefined,
+    stopSocket: undefined,
+    markWaiting: () => ({ finish: () => [] }),
+    sessionId: () => SESSION,
+    log: () => undefined,
+    tmux: { mod: session, pane: { verify: async () => undefined, key: async () => false } },
+  })
+  const dispose = stop.watchTurns?.((turn) => turns.push(turn))
+  return {
+    session,
+    stop,
+    reads,
+    turns,
+    unlink() {
+      linked = false
+      dispose?.()
+    },
+  }
+}
+
+const RUNNING = { interactive: true, idle: false, turnId: TURN, unread: [] }
+const unansweredState = (): Promise<never> =>
+  Promise.reject(new Error("the mod did not answer session.state"))
+const advanced = { each: () => jest.advanceTimersByTime(1_000) }
+
+test("a state read the mod does not answer keeps the Stop it allowed, and reads again with a doubled bound while the mod is linked", async () => {
+  jest.useFakeTimers()
+  const rig = stateReads(unansweredState)
+  try {
+    rig.session.observe({
+      kind: "hello",
+      sessionId: SESSION,
+      claudeVersion: "2.1.300",
+      interactive: true,
+    })
+    rig.session.observe({ kind: "turn-start", turnId: TURN })
+    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    rig.session.refreshStopState()
+    rig.session.refreshStopState()
+    await settled()
+    expect(rig.reads).toEqual([1_000, 1_000])
+    expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+    jest.advanceTimersByTime(999)
+    await settled()
+    expect(rig.reads).toEqual([1_000, 1_000])
+    await turnsUntil("eight reads of the mod's state", () => rig.reads.length >= 8, advanced)
+    expect(rig.reads.slice(0, 8)).toEqual([
+      1_000, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000,
+    ])
+    expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+    expect(rig.turns.at(-1)).toEqual({ running: true, turn: TURN })
+    rig.unlink()
+    const read = rig.reads.length
+    jest.advanceTimersByTime(60_000)
+    await settled()
+    expect(rig.reads).toHaveLength(read)
+  } finally {
+    rig.unlink()
+    jest.useRealTimers()
+  }
+})
+
+test("a session with no earlier answer reads the mod's state again until it answers, and then allows Stop", async () => {
+  jest.useFakeTimers()
+  const rig = stateReads((read) => (read < 3 ? unansweredState() : Promise.resolve(RUNNING)))
+  try {
+    rig.session.refreshStopState()
+    await turnsUntil("the third read", () => rig.reads.length >= 3, advanced)
+    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+    expect(rig.turns.at(-1)).toEqual({ running: true, turn: TURN })
+    expect(rig.reads).toEqual([1_000, 2_000, 4_000])
+  } finally {
+    rig.unlink()
+    jest.useRealTimers()
+  }
+})
+
+test("the wait before the mod's state is read again does not hold the process open", async () => {
+  const waits: { readonly ms: number; readonly timer: ReturnType<typeof setTimeout> }[] = []
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const timer = realSetTimeout(...args)
+    waits.push({ ms: args[1] ?? 0, timer })
+    return timer
+  }) as typeof setTimeout
+  const rig = stateReads(unansweredState)
+  try {
+    rig.session.refreshStopState()
+    await turnsUntil("the wait before the next read", () => waits.some(({ ms }) => ms >= 900))
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    rig.unlink()
+  }
+  const wait = waits.find(({ ms }) => ms >= 900)
+  const holdsTheProcess = wait?.timer.hasRef()
+  clearTimeout(wait?.timer)
+  expect(holdsTheProcess).toBe(false)
+})
+
+test("a state answer that a turn event overtook is read again, so Stop does not wait for a reconnect", async () => {
+  jest.useFakeTimers()
+  const first = Promise.withResolvers<ModCallResults["session.state"]>()
+  const rig = stateReads((read) => (read === 1 ? first.promise : Promise.resolve(RUNNING)))
+  try {
+    rig.session.refreshStopState()
+    rig.session.observe({ kind: "turn-start", turnId: TURN })
+    first.resolve(RUNNING)
+    await turnsUntil("the second read", () => rig.reads.length >= 2, advanced)
+    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+    expect(rig.reads).toEqual([1_000, 2_000])
+  } finally {
+    rig.unlink()
+    jest.useRealTimers()
+  }
+})
+
+test("an answer to a state read that a newer refresh superseded is not reported", async () => {
+  const older = Promise.withResolvers<ModCallResults["session.state"]>()
+  const rig = stateReads((read) => (read === 1 ? older.promise : Promise.resolve(RUNNING)))
+  try {
+    rig.session.refreshStopState()
+    rig.session.refreshStopState()
+    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    older.resolve({ ...RUNNING, turnId: "an-older-turn" })
+    await settled()
+    expect(rig.turns.at(-1)).toEqual({ running: true, turn: TURN })
+    expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+  } finally {
+    rig.unlink()
+  }
+})

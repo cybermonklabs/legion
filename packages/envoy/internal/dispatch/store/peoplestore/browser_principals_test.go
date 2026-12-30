@@ -42,8 +42,12 @@ func TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack(t
 	requireEpoch("after an update that writes the timestamp the row holds", 2)
 	exec("an update that writes the epoch back to 0", `update people set signin_epoch = 0 where email = $1`)
 	requireEpoch("after an update that writes the epoch back to 0", 3)
-	if err := people.Confirm(ctx, email, "refresh-2"); err != nil {
+	judged, _, err := people.Membership(ctx, email)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if confirmed, err := people.ConfirmJudged(ctx, email, judged, "refresh-2"); err != nil || !confirmed {
+		t.Fatalf("confirm: confirmed %t, %v; want true", confirmed, err)
 	}
 	if err := people.End(ctx, email); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,32 +17,36 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type dispatchHub struct {
 	*testnats.Granted
-	admin        *bus.Client
-	seed, public string
+	admin           *bus.Client
+	privateProjects nats.KeyValue
+	token           string
 }
 
 func startDispatchHub(t *testing.T, others ...testnats.GrantedUser) *dispatchHub {
 	t.Helper()
-	hub := &dispatchHub{}
-	hub.seed, hub.public = testnats.User(t)
+	hub := &dispatchHub{token: unsignedServiceToken("dispatch")}
 	hub.Granted = testnats.StartGranted(t, append(others, hub.user(natsgrant.Dispatch(endpointsMachine)))...)
 	hub.admin = setupPublishTestClientOn(t, hub.AdminURL)
 	listenertest.Provision(t, hub.AdminURL, nil)
+	hub.privateProjects = createSyncedBucket(t, hub.admin.JS())
 	return hub
 }
 
 func (hub *dispatchHub) user(grant natsgrant.Permissions) testnats.GrantedUser {
-	return testnats.GrantedUser{Public: hub.public, Grant: serverGrant(grant)}
+	grant.Publish = slices.Concat(grant.Publish, natsgrant.PrivateProjectsWrite())
+	return testnats.GrantedUser{User: natscred.ServiceUser, Password: hub.token, Grant: serverGrant(grant)}
 }
 
 func serverGrant(grant natsgrant.Permissions) testnats.Grant {
@@ -52,7 +58,11 @@ func serverGrant(grant natsgrant.Permissions) testnats.Grant {
 
 func (hub *dispatchHub) listen(t *testing.T, env ...string) *listenerProcess {
 	t.Helper()
-	return startHubListener(t, hub.URL(), endpointsMachine, append(env, bus.NkeySeedEnvVar+"="+hub.seed)...)
+	token := filepath.Join(t.TempDir(), "nats-token")
+	if err := os.WriteFile(token, []byte(hub.token), 0o600); err != nil {
+		t.Fatalf("write the listener's service token: %v", err)
+	}
+	return startHubListener(t, hub.URL(), endpointsMachine, append(env, bus.ServiceTokenFileEnvVar+"="+token)...)
 }
 
 func (hub *dispatchHub) listenUnrestricted(t *testing.T, machineID string, env ...string) *listenerProcess {
@@ -74,7 +84,7 @@ func startHubListener(t *testing.T, uri, machineID string, env ...string) *liste
 
 func (hub *dispatchHub) dispatch(t *testing.T) *nats.Conn {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, hub.URL(), hub.seed, nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
+	conn, err := testnats.ConnectSeed(t, hub.URL(), "", nats.UserInfo(natscred.ServiceUser, hub.token), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
 	if err != nil {
 		t.Fatalf("connect as Dispatch: %v", err)
 	}
@@ -253,5 +263,89 @@ func TestARefusedServiceSubscriptionIsTriedAgain(t *testing.T) {
 	listener.awaitEndpoints(t, true)
 	if got := askEndpoint(t, hub.dispatch(t), native.DispatchEndpointSessionsRoles, nil); got["outcome"] != listenerwire.DispatchOutcomeRoles {
 		t.Fatalf("a request once the server takes the subscriptions is answered %v, want roles", got)
+	}
+}
+
+func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) {
+	t.Parallel()
+	const agent, words = "ses_listed_agent", "the words of this message"
+	hub := startDispatchHub(t)
+	if _, err := hub.privateProjects.Put("PRIV", []byte("private")); err != nil {
+		t.Fatalf("list PRIV as private: %v", err)
+	}
+	if err := hub.privateProjects.Delete(bus.PrivateProjectsSyncedKey); err != nil {
+		t.Fatalf("take the list's completion marker away: %v", err)
+	}
+	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the legion agent registry: %v", err)
+	}
+	putLegionAgent(t, agents, legionAgentEntry(agent, "INFRA-204", "implementer"))
+	stateAnswering(t, agents, "infra", true)
+	hub.listen(t, dispatchEndpointsEnv+"=on", bus.NoSessionConsumerGrantEnvVar+"=true").awaitEndpoints(t, true)
+	conn := hub.dispatch(t)
+	resolve := func(request map[string]any) map[string]any {
+		t.Helper()
+		return askEndpoint(t, conn, native.DispatchEndpointSendsResolve, request)
+	}
+	itemOf := func(issue string) map[string]any {
+		sent := dispatchItem(agent)
+		sent.Payload = messageTo(t, issue, agent, words)
+		return resolveRequest(sent, agent)
+	}
+	requireHandoffs := func(what string, want uint64) {
+		t.Helper()
+		if count, data := handoffs(t, hub.admin, agent); count != want {
+			t.Fatalf("%s: the stream holds %d hand-offs for %s, want %d; the last: %s", what, count, agent, want, data)
+		}
+	}
+	private, public := itemOf("PRIV-7"), itemOf("INFRA-7")
+
+	for what, request := range map[string]map[string]any{"a private item": private, "a public item": public} {
+		requireRefusal(t, what+" before the list is finished", resolve(request), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+	}
+	requireHandoffs("before the list is finished", 0)
+
+	if _, err := hub.privateProjects.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+		t.Fatalf("finish the list: %v", err)
+	}
+	testwait.Eventually(t, "the listener to read the finished list", func() bool {
+		return resolve(private)["outcome"] != listenerwire.DispatchOutcomeUnavailable
+	})
+	if got := resolve(private); got["outcome"] != listenerwire.DispatchOutcomeUnknown {
+		t.Fatalf("a private item is answered %v, want unknown", got)
+	}
+	requireHandoffs("a private item", 0)
+	if got := resolve(public); got["outcome"] != listenerwire.DispatchOutcomeHandedOff {
+		t.Fatalf("control: a public item is answered %v, want handed_off", got)
+	}
+	requireHandoffs("control: a public item", 1)
+}
+
+func TestTheEndpointsRefuseALoginThatCannotReadThePrivateList(t *testing.T) {
+	t.Parallel()
+	for login, refused := range map[string]bool{
+		natscred.NkeySeedEnvVar: true, natscred.NkeySeedFileEnvVar: true,
+		natscred.ServiceTokenFileEnvVar: false, natscred.ServiceGoogleAudienceEnvVar: false,
+	} {
+		for setting, wantOn := range map[string]bool{"on": true, "off": false} {
+			env := map[string]string{dispatchEndpointsEnv: setting, login: "a login"}
+			on, err := dispatchEndpointsSetting(func(name string) (string, bool) { value, set := env[name]; return value, set })
+			if refused && wantOn {
+				if err == nil || !strings.Contains(err.Error(), dispatchEndpointsEnv+"=on") || !strings.Contains(err.Error(), login+" set") || !strings.Contains(err.Error(), natscred.ServiceTokenFileEnvVar) {
+					t.Errorf("%s=%s with %s answers %v, want a refusal naming both and %s", dispatchEndpointsEnv, setting, login, err, natscred.ServiceTokenFileEnvVar)
+				}
+			} else if err != nil || on != wantOn {
+				t.Errorf("%s=%s with %s reads %t (%v), want %t", dispatchEndpointsEnv, setting, login, on, err, wantOn)
+			}
+		}
+	}
+
+	seed, _ := testnats.User(t)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), endpointsMachine,
+		dispatchEndpointsEnv+"=on", natscred.NkeySeedEnvVar+"="+seed)
+	listener.WaitExit(t, "it was started with "+dispatchEndpointsEnv+"=on and an nkey seed, which it must refuse")
+	if out := listener.Output.String(); listener.Cmd.ProcessState.Success() || !strings.Contains(out, dispatchEndpointsEnv+"=on with "+natscred.NkeySeedEnvVar+" set") {
+		t.Fatalf("the listener with an nkey seed exited %v, want a refusal naming both settings:\n%s", listener.Cmd.ProcessState, out)
 	}
 }
