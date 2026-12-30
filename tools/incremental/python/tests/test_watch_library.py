@@ -888,11 +888,11 @@ def test_a_started_program_has_the_library(
     function: str, stage: Stage, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "file.txt").write_text("text")
-    calls = programs["calls"]
-    shutil.copy(calls, tmp_path / "calls")
-    program = (
-        "calls" if function.endswith("p") else "./calls" if function == "execveat" else str(calls)
-    )
+    calls = tmp_path / "bin/calls"
+    calls.parent.mkdir()
+    shutil.copy(programs["calls"], calls)
+    # Below `bin`, which is the directory that `execveat` is given and the one place along PATH.
+    program = "calls" if function.endswith("p") or function == "execveat" else str(calls)
     found = stage.run(
         programs["start"],
         function,
@@ -900,12 +900,12 @@ def test_a_started_program_has_the_library(
         "open",
         "file.txt",
         cwd=tmp_path,
-        env={"PATH": str(tmp_path)},
+        env={"PATH": str(calls.parent)},
     )
     assert found.stdout == "0 0\n"
     notes = stage.read()[0]
-    started = [text for kind, text in notes if kind == STARTS[function]]
-    assert len(started) == 1 and started[0].endswith("/calls")
+    [started] = [text.partition(" ")[2] for kind, text in notes if kind == STARTS[function]]
+    assert started == str(calls)
     assert ("r", str(tmp_path / "file.txt")) in notes
     assert sum(kind == "P" for kind, _ in notes) == 2
 
@@ -2086,7 +2086,7 @@ cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
 cell("open-directory", "yes", Note("rd", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
-cell("open-tmpfile", "yes", asks("dir"))
+cell("open-tmpfile", "yes", Note("sl", "dir"))
 cell("open-tmpfile", "no", asks("absent"))
 cell("open-tmpfile", "error", asks("file"))
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"

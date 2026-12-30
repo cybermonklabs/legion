@@ -64,9 +64,9 @@ FAULTS = {
         "hooked = 0;",
         "built_into_the_interpreter",
     ),
-    "execveat names /proc/self/fd": (
+    "execveat names a path of the directory that it was not given": (
         "if (me && verdict >= 0) say('X', me, dir, path);",
-        "if (me && verdict >= 0) say('X', me, AT_FDCWD, examined);",
+        "if (me && verdict >= 0) say('X', me, AT_FDCWD, path);",
         "a_started_program_has_the_library",
     ),
     "notes grow past RLIMIT_FSIZE": (
@@ -377,8 +377,8 @@ FAULTS = {
         "runpath_and_origin",
     ),
     "dlmopen into another namespace is not named": (
-        "else if (listening() && file && strchr(file, '/')) say_whole('U'",
-        "else if (0 && file && strchr(file, '/')) say_whole('U'",
+        "if (space == LM_ID_BASE) look_before_load(file)",
+        "if (space != LM_ID_BASE) file = NULL;\n    if (space == LM_ID_BASE) look_before_load(file)",
         "cell_of_the_table and dlmopen",
     ),
     "a started Python's look for a module notes nothing": (
