@@ -455,7 +455,7 @@ func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {
 	}
 	for _, kind := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 		if arm := route.Body.Arms[kind]; arm != nil {
-			types = append(types, reflect.TypeOf(arm))
+			types = append(types, arm)
 		}
 	}
 	return types

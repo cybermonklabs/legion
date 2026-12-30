@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -15,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A repeat under the same Idempotency-Key answers the run as the caller reads it now.",
 		Handler: (&server{Server: s}).stopMyGoingRun, Resource: "state", Kind: core.KindStateForAPI,
 		AuthorizeStoredSuccess: (&server{Server: s}).replayGoingStop,
-		Body:                   core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
+		Body:                   core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"stopped": reflect.TypeFor[stopGoingRunStateInput]()}},
 		Scope:                  core.ScopeDeploymentForAPI,
 		Shape:                  core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
 		IDs:                    &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
