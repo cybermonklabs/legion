@@ -16,7 +16,7 @@ import {
 
 import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import { focusLost, focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
+import { focusLost } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -43,7 +43,6 @@ import {
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { useNodesWithSentAnswers } from "./sent-answers";
-import { ANSWERING } from "./TreeAnswer";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
 interface MovePlaces {
@@ -371,23 +370,12 @@ export default function ConversationTreeTab({
     [asks, mayWrite, reader]
   );
 
-  const leftForm = useRef<string | null>(null);
-  useFocusLossOwner({ current: list }, () => {
-    if (answering === null) return false;
-    const row = document.getElementById(rowDomId(answering));
-    if (row === null || row.querySelector(`[${ANSWERING}]`) !== null) return false;
-    leftForm.current = answering;
-    return focusNoScroll(row);
-  });
   useLayoutEffect(() => {
     if (answering === null) return;
     const row = tree.rows.get(answering);
     if (row !== undefined && (isOpenQuestion(row) || changesAnswer(row))) return;
     setAnswering(null);
-    const lost =
-      focusLost() ||
-      (leftForm.current === answering && document.activeElement?.id === rowDomId(answering));
-    leftForm.current = null;
+    const lost = focusLost() || document.activeElement?.id === rowDomId(answering);
     if (row === undefined || !lost) return;
     const id = tree.rows.has(answerRowId(row.id)) ? answerRowId(row.id) : row.id;
     setSelected(id);

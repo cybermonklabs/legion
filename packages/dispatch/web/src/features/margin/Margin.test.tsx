@@ -4937,6 +4937,32 @@ test.each(
   }
 );
 
+test("the error of a pinned question gives the focus back when the read of all questions answers by itself, also while Dispatch still refuses the document's", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const pinned = [`ask:${anchoredAsk.id}`];
+  const { answers, readAgain, whole } = await openWithTwoAskReads(user, pinned);
+  const message = "Could not load this issue's asks.";
+  try {
+    for (const of of ["issue", "document"] as const) {
+      answers[of] = () => {
+        throw new ApiError(404, { error: "not yours" });
+      };
+      await readAgain(ASK_READS[of]);
+    }
+    expect(focusAt(retryBeside(message), "Retry")).toBe("Retry");
+
+    answers.issue = () => [askRow(anchoredAsk)];
+    await readAgain(ASK_READS.issue);
+    const unpin = await screen.findByRole("button", { name: "Unpin" });
+    expect(screen.queryByText(message)).toBeNull();
+    expect(unpin.closest("article")).toContainElement(document.activeElement as HTMLElement);
+  } finally {
+    whole.restore();
+    stopFocusFixup();
+  }
+});
+
 test("a pinned question that another person takes away beside the error of the pinned events moves nobody", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();

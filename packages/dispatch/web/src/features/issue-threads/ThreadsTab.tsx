@@ -884,6 +884,7 @@ export default function ThreadsTab({
           <div className="pointer-events-auto rounded-md shadow-lg">
             <Button
               data-issue-threads-jump=""
+              key={jumpShown ? "shown" : "hidden"}
               onClick={() => {
                 const drawn = drawnRows(box);
                 const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);

@@ -353,7 +353,9 @@ const AFTER_A_SAVE: Record<
     moves: false,
     goesOn: async (page) => {
       await page.getByRole("button", { exact: true, name: "Edit title" }).press("Enter");
-      await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.tagName))
+        .toBe("TEXTAREA");
       await page.keyboard.type("more");
     },
   },

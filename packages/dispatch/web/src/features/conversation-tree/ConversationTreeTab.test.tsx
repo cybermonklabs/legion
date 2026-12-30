@@ -4,9 +4,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type { IssueAskRow } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -537,6 +539,53 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
     answer.mockRestore();
   }
 });
+
+test.each([
+  {
+    name: "the mouse",
+    press: async (user: Hand, form: HTMLElement) => {
+      const answer = form.querySelector<HTMLElement>("[data-ask-action]");
+      if (answer === null) throw new Error("the form draws no Answer");
+      await user.click(answer);
+    },
+  },
+  { name: "Ctrl+Enter", press: (user: Hand) => user.keyboard("{Control>}{Enter}{/Control}") },
+])(
+  "after Answer by $name the focus goes from the form to the answer's row, not to the question's",
+  async ({ press }) => {
+    const given = server();
+    given.asks = sampleAsks(given.page.nodes).map((ask) =>
+      ask.id === IDS.q2 ? { ...ask, options: [{ label: "The first way" }] } : ask
+    );
+    const answer = spyOn(api, "answerAsk").mockImplementation((async () => {
+      const ask = given.asks?.find((each) => each.id === IDS.q2);
+      return { ...ask, state: "answered" };
+    }) as never);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await withTree(given, async ({ row, user }) => {
+        const q2 = row(`ask/${IDS.q2}`);
+        const field = () => q2.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+        await waitFor(() => expect(field()).not.toBeNull());
+        const words = given.page.nodes.find(({ id }) => id === IDS.q2)?.text ?? "";
+        await user.click(within(q2).getByText(words));
+        await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+        await user.keyboard("1{Enter}");
+        await waitFor(() => expect(document.activeElement).toBe(field()));
+        await user.keyboard("Because it reads well.");
+        await press(user, q2);
+        await waitFor(() => expect(answer).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+        const answerRow = await waitFor(() => row(`ask/${IDS.q2}/answer`));
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(answerRow);
+        expect(answerRow.getAttribute("aria-selected")).toBe("true");
+      });
+    } finally {
+      stopFocusFixup();
+      answer.mockRestore();
+    }
+  }
+);
 
 test("a read again keeps the selection, the folds, the open field with its words, and the focus", async () => {
   const given = server();
@@ -1912,11 +1961,12 @@ test.each([
     sends: { node: R1_ADDRESS, op: "settle" },
   },
   {
-    id: C1,
+    first: (user: Hand) => user.keyboard("a"),
+    id: R1,
     name: "r",
     page: samplePage,
     press: (user: Hand) => user.keyboard("r"),
-    sends: { node: C1_ADDRESS, op: "delete" },
+    sends: { node: R1_ADDRESS, op: "settle" },
   },
   {
     id: R2,
@@ -1940,15 +1990,15 @@ test.each([
     sends: { node: `dispatch://${KEY}/comment/${IDS.post}`, op: "move" },
   },
 ])(
-  "$name pressed again while its write is out sends nothing more, and the focus stays on the row",
-  async ({ id, page, press, sends }) => {
+  "$name pressed while a write of its row is out sends nothing more, and the focus stays on the row",
+  async ({ first, id, page, press, sends }) => {
     const given = server(page());
     const held = Promise.withResolvers<void>();
     given.held = held.promise;
     await withTree(given, async ({ client, row, user }) => {
       act(() => row(id).focus());
       await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
-      await press(user, row(id));
+      await (first ?? press)(user, row(id));
       await waitFor(() => expect(given.sent).toHaveLength(1));
       expect(given.sent[0]?.[0]).toMatchObject(sends);
       await press(user, row(id));
@@ -1963,7 +2013,7 @@ test.each([
   }
 );
 
-test("a says Accepting… on Accept alone while its write is out, holds Edit and Reject beside it, and gives all three back when Dispatch refuses it", async () => {
+test("a says Accepting… on Accept alone while its write is out, holds Edit and Reject beside it, keeps the focus on the row when one of them is pressed by mouse, and gives all three back when Dispatch refuses it", async () => {
   const given = server();
   const held = Promise.withResolvers<void>();
   given.held = held.promise;
@@ -1978,6 +2028,7 @@ test("a says Accepting… on Accept alone while its write is out, holds Edit and
       expect(each).toHaveAttribute("aria-disabled", "true");
       expect(each.getAttribute("aria-busy")).toBe(each === accepting ? "true" : null);
       await user.click(each);
+      expect(document.activeElement).toBe(row(R1));
     }
     expect(within(row(R1)).queryByRole("textbox")).toBeNull();
     expect(given.sent).toHaveLength(1);
@@ -1990,7 +2041,7 @@ test("a says Accepting… on Accept alone while its write is out, holds Edit and
   });
 });
 
-test("guard: a save that is out holds no key of its row, and words left while Accept is out are saved", async () => {
+test("guard: a save that is out holds no key of its row, and words left while Accept is out are sent", async () => {
   const given = server();
   const held = Promise.withResolvers<void>();
   given.held = held.promise;

@@ -566,8 +566,8 @@ test("Back keeps a pending question visible while the previous document's ask re
       notesReadStarted.resolve();
       await releaseNotesRead.promise;
       await route.fulfill({
-        json: { code: "UNPROCESSABLE", message: "Cannot read notes asks" },
-        status: 422,
+        json: { code: "UNAVAILABLE", error: "Cannot read notes asks" },
+        status: 503,
       });
     });
     await untilRoutesSeeRequests(page);
@@ -578,7 +578,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await expect(pendingCard).toBeVisible();
     await expect(answeredCard).toHaveCount(0);
     releaseNotesRead.resolve();
-    expect((await notesRead).status()).toBe(422);
+    expect((await notesRead).status()).toBe(503);
     const failure = page
       .getByTestId("margin-sheet")
       .getByRole("alert")
@@ -669,7 +669,7 @@ test("a later-started document read keeps the pending question that an earlier r
         await sendSpec.promise;
         await route.fulfill({ response });
       } else {
-        await route.fulfill({ json: { message: "Later ask read unavailable" }, status: 422 });
+        await route.fulfill({ json: { error: "Later ask read unavailable" }, status: 503 });
       }
     });
     await untilRoutesSeeRequests(page);
@@ -704,14 +704,14 @@ test("a later-started document read keeps the pending question that an earlier r
     const specResponse = page.waitForResponse(
       (response) => response.ok() && isSpec(new URL(response.url()))
     );
-    const refusedRefresh = page.waitForResponse(
-      (response) => response.status() === 422 && isSpec(new URL(response.url()))
+    const failedRefresh = page.waitForResponse(
+      (response) => response.status() === 503 && isSpec(new URL(response.url()))
     );
     sendSpec.resolve();
     const spec = await specResponse;
     expect(spec.status()).toBe(200);
     expect(await spec.json()).toEqual(earlierRows);
-    await refusedRefresh;
+    await failedRefresh;
     await expectQueriesSettled(page, traffic, () =>
       expect(pinned).toHaveAttribute("aria-selected", "true")
     );

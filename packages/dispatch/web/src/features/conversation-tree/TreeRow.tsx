@@ -489,6 +489,7 @@ function ActButton({
       // biome-ignore lint/plugin/literal-style: the approved prototype pads an act 1 px above and below and 9 px beside its words, 5 px beside when the status line is tight
       className={`shrink-0 cursor-pointer rounded-md border bg-page-paper px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 group-data-[fit-tight]/fit:px-[5px] ${ACT_LOOK[act]}`}
       data-tree-act={act}
+      onMouseDown={held ? (event) => event.preventDefault() : undefined}
       tabIndex={-1}
       {...heldPress(held, onPress)}
       type="button"

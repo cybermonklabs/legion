@@ -64,6 +64,7 @@ interface Store {
   refuseWrite?: ApiError;
   refuseReword?: Error;
   reading?: Promise<void>;
+  reads?: string[];
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
@@ -122,6 +123,7 @@ async function withTree(
       Response.json(store.asks ?? sampleAsks(store.nodes))
     ),
     http.get("/api/v1/comments/:id", async ({ params }) => {
+      store.reads = [...(store.reads ?? []), String(params.id)];
       await store.reading;
       const comment = store.comments?.[String(params.id)];
       return comment === undefined
@@ -813,7 +815,7 @@ test.each([
     made: (): Store => ({ held: undefined, nodes: nodesWithMyRule(), sent: [] }),
   },
 ])(
-  "Delete of the reader's own $kind, pressed again before its write goes and while it is out, deletes it once and leaves the focus on its row",
+  "Delete of the reader's own $kind, pressed again before its write goes and while it is out, reads it at most once, deletes it once and leaves the focus on its row",
   async ({ gone, id, made }) => {
     const store = made();
     const reading = Promise.withResolvers<void>();
@@ -825,6 +827,7 @@ test.each([
       await pressMenu(row(id), "delete", user);
       await act(async () => reading.resolve());
       await waitFor(() => expect(gone(store)).toHaveLength(1));
+      expect(store.reads ?? []).toEqual(id === `comment/${MY_REPLY}` ? [MY_REPLY] : []);
       await pressMenu(row(id), "delete", user);
       await act(async () => going.resolve());
       await afterFrameAndTasks();

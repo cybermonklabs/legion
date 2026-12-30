@@ -36,7 +36,7 @@ export function PinnedTab({
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
-  const control = useErrorControl([...reads, ...alsoReads]);
+  const control = useErrorControl(reads, undefined, alsoReads);
   const refused = reads.filter(({ replaced }) => replaced);
   return (
     <div className="pt-3">

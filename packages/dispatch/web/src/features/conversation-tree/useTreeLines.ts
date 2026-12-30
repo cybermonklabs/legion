@@ -239,7 +239,7 @@ export function useTreeLines({
               ...(outright ? { [creating ? "create" : "edit"]: undefined } : {}),
               text: held.text,
             }));
-            if (outright) return;
+            if (outright || left.current) return;
             const tries = (retries.current.get(key)?.tries ?? 0) + 1;
             const wait = RETRY_MS[Math.min(tries - 1, RETRY_MS.length - 1)] ?? 30_000;
             retries.current.set(key, {

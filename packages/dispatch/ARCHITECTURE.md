@@ -114,7 +114,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
   An answer that holds no text, such as a proxy's page, JSON that is no version, another version's text or a stored file, is a failed read and holds Approve: Dispatch lets a reader approve documents alone, so no request waits on a file.
   Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
-  Beside an open comparison with the current text, a failed or refused read of that text holds them and the Retry of a stopped one too; its first load does not.
+  Beside an open comparison with the current text, a failed or refused read of that text holds Approve and Request changes, and the Retry of a stopped one too; its first load does not.
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
   Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.

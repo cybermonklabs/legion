@@ -4,7 +4,7 @@
  * read answers again
  */
 import {
-  createComment,
+  baseUrl,
   createIssue,
   createNamedVersion,
   createProject,
@@ -13,6 +13,7 @@ import {
   getArtifact,
   latestVersion,
   requestApproval,
+  userHeaders,
 } from "./api";
 import { listOf } from "./filters";
 import { expectFocus } from "./held-press";
@@ -131,7 +132,12 @@ test("the conversation tree stays drawn, under the issue's line, while its later
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Hang the lanterns" });
-  await createComment(issue.key, { body: "Hang them by the gate." }, { login: "alice" });
+  const posted = await fetch(new URL(`/api/v2/issues/${issue.key}/comments`, baseUrl), {
+    body: JSON.stringify({ body: "Hang them by the gate.", under: `dispatch://${issue.key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `a post in the tree: ${await posted.clone().text()}`).toBe(true);
   let answer: 200 | 403 | 503 = 200;
   await page.route(
     ({ pathname }) => pathname === `/api/v2/issues/${issue.key}/tree`,
@@ -222,7 +228,7 @@ test("while a version is compared with the current text and that text's later re
     page,
     (pathname) => pathname === `/api/v1/artifacts/${artifact.id}/text`
   );
-  await page.goto(`/projects/CORE/documents/${artifact.slug}?v=${version}`);
+  await page.goto(`/projects/CORE/documents/${artifact.slug}?version=${version}`);
   const compare = page.getByRole("button", { exact: true, name: "Diff vs current" });
   await compare.click();
   await expect(page.getByTestId("change-view")).toContainText("The runbook of the lanterns.");
