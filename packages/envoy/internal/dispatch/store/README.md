@@ -1224,7 +1224,7 @@ A project that is still being prepared is unseen only to a limited member who do
 A session that is known to have used a project which its credential does not reach stores no message, broadcast, file or going request outside every issue and every project's document.
 The stamp raises `DS403` for it, which a request answers with `SESSION_PROJECT_HIDDEN`, because the stamp is the one place that each way to such a row passes.
 A project that the session only may have used raises nothing: the row waits.
-A write that runs as the owner is exempt, and so is what a session answers to a message that it got (`OwnerAnswersReceivedMessage`).
+What a session answers to a message that it got is exempt (`OwnerAnswersReceivedMessage`), and so is every other write that runs as the owner, except a file.
 
 The words of an error that a session reported on a delivery stand in the event that told of it, and the delivery holds `WithheldReason` and the id of that event (`delivery_errors.go`).
 Everyone who reads the post has to read the state of its delivery, while the event can take the projects of the session.

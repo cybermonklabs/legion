@@ -30,6 +30,12 @@ func ReadableAnswerSQL(table string) string {
 	return `(select answer.id::text from ` + table + ` answer where answer.id = reply_id) as reply_id`
 }
 
+// AnswerClosedSQL says whether the answer $2 to the post $1, both rows of table, stays in a project that the post is not in.
+func AnswerClosedSQL(table string) string {
+	return `select not array_remove(answer.target_project_keys || answer.project_key, null) <@ array_remove(post.target_project_keys || post.project_key, null)
+		from ` + table + ` answer, ` + table + ` post where post.id = $1 and answer.id = $2`
+}
+
 var toldErrorsSQL = map[string]string{
 	"comment_deliveries": toldErrorsOf("comment_deliveries", "comment.delivery", "comment_id", ` and event.payload ->> 'target' = delivery.target`),
 	"message_deliveries": toldErrorsOf("message_deliveries", "message.delivery", "message_id", ""),

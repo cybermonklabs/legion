@@ -81,6 +81,10 @@
         "string"
       ]
     },
+    "notice": {
+      "description": "Says that the sender of the answered message does not get this answer, because it stays in a project that the sender may not see. Absent otherwise.",
+      "type": "string"
+    },
     "question_document": {
       "type": [
         "string",

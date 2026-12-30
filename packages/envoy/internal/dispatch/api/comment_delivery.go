@@ -1247,11 +1247,18 @@ func (s *server) insertMentionReply(
 	}); err != nil {
 		return mentionAnswer{}, err
 	}
+	unheard, err := s.appendUnheardAnswer(ctx, tx, "comments", attempt.State, comment.ID, reply.ID, func() model.Event {
+		attempt.State, attempt.Error = model.DeliveryStateSent, nil
+		return commentDeliveryReceipt(comment, actor, attempt)
+	})
+	if err != nil {
+		return mentionAnswer{}, err
+	}
 	shown := commentWriteResponse{shapedComment: newShapedComment(answerToMention(ctx, reply, comment.ID), answer.trees)}
 	if !receivedOnly(ctx) {
 		shown.AskWaitingOn = waitingOn
 	}
-	return mentionAnswer{status: http.StatusCreated, body: mentionReplyRead{commentWriteResponse: shown}, posted: &reply, events: []model.Event{event}}, nil
+	return mentionAnswer{status: http.StatusCreated, body: mentionReplyRead{commentWriteResponse: shown}, posted: &reply, events: append([]model.Event{event}, unheard...)}, nil
 }
 
 type answeredDelivery struct {

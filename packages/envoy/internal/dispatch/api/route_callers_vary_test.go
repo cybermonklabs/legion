@@ -423,7 +423,7 @@ func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {
 	}
 	id := v.mount.pathValue(built.send.target, "{id}")
 	deliveries := map[string][2]string{"comments": {"comment_deliveries", "comment_id"}, "messages": {"message_deliveries", "message_id"}}[v.mount.segmentBefore("{id}")]
-	v.exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, id, session.ID)
+	v.exec(t, `update `+deliveries[0]+` set session_id = $2, state = 'sent' where `+deliveries[1]+` = $1::uuid and attempt = 1`, id, session.ID)
 	if v.mount.acceptsAttempt() {
 		v.exec(t, `update messages set target = 'session:' || $2 where id = $1::uuid and in_reply_to is null`, id, session.ID)
 	}

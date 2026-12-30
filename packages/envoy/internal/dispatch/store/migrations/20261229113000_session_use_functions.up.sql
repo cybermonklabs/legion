@@ -116,7 +116,7 @@ begin
   )
   select origin.* from (
     select 'comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text as entry, (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.error_author) as writer, null::text[] as unseen
-    from given_rows t where (t.error is not null and t.error_event_id is null) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
+    from given_rows t where (t.error <> 'the reason is not shown to you' and exists (select from public.comments post where post.id = t.comment_id and post.issue_key is null and exists (select from public.artifacts file where file.id = post.artifact_id and file.session_id is not null))) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.comments p on (p.id = t.comment_id)
@@ -311,7 +311,7 @@ begin
   )
   select origin.* from (
     select 'events:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.actor) as writer, null::text[] as unseen
-    from given_rows t where (t.issue_key is null and t.project_key is null and (not (exists (select from public.asks p where t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) or exists (select from public.comments p where t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.issues p where t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key') or exists (select from public.issues p where t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue') or exists (select from public.projects p where p.key = t.project_key) or exists (select from public.issues p where p.key = t.issue_key) or exists (select from public.artifacts p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null) or exists (select from public.artifact_versions p where t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end) and p.number::text = t.payload ->> 'version' and p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.priority_nodes p where t.type = 'priority.updated' and p.kind = 'priority' and p.id = t.payload ->> 'id')) or t.type in ('message.delivery', 'comment.delivery') and t.payload ->> 'error' <> '' and (t.artifact_id is null or exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)))) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
+    from given_rows t where (t.issue_key is null and t.project_key is null and (not (exists (select from public.asks p where t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) or exists (select from public.comments p where t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.issues p where t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key') or exists (select from public.issues p where t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue') or exists (select from public.projects p where p.key = t.project_key) or exists (select from public.issues p where p.key = t.issue_key) or exists (select from public.artifacts p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null) or exists (select from public.artifact_versions p where t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end) and p.number::text = t.payload ->> 'version' and p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.priority_nodes p where t.type = 'priority.updated' and p.kind = 'priority' and p.id = t.payload ->> 'id')) or t.type in ('message.delivery', 'comment.delivery') and coalesce(t.payload ->> 'error', '') not in ('', 'the reason is not shown to you') and (t.artifact_id is null or exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)))) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
     union all
     select 'events:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
@@ -322,12 +322,12 @@ begin
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
-    from given_rows t join public.message_deliveries p on (t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt')
-    cross join lateral public.message_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'error', p.error, 'error_author', p.error_author, 'error_event_id', p.error_event_id, 'message_id', p.message_id), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    from given_rows t join public.message_deliveries p on (t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt' and nullif(t.payload ->> 'error', 'the reason is not shown to you') is not null)
+    cross join lateral public.message_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'error', p.error, 'error_author', p.error_author, 'message_id', p.message_id), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
-    from given_rows t join public.comment_deliveries p on (t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.comment_id = (case when (t.payload ->> 'comment_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'comment_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target')
-    cross join lateral public.comment_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'comment_id', p.comment_id, 'error', p.error, 'error_author', p.error_author, 'error_event_id', p.error_event_id, 'target', p.target), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    from given_rows t join public.comment_deliveries p on (t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.comment_id = (case when (t.payload ->> 'comment_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'comment_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target' and nullif(t.payload ->> 'error', 'the reason is not shown to you') is not null)
+    cross join lateral public.comment_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'comment_id', p.comment_id, 'error', p.error, 'error_author', p.error_author, 'target', p.target), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.asks p on (t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id'))
@@ -561,7 +561,7 @@ begin
   )
   select origin.* from (
     select 'message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text as entry, (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.error_author) as writer, null::text[] as unseen
-    from given_rows t where (t.error is not null and t.error_event_id is null) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
+    from given_rows t where (t.error <> 'the reason is not shown to you' and exists (select from public.messages post where post.id = t.message_id and post.issue_key is null)) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.messages p on (p.id = t.message_id)
@@ -3402,19 +3402,19 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-if new.error is not null then
+if nullif(new.error, 'the reason is not shown to you') is not null then
   if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then
     new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');
     t := new;
   end if;
 end if;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author or new.error_event_id is distinct from old.error_event_id));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.comment_id is distinct from old.comment_id or new.error is distinct from old.error or new.error_author is distinct from old.error_author));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('comment_deliveries', jsonb_build_object('comment_id', new.comment_id, 'target', new.target, 'attempt', new.attempt), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comment_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'comment_id', t.comment_id, 'error', t.error, 'error_author', t.error_author, 'error_event_id', t.error_event_id, 'target', t.target), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comment_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'comment_id', t.comment_id, 'error', t.error, 'error_author', t.error_author, 'target', t.target), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -5633,7 +5633,7 @@ if (tg_op = 'INSERT' or replacing or copy_replacing) and (t.type = 'role.undeliv
   raise exception 'the named parent of events is missing' using errcode = 'foreign_key_violation';
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
-if (t.type = 'message.delivery') and (t.payload ->> 'message_id') is not null and (t.payload ->> 'attempt') is not null then
+if (t.type = 'message.delivery') and (nullif(t.payload ->> 'error', 'the reason is not shown to you') is not null) and (t.payload ->> 'message_id') is not null and (t.payload ->> 'attempt') is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.message_deliveries p where (p.message_id::text = t.payload ->> 'message_id') and (p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end)) and (p.attempt::text = t.payload ->> 'attempt') order by p.message_id, p.attempt for key share;
   end if;
@@ -5642,7 +5642,7 @@ if (t.type = 'message.delivery') and (t.payload ->> 'message_id') is not null an
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
-if (t.type = 'comment.delivery') and (t.payload ->> 'comment_id') is not null and (t.payload ->> 'attempt') is not null and (t.payload ->> 'target') is not null then
+if (t.type = 'comment.delivery') and (nullif(t.payload ->> 'error', 'the reason is not shown to you') is not null) and (t.payload ->> 'comment_id') is not null and (t.payload ->> 'attempt') is not null and (t.payload ->> 'target') is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.comment_deliveries p where (p.comment_id::text = t.payload ->> 'comment_id') and (p.comment_id = (case when (t.payload ->> 'comment_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'comment_id')::uuid end)) and (p.attempt::text = t.payload ->> 'attempt') and (p.target = t.payload ->> 'target') order by p.comment_id, p.target, p.attempt for key share;
   end if;
@@ -8402,19 +8402,19 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-if new.error is not null then
+if nullif(new.error, 'the reason is not shown to you') is not null then
   if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then
     new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');
     t := new;
   end if;
 end if;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author or new.error_event_id is distinct from old.error_event_id));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author or new.message_id is distinct from old.message_id));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('message_deliveries', jsonb_build_object('message_id', new.message_id, 'attempt', new.attempt), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.message_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'error', t.error, 'error_author', t.error_author, 'error_event_id', t.error_event_id, 'message_id', t.message_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.message_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'error', t.error, 'error_author', t.error_author, 'message_id', t.message_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then

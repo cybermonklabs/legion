@@ -177,9 +177,6 @@
         "null",
         "string"
       ]
-    },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

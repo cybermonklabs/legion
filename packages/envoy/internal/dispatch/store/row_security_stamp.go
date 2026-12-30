@@ -116,7 +116,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s)%s then\n  if exists (select from (%s) copied) then\n    new.copied_parties := %s;\n    new.copied_owner_required := true;\n  else\n    new.copied_parties := '{}'::text[];\n    new.copied_owner_required := false;\n  end if;\nend if;\nt := new;\n", replacement, capture, ownerRows, ownerIntersection(ownerRows))
 	}
 	if name == "message_deliveries" || name == "comment_deliveries" {
-		body.WriteString("if nullif(new.error, '" + WithheldReason + "') is not null then\n  if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then\n    new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n    t := new;\n  end if;\nend if;\n")
+		reported := "new.error"
+		if l.judgesSessionUse(name) {
+			reported = "nullif(new.error, '" + WithheldReason + "')"
+		}
+		body.WriteString("if " + reported + " is not null then\n  if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then\n    new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n    t := new;\n  end if;\nend if;\n")
 	}
 	if l.judgesSessionUse(name) {
 		judged, err := l.sessionUseStampSQL(name)

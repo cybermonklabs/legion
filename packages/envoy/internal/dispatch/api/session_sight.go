@@ -207,9 +207,14 @@ func (s *server) senderMissesAnswer(ctx context.Context, table string, sender mo
 	if err != nil || !required {
 		return false, err
 	}
-	credential := model.BrowserActor(sender.ID)
+	credential, session := model.BrowserActor(sender.ID), ""
 	if sender.Kind == "session" {
-		if credential, err = s.receivingActor(ctx, sender.ID); err != nil {
+		session = sender.ID
+	} else if sender.Act != nil && sender.Act.SessionProven {
+		session = sender.Act.Session
+	}
+	if session != "" {
+		if credential, err = s.receivingActor(ctx, session); err != nil {
 			return false, err
 		}
 	}

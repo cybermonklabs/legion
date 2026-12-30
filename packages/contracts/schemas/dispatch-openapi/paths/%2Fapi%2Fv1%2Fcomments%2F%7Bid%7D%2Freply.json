@@ -48,7 +48,7 @@
             "schema": {
               "oneOf": [
                 {
-                  "$ref": "#/components/schemas/Comment"
+                  "$ref": "#/components/schemas/StoredCommentReply"
                 },
                 {
                   "$ref": "#/components/schemas/CommentDelivery"
@@ -63,7 +63,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/CommentWriteResponse"
+              "$ref": "#/components/schemas/CommentReplyResult"
             }
           }
         }

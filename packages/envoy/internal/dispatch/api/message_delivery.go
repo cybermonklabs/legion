@@ -998,7 +998,15 @@ func (s *server) answerAttempt(ctx context.Context, tx pgx.Tx, reply attemptRepl
 		if receivedOnly(ctx) {
 			posted.ReplyBlock = nil
 		}
-		answer.body, answer.events, answer.status = replyRead{shapedMessage: newShapedMessage(posted, reply.trees)}, append(answer.events, event), http.StatusCreated
+		unheard, err := s.appendUnheardAnswer(ctx, tx, "messages", attempt.State, message.ID, posted.ID, func() model.Event {
+			attempt.State, attempt.Error = model.DeliveryStateSent, nil
+			return messageDeliveryReceipt(message, actor, attempt, "")
+		})
+		if err != nil {
+			return attemptAnswer{}, err
+		}
+		answer.body, answer.status = replyRead{shapedMessage: newShapedMessage(posted, reply.trees)}, http.StatusCreated
+		answer.events = append(append(answer.events, event), unheard...)
 	}
 	if input.CommandOutcome != nil && len(answer.events) != 0 {
 		if _, err := tx.Exec(ctx, `
@@ -1035,6 +1043,29 @@ func (s *server) appendReportedError(
 		events[index] = event
 	}
 	return events, nil
+}
+
+// appendUnheardAnswer appends the event that a delivery reads sent now, for who reads the post and not its answer. Everyone
+// else learns it from the event of the answer.
+func (s *server) appendUnheardAnswer(
+	ctx context.Context, tx pgx.Tx, table, was, post, answer string, receipt func() model.Event,
+) ([]model.Event, error) {
+	if was == model.DeliveryStateSent {
+		return nil, nil
+	}
+	restricted, err := s.recipientAccessRequired(ctx, tx)
+	if err != nil || !restricted {
+		return nil, err
+	}
+	var closed bool
+	if err := tx.QueryRow(ctx, store.AnswerClosedSQL(table), post, answer).Scan(&closed); err != nil || !closed {
+		return nil, err
+	}
+	event, err := s.appendEvent(ctx, tx, receipt())
+	if err != nil {
+		return nil, err
+	}
+	return []model.Event{event}, nil
 }
 
 func (s *server) keptMessageReplier(ctx context.Context, messageID string, attempt int) (keptRoleReplier, error) {
