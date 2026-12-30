@@ -336,6 +336,7 @@ _CI_REQUIRED_PARTS = [
         data = [
             ".github/changelog-packages",
             ".github/scripts/ci-larger-parts.py",
+            ".github/scripts/ci-merge.py",
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_package_parts_test.py",
@@ -379,10 +380,33 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_merge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_merge_test",
+    ],
+    data = [
+        ".github/scripts/ci-merge.py",
+        ".github/scripts/ci_merge_test.py",
+        ".github/workflows/ci.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_trusted_helpers_test",
     size = "small",
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
+        ".github/scripts/ci-merge.py",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
         "//bazel/sh:test-lib.sh",
