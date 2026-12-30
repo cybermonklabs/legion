@@ -21,7 +21,7 @@ import (
 
 func (r *StoreWriterRig) AskAnswer() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "closeAskTx answering",
+		Name: "an ask's answer",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
@@ -63,7 +63,7 @@ func (r *StoreWriterRig) plainIssueWithAsk(t *testing.T) string {
 func (r *StoreWriterRig) IssueCloseWithdrawing() apitest.StoreWriter {
 	var issue string
 	return apitest.StoreWriter{
-		Name: "recordWithdrawnAsksTx closing", ProjectKeyShare: true,
+		Name: "an issue's close withdrawing its asks", ProjectKeyShare: true,
 		Steps: r.patchIssueSteps(&issue),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			issue = r.plainIssueWithAsk(t)
@@ -79,7 +79,7 @@ func (r *StoreWriterRig) IssueCloseWithdrawing() apitest.StoreWriter {
 func (r *StoreWriterRig) IssueReopenRestoring() apitest.StoreWriter {
 	var issue string
 	return apitest.StoreWriter{
-		Name: "queueRestoredAskEvents reopening", ProjectKeyShare: true,
+		Name: "an issue's reopen restoring its asks", ProjectKeyShare: true,
 		Steps: r.patchIssueSteps(&issue),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			issue = r.plainIssueWithAsk(t)

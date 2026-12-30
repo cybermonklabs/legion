@@ -35,7 +35,7 @@ type API interface {
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error
 	WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error
 	SettleRestoredDocument(ctx context.Context, artifactID string) error
-	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
+	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error)

@@ -814,7 +814,7 @@ func TestTheRestoreCheckReadsTheFlagBeforeTheRow(t *testing.T) {
 
 	refused := judge(database.Pool)
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/restores", nil, "alice")
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if !errors.As(refused, &refusal) || response.Code < http.StatusBadRequest {
 		t.Fatalf("with the flag off the restore judge answered %v and the restore %d %s, want a refusal from both", refused, response.Code, response.Body.String())
 	}
