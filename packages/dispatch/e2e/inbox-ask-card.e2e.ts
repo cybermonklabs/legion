@@ -23,6 +23,7 @@ import { listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { DONE, dragDividerTo, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
+import { TYPEFACE } from "./issue-page-typeface";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -92,7 +93,10 @@ async function seedQuestion(): Promise<{ id: string; key: string }> {
   return { id: ask.id, key: issue.key };
 }
 
-async function seedApproval(withVerification = false): Promise<{ id: string; spec: string }> {
+async function seedApproval({
+  specApproved = false,
+  withVerification = false,
+} = {}): Promise<{ id: string }> {
   await createProject({ key: "LDG", name: "Ledger" });
   const issue = await createIssue({
     project: "LDG",
@@ -107,6 +111,7 @@ async function seedApproval(withVerification = false): Promise<{ id: string; spe
       agent
     );
   }
+  if (specApproved) await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
   const { ask } = withOpenedAsk(
     await requestApproval(
       spec,
@@ -116,7 +121,7 @@ async function seedApproval(withVerification = false): Promise<{ id: string; spe
   );
   await createComment(issue.key, { ask_id: ask.id, body: ALICE_ASKS }, { login: "alice" });
   await createComment(issue.key, { ask_id: ask.id, body: AGENT_ANSWERS }, agent);
-  return { id: ask.id, spec };
+  return { id: ask.id };
 }
 
 // SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
@@ -253,6 +258,13 @@ for (const width of [1440, 1024, 390]) {
 test("at 390 px a short issue title that has the room stands whole in the head @phone", async ({
   page,
 }) => {
+  await page.addInitScript((family) => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const drawn = document.createElement("style");
+      drawn.textContent = `* { font-family: "${family}" !important; }`;
+      document.head.append(drawn);
+    });
+  }, TYPEFACE);
   await createProject({ key: "CARD", name: "Card" });
   const seeded: { id: string; title: string }[] = [];
   for (const title of ["Ledger", "Rollback", "Runbook", "Leases", "Release train", "Audit log"]) {
@@ -262,6 +274,21 @@ test("at 390 px a short issue title that has the room stands whole in the head @
   }
   for (const { id, title } of seeded) {
     await openCard(page, 390, id);
+    const widths = await page.evaluate(async (family) => {
+      await Promise.all(
+        [400, 500].map((weight) => document.fonts.load(`${weight} 14px "${family}"`))
+      );
+      const context = document.createElement("canvas").getContext("2d");
+      return [400, 500].map((weight) => {
+        if (context === null) return 0;
+        context.font = `${weight} 14px "${family}"`;
+        return context.measureText("Release train").width;
+      });
+    }, TYPEFACE);
+    expect(widths[1], "the medium weight is wider than the normal one").toBeGreaterThan(
+      (widths[0] ?? 0) + 0.5
+    );
+    await twoFrames(page);
     await expect(
       readingView(page).locator("[data-inbox-reading-title] [data-card-issue-title]")
     ).toHaveText(title);
@@ -412,7 +439,7 @@ async function expectThreadHeadStill(
     }
   );
   await page.setViewportSize({ height: 900, width });
-  await page.goto(INBOX);
+  await page.goto("/");
   await selectRow(page, replyRowId(id));
   const pane = width >= 1024 ? inboxPane(page) : readingView(page);
   const opening = pane.getByRole("status", { name: "Opening the thread" });
@@ -432,7 +459,7 @@ async function expectThreadHeadStill(
     .toEqual(before);
 }
 
-for (const width of [1440, 1024, 390]) {
+for (const width of [1440, 1024, 390, 360]) {
   const phone = width < 1024 ? " @phone" : "";
   // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
   test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
@@ -578,9 +605,8 @@ for (const { covers, width } of [
   test(`at ${width} px the request, conversation and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
-    const { id, spec } = await seedApproval(two);
     const firstApproved = covers === "two documents, the first approved,";
-    if (firstApproved) await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
+    const { id } = await seedApproval({ specApproved: firstApproved, withVerification: two });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     await page.route("**/api/v1/artifacts/**", async (route) => {
       await held;

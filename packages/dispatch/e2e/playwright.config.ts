@@ -65,7 +65,7 @@ const webkitPhoneRows = [
   /the Inbox count is the same badge in the phone top bar and the drawer/,
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
   /at 390 px a short issue title that has the room stands whole/,
-  /at 390 px the head of an open question's thread stands still/,
+  /at 3[69]0 px the head of an (?:answered|open) question's thread stands still/,
   /at 390 px the request, conversation and Approve of an approval of two documents stay/,
   /at 390 px an approval's text stays where it is first drawn when Next change comes/,
 ];
