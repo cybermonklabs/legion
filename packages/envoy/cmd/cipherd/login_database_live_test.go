@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -309,11 +310,12 @@ func (s *pathStand) firstSignIn(t *testing.T, login *databaseReads) (p pathSessi
 func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
-		readsTheHold  bool
-		first, stored int64
+		readsTheHold, cuts bool
+		first, stored      int64
 	}{
-		"without-the-hold": {false, 4, 2},
-		"with-the-hold":    {true, 5, 3},
+		"without-the-hold":          {false, false, 4, 2},
+		"with-the-hold":             {true, false, 5, 3},
+		"with-the-hold-and-the-cut": {true, true, 6, 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -324,6 +326,10 @@ func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testi
 				settings = append(settings, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS="+holdPublic)
 			}
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			if row.cuts {
+				settings = append(settings, config.NATSServerNamesVariable+"=example-hub-0", storedEndsServices+" connection-cut/-/*="+cutBroker,
+					natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
+			}
 			s.start(t, settings)
 			if row.readsTheHold {
 				s.holdWriters(t, holdKey)
@@ -405,6 +411,41 @@ func TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost(t *testin
 		t.Errorf("the hub refused %d sign-ins over %d silent connections, want one at least, and at most two for each: one, and a slow read", refused, 2*poolSize)
 	}
 	inAfterASilence(sessions[1+poolSize:])
+}
+
+// The broker's own login at the hub asks for an end too, and prepares the question on the one connection
+// that the pool gives out first. So no count of a session's trips shows a connection without it.
+func TestEachConnectionOfTheSignInsHasTheQuestionForAnEnd(t *testing.T) {
+	t.Parallel()
+	login, err := logindb.Open(t.Context(), config.NATSLoginDatabaseVariable, storetest.DatabaseURL(t), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := login.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := login.OpenPool("the sign-ins", 3, preparesASignIn(login.Schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	login.PreparePools(t.Context())
+	for n := range pool.Config().MaxConns {
+		conn, err := pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		var prepared int
+		if err := conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%nats_ended%'`,
+			pgx.QueryExecModeSimpleProtocol).Scan(&prepared); err != nil {
+			t.Fatal(err)
+		}
+		if prepared != 1 {
+			t.Errorf("connection %d of the sign-ins has %d prepared questions for an end, want 1", n+1, prepared)
+		}
+	}
 }
 
 func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {

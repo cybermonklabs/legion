@@ -1,0 +1,14 @@
+# service-end-hub-session-end-on-the-closers-pool: the question for an end runs on the connections of the looks that cut, and not on those of the sign-ins.
+# package: ./cmd/cipherd/
+# must fail: TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase/with-the-hold-and-the-cut
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -629,7 +629,7 @@
+ 			endsPool, err := login.OpenPool("the looks that cut connections", endsPoolSize, preparesNothing)
+ 			fatal(err)
+ 			defer endsPool.Close()
+-			deps.Ended = ends.Store{Pool: pathPool, Schema: login.Schema}.IsEnded
++			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
+ 			cut, err = newConnectionCut(cfg.NATS, login, endsPool, registry)
+ 			fatal(err)
+ 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
