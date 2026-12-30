@@ -107,7 +107,9 @@ func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core
 	if hides == nil || access.SeesEveryRow(viewer) {
 		return ctx, nil
 	}
+	stop := core.AuthTimeOf(ctx).Span()
 	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	stop()
 	if err != nil || !hide {
 		return ctx, err
 	}

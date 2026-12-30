@@ -269,6 +269,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: byPersonal(unscoped, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
 		{What: "a personal token's comment as a session it names", Gate: "access.SessionOfAnotherPerson", Status: http.StatusCreated,
 			Send: byPersonal(token, http.MethodPost, issue+"/comments", map[string]any{"body": "As a session.", "actor": apitest.NamedSession("ses-seen")})},
+		{What: "a person's check of whether they may comment on an issue", Gate: "api.issueMissingOrUnseen", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/me/capability-checks",
+			map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"body": "A comment."}})},
 		{What: "a person's change of their token's scopes", Gate: "api.(*server).requireAgentTokenV2", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
 		{What: "a person's revocation of another person's token", Gate: "api.(*server).requireAgentTokenV2", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
 		{What: "a person's change of their read-only token's scopes", Gate: "api.(*server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v1/me/agent-tokens/"+readOnly.ID, scopes)},
