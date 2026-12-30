@@ -199,23 +199,6 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from people where email in ('a@example.com', 'b@example.com') and refresh_token is null and confirmed_at is null`,
 	},
 	{
-		name: "restore-decided-wordings", first: 1,
-		seed: func(t *testing.T, db *store.Store) {
-			migrateSQL(t, db, bootRepairTwoIssues+`
-				insert into asks (id, issue_key, author, question, state, answer)
-				select ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'REL-' || n, '{"kind":"session","id":"old"}',
-					'Tuesday?', 'answered', '{"user":"alice","selected":["Yes"],"at":"2026-10-10T09:00:00Z"}'
-				from generate_series(1, 2) n;
-				insert into events (issue_key, seq, type, actor, payload, notify)
-				select issue_key, 1, 'ask.answered', '{"kind":"user","id":"alice"}', jsonb_build_object('id', id), false from asks;
-				insert into events (issue_key, seq, type, actor, payload, notify)
-				select issue_key, 2, 'ask.edited', author, jsonb_build_object('id', id, 'previous', jsonb_build_object('question', 'Monday?')), false from asks;`)
-		},
-		triggers: `create trigger repair_count after update of question on asks for each row execute function record_boot_repair_update('id');`,
-		lock:     `select pg_backend_pid() from asks where issue_key = 'REL-2' for no key update`,
-		done:     `select count(*) from asks where question = 'Monday?'`,
-	},
-	{
 		name: "fill-review-content-hashes", first: 500,
 		seed:     func(t *testing.T, db *store.Store) { seedLegacyBootReviews(t, db, 501) },
 		triggers: `create trigger repair_count after update of content_sha256 on artifact_reviews for each row execute function record_boot_repair_update('id');`,

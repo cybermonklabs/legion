@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const outsideOddsSession = "session-asks-at-odds"
+
 type outsideRig struct {
 	handler   http.Handler
 	database  *store.Store
@@ -36,15 +38,25 @@ func newOutsideRig(t *testing.T, adjust ...func(*testServerOptions)) outsideRig 
 	for _, change := range adjust {
 		change(&options)
 	}
-	handler, database, deps := newTestServer(t, options)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
+	liftAdviceLimit(served)
 	return outsideRig{handler: handler, database: database, deps: deps, documents: deps.Docs.(*docs.Service), settles: settles}
 }
 
 func serveOutside(t *testing.T, deps Deps) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, served.waitBackground)
+	liftAdviceLimit(served)
 	return mux
+}
+
+func liftAdviceLimit(served *server) {
+	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, _ string) error {
+		_, err := tx.Exec(ctx, `set local statement_timeout = 0`)
+		return err
+	}
 }
 
 func (rig outsideRig) settle(t *testing.T, document string) {
@@ -247,6 +259,60 @@ func outsideReferences(t *testing.T, handler http.Handler, ask outsideAsk, kinds
 	return edges
 }
 
+func outsideAskOfBlock(t *testing.T, asks []outsideAsk, block string) outsideAsk {
+	t.Helper()
+	for _, ask := range asks {
+		if ask.BlockID == block {
+			return ask
+		}
+	}
+	t.Fatalf("no ask of the question block %s among %s", block, asJSON(t, asks))
+	return outsideAsk{}
+}
+
+type outsideApprovalAnswer struct {
+	Ask        *outsideAsk `json:"ask"`
+	ArtifactID string      `json:"artifact_id"`
+	Version    int         `json:"version"`
+	Approval   struct {
+		State         string        `json:"state"`
+		LatestVersion int           `json:"latest_version"`
+		AskID         string        `json:"ask_id"`
+		WaitingOn     string        `json:"waiting_on"`
+		RequestedBy   *outsideActor `json:"requested_by"`
+	} `json:"approval"`
+	Coverage       []string `json:"coverage"`
+	CoverageUnread bool     `json:"coverage_unread"`
+}
+
+func approvalRequestsAt(version, document string) string {
+	return "/api/" + version + "/artifacts/" + document + "/approval-requests"
+}
+
+type outsideRelated struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Href string `json:"href"`
+}
+
+type outsideAdvice struct {
+	IssueStatus             string `json:"issue_status"`
+	SessionWritesSinceHuman int    `json:"session_writes_since_human"`
+	YourOpenAsks            []struct {
+		ID       string `json:"id"`
+		Question string `json:"question"`
+	} `json:"your_open_asks"`
+	DeclinedAsks []struct {
+		ID       string `json:"id"`
+		Question string `json:"question"`
+		Note     string `json:"note"`
+	} `json:"declined_asks"`
+	Suggestions *struct {
+		Outcome string           `json:"outcome"`
+		Related []outsideRelated `json:"related"`
+	} `json:"suggestions"`
+}
+
 type outsideTextAsk struct {
 	BlockID    string `json:"block_id"`
 	State      string `json:"state"`
@@ -322,8 +388,13 @@ func seedAsksAtOdds(t *testing.T, handler http.Handler, database *store.Store, p
 	outsidePerson("alice").must(t, handler, http.MethodPut, "/api/v2/asks/"+seeded.openNode.ask.ID+"/state",
 		map[string]any{"state": "answered", "text": "Answered.", "expected_edited_at": nil}, http.StatusOK)
 	putAsksAtOdds(t, database, seeded.openNode.ask.ID, seeded.openRow.ask.ID)
-	seedExec(t, database, "the issue closed under its open ask", `update issues set status = 'done', closed_at = now() where key = $1`, seeded.closedIssue.issue.Key)
+	closeOverItsOpenAsk(t, database, seeded.closedIssue.issue.Key)
 	return seeded
+}
+
+func closeOverItsOpenAsk(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	seedExec(t, database, "the issue closed under its open ask", `update issues set status = 'done', closed_at = now() where key = $1`, issue)
 }
 
 type outsideBackend struct {

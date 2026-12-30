@@ -93,7 +93,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
-  -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
+  -- with the answer read from the ask's node (askrows.FoundText, which says why the vector is the
   -- row's).
   left join lateral (
     select case r.kind
