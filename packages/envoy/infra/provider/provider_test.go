@@ -234,7 +234,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:gcp:ClusteredNatsHub")
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
-		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
+		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "waitingItemsMetricsImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
@@ -252,6 +252,8 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
+	require.Equal(t, "string", hub.InputProperties["waitingItemsMetricsImage"].Type)
+	require.True(t, hub.InputProperties["waitingItemsMetricsImage"].Plain)
 	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
 	require.Equal(t, "array", staticPublishDeny.Type)
 	require.Equal(t, "string", staticPublishDeny.Items.Type)

@@ -484,6 +484,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
+  No listener in this build uses it.
+  It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.
+  A listener derives the key from the item and its receiver, so a repeated store is refused and replaces nothing.
+  The key names no person, project or text, since a user who may read only the stream's metadata can list the keys.
+  A full 4 GiB stream refuses new items rather than evicting existing ones.
+  So a listener acknowledges an item's source only after the store has confirmed the item: acknowledged first, an item that the store then refuses is lost.
+  The stream answers no direct get and refuses purges and rollups.
+  A listener reads an item from the stream's leader, lists every page of the stream's subjects, and takes an item out by deleting its one message by sequence, never with the key-value `Delete` or `Purge`.
+  Only dedicated cluster listener users can store, read, list and physically delete items, with replies under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`), since host and Dispatch users see every reply under `_INBOX.`.
+  No host, session, edge or Dispatch user reads an item or sees a reply that carries one, and neither does a listener that connects as its host's or Dispatch's user.
+  An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
+  The account containment split prevents an untrusted client's server reply from inserting text through the key import.
+  The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
+
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
   It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
   Fast batches go only where the setting is on.
@@ -968,12 +983,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   These reads do not establish current-leader authority.
   A missing bucket is an error too where `ENVOY_STREAMS_OPERATOR_MADE=1`, as it is for the private projects; elsewhere it reads as an answer that was never stored.
   The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
-  While the hub's clients share one account, the server itself can change the stored answer for a user that may not publish it, since it answers an API request on whatever reply subject the request names.
+  The bucket's second key, `session_use_floor` (`bus.SessionUseFloorKey`), is reserved for the broker's newest row number and up to 10,000 exact outstanding own-use row-number/session-hash identities.
+  Only Dispatch writes that key and subscribes to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of its request and can answer in the server's place.
+  Every listener's user, an edge listener's included, and every host's user can still read the floor's value, since the leader read that they hold for `answer` covers the whole bucket.
+  This build has the floor's names and grants alone, with no codec, reader or writer.
+  A reader of the floor follows the rules above for the answer, and an entry of either key that carries the server's own headers (`bus.LeaderServerWritten`) is no value.
+  While the hub's clients share one account, the server itself can change either key for a user that may not publish it, since it answers an API request on whatever reply subject the request names.
   A listener or a host user can store `open` in a bucket that it writes and ask for a direct get of it with the answer's key as the reply address, and the copy reads as Dispatch's own answer.
   An edge listener can name the key as the reply address of a stream's info request: the JSON that is stored reads as an unknown answer, and a listener then holds every message of Dispatch.
   A session's user can do neither.
-  The split into accounts closes the direct get (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
+  The split into accounts closes the direct get, since the import of the bucket's keys by a wildcard keeps such a copy out (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
   Before that split, `TestOnlyTheNamedLoginsCanMakeAListenerReadOpen` holds every grant to it: a login that can have `open` stored by itself reads each message of Dispatch on the stream already, so the forged answer shows it nothing new.
+  No server relies on the floor before that split.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials
