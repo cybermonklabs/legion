@@ -433,7 +433,8 @@ case_replay_reuse() (
   mkdir -p -- "$dbs" "$REPLAY_DIR"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
-  printf '{"migration":114,"seed_dump_sha256":"fake-dump","check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/loadgen"
+  printf '{"migration":114,"seed_dump_sha256":"fake-dump","dump_checksum_verified":true,"check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
   sql() {
     local name
     case "$2" in
@@ -450,17 +451,24 @@ case_replay_reuse() (
         name=${2#create database }
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
-      'vacuum analyze') : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
+  }
+  maintenance_sql() { [[ $1 == "$template" && $2 == 'vacuum analyze' ]] || fail "unexpected maintenance SQL: $*"; }
+  psql_db() {
+    [[ $1 == "$template" && ${*: -1} == 'select loadtest_fixture_preparation()' ]] || fail "unexpected psql_db: $*"
+    echo '{"ran":true,"seed_dump_sha256":"fake-dump","project":"LINUX","person":"person-seed","events_changed":1}'
   }
   # shellcheck disable=SC2034 # The replay commands read QUIET_SECONDS.
   wait_quiet() { QUIET_SECONDS=0; }
   start_listener() { :; }
   start_nats() { :; }
   loadgen() {
-    [[ $* == 'replay-checksum -db dispatch' ]] || fail "unexpected loadgen: $*"
-    printf '{"md5":"old-pair"}\n'
+    case $* in
+      'replay-checksum -db dispatch') printf '{"md5":"old-pair"}\n' ;;
+      'replay-creator-sql -seed-dump-sha256 fake-dump') echo 'select loadtest_fixture_preparation()' ;;
+      *) fail "unexpected loadgen: $*" ;;
+    esac
   }
 
   : >"$dbs/$REPLAY_SEED_DB"
