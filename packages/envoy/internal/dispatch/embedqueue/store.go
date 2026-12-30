@@ -51,15 +51,9 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return nil, err
 	}
-	kept, err := takeItemOwners(ctx, tx, rows)
+	kinds, ids, _ := itemKeys(rows)
+	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
 	if err != nil {
-		return nil, err
-	}
-	slots := make([]upkeep.Slot, len(kept))
-	for i, k := range kept {
-		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
-	}
-	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
 		return nil, err
 	}
 	return keepFreeCoverageRows(ctx, tx, rows, kept)
@@ -117,10 +111,7 @@ func coverageKeys(ctx context.Context, tx pgx.Tx, query string, keys []string) (
 }
 
 func takeItemOwners(ctx context.Context, q store.Queryer, rows []pendingRow) ([]int, error) {
-	kinds, ids := make([]string, len(rows)), make([]string, len(rows))
-	for i, row := range rows {
-		kinds[i], ids[i] = row.kind, row.id
-	}
+	kinds, ids, _ := itemKeys(rows)
 	return upkeep.TakeItemOwners(ctx, q, kinds, ids)
 }
 

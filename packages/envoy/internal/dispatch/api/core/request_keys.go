@@ -82,7 +82,7 @@ func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route Keyed
 
 type keyedReread func(s *Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
 
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people", "under"}
 
 func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)

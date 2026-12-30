@@ -1329,7 +1329,7 @@ func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact fu
 		if at != nil {
 			at()
 		}
-		minted, stamped = stampAskBlockIDs(live, mint)
+		minted, stamped = stampAskBlockIDsWith(live, mint)
 		return minted > 0
 	}, writeJudged, transact)
 	return tree, minted, stamped, err

@@ -12,7 +12,7 @@ import (
 // Search upkeep's batch, reconcile, activation and gate turn-off wait for the tables
 // and the rows they lock past the role's default statement_timeout and give their transaction
 // back the bound in force before (store.ExecLockWait): a writer ahead holds a table, or another
-// transaction holds the state row, an owner's slot or an item's vector row, through its whole transaction.
+// transaction holds the state row or an item's vector row, through its whole transaction.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheUpkeepsLockWaitsPastTheRolesDefault(t *testing.T) {
@@ -30,15 +30,11 @@ func TestTheUpkeepsLockWaitsPastTheRolesDefault(t *testing.T) {
 	vectors := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReconcileVectors(ctx, tx, []string{"comment"}, []string{"LOCK-1"})
 	}
-	slot := func(ctx context.Context, tx pgx.Tx) error {
-		return LockSlots(ctx, tx, ItemSlot("issue", "LOCK-1"))
-	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "the batch's input tables (lockInputs)", Hold: held(`lock table handoffs in access exclusive mode`), Wait: lockInputs},
 		{Name: "a reconcile's issues (lockReconcileIssues)", Hold: held(`lock table issues in access exclusive mode`), Wait: lockReconcileIssues},
 		{Name: "a reconcile's vectors (lockReconcileEmbeddings)", Hold: held(`lock table embeddings in access exclusive mode`), Wait: lockReconcileEmbeddings},
 		{Name: "a reconcile's vector rows (lockReconcileVectors)", Hold: held(`select from embeddings where (kind, id) = ('comment', 'LOCK-1') for update`), Wait: vectors},
 		{Name: "the upkeep state row (lockState)", Hold: lockState, Wait: lockState},
-		{Name: "an owner's upkeep slot (LockSlots)", Hold: slot, Wait: slot},
 	})
 }
