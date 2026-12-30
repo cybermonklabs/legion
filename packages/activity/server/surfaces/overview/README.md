@@ -84,7 +84,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Not merged and its holds | The pull request data is missing, or no open pull request was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request or work data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
-| Open-work counts and list | The work data is missing, or no open issue is recorded and the `issue snapshots` receipt is incomplete | The work data is older or still loading |
+| Open-work counts | The work data is missing, or no open issue is recorded and the `issue snapshots` receipt is incomplete | The work data is older or still loading |
 | Completion series | The work data is missing | The work data is older or still loading; it counts the same issues as the header and the open-work counts |
 | Forecast | The work data is missing, so no date shows | The work data is older: its time stands beside the forecast |
 | Should move, does not | The work data is missing, or the checkpoint reaches back before the oldest Dispatch issue event these records hold | The work data is older or still loading, or an issue of the selection has a record at the cut that carries no priority |
@@ -144,8 +144,8 @@ That time identifies the deployment read supplied with the row.
 Read each response's `claims` before using a figure or an empty section.
 In `/api/overview`, `activity.issues` is null when `claims.issues.state` is `unknown`.
 A positive count with an incomplete `issue snapshots` receipt carries a partial claim.
-An incomplete snapshot receipt also makes an empty open list unknown.
-Then `work.claims.counts` gives the receipt's reason, and `work.counts` and `work.issues.total` are null.
+If no open issue is confirmed and the snapshot receipt is incomplete, `work.claims.counts` gives the receipt's reason, and `work.counts` and `work.issues.total` are null.
+The list still shows recorded issues whose status is unknown.
 The full source receipt stays in `receipt.coverage` under `issue snapshots`.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
 Read later pages of "Should move, does not" from `/api/overview/work/should-move/page` with `shouldMove.next` and the same `since`; on `/api/overview/work`, `since` sets the checkpoint that card reads staleness from.

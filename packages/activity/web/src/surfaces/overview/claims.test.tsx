@@ -49,21 +49,19 @@ const pages = await (async () => {
       restore();
     }
   };
-  const issueCountPage = (state: "complete" | "partial", root: string) =>
-    flipped(
-      () => {
-        const through = state === "complete" ? fixtureCut.to : null;
-        f.db.run(
-          `INSERT INTO coverage (source, host, through, state, detail, complete_through)
-          VALUES ('issue snapshots', NULL, ?1, ?2, ?3, ?1)`,
-          [through, state, state === "partial" ? unreadableSnapshots : null]
-        );
-        return () => {
-          f.db.run("DELETE FROM coverage WHERE source = 'issue snapshots'");
-        };
-      },
-      { root }
+  const issueSnapshotCoverage = (state: "complete" | "partial") => {
+    const through = state === "complete" ? fixtureCut.to : null;
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+      VALUES ('issue snapshots', NULL, ?1, ?2, ?3, ?1)`,
+      [through, state, state === "partial" ? unreadableSnapshots : null]
     );
+    return () => {
+      f.db.run("DELETE FROM coverage WHERE source = 'issue snapshots'");
+    };
+  };
+  const issueCountPage = (state: "complete" | "partial", root: string) =>
+    flipped(() => issueSnapshotCoverage(state), { root });
   try {
     return {
       ready: await read(),
@@ -91,6 +89,23 @@ const pages = await (async () => {
       noRecordedIssues: await issueCountPage("partial", "DEMO-99"),
       someRecordedIssues: await issueCountPage("partial", "DEMO-1"),
       provedNoIssues: await issueCountPage("complete", "DEMO-99"),
+      recordedIssueWithoutStatus: await flipped(
+        () => {
+          const restoreCoverage = issueSnapshotCoverage("partial");
+          expect(
+            f.db.run(
+              "UPDATE overview_work_snapshot SET state = 'unknown', status = NULL WHERE issue_key = 'DEMO-6'"
+            ).changes
+          ).toBe(1);
+          return () => {
+            f.db.run(
+              "UPDATE overview_work_snapshot SET state = 'open', status = 'todo' WHERE issue_key = 'DEMO-6'"
+            );
+            restoreCoverage();
+          };
+        },
+        { root: "DEMO-6" }
+      ),
       hostBeforeWindow: await flipped(
         () => f.flip.hostThrough("beta", fixtureCut.to - 27 * hour),
         {},
@@ -838,6 +853,24 @@ test("Overview renders the recorded issue count and open rows when some snapshot
   expect(container.querySelector('[data-figure="issues"]')?.textContent).toMatch(/\b5 issues\b/i);
   const openWork = within(container).getByRole("region", { name: "Open work" });
   expect(within(openWork).getByText("DEMO-2 · Example DEMO-2")).toBeTruthy();
+});
+
+test("Overview can reveal a recorded issue without a status even when the open count is unknown", async () => {
+  const page = pages.recordedIssueWithoutStatus;
+  expect(page.overview.work.counts).toBeNull();
+  expect(page.overview.work.issues.rows).toMatchObject([{ key: "DEMO-6", status: null }]);
+
+  const container = show(page);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(openWork.querySelector('[data-figure="counts"]')?.textContent).toContain(
+    unreadableSnapshots
+  );
+  expect(openWork.textContent).not.toMatch(/no open issues/i);
+  fireEvent.click(within(openWork).getByRole("button", { name: /^Show all$/ }));
+  await waitFor(() => expect(openWork.querySelector('[data-work-issue="DEMO-6"]')).not.toBeNull());
+  const statusNote = openWork.querySelector("[data-no-status]");
+  expect(statusNote?.getAttribute("data-no-status")).toBe("1");
+  expect(statusNote?.textContent).toMatch(/\bno status\b/i);
 });
 
 test("Overview renders a proved zero and an empty open list when snapshots were read", () => {

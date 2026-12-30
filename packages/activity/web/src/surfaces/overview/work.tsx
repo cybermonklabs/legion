@@ -271,6 +271,8 @@ export function WorkCards({
   const coverage =
     work.forecast?.status === "available" ? coverageText(work.forecast.validation) : null;
   const leading = work.issues.rows.filter(({ group }) => group !== "rest").length;
+  const showIssues =
+    work.issues.rows.length > 0 || (claims.counts.state !== "unknown" && work.counts !== null);
   return (
     <div className="overview-stack">
       <Card
@@ -311,53 +313,55 @@ export function WorkCards({
                   with no Dispatch record by <Timestamp at={work.asOf} />.
                 </p>
               )}
-              <PagedRows
-                queryKey={[
-                  "overview-work",
-                  receipt.generation,
-                  receipt.scope,
-                  receipt.window,
-                  observedAt,
-                ]}
-                first={work.issues}
-                claim={claims.counts}
-                note={(shown) => <NoStatus rows={shown} />}
-                empty={counts.unknown ? "No issues known to be open" : "No open issues"}
-                more={
-                  work.issues.total === null
-                    ? "Show all"
-                    : `Show all ${formatCount(work.issues.total - leading)}`
-                }
-                folded={({ group }) => group === "rest"}
-                all
-                reload={reload}
-                render={(issue) => (
-                  <WorkIssue
-                    key={issue.key}
-                    issue={issue}
-                    asOf={work.asOf}
-                    coverage={coverage}
-                    reader={reader}
-                  />
-                )}
-                read={async (cursor, signal) => {
-                  const page = await readOverviewPage(
-                    "/api/overview/work/page",
-                    workPageSchema,
-                    receipt,
-                    {
-                      cursor,
-                      generation: receipt.generation,
-                      ...(observedAt ? { observedAt } : {}),
-                    },
-                    signal
-                  );
-                  return { page: page.issues, claim: page.claims.counts };
-                }}
-              />
             </>
           )}
         </Claimed>
+        {showIssues && (
+          <PagedRows
+            queryKey={[
+              "overview-work",
+              receipt.generation,
+              receipt.scope,
+              receipt.window,
+              observedAt,
+            ]}
+            first={work.issues}
+            claim={claims.counts}
+            note={(shown) => <NoStatus rows={shown} />}
+            empty={work.counts?.unknown ? "No issues known to be open" : "No open issues"}
+            more={
+              work.issues.total === null
+                ? "Show all"
+                : `Show all ${formatCount(work.issues.total - leading)}`
+            }
+            folded={({ group }) => group === "rest"}
+            all
+            reload={reload}
+            render={(issue) => (
+              <WorkIssue
+                key={issue.key}
+                issue={issue}
+                asOf={work.asOf}
+                coverage={coverage}
+                reader={reader}
+              />
+            )}
+            read={async (cursor, signal) => {
+              const page = await readOverviewPage(
+                "/api/overview/work/page",
+                workPageSchema,
+                receipt,
+                {
+                  cursor,
+                  generation: receipt.generation,
+                  ...(observedAt ? { observedAt } : {}),
+                },
+                signal
+              );
+              return { page: page.issues, claim: page.claims.counts };
+            }}
+          />
+        )}
       </Card>
       <Card id="should-move" title="Should move, does not">
         <p className="overview-muted">
