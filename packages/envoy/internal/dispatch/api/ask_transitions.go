@@ -383,14 +383,18 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition core.AskTransition, readBack core.AskReadBack) (model.Ask, error) {
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return s.LockAskForTransition(ctx, tx, id) })
+	var locked core.LockedAsk
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		locked, err = s.LockAskForTransition(ctx, tx, id)
+		return err
+	})
 	if err != nil {
 		return model.Ask{}, err
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	ask, events, err := s.CloseAskTx(documentCtx, tx, ledger, id, actor, transition)
+	ask, events, err := s.CloseAskTx(documentCtx, tx, ledger, locked, actor, transition)
 	if err != nil {
 		return model.Ask{}, err
 	}

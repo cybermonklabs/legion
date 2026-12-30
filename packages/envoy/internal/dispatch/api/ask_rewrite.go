@@ -63,6 +63,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	var project string
 	var found bool
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		project, found = "", false
 		unlocked, err := s.loadAsk(ctx, tx, id)
 		if err != nil {
 			return err
@@ -525,6 +526,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	found := false
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		found = false
 		unlocked, err := s.loadAsk(ctx, tx, run.askID)
 		if err != nil {
 			return err

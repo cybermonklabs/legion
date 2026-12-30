@@ -186,11 +186,12 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		if err := s.LockAskForTransition(documentCtx, tx, open.ID); err != nil {
+		locked, err := s.LockAskForTransition(documentCtx, tx, open.ID)
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		answered, answeredEvents, err := s.CloseAskTx(documentCtx, tx, ledger, open.ID, actor, core.AnswerTransition(actor, []string{selected}, reason, core.AnswerOptions{}))
+		answered, answeredEvents, err := s.CloseAskTx(documentCtx, tx, ledger, locked, actor, core.AnswerTransition(actor, []string{selected}, reason, core.AnswerOptions{}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

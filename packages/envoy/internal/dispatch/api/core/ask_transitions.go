@@ -115,9 +115,9 @@ func AnswerTransition(actor model.Actor, selected []string, text *string, option
 	}
 }
 
-func (s *Server) CloseAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition AskTransition) (model.Ask, []*model.Event, error) {
+func (s *Server) CloseAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, locked LockedAsk, actor model.Actor, transition AskTransition) (model.Ask, []*model.Event, error) {
 	var held graphstore.Uncaused
-	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
+	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, locked.id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -190,12 +190,17 @@ func (s *Server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 	return OwnerOf(issueKey, artifactID), nil
 }
 
-func (s *Server) LockAskForTransition(ctx context.Context, tx pgx.Tx, id string) error {
+type LockedAsk struct{ id string }
+
+func (s *Server) LockAskForTransition(ctx context.Context, tx pgx.Tx, id string) (LockedAsk, error) {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
-		return err
+		return LockedAsk{}, err
 	}
-	return s.RequireOpenOwner(ctx, tx, own)
+	if err := s.RequireOpenOwner(ctx, tx, own); err != nil {
+		return LockedAsk{}, err
+	}
+	return LockedAsk{id: id}, nil
 }
 
 func (s *Server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition AskTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
