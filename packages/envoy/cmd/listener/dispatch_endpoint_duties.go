@@ -206,7 +206,9 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 			resolved.State = listenerwire.ResolvedGone
 		}
 		if request.Project == nil {
-			_, resolved.Handoff = d.handoff.handsOffSession(ctx, request.SessionID, target.soughtSession, nil)
+			if _, resolved.Handoff, err = d.handoff.readHandsOff(ctx, request.SessionID, target.soughtSession, nil); err != nil {
+				return "", nil, fmt.Errorf("%w: %w", errLegionEntryUnread, err)
+			}
 		}
 	}
 	answer.Outcome, answer.Session = listenerwire.DispatchOutcomeSession, &resolved

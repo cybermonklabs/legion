@@ -292,17 +292,21 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 }
 
 func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool) {
-	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: &read}
-	if notGone(sought.state) || !h.mayHandOff(target) {
-		return read, false
-	}
-	_, answers, err := h.answeringAgent(ctx, target)
-	if err != nil {
+	read, handsOff, err := h.readHandsOff(ctx, sessionID, sought, hold)
+	if err != nil && !errors.Is(err, errLegionRegistryNotOpen) {
 		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return read, false
 	}
-	return read, answers
+	return read, handsOff && err == nil
+}
+
+func (h *legionHandoff) readHandsOff(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool, err error) {
+	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: &read}
+	if notGone(sought.state) || !h.mayHandOff(target) {
+		return read, false, nil
+	}
+	_, handsOff, err = h.answeringAgent(ctx, target)
+	return read, handsOff, cmp.Or(err, h.agents.unread())
 }
 
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {
