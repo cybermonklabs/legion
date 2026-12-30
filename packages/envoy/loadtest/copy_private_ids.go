@@ -786,8 +786,7 @@ func requireNoOldKeyInNames(ctx context.Context, tx pgx.Tx, olds []string) error
 	if err := tx.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from unnest($1::text[]) k
 		where exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
 			and (c.relname = public.meaning_vectors_partition_name(k)
-				or starts_with(c.relname, public.meaning_vectors_partition_name(k) || '_')
-				or strpos(pg_get_expr(c.relpartbound, 0), quote_literal(k)) > 0))`, olds).Scan(&held); err != nil {
+				or starts_with(c.relname, public.meaning_vectors_partition_name(k) || '_')))`, olds).Scan(&held); err != nil {
 		return fmt.Errorf("read whether a name of meaning_vectors holds an old key: %w", err)
 	}
 	if len(held) > 0 {
