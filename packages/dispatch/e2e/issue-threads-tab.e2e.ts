@@ -1377,6 +1377,14 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
       })
     ).toBeVisible();
 
+    await page.goto(
+      `${buildIssuePath({ handoffId: seeded.second, key: seeded.key, kind: "handoff" })}?threads=1`
+    );
+    await expectAt(page, threadsAt(seeded.key, seeded.second));
+    await expect(
+      opened.getByRole("heading", { name: "Implement handoff, version 2" })
+    ).toBeVisible();
+
     for (const width of [800, 390]) {
       await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
       await page.goto(`${threadsAt(seeded.key)}&section=agents`);
