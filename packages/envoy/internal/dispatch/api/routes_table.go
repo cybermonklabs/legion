@@ -147,6 +147,7 @@ type routeDecl struct {
 
 	ProjectOf        projectPath
 	TargetsPathIssue bool
+	SendsOnLaterPost bool
 
 	CreatesCredential bool
 
