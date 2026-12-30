@@ -27,26 +27,35 @@ const definitionFaults: readonly Fault[] = ["closed", "blank", "unfinished"];
 function stream(press: Press, ended: Set<string>, endOnly: boolean) {
   const encoder = new TextEncoder();
   const blank = press.definition ? { definitions: [{ meaning: "  " }] } : { body: "  " };
-  const visible = press.definition ? { definitions: [{ meaning: "Visible — definition" }] } : { body: "Visible — rewrite" };
+  const visible = press.definition
+    ? { definitions: [{ meaning: "Visible — definition" }] }
+    : { body: "Visible — rewrite" };
   const draft = encoder.encode(`event: draft\r\ndata: ${JSON.stringify(visible)}\r\n\r\n`);
   const split = draft.indexOf(0xe2) + 1;
-  return new Response(new ReadableStream<Uint8Array>({
-    async start(controller) {
-      if (!endOnly) {
-        controller.enqueue(encoder.encode(`: keepalive\n\nevent: draft\ndata: null\n\nevent: draft\ndata: ${JSON.stringify(blank)}\n\n`));
-        if (press.fault !== "blank") {
-          controller.enqueue(draft.slice(0, split));
-          await flush();
-          controller.enqueue(draft.slice(split));
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async start(controller) {
+        if (!endOnly) {
+          controller.enqueue(
+            encoder.encode(
+              `: keepalive\n\nevent: draft\ndata: null\n\nevent: draft\ndata: ${JSON.stringify(blank)}\n\n`
+            )
+          );
+          if (press.fault !== "blank") {
+            controller.enqueue(draft.slice(0, split));
+            await flush();
+            controller.enqueue(draft.slice(split));
+          }
         }
-      }
-      if (press.fault !== "closed") {
-        ended.add(press.id);
-        controller.enqueue(encoder.encode("event: end\ndata: {}\n\n"));
-      }
-      controller.close();
-    },
-  }), { headers: { "content-type": "text/event-stream" } });
+        if (press.fault !== "closed") {
+          ended.add(press.id);
+          controller.enqueue(encoder.encode("event: end\ndata: {}\n\n"));
+        }
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } }
+  );
 }
 
 function timingServer({
@@ -79,7 +88,10 @@ function timingServer({
         }
         if (path === "/auth/_dev/signin") {
           expect(url.searchParams.get("login")).toBe(login);
-          return new Response(null, { status: 302, headers: { "set-cookie": `${cookie}; Path=/`, location: "/" } });
+          return new Response(null, {
+            status: 302,
+            headers: { "set-cookie": `${cookie}; Path=/`, location: "/" },
+          });
         }
         if (path === `/api/v1/issues/${issue}/asks` && request.method === "POST") {
           expect(request.headers.get("authorization")).toBe("Bearer e2e-token");
@@ -92,7 +104,8 @@ function timingServer({
           return Response.json({ id }, { status: 201 });
         }
         expect(request.headers.get("cookie")).toBe(cookie);
-        if (request.method === "POST") expect(request.headers.get("origin")).toBe(server.url.origin);
+        if (request.method === "POST")
+          expect(request.headers.get("origin")).toBe(server.url.origin);
         if (path === "/api/v1/projects" && request.method === "POST") {
           const body = await request.json();
           project = body.key;
@@ -118,14 +131,22 @@ function timingServer({
           return Response.json({ id: definition, ask_id: id, state: "defining" }, { status: 201 });
         }
         const [, , , resource, id = "", action, tail] = path.split("/");
-        if (request.method === "POST" && resource === "asks" && (action === "rewrites" || action === "instructed-rewrites")) {
+        if (
+          request.method === "POST" &&
+          resource === "asks" &&
+          (action === "rewrites" || action === "instructed-rewrites")
+        ) {
           expect(asks).toContain(id);
           expect(presses.has(id)).toBe(false);
           if (action === "rewrites") expect(await request.text()).toBe("");
           else expect((await request.json()).instructions.trim()).not.toBe("");
           const kind = operations[action];
-          const fault = injectFaults && ![...presses.values()].some((press) => press.kind === kind)
-            ? (action === "rewrites" ? "blank" : "refused") : undefined;
+          const fault =
+            injectFaults && ![...presses.values()].some((press) => press.kind === kind)
+              ? action === "rewrites"
+                ? "blank"
+                : "refused"
+              : undefined;
           presses.set(id, { kind, id, fault });
           return fault === "refused"
             ? Response.json({ code: "FIXTURE_REFUSED" }, { status: 429 })
@@ -148,20 +169,23 @@ function timingServer({
           expect(request.headers.get("accept")).toBe("text/event-stream");
           return stream(press, ended, endOnly);
         }
-        expect(press.fault === undefined || press.fault === "unfinished" || press.fault === "blank")
-          .toBe(true);
+        expect(
+          press.fault === undefined || press.fault === "unfinished" || press.fault === "blank"
+        ).toBe(true);
         expect(ended.has(press.id)).toBe(true);
         expect(read.has(press.id)).toBe(false);
         read.add(press.id);
         const wording = press.fault === "blank" ? "  " : "Visible — final answer";
-        return Response.json(press.definition
-          ? {
-              id,
-              ask_id: press.id,
-              state: press.fault === "unfinished" ? "failed" : "defined",
-              definitions: [{ words: "revision log", meaning: wording }],
-            }
-          : { ask: { id, question: wording, rewrite: { state: "rewritten" } } });
+        return Response.json(
+          press.definition
+            ? {
+                id,
+                ask_id: press.id,
+                state: press.fault === "unfinished" ? "failed" : "defined",
+                definitions: [{ words: "revision log", meaning: wording }],
+              }
+            : { ask: { id, question: wording, rewrite: { state: "rewritten" } } }
+        );
       } catch (error) {
         rejected.push(error);
         return new Response("fixture rejected request", { status: 500 });
@@ -190,14 +214,18 @@ for (const injectFaults of [false, true]) {
       expect(rejected).toEqual([]);
       expect(status).toBe(injectFaults ? 1 : 0);
       expect(asks).toHaveLength(30);
-      expect(new Set([...presses.values()].map((press) => press.kind))).toEqual(new Set(Object.values(operations)));
+      expect(new Set([...presses.values()].map((press) => press.kind))).toEqual(
+        new Set(Object.values(operations))
+      );
       expect([...presses.keys()]).toEqual(asks);
       expect(pacedAfter).toEqual(asks.slice(1).map((_, index) => index + 1));
       const samples = rows.filter((row) => row.type === "press");
       expect(samples.map((row) => row.ask_id)).toEqual(asks);
       const failed = [...presses.values()].filter((press) => press.fault);
       expect(failed).toHaveLength(injectFaults ? 5 : 0);
-      expect(samples.filter((row) => row.error).map((row) => row.ask_id)).toEqual(failed.map((press) => press.id));
+      expect(samples.filter((row) => row.error).map((row) => row.ask_id)).toEqual(
+        failed.map((press) => press.id)
+      );
       for (const sample of samples) {
         const press = presses.get(sample.ask_id ?? "");
         if (!press) throw new Error(`No matching request for timing row ${sample.ask_id}`);
@@ -210,10 +238,13 @@ for (const injectFaults of [false, true]) {
         }
       }
       const summaries = rows.filter((row) => row.type === "summary");
-      expect(summaries.map((row) => row.kind)).toEqual([...new Set([...presses.values()].map((press) => press.kind))]);
+      expect(summaries.map((row) => row.kind)).toEqual([
+        ...new Set([...presses.values()].map((press) => press.kind)),
+      ]);
       for (const summary of summaries) {
-        expect(samples.filter((sample) => sample.kind === summary.kind).map((sample) => sample.index))
-          .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        expect(
+          samples.filter((sample) => sample.kind === summary.kind).map((sample) => sample.index)
+        ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         expect(summary.samples).toBe(
           [...read].filter((id) => {
             const press = presses.get(id);
@@ -248,9 +279,15 @@ test("counts final text when the model stream sends only its end event", async (
       expect(row.first_text_ms).toBeGreaterThanOrEqual(0);
       expect(row.end_ms).toBe(row.first_text_ms);
     }
-    expect(rows.filter((row) => row.type === "summary").map(({ kind, samples, failures }) => ({
-      kind, samples, failures,
-    }))).toEqual([
+    expect(
+      rows
+        .filter((row) => row.type === "summary")
+        .map(({ kind, samples, failures }) => ({
+          kind,
+          samples,
+          failures,
+        }))
+    ).toEqual([
       { kind: "define", samples: 10, failures: 0 },
       { kind: "rewrite", samples: 10, failures: 0 },
       { kind: "instructed-rewrite", samples: 10, failures: 0 },
@@ -392,10 +429,11 @@ test.each([
   const { server } = timingServer({
     hold: { path, arrived: () => arrived.resolve(), release: release.promise },
   });
-  const child = Bun.spawn(
-    [process.execPath, timingScript, server.url.origin, login],
-    { stdout: "pipe", stderr: "inherit", timeout: 5_000 }
-  );
+  const child = Bun.spawn([process.execPath, timingScript, server.url.origin, login], {
+    stdout: "pipe",
+    stderr: "inherit",
+    timeout: 5_000,
+  });
   try {
     const stdout = new Response(child.stdout).text();
     await Promise.race([
@@ -410,7 +448,9 @@ test.each([
     expect(lines).toHaveLength(1);
     expect(lines[0]).toStartWith("PREVIEW-TIMING ");
     expect(JSON.parse(lines[0]?.slice("PREVIEW-TIMING ".length) ?? "")).toMatchObject({
-      type: "interrupted", complete: false, finished: [],
+      type: "interrupted",
+      complete: false,
+      finished: [],
     });
   } finally {
     release.resolve();

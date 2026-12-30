@@ -65,30 +65,39 @@ const options = [
 ];
 const instructions =
   "Ask one short question in plain language and preserve the choice between a log and a digest.";
-const spec = Array.from({ length: 120 }, (_, index) => `## Field guide scenario ${index + 1}
+const spec = Array.from(
+  { length: 120 },
+  (_, index) => `## Field guide scenario ${index + 1}
 
 The volunteers divide the marsh into counting areas before sunrise. A coordinator posts a map with each area marked and leaves a printed copy at the trail entrance. Teams enter the date, the map edition, and the names of the birds they saw. When a footbridge closes, the coordinator changes the western boundary and adds the date of the change to the revision log.
 
 The reviewer checks that a volunteer can match a saved count to its original area after the map changes. A person who joins midseason needs to find the earlier boundaries even if they received no digest. For a closure that lasts only one weekend, check how a team learns that the normal boundary applies again.
-`).join("\n");
+`
+).join("\n");
 
 export function stats(values: readonly number[]): Statistics {
   if (values.length === 0) return { median: null, p90: null };
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(values.length / 2);
-  const upper = sorted[middle]!;
-  return {
-    median: values.length % 2 === 0 ? (sorted[middle - 1]! + upper) / 2 : upper,
-    p90: sorted[Math.ceil(values.length * 0.9) - 1]!,
-  };
+  const upper = sorted[middle];
+  const lower = sorted[middle - 1];
+  const median =
+    values.length % 2 === 0 && upper !== undefined && lower !== undefined
+      ? (lower + upper) / 2
+      : (upper ?? null);
+  return { median, p90: sorted[Math.ceil(values.length * 0.9) - 1] ?? null };
 }
 
 function loopbackOrigin(raw: string): string {
   const url = new URL(raw);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
-    url.hostname !== "127.0.0.1" || url.username || url.password ||
-    url.pathname !== "/" || url.search || url.hash
+    url.hostname !== "127.0.0.1" ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
   ) {
     throw new Error("The preview must be an HTTP or HTTPS origin on 127.0.0.1");
   }
@@ -102,12 +111,18 @@ function nonblank(value: unknown): boolean {
 function hasVisibleText(draft: unknown, kind: Kind): boolean {
   if (draft === null || typeof draft !== "object") return false;
   if (kind !== "define") return "body" in draft && nonblank(draft.body);
-  return "definitions" in draft && Array.isArray(draft.definitions) && draft.definitions.some(
-    (word) => nonblank(word?.meaning)
+  return (
+    "definitions" in draft &&
+    Array.isArray(draft.definitions) &&
+    draft.definitions.some((word) => nonblank(word?.meaning))
   );
 }
 
-async function readDraftTimes(response: Response, kind: Kind, started: number): Promise<DraftTimes> {
+async function readDraftTimes(
+  response: Response,
+  kind: Kind,
+  started: number
+): Promise<DraftTimes> {
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (media !== "text/event-stream" || !response.body) {
     await response.body?.cancel();
@@ -119,7 +134,11 @@ async function readDraftTimes(response: Response, kind: Kind, started: number): 
     if (end !== undefined) return;
     const elapsed = Math.round(performance.now() - started);
     if (event.name === "end") end = elapsed;
-    else if (event.name === "draft" && firstText === undefined && hasVisibleText(JSON.parse(event.data), kind)) {
+    else if (
+      event.name === "draft" &&
+      firstText === undefined &&
+      hasVisibleText(JSON.parse(event.data), kind)
+    ) {
       firstText = elapsed;
     }
   });
@@ -178,9 +197,18 @@ export async function runPreviewFirstWordTiming(
         const row: PressRow = { type: "press", kind, index, issue_key: issue.key };
         const pressSignal = AbortSignal.any([signal, AbortSignal.timeout(pressBoundMs)]);
         try {
-          const ask = await createAsk(issue.key, { actor, question, options, multiple: false, urgency: "high" }, {
-            ...request, as: "agent", actor, token: "e2e-token", signal: pressSignal, expectedStatus: 201,
-          });
+          const ask = await createAsk(
+            issue.key,
+            { actor, question, options, multiple: false, urgency: "high" },
+            {
+              ...request,
+              as: "agent",
+              actor,
+              token: "e2e-token",
+              signal: pressSignal,
+              expectedStatus: 201,
+            }
+          );
           if (!nonblank(ask.id)) throw new Error("Opening the preview ask returned no ID");
           row.ask_id = ask.id;
           const person = { ...request, session, signal: pressSignal };
@@ -188,13 +216,20 @@ export async function runPreviewFirstWordTiming(
           const started = performance.now();
           let timing: Sample;
           if (kind === "define") {
-            const created = await defineWords({ ask_id: ask.id, words: [words] }, { ...person, expectedStatus: 201 });
+            const created = await defineWords(
+              { ask_id: ask.id, words: [words] },
+              { ...person, expectedStatus: 201 }
+            );
             if (!nonblank(created.id) || created.id === ask.id || created.ask_id !== ask.id) {
               throw new Error("Define returned no distinct definition for the preview ask");
             }
             row.definition_id = created.id;
             row.post_status = 201;
-            const draft = await readDraftTimes(await openModelDraft("definition", created.id, person), kind, started);
+            const draft = await readDraftTimes(
+              await openModelDraft("definition", created.id, person),
+              kind,
+              started
+            );
             const read = await getDefinition(created.id, { ...person, expectedStatus: 200 });
             if (read.id !== created.id || read.ask_id !== ask.id || read.state !== "defined") {
               throw new Error(`Definition ${created.id} did not finish for ask ${ask.id}`);
@@ -210,7 +245,11 @@ export async function runPreviewFirstWordTiming(
               throw new Error(`Rewrite did not start for ask ${ask.id}`);
             }
             row.post_status = 202;
-            const draft = await readDraftTimes(await openModelDraft("rewrite", ask.id, person), kind, started);
+            const draft = await readDraftTimes(
+              await openModelDraft("rewrite", ask.id, person),
+              kind,
+              started
+            );
             const read = await getAsk(ask.id, { ...person, expectedStatus: 200 });
             if (read.ask?.id !== ask.id || read.ask.rewrite?.state !== "rewritten") {
               throw new Error(`Rewrite did not finish for ask ${ask.id}`);
@@ -229,7 +268,10 @@ export async function runPreviewFirstWordTiming(
       }
       const count = measured.length;
       emit({
-        type: "summary", kind, samples: count, failures: presses - count,
+        type: "summary",
+        kind,
+        samples: count,
+        failures: presses - count,
         first_text_ms: stats(measured.map((sample) => sample.first_text_ms)),
         end_ms: stats(measured.map((sample) => sample.end_ms)),
       });
