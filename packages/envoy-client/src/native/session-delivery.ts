@@ -7,7 +7,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { signIn } from "./follows";
 import type { HostWord } from "./host";
-import { complete, cut, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
+import { complete, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
 import { forget, forgetFrom, giveNext, PUT_OFF_MS, put, putNext, reached, takeWord } from "./row";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
@@ -201,10 +201,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
       "log_id" in copy.copy &&
       turn.state.follows.base?.log_id !== copy.copy.log_id
     )
-      update(turn, {
-        follows: signIn(turn.state.follows, "log"),
-        mailbox: cut(turn.state.mailbox),
-      });
+      update(turn, { follows: signIn(turn.state.follows, "log") });
     update(turn, {
       counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 },
     });

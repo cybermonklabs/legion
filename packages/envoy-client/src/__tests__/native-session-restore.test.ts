@@ -158,6 +158,20 @@ test("LO3: foreign-log live copy causes a null-base sign-in before one read", ()
   expect(rig.calls("mail")).toHaveLength(2);
 });
 
+test("rule 13: a live copy of another log leaves the reading, so a copy that was put off comes once, and before it", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+  rig.word("m2", "not-now");
+  const live = { mailbox_id: "m1", copy: copy(3, { log_id: "l2" }) };
+  rig.event({ kind: "live", own: true, live }).run();
+  rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 2n } });
+  rig.advance(5_000);
+  expect(messages(rig)).toEqual(["m1", "m2", "m2"]);
+  expect(rig.calls("mail")).toHaveLength(2);
+  expect(rig.last("mail").request).toMatchObject({
+    request: { after: new Map([[session, 2n]]), reach: 3n },
+  });
+});
+
 test("LO7: a lower first list in a restored log admits otherwise-next live mail", () => {
   const rig = idle();
   rig
