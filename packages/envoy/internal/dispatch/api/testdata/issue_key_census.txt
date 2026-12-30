@@ -927,6 +927,7 @@ api.issueRoleHoldersInput actor.owner none
 api.issueRoleHoldersInput actor.project none
 api.issueRoleHoldersInput actor.proven none
 api.issueRoleHoldersInput actor.service none
+api.issueRoleHoldersInput expected_revision none
 api.issueRoleHoldersInput holders[].role none
 api.issueRoleHoldersInput holders[].session none
 api.issueStatusWriteInput actor.act.agent none
@@ -1450,6 +1451,7 @@ api.putArchitectureSourceInput actor.project none
 api.putArchitectureSourceInput actor.proven none
 api.putArchitectureSourceInput actor.service none
 api.putArchitectureSourceInput branch none
+api.putLegionFenceInput epoch none
 api.putLegionSettingInput actor.act.agent none
 api.putLegionSettingInput actor.act.run none
 api.putLegionSettingInput actor.act.scopes[] none
