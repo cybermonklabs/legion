@@ -394,7 +394,9 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active}
 	launchTools, wrap := p.wrapped(t, "legion")
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
-		orphanSweep: admittedParkSweep,
+		orphanSweep:   admittedParkSweep,
+		podLoadSettle: idleRigFastPodLoadSettle,
+		noWakeJitter:  true,
 		configure: func(cfg *config.Config) {
 			cfg.AdmissionCap = 4 * len(names)
 			if options.tokenBroker {
@@ -434,9 +436,11 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 	if len(options.grandchildren) > 0 {
 		launchTools, wrap := p.wrapped(t, "legion-other")
 		p.other = newIdleRigWith(t, idleRigOptions{
-			natsURL:      p.natsURL,
-			orphanSweep:  admittedParkSweep,
-			listenerName: "idlerigother",
+			natsURL:       p.natsURL,
+			orphanSweep:   admittedParkSweep,
+			podLoadSettle: idleRigFastPodLoadSettle,
+			noWakeJitter:  true,
+			listenerName:  "idlerigother",
 			configure: func(cfg *config.Config) {
 				cfg.AdmissionCap = 4 * len(options.grandchildren)
 			},
