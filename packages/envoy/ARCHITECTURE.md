@@ -643,7 +643,7 @@ The three share one module, which pins their dependency versions, and one image;
   A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.
   No-read cleanup and shared rate-limit refusals establish no health of that process's GitHub path.
   Leader-entry comparisons precede revision-CAS deletes, which do not atomically guard against a stream replacement between comparison and write.
-  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
+  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; where that group is too large to store, the same write keeps the items that still fit, suites before statuses, and marks the record overflowed where a suite is refused for its size.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.

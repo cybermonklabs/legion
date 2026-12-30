@@ -1721,7 +1721,9 @@ func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
 			if state, held := authorized(); held || (state.Claim != nil) != tc.keepsClaim {
 				t.Fatalf("the full record's settlement is authorized %t under the claim %+v; want it refused, the claim kept %t", held, state.Claim, tc.keepsClaim)
 			}
-			if refused := h.logged("ci reconcile did not record a commit status"); refused != tc.status {
+			if refused := slices.ContainsFunc(h.lines("ci reconcile did not record the suites and commit statuses of a head"), func(line map[string]any) bool {
+				return number(t, line, "statuses") > 0
+			}); refused != tc.status {
 				t.Fatalf("the full record refused a commit status: %t, want %t", refused, tc.status)
 			}
 			h.requireNoVerifyRequest(asked, "after a read of a head whose record is full")
@@ -1754,11 +1756,8 @@ func TestAVerifyRequestWaitsWhileStorageFailsTheHeadsCommitStatus(t *testing.T) 
 			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 			h.listHead()
 			calls := &headBatchStorage{before: func(call int) error {
-				switch call {
-				case 1:
+				if call == 1 {
 					return nil
-				case 2:
-					return envoybustest.ErrTooLarge
 				}
 				return failure
 			}}
@@ -1781,8 +1780,8 @@ func TestAVerifyRequestWaitsWhileStorageFailsTheHeadsCommitStatus(t *testing.T) 
 
 			h.verifyPass()
 
-			if state, _, ok := h.record(); !ok || state.Overflowed || len(state.Statuses) != 0 || state.VerifiedRev != 0 || calls.writes != 3 {
-				t.Fatalf("after %d writes the record holds %d statuses, overflowed %t, verified at %d (held %t); want the runs, the refused batch and the failed status alone, unverified",
+			if state, _, ok := h.record(); !ok || state.Overflowed || len(state.Statuses) != 0 || state.VerifiedRev != 0 || calls.writes != 2 {
+				t.Fatalf("after %d writes the record holds %d statuses, overflowed %t, verified at %d (held %t); want the write of the runs and the failed one of the status alone, unverified",
 					calls.writes, len(state.Statuses), state.Overflowed, state.VerifiedRev, ok)
 			}
 			if listed := h.listing(); !listed.holdsHead(asked) {
