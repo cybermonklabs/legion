@@ -743,10 +743,85 @@ func TestAPlaceThatAPersonWroteIsReadLikeAnother(t *testing.T) {
 	if len(f.rows) > 5 {
 		t.Errorf("a place that names 1,000,000 rows as given made the reading keep %d rows", len(f.rows))
 	}
+	newest, _ := page(t, source, place{log: l.log, picture: noPicture}.cursor())
+	forged, _ := page(t, source, place{log: l.log, picture: noPicture, offset: 1_000_000}.cursor())
+	if len(newest) != 2 || len(forged) != 2 {
+		t.Errorf("the newest page has %d rows, and %d when its place names 1,000,000 rows as given, want 2 and 2", len(newest), len(forged))
+	}
 	reads, _ := l.counted()
 	_, err = source.History(t.Context(), dispatchSession, place{log: l.log, line: 301, to: 1 << 40, picture: noPicture}.cursor())
 	if after, _ := l.counted(); err == nil || after != reads+1 {
 		t.Errorf("a place after the newest line gave the error %v after %d reads, want one and one", err, after-reads)
+	}
+}
+
+func TestOfTheForgottenCallsThoseThatSpokeLastKeepTheirWords(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	ends := func(call string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call)
+	}
+	l.say(programSession, turnStarted("t1"), asked("early"), printed("early", "one "), ends("early"))
+	for i := range 90 {
+		call := fmt.Sprint("c", i)
+		l.say(programSession, asked(call), printed(call, strings.Repeat("x", 7000)), ends(call))
+	}
+	l.say(programSession, printed("early", "two "), ends("early"))
+	for i := range 40 {
+		l.say(programSession, person(fmt.Sprint("d", i), "And?"))
+	}
+	source := newSource(t, l, agentstream.NewMemory())
+	source.rows = 5
+	viewer := watch(t, source)
+	page := newScreen(t).apply(viewer.replay().Frames)
+	l.say(programSession, printed("early", "three"), ends("early"))
+	viewer.waitFor("the last end", page, func() bool { return page.results["early"].Result.ID != "" })
+	if output := page.results["early"].Result.Output; output != "one two three" {
+		t.Errorf("the page shows %q of the call that spoke last", output)
+	}
+}
+
+func TestAnEventThatComesAgainAfterTheViewForgotItMakesNoSecondRow(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	compaction := func(more string) string {
+		return `{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"` + more + `}`
+	}
+	l.say(programSession, turnStarted("t1"), compaction(`,"summary":[{"type":"text","text":"They spoke of birds."}]`))
+	source := newSource(t, l, agentstream.NewMemory())
+	source.rows = 2
+	viewer := watch(t, source)
+	page := newScreen(t).apply(viewer.replay().Frames)
+	for i := range 20 {
+		l.say(programSession, person(fmt.Sprint("d", i), "And?"))
+	}
+	viewer.waitFor("the messages after it", page, func() bool { return strings.Contains(page.text(), "(message d19)") })
+	l.say(programSession, compaction(""), person("last", "Good."))
+	viewer.waitFor("the message after the second one", page, func() bool { return strings.Contains(page.text(), "(message last)") })
+	if text := page.text(); strings.Count(text, "Compaction:") != 1 || !strings.Contains(text, "They spoke of birds.") {
+		t.Errorf("one compaction that was said twice shows as:\n%s", text)
+	}
+}
+
+func TestLinesWithoutATimeStandWhereTheyCame(t *testing.T) {
+	t.Parallel()
+	for name, known := range map[string]int{"no loaded line has a time": 0, "some loaded messages have a time": 6} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := startLauncher(t)
+			for i := range 12 {
+				l.load(person(fmt.Sprint("a", i), "Before the restart."))
+			}
+			for i := range known {
+				l.loadAt(l.start-1000+int64(i), person(fmt.Sprint("b", i), "Its time is known."))
+				l.load(person(fmt.Sprint("c", i), "And this one's is not."))
+			}
+			l.say(programSession, turnStarted("t1"))
+			for i := range 12 {
+				l.say(programSession, person(fmt.Sprint("d", i), "After it."))
+			}
+			partsGiveTheWhole(t, l, 1)
+		})
 	}
 }
 
