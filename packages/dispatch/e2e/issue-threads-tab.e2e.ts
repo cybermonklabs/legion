@@ -375,6 +375,68 @@ function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
 
+// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
+test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key, mine.id));
+    const reply = pane(page).getByRole("textbox", { name: "Reply" });
+    await expect(reply).toBeVisible();
+    await expect(reply).not.toBeFocused();
+    await page.locator("#issue-threads-panel").evaluate((element) => {
+      element.setAttribute("data-before-the-swap", "");
+    });
+    await page.evaluate(() => {
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("textarea, [contenteditable]") === null) return;
+        const html = document.documentElement;
+        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
+      });
+    });
+
+    const other = await alice.newPage();
+    await other.goto(`/issues/${issue.key}/spec`);
+    for (const choice of ["outline", "tabs"]) {
+      await other.evaluate((value) => {
+        window.localStorage.setItem("dispatch.issue.page:alice", value);
+      }, choice);
+      if (choice === "outline") {
+        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
+      }
+    }
+    await expect(reply).toBeVisible();
+    await expect(
+      page.locator("#issue-threads-panel[data-before-the-swap]"),
+      "the Threads tab was not mounted again"
+    ).toHaveCount(0);
+    await nextFrames(page);
+    await expect(reply).not.toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
+      "the focus is in a text box"
+    ).toBeNull();
+    expect(
+      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
+      "the focus went into a text box after the swap"
+    ).toBe("");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds two issues and opens six addresses, each a page load.
 test("a thread's address opens only a thread of its issue: a reply's address opens its thread in its place, another issue's thread says where it is, an unknown one says it is not here, and a failed read says so", async ({
   browser,
@@ -933,6 +995,10 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
 
     const sections = head.getByRole("group", { name: "Threads section" });
     await expect(sections.getByRole("button", { name: "Waiting on me 2" })).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "Threads 2" }),
+      "the Threads tab counts what Waiting on me counts"
+    ).toBeVisible();
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
     await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine");
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
@@ -1166,6 +1232,37 @@ async function expectRecord(page: Page, key: string, record: string | undefined)
     .toBe(buildIssuePath({ key, kind: "threads", record }));
   expect(viewParam(page, "section")).toBe("agents");
 }
+
+// SLOW(>=2s): it waits for a reply written after the load to reach the tab, then opens its thread.
+test("the Threads tab counts a reply that waits on the reader as it arrives, and drops the count once the reader has read it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    const tab = page.getByRole("tab", { name: /^Threads/u });
+    await expect(tab).toHaveAccessibleName("Threads");
+
+    await createComment(
+      issue.key,
+      { body: "Its own clock, one per mirror.", reply_to: mine.id },
+      asSession()
+    );
+    await expect(tab).toHaveAccessibleName("Threads 1");
+
+    await page.goto(threadsAt(issue.key, mine.id));
+    await expect(page.getByText("Its own clock, one per mirror.")).toBeVisible();
+    await expect(tab).toHaveAccessibleName("Threads");
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): it seeds two handoffs and an agent thread, and opens a handoff at three widths.
 test("Agents lists the issue's handoffs among its agent threads by time, opens one with its fields at its own address and steps through them, and counts a handoff as Closed", async ({
