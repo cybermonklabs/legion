@@ -77,14 +77,12 @@ func seedNamedStopRun(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 	return id
 }
 
-// namedStopOwnTodo is a person's todo of a stopped issue as Dispatch sends it, with the status
-// changed. personMove derives the change from the record's Dispatch status, which a leave does not
-// rewrite, so after a stop it can say no change where Dispatch says one. The sequence passes the
-// stop's own event, whatever the leave recorded of it.
+// A stop notice can leave the issue's status and cursor unchanged. Use the next
+// sequence in Dispatch's log and state that the person moved the issue to todo.
 func (r *ownerRig) namedStopOwnTodo(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 2
+	seq := r.nextSeq(key)
 	r.applyEvent(fmt.Sprintf("%s-%d-own-todo", key, seq), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
 		PersonActor: "smoke", StatusChanged: true})
@@ -124,10 +122,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 	}{
 		{name: "a person's backlog", by: ownerChild, stop: func(rig *ownerRig) { rig.personMove(ownerChild, "backlog", false) }},
 		{name: "a stop from another project", by: "OTHER-1", stop: func(rig *ownerRig) {
-			fact := intake.StopReached{Issue: ownerChild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
-			if result, err := applyRankedFact(rig.t, rig.t.Context(), rig.pool, "dispatch", "stop-reached", fact, rig.engine, rig.admission); err != nil || result.Refusal != nil {
-				rig.t.Fatalf("apply the stop of %s by %s: refusal %+v, error %v", ownerChild, fact.By, result.Refusal, err)
-			}
+			rig.deliverNotice(ownerChild, "OTHER-1", 1)
 		}},
 	} {
 		t.Run(route.name, func(t *testing.T) {
