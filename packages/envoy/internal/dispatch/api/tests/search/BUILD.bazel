@@ -51,6 +51,7 @@ go_test(
         "search_ask_test.go",
         "search_bar_test.go",
         "search_bm25_access_test.go",
+        "search_bm25_author_test.go",
         "search_bm25_condition_test.go",
         "search_bm25_depths_test.go",
         "search_bm25_label_test.go",

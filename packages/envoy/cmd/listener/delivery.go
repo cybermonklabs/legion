@@ -848,20 +848,14 @@ func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope
 
 func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
-	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err)
+	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err, func() bool { return readsSessionConsumers(cfg) })
 	switch outcome {
 	case session.AgentOwnedElsewhere:
 		cfg.logger.DeliveryLog(slog.LevelDebug, "listener agent session owned by another listener", sessionID, item.Topic, item.EventID, "owned_elsewhere")
+		cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 		message.finalize(false)
 		return
 	case session.AgentHasRecord:
-		// The session's own consumer holds this message, or the consumer its next registration
-		// starts will. A copy that consumer holds (SessionEntry.ConsumerHoldsStored) is held in
-		// the stream until it takes it, and reported where it did not (decideConsumerCopy); one
-		// no consumer of the session holds is acknowledged. Either way any attempt recorded for
-		// it is rolled back and no dedupe key is written: this path handed the message to nobody,
-		// and a record of it would have the next copy of the same event, or a redelivery of this
-		// one, skipped as already taken or already on its way.
 		if read.entry.ConsumerHoldsStored(message.storedSeq()) {
 			decideConsumerCopy(cfg, message, item, sessionID, &deliveryTimer)
 			return

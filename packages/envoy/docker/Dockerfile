@@ -21,6 +21,9 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/claude-code-cipher/package.json plugins/claude-code-cipher/package.json
+COPY plugins/codex-cipher/package.json plugins/codex-cipher/package.json
+COPY plugins/pi-cipher/package.json plugins/pi-cipher/package.json
 COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json

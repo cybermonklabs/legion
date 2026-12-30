@@ -125,7 +125,11 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters core.SearchPar
 	if err != nil {
 		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine)
+	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched)
 	if err != nil {
 		t.Fatal(err)
 	}

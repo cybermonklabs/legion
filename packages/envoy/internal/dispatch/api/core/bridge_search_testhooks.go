@@ -242,6 +242,8 @@ var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
+func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
+
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
 func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
@@ -285,6 +287,8 @@ func SearchBM25ReadKindsForTest(v *searchBM25Read) []string { return v.kinds }
 func SearchBM25ReadListsForTest(v *searchBM25Read) []string { return v.lists }
 
 func SearchBM25ReadMatchedForTest(v *searchBM25Read) **int64 { return &v.matched }
+
+func SearchBM25ReadPathForTest(v *searchBM25Read) string { return v.path }
 
 const SearchBM25ReadOrderForTest = searchBM25ReadOrder
 
@@ -422,6 +426,8 @@ var SearchParametersQueryReadingForTest = SearchParameters.queryReading
 
 var SearchParametersRanksFirstAtACutForTest = SearchParameters.ranksFirstAtACut
 
+var SearchParametersReadsAuthorItemsForTest = SearchParameters.readsAuthorItems
+
 var SearchParametersReadableProjectsForTest = SearchParameters.readableProjects
 
 func SearchParametersSinceForTest(v *SearchParameters) **time.Time { return &v.Since }
@@ -476,19 +482,25 @@ func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
 
 func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
 
-func SearchStatementsBm25ReadForTest(v *searchStatements) [2]string { return v.bm25Read }
+func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
 
 func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
-func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [2]bool { return v.bm25ReadNames }
+func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [searchBM25Paths]bool {
+	return v.bm25ReadNames
+}
 
-func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [2]string { return v.bm25ReadSeveral }
+func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [searchBM25Paths]string {
+	return v.bm25ReadSeveral
+}
 
-func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [2]string {
+func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [searchBM25Paths]string {
 	return v.bm25ReadSeveralUntil
 }
 
-func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [2]string { return v.bm25ReadUntil }
+func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [searchBM25Paths]string {
+	return v.bm25ReadUntil
+}
 
 var SearchStatementsByKindsForTest = &searchStatementsByKinds
 

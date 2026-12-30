@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type pageStatementWrite struct {
@@ -231,3 +233,47 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		})
 	}
 }
+
+func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {
+	t.Helper()
+	apitest.DrainSearchItems(t, ctx, database)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the bm25 read's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, core.SearchStatementBound)
+	if err != nil {
+		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
+	}
+	if read, err = core.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+		t.Fatalf("run the capped count for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
+	}
+	return read
+}
+
+func newCountWorld(t *testing.T) *store.Store {
+	t.Helper()
+	database := newLabelWorld(t)
+	ctx := context.Background()
+	var written pgconn.CommandTag
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		written, err = tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+			select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
+			       lpad(n::text, 20, '0'), now(), now()
+			  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("write OTHER's crowd: %v", err)
+	}
+	if written.RowsAffected() != countCrowd {
+		t.Fatalf("wrote %d of OTHER's crowd, want %d", written.RowsAffected(), countCrowd)
+	}
+	apitest.DrainThenAnalyze(t, ctx, database, "analyze search_items")
+	return database
+}
+
+const countCrowd = core.SearchTotalCapForTest + 5

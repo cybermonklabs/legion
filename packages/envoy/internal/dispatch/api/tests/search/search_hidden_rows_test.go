@@ -76,6 +76,7 @@ const (
 const (
 	hiddenRowsWide   = "wide"
 	hiddenRowsNarrow = "narrow"
+	hiddenRowsAuthor = "author"
 	hiddenRowsNoRead = ""
 )
 
@@ -722,7 +723,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		search("rita's full search of every project", results+query+limit, hiddenRowsFused, hiddenRowsRestrictedReader, hiddenRowsNarrow),
 		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsAuthor),
 		search("the meaning list with updated_since set", results+meaning+since+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list of two projects", several+meaning+twoProjects+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
