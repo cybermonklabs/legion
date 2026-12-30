@@ -194,7 +194,9 @@ mod tests {
     fn a_program_without_an_answer_says_why() {
         let root = Path::new("/");
         let why = |program: &[&str]| ask(&line(program), root, &[]).unwrap_err();
-        assert!(why(&["bin/false"]).starts_with("it failed"), "{}", why(&["bin/false"]));
+        // How it ended and how long it ran, and nothing that it printed.
+        let failed = why(&["bin/false"]);
+        assert!(failed.starts_with("it failed (exit status: 1) after ") && failed.ends_with(" s"), "{failed}");
         assert_eq!(why(&["bin/true"]), "it said nothing");
         assert!(why(&["no/such/program"]).starts_with("it can not be read"));
     }
@@ -214,6 +216,21 @@ mod tests {
         assert_eq!(ask(&line, root, std::slice::from_ref(&one)).unwrap(), said("ONE=1\n"));
         // The control: with PATH given it says more.
         assert_ne!(ask(&line, root, &[path(), vec![one]].concat()).unwrap(), said("ONE=1\n"));
+    }
+
+    /// What the program gets in its variables is no part of the answer, only what it prints of it: a password that it uses to
+    /// reach the server is in no digest.
+    #[test]
+    fn the_variables_that_it_gets_are_no_part_of_the_answer() {
+        let (line, root) = (line(&["bin/echo", "one"]), Path::new("/"));
+        let with = |value: &str| ask(&line, root, &[(OsString::from("PGPASSWORD"), OsString::from(value))]).unwrap();
+        assert_eq!(with("madeuppassword1"), with("madeuppassword2"));
+        assert_eq!(with("madeuppassword1"), ask(&line, root, &[]).unwrap());
+        // The control: a program that prints the variable gives another answer for another value.
+        let printing = super::Line { program: vec!["usr/bin/env".to_owned()], ..line.clone() };
+        let printed =
+            |value: &str| ask(&printing, root, &[(OsString::from("PGPASSWORD"), OsString::from(value))]).unwrap();
+        assert_ne!(printed("madeuppassword1"), printed("madeuppassword2"));
     }
 
     #[test]

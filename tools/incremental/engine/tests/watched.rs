@@ -27,6 +27,8 @@ struct Project {
     starter: Vec<&'static str>,
     /// The file of programs whose answers stand beside what the client accepts (`--answers`).
     answers: Option<PathBuf>,
+    /// More variables that the engine gets.
+    env: Vec<(&'static str, String)>,
 }
 
 impl Project {
@@ -39,6 +41,7 @@ impl Project {
             hands_out: false,
             starter: Vec::new(),
             answers: None,
+            env: Vec::new(),
         }
     }
 
@@ -54,6 +57,7 @@ impl Project {
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
         engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
         engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
+        engine.envs(self.env.iter().map(|(name, value)| (*name, value)));
         engine
     }
 
@@ -63,13 +67,7 @@ impl Project {
 
     /// What [`Project::run`] gives, and what the engine wrote to standard error.
     fn said(&self) -> (BTreeMap<String, String>, String) {
-        let mut engine = self.engine("run");
-        engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
-        if let Some(file) = &self.answers {
-            engine.arg("--answers").arg(file);
-        }
-        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
-        let ran = engine.output().unwrap();
+        let ran = self.output();
         let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
         assert!(ran.status.success(), "{errors}");
         let lines = String::from_utf8(ran.stdout).unwrap();
@@ -79,6 +77,17 @@ impl Project {
             Some((unit.to_owned(), format!("{word}: {why}")))
         };
         (lines.lines().map(|one| line(one).unwrap()).collect(), errors)
+    }
+
+    /// The end of a run, whether the engine did its work or not.
+    fn output(&self) -> std::process::Output {
+        let mut engine = self.engine("run");
+        engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
+        if let Some(file) = &self.answers {
+            engine.arg("--answers").arg(file);
+        }
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
+        engine.output().unwrap()
     }
 
     /// The units that ran.
@@ -589,6 +598,14 @@ fn what_the_program_says_is_in_no_record() {
     let project = answered(&format!("#!/bin/sh\necho {word}\ncat ../server.txt\n"));
     assert_eq!(project.ran(), ["name"]);
     assert_eq!(project.ran(), NONE);
+    let found = store_files(&project);
+    // The control: the walk finds what the store has, the gap that was accepted.
+    assert!(has(&found, "host: uname"), "{} files", found.len());
+    assert!(!has(&found, &word));
+}
+
+/// The bytes of each file in the store.
+fn store_files(project: &Project) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     let mut dirs = vec![project.scratch.store_dir()];
     while let Some(dir) = dirs.pop() {
@@ -601,10 +618,12 @@ fn what_the_program_says_is_in_no_record() {
             }
         }
     }
-    let has = |text: &str| found.iter().any(|bytes| bytes.windows(text.len()).any(|at| at == text.as_bytes()));
-    // The control: the walk finds what the store has, the gap that was accepted.
-    assert!(has("host: uname"), "{} files", found.len());
-    assert!(!has(&word));
+    found
+}
+
+/// Whether one of these has this text.
+fn has(all: &[Vec<u8>], text: &str) -> bool {
+    all.iter().any(|bytes| bytes.windows(text.len()).any(|at| at == text.as_bytes()))
 }
 
 /// Where the program says something else after the last unit than before the first, nothing of the run that rests on it holds,
@@ -626,6 +645,124 @@ fn an_answer_that_changed_during_the_run_keeps_nothing_of_that_run() {
     project.scratch.write("../server.txt", "one\n");
     let (again, errors) = project.said();
     assert!(again["name"].starts_with("ran"), "{again:?} {errors}");
+}
+
+/// A program of `--answers` that prints what `server.txt` holds, as [`SERVER`], and on its second call, after the last unit,
+/// sends this signal to the engine that runs it, where `../stop` is there.
+fn stops_the_engine(signal: &str) -> String {
+    format!(
+        "#!/bin/sh\ncat ../server.txt\nn=$(cat ../asked 2>/dev/null || echo 0)\necho $((n + 1)) > ../asked\n\
+         if [ \"$n\" = 1 ] && [ -e ../stop ]; then kill -{signal} $PPID; fi\n"
+    )
+}
+
+/// A run that ends before it asks the programs of `--answers` again, killed after the last unit, keeps nothing that rests on
+/// their answers: only that second look says that the answer held while the units ran. Here the answer changes during the
+/// run, as in [`an_answer_that_changed_during_the_run_keeps_nothing_of_that_run`], and the run is killed before it can see
+/// that.
+#[test]
+fn a_run_killed_before_its_second_look_keeps_nothing_that_rests_on_an_answer() {
+    use std::os::unix::process::ExitStatusExt;
+    // The control: the same program in a run that ends whole, with an answer that holds: the next run keeps the unit.
+    let whole = answered(&stops_the_engine("KILL"));
+    assert_eq!(whole.ran(), ["name"]);
+    assert_eq!(whole.ran(), NONE);
+    let mut project = answered(&stops_the_engine("KILL"));
+    project.units = vec!["name=shell:uname; echo two > ../server.txt"];
+    project.scratch.write("../stop", "");
+    let killed = project.output();
+    assert_eq!(killed.status.signal(), Some(libc::SIGKILL), "{}", String::from_utf8_lossy(&killed.stderr));
+    assert_eq!(fs::read_to_string(project.scratch.path("../asked")).unwrap(), "2\n", "killed at the second look");
+    assert_eq!(project.records("name").len(), 1, "the record of the unit was written before");
+    fs::remove_file(project.scratch.path("../stop")).unwrap();
+    // The answer is the one after the unit, which the record of the killed run does not have.
+    assert_eq!(project.ran(), ["name"]);
+    // The answer is the one of the first look again, which the record of the killed run has.
+    project.scratch.write("../server.txt", "one\n");
+    let (again, errors) = project.said();
+    assert!(again["name"].starts_with("ran"), "{again:?} {errors}");
+}
+
+/// The same where a person stops the run with SIGINT at that moment: the unit that rests on an answer runs the next time, and
+/// one that rests on none stays kept.
+#[test]
+fn a_run_stopped_before_its_second_look_keeps_what_rests_on_no_answer() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut project = answered(&stops_the_engine("INT"));
+    project.units = vec!["name=shell:uname", "plain=read:a.txt"];
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("../stop", "");
+    let stopped = project.output();
+    assert_eq!(stopped.status.signal(), Some(libc::SIGINT), "{}", String::from_utf8_lossy(&stopped.stderr));
+    let plain = project.records("plain")[0].to_string();
+    assert!(!plain.contains(r#"{"accepted":"#), "{plain}");
+    fs::remove_file(project.scratch.path("../stop")).unwrap();
+    assert_eq!(project.ran(), ["name"]);
+    // The control: after a run that ends whole, both are kept.
+    assert_eq!(project.ran(), NONE);
+}
+
+/// A program that fails is named with its exit status, how long it ran and the words of its line, and never with what it
+/// printed: a connection string with a password can stand there. What it printed is in no record, nowhere in the store and
+/// not in the engine's profile, also where it ends well.
+#[test]
+fn what_a_program_printed_is_shown_nowhere() {
+    let secret = format!("madeuppassword{}", std::process::id());
+    let printing = |code: u8| {
+        format!(
+            "#!/bin/sh\necho postgres://tester:{secret}@127.0.0.1:5432/db\n\
+             echo \"connection to postgres://tester:{secret}@127.0.0.1:5432 failed\" >&2\ncat ../server.txt\nexit {code}\n"
+        )
+    };
+    let mut project = answered(&printing(3));
+    let profile = project.scratch.path("../profile");
+    project.env = vec![("INCREMENTAL_PROFILE", profile.to_string_lossy().into_owned())];
+    let failed = project.output();
+    let errors = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(failed.status.success(), "{errors}");
+    let why = errors.lines().find(|line| line.contains("ident.sh")).unwrap_or_default();
+    for part in ["it failed (exit status: 3) after ", " s, ", "rest on the machine's name"] {
+        assert!(why.contains(part), "{part}: {errors}");
+    }
+    let mut said = vec![failed.stdout, failed.stderr];
+    // The same program, ending well: what it printed counts by its digest alone.
+    project.scratch.write("ident.sh", &printing(0));
+    let ended = project.output();
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    said.extend([ended.stdout, ended.stderr]);
+    said.push(project.engine("show").arg("name").output().unwrap().stdout);
+    said.push(fs::read(&profile).unwrap());
+    let stored = store_files(&project);
+    // The controls: each has what it is to have.
+    assert!(has(&said, "ident.sh") && has(&said, "accepted ") && has(&said, "\"took_ms\""), "{said:?}");
+    assert!(has(&stored, "host: uname"), "{} files", stored.len());
+    assert!(!has(&said, &secret) && !has(&stored, &secret));
+}
+
+/// The variables of `--give` that the program gets go into no answer: the answer is the digest of the program's bytes, its
+/// arguments and what it printed. A unit that gets such a variable has it as a question, under a digest made with the key of
+/// the store, so no record has its value.
+#[test]
+fn a_variable_that_the_program_gets_is_in_no_record() {
+    let secret = format!("madeuppassword{}", std::process::id());
+    let mut project = answered("#!/bin/sh\n[ -n \"$IDENT_TEST_PASSWORD\" ] || exit 9\ncat ../server.txt\n");
+    project.options.extend(["--give", "IDENT_TEST_PASSWORD"]);
+    project.env = vec![("IDENT_TEST_PASSWORD", secret.clone())];
+    let (ran, errors) = project.said();
+    assert!(ran["name"].starts_with("ran") && errors.contains("1 units rest on"), "{ran:?} {errors}");
+    let (again, errors) = project.said();
+    assert!(again["name"].starts_with("kept"), "{again:?} {errors}");
+    let said = [project.engine("show").arg("name").output().unwrap().stdout, errors.into_bytes()];
+    let stored = store_files(&project);
+    for text in [secret.clone(), digest(secret.as_bytes()), digest(format!("IDENT_TEST_PASSWORD={secret}").as_bytes())]
+    {
+        assert!(!has(&said, &text) && !has(&stored, &text), "{text}");
+    }
+    // The controls: the record has the variable as a question, and without it the program gives no answer.
+    assert!(has(&said, "IDENT_TEST_PASSWORD") && has(&said, "accepted "), "{said:?}");
+    project.env.clear();
+    let (_, errors) = project.said();
+    assert!(errors.contains("it failed (exit status: 9)"), "{errors}");
 }
 
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
