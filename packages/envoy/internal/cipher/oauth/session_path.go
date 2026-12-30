@@ -57,16 +57,18 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
+	readStage := "moveback_path_read"
 	told, err := p.paths.Tell(read, asked)
 	var differs []string
 	if err == nil && answered && told.Path == sessionpath.Native && told.Problem == "" {
 		list := sessionlist.List{Access: claims.ProjectScope, Projects: claims.Projects, Identity: asked.Holder}
+		readStage = "moveback_list_read"
 		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
 	}
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
+			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "read_stage", readStage, "error", err)
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
 	}

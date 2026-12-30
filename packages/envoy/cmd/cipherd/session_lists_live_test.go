@@ -620,6 +620,37 @@ func TestASessionsListOutlivesItsLoginsAndItsMoves(t *testing.T) {
 	t.Run("a move there and back", func(t *testing.T) {
 		t.Parallel()
 		db, p := connectTo(t, s.databaseURL), s.session(t, "ses_that_moves_there_and_back")
+		t.Cleanup(func() {
+			for i, broker := range s.brokers {
+				profileFile, restoring := false, false
+				for _, entry := range broker.Cmd.Environ() {
+					key, value, _ := strings.Cut(entry, "=")
+					switch key {
+					case "BROKER_PROFILES_FILE":
+						profileFile = value != ""
+					case "BROKER_NATS_SESSION_PROFILES":
+						restoring = value == "restore"
+					}
+				}
+				output, _ := broker.Output.Snapshot()
+				pathErrors, listErrors, timeouts := 0, 0, 0
+				for _, line := range strings.Split(output, "\n") {
+					if !strings.Contains(line, p.name) || !strings.Contains(line, "a token request could not be told its session's mail path") {
+						continue
+					}
+					switch {
+					case strings.Contains(line, "moveback_path_read"):
+						pathErrors++
+					case strings.Contains(line, "moveback_list_read"):
+						listErrors++
+					}
+					if strings.Contains(line, "deadline exceeded") || strings.Contains(line, "timeout") {
+						timeouts++
+					}
+				}
+				t.Logf("move-back diagnostic broker=%d profiles_file=%t restoring=%t path_errors=%d list_errors=%d timeouts=%d", i, profileFile, restoring, pathErrors, listErrors, timeouts)
+			}
+		})
 		before := p.holdListForAnHour(t, db)
 		s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 		s.moved(t, p.name, pathAsked{Transfer: moveID(2), From: "legacy", To: "native"})
