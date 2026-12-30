@@ -451,7 +451,7 @@ describe("rule 7: the mark stands until the list that waits for the host is save
   });
 });
 
-test("rule 7: a list that is too large with ends alone, or as the whole list, is no answer to take in", () => {
+test("rule 7: list_too_large is no answer to take in for a call of ends alone, nor for the whole list", () => {
   const ends = send(change(signedIn(), [unfollow("a", "A"), unfollow("b", "B")]));
   expect(takeAnswer(ends.state, ends.call, "list_too_large", 0, () => 0)).toBe(ends.state);
   const whole = send(forgotten(remembered(hostList(["T"]))));

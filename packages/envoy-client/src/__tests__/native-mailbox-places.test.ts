@@ -252,6 +252,22 @@ test("LV7: two tries of a read that named no mailbox bring pages of two, though 
   );
 });
 
+test("LV7: a mailbox that one page named is still asked for after another page has moved to a third", () => {
+  const empty = newMailbox("s");
+  const first = read(empty);
+  const heard = otherMailbox(empty, "m1");
+  const second = read(heard);
+  const named = answer(heard, first, [], 0, { store: "m2" }).state;
+  const moved = answer(named, second, [copy(1, "x")], 1, { store: "m3" }).state;
+  expect(moved.store).toBe("m3");
+  expect(readWanted(moved, FREE)).toMatchObject({ after: new Map(), otherStore: "m2" });
+  for (const store of ["m2", "m3"]) {
+    const settled = answer(moved, read(moved), [], 1, { store }).state;
+    expect([settled.store, settled.otherStore]).toEqual([store, undefined]);
+  }
+  expect(otherMailbox(named, "m2").otherStore).toBeUndefined();
+});
+
 test("LV7: the second try of a read that named no mailbox asks once more for a third one, and not for one that was left", () => {
   const known = otherMailbox(newMailbox("s"), "m1");
   const unnamed = read(known);

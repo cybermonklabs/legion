@@ -21,13 +21,15 @@ export function newRemovals(told: ToldRemovals, takenOff: TopicsByReason): reado
 
 /**
  * The removals that stay told after an answer: those that it names, and those whose notice was saved only after its
- * call had gone out. A newer list with the topic ends such a one too, since the topic was followed again.
+ * call had gone out. A list with the topic ends such a one too, since the topic was followed again: a newer one, or
+ * the one that was stored for a call that itself added the topic, whatever its log is called.
  */
 export function stillTold(
   told: ToldRemovals,
   takenOff: TopicsByReason,
   savedNews: number,
-  list?: SessionList
+  list?: SessionList,
+  added: readonly string[] = []
 ): ToldRemovals {
   const named = new Set([...takenOff.values()].flat());
   return new Map(
@@ -35,7 +37,7 @@ export function stillTold(
       ([topic, removal]) =>
         named.has(topic) ||
         (savedNews < removal.notice &&
-          !(list?.topics.includes(topic) && isNewer(list, removal.list)))
+          !(list?.topics.includes(topic) && (added.includes(topic) || isNewer(list, removal.list))))
     )
   );
 }

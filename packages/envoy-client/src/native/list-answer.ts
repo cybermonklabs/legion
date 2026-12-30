@@ -188,7 +188,7 @@ function takeStored(
   random: () => number
 ): Follows {
   const { list } = answer;
-  const told = stillTold(state.told, list.taken_off, call.savedNews, list);
+  const told = stillTold(state.told, list.taken_off, call.savedNews, list, call.add);
   const removals = newRemovals(told, list.taken_off);
   const adopted = tell(adopt(state, list, true), told, removals, list);
   const { changes, answered, made } = settle(state, call, answer, now, random);

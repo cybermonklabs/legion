@@ -121,6 +121,9 @@ function move(state: Mailbox, store: string): Mailbox {
         (left) => left !== store
       )
     ),
+    ...(state.otherStore === undefined || state.otherStore === store
+      ? {}
+      : { otherStore: state.otherStore }),
     version: state.version + 1,
     identities: new Map(
       [...state.identities]

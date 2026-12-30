@@ -350,6 +350,39 @@ describe("rule 10: a removal is told once", () => {
     ]);
   });
 
+  test("two tries of one call: a stored answer to the one from before the new follow is still an older list", () => {
+    const { state, call } = send(change(following(), [follow("x", "X")]));
+    const heard = change(saved(tell(state, 12)), [follow("new", "T")]);
+    const second = send(retryList(heard));
+    expect(second.call.add).toEqual(["X", "T"]);
+    const next = takeAnswer(second.state, call, stored(list(11, ["T", "X"])), 0, () => 0);
+    expect(words(next)).toEqual([]);
+    expect(saved(next).savedList?.topics).toEqual(["X"]);
+    expect(goes(saved(next))).toEqual(["+T", "saved T"]);
+    const newer = takeAnswer(second.state, second.call, stored(list(11, ["T", "X"])), 0, () => 0);
+    expect(saved(newer).savedList?.topics).toEqual(["T", "X"]);
+    expect(goes(saved(newer))).toEqual([]);
+  });
+
+  test("a stored answer to a call that carried a new follow of it ends the removal, also with a lower number or under another log name", () => {
+    const wish = follow("new", "T");
+    const alone = change(saved(tell(following(["T", "U"]))), [wish]);
+    const lost = saved(answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }));
+    const whole = wholeListAfterMark(tell(lost), [wish]);
+    for (const [state, log] of [
+      [alone, "l1"],
+      [alone, "l2"],
+      [whole, "l2"],
+    ] as const) {
+      expect(goes(state)).toContain("+T");
+      const next = answer(state, stored(list(3, ["T"], log)));
+      expect(next.news.at(-1)?.news).toMatchObject({ takenOn: [], list: { topics: ["T"] } });
+      expect(next.news.at(-1)?.news.answered).toContain("new");
+      const again = saved(answer(change(saved(next), [follow("x", "X")]), { status: "no_list" }));
+      expect(nextList(again, 0)).toMatchObject({ whole: true, add: ["T"] });
+    }
+  });
+
   test("a newer list without the topic, to an earlier call, leaves it told", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const next = takeAnswer(tell(state, 12), call, changed(list(13)), 0, () => 0);
