@@ -78,6 +78,7 @@ export interface RunModel {
   readonly corrections: readonly string[];
   readonly edits: RowEdits;
   readonly ended: boolean;
+  readonly enter: () => void;
   readonly failure:
     | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
     | undefined;
@@ -915,7 +916,8 @@ export function PlanList({
       next?.focus();
     } else if (event.key === "Enter" && (at !== -1 || event.target instanceof HTMLInputElement)) {
       event.preventDefault();
-      if (!event.repeat) model.approve();
+      const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      if (plain && !event.repeat) model.enter();
     }
   };
   const { asked, made } = madeCounts(rows);

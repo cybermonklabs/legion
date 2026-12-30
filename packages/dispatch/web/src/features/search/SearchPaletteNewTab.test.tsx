@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -13,6 +13,7 @@ import type { IssueReferenceSummary, SearchResult } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, MOD_KEY_LABEL } from "../shell/keymap";
+import { OPEN_NEW_TAB_ACTION } from "../shell/new-tab";
 import { recordRecent } from "./recents";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -342,6 +343,69 @@ test("the hint row names the command key with Enter for a new tab while a hit is
     expect(screen.getByTestId("search-keyboard-hints").textContent).not.toContain("new tab");
   } finally {
     unregister();
+    palette.unmount();
+  }
+});
+
+test("the new-tab gesture is the action search.open-new-tab", () => {
+  expect(OPEN_NEW_TAB_ACTION).toBe("search.open-new-tab");
+});
+
+async function holdEnter(modifier: "ctrlKey" | "metaKey"): Promise<void> {
+  for (const repeat of [false, true, true, true]) {
+    await act(async () => {
+      box().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+          [modifier]: true,
+          repeat,
+        })
+      );
+    });
+  }
+  await tick(50);
+}
+
+test("a held Ctrl+Enter or Cmd+Enter on a hit opens one new tab", async () => {
+  const palette = renderPalette();
+  try {
+    await shownRow(palette.user, KINDS[0] as Kind);
+    await holdEnter("ctrlKey");
+    expect(open.mock.calls).toEqual([[ISSUE.href, "_blank", "noopener"]]);
+    await holdEnter("metaKey");
+    expect(open.mock.calls).toEqual([
+      [ISSUE.href, "_blank", "noopener"],
+      [ISSUE.href, "_blank", "noopener"],
+    ]);
+  } finally {
+    palette.unmount();
+  }
+});
+
+test("a hit opened in a new tab is reported as opened, as Enter on it reports it", async () => {
+  search.mockResolvedValue({ ...searchAnswer([DOCUMENT, ISSUE]), search_id: "keystroke-search" });
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation((searchId, input) =>
+    Promise.resolve({ ...input, opened_at: "2026-12-30T12:00:00Z", search_id: searchId })
+  );
+  const palette = renderPalette();
+  try {
+    await shownRow(palette.user, KINDS[0] as Kind);
+    await palette.user.keyboard("{Control>}{Enter}{/Control}");
+    await tick(50);
+    expect(open.mock.calls).toHaveLength(1);
+    await palette.user.keyboard("{Enter}");
+    await tick(50);
+    expect(screen.getByTestId("current-route").textContent).toBe(ISSUE.href);
+    const told = opened.mock.calls.map(([searchId, hit, bounds]) => [searchId, hit, bounds?.login]);
+    expect(told).toEqual([
+      ["keystroke-search", { id: ISSUE.id, kind: "issue", rank: expect.any(Number) }, "alice"],
+      ["keystroke-search", { id: ISSUE.id, kind: "issue", rank: expect.any(Number) }, "alice"],
+    ]);
+    expect(JSON.stringify(told[1])).toBe(JSON.stringify(told[0]));
+  } finally {
+    opened.mockRestore();
     palette.unmount();
   }
 });

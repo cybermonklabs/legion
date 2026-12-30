@@ -71,7 +71,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "../shell/keymap";
-import { openInNewTab } from "../shell/new-tab";
+import { OPEN_NEW_TAB_ACTION, openInNewTab } from "../shell/new-tab";
 import { KeyHints } from "../shell/ShortcutHelp";
 import {
   PHONE_VIEWPORT_QUERY,
@@ -168,7 +168,7 @@ type PaletteRow = ActionRow | AllHitsRow | OfferRow | ProjectRow | RecentRow | R
 
 type PageRow = ProjectRow | RecentRow | ResultRow;
 
-type Press = "plain" | "new tab" | "none";
+type Press = "plain" | typeof OPEN_NEW_TAB_ACTION | "none";
 
 function pressOf(event: {
   readonly altKey: boolean;
@@ -177,7 +177,9 @@ function pressOf(event: {
   readonly shiftKey: boolean;
 }): Press {
   if (!event.ctrlKey && !event.metaKey) return "plain";
-  return event.altKey || event.shiftKey || (event.ctrlKey && event.metaKey) ? "none" : "new tab";
+  return event.altKey || event.shiftKey || (event.ctrlKey && event.metaKey)
+    ? "none"
+    : OPEN_NEW_TAB_ACTION;
 }
 
 function isPageRow(row: PaletteRow): row is PageRow {
@@ -723,10 +725,13 @@ function PaletteDialog({
   const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || titled !== undefined;
   const [answerCard] = useAnswerCardPreview();
   const login = whoAmI.data?.login;
-  const capability = useQuery({
+  const capabilityRead = useQuery({
     ...goingCapabilityQuery(),
     enabled: answerCard || login !== undefined,
-  }).data;
+  });
+  const capability = capabilityRead.data;
+  const capabilityWaits = capabilityRead.isPending && capabilityRead.fetchStatus === "fetching";
+  const keptEnter = useRef(false);
   const configured = capability?.answer.configured;
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
@@ -903,6 +908,7 @@ function PaletteDialog({
     titled === undefined
       ? -1
       : rows.findIndex((row) => row.kind === "result" && row.result === titled);
+  const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstPick =
     exact !== -1
       ? exact
@@ -910,14 +916,22 @@ function PaletteDialog({
         ? 0
         : rows.length - footRows > 1
           ? 1
-          : -1;
+          : searchOut
+            ? -1
+            : 0;
+  const leadFirst = lead !== undefined && changeBar.marked && exact === -1;
   const outranked =
     !active.picked &&
     chosen !== -1 &&
     chosen !== exact &&
-    (exact !== -1 || rows[chosen]?.id === changeBar.foot?.id);
+    (exact !== -1 || rows[chosen]?.id === changeBar.foot?.id || (leadFirst && chosen !== 0));
+  const leadArrived = !active.picked && active.id === null && lead !== undefined && firstPick === 0;
   const activeIndex =
-    (chosen === -1 && !reranked) || outranked ? (rows.length > footRows ? firstPick : -1) : chosen;
+    (chosen === -1 && (!reranked || leadArrived)) || outranked
+      ? rows.length > footRows
+        ? firstPick
+        : -1
+      : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
   const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
@@ -948,9 +962,21 @@ function PaletteDialog({
 
   useCloseOnNavigation(true, onClose);
 
+  const reportOpened = (row: PaletteRow) => {
+    if (row.kind !== "result" || row.searchId === undefined) return;
+    reportOpenedHit({
+      id: row.result.id,
+      kind: row.result.kind,
+      login: signedInLogin(queryClient),
+      rank: row.rank,
+      searchId: row.searchId,
+    });
+  };
   const selectRow = (row: PaletteRow, press: Press = "plain") => {
+    keptEnter.current = false;
     if (press === "none") return;
-    if (press === "new tab" && isPageRow(row)) {
+    if (press === OPEN_NEW_TAB_ACTION && isPageRow(row)) {
+      reportOpened(row);
       openInNewTab(rowPath(row));
       inputRef.current?.focus();
       return;
@@ -969,25 +995,19 @@ function PaletteDialog({
     if (row.kind === "action") {
       onAction(row.action.run);
     } else {
-      if (row.kind === "result" && row.searchId !== undefined) {
-        reportOpenedHit({
-          id: row.result.id,
-          kind: row.result.kind,
-          login: signedInLogin(queryClient),
-          rank: row.rank,
-          searchId: row.searchId,
-        });
-      }
+      reportOpened(row);
       navigate(rowPath(row));
     }
     onClose();
   };
-  const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) {
       return;
+    }
+    if (event.key === "Escape" || event.key === "ArrowDown" || event.key === "ArrowUp") {
+      keptEnter.current = false;
     }
     const press = event.key === "Enter" ? pressOf(event) : "plain";
     const opensRow = listed && press !== "plain";
@@ -1021,9 +1041,19 @@ function PaletteDialog({
       setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
     } else if (event.key === "Enter" && (press !== "plain" || !event.shiftKey)) {
       event.preventDefault();
-      if (activeRow !== undefined) selectRow(activeRow, press);
+      if (event.repeat) return;
+      if (press === "plain" && capabilityWaits && searchText.length >= 2) {
+        keptEnter.current = true;
+      } else if (activeRow !== undefined) {
+        selectRow(activeRow, press);
+      }
     }
   };
+  useEffect(() => {
+    if (!keptEnter.current || capabilityWaits) return;
+    keptEnter.current = false;
+    if (activeRow !== undefined) selectRow(activeRow);
+  });
   const stepOption = (row: (typeof leadRows)[number], marked: boolean) => (
     <PaletteOption
       active={activeRow?.id === row.id}
@@ -1098,6 +1128,7 @@ function PaletteDialog({
         onChange={
           changeBar.box?.onChange ??
           ((value) => {
+            keptEnter.current = false;
             setQuery(value);
             setAllHits(false);
             setActive({ hits: "", id: null, picked: false });
@@ -1113,7 +1144,7 @@ function PaletteDialog({
       />
       {runOpen ? (
         <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
-          <Kbd>Enter</Kbd> to send
+          <Kbd>Enter</Kbd> {changeBar.box?.enter}
         </p>
       ) : null}
     </div>

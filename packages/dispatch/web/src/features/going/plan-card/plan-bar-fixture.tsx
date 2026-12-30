@@ -88,11 +88,13 @@ export function openBar({
   asks = false,
   canAnswer = asks,
   canChange = true,
+  capabilityAfter,
   hits = [],
 }: {
   readonly asks?: boolean;
   readonly canAnswer?: boolean;
   readonly canChange?: boolean;
+  readonly capabilityAfter?: Promise<void>;
   readonly hits?: readonly SearchResult[];
 } = {}): Bar {
   const runs = new Map<string, ChangeRun>();
@@ -147,7 +149,11 @@ export function openBar({
   };
   const spies = [
     spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
-    spyOn(api, "getGoingCapability").mockResolvedValue(capability),
+    spyOn(api, "getGoingCapability").mockImplementation(() =>
+      capabilityAfter === undefined
+        ? Promise.resolve(capability)
+        : capabilityAfter.then(() => capability)
+    ),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
     spyOn(api, "send").mockImplementation((async (
       request: WriteRequest,
