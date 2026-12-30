@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -684,7 +685,7 @@ type filteredResult struct {
 	filteredRan
 	what   string
 	named  []string
-	record api.SearchRecordReadForTest
+	record apiMoveSearch.SearchRecordReadForTest
 	before map[string]int64
 	passes []core.MeaningFilteredEventForTest
 }
@@ -726,7 +727,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := api.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
+	kinds, known := apiMoveSearch.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
 	}
@@ -735,7 +736,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 		reader = *of.reader
 	}
 	parameters := core.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
-		Limit: api.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
+		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	return &filteredRunning{
 		what:       fmt.Sprintf("a %s search of %s with %s, T %d and R %d", of.kind, filteredScope(of.project), of.filter.name, of.exact, cmp.Or(of.rows, filteredAmpleRows)),

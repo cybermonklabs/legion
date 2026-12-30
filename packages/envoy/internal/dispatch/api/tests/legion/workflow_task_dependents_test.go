@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	revision := func() int64 {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-		return apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, apitest.WantStatus(t, "the upstream order", response, http.StatusOK)).Revision
+		return apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, apitest.WantStatus(t, "the upstream order", response, http.StatusOK)).Revision
 	}
 	before := revision()
 	apitest.SeedExec(t, database, "bind the selected first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
@@ -430,7 +431,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + api.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
+	want := "role:" + core.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
 	if len(targets) != 1 || targets[0] != want {
 		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
 	}

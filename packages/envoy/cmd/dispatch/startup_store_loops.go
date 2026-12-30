@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -57,7 +60,7 @@ func (startup *startupState) startStoreLoops() {
 		})
 	}
 	runner.startJob(jobMeaningVectorsFill, func() {
-		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
+		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
@@ -67,19 +70,19 @@ func (startup *startupState) startStoreLoops() {
 			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
 		})
 	}
-	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
-	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
+	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
+	runner.startJob(jobFileTextExtractor, func() { documents.RunFileTextExtractor(ctx, database, startup.fileStore) })
 	runner.startJob(jobSearchWordCountsWalk, func() {
-		api.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchWordCountsWalk], boot.LeaseInterval)
+		search.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchWordCountsWalk], boot.LeaseInterval)
 	})
 	runner.startJob(jobBM25CountsFill, func() {
-		api.RunBM25CountsFill(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
+		search.RunBM25CountsFill(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
-		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+		platform.RunIndexRetirement(ctx, database, platform.IndexRetirementRetry, startup.serving)
 	})
-	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database) })
+	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -90,7 +93,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
-		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
@@ -146,7 +149,7 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 	}
 	slog.Info(meaningVectorIndexBuildStartLine)
 	startup.runner.startJob(jobMeaningVectorIndexBuild, func() {
-		api.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
+		search.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
 	})
 }
 

@@ -1,14 +1,18 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+import (
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+)
 
 func init() {
 	apirefusal.Forwards(
-		(*server).writeBrokerLookupError,
+		(*apiaccess.Server).WriteBrokerLookupError,
 		(*server).writeV2DecodeError,
-		(*server).writeStatusChangeRefusal,
-		(*server).refuseStatusChangeKey,
-		refuseStatusChangeKeyOf,
-		(*server).refusePriorityWrite,
+		(*apiissues.Server).WriteStatusChangeRefusal,
+		(*apiissues.Server).RefuseStatusChangeKey,
+		apiissues.RefuseStatusChangeKeyOf,
+		(*apiissues.Server).RefusePriorityWrite,
 	)
 }

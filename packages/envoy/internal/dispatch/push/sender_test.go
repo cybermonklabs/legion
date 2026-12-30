@@ -19,8 +19,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
@@ -79,7 +79,7 @@ func (f *senderTest) config() Config {
 	return Config{
 		DB: f.db, Leases: f.db, Clock: f.clock,
 		WaitingPairs: func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-			rows, err := api.WaitingPairs(ctx, q, logins, now)
+			rows, err := platform.WaitingPairs(ctx, q, logins, now)
 			out := make([]WaitingPair, len(rows))
 			for i, pair := range rows {
 				out[i] = WaitingPair{AskID: pair.AskID, Login: pair.Login, ProjectKey: pair.ProjectKey,
@@ -88,7 +88,7 @@ func (f *senderTest) config() Config {
 			}
 			return out, err
 		},
-		AskWaitsOn: api.AskWaitsOn, Key: f.key, Client: f.service.Client(),
+		AskWaitsOn: platform.AskWaitsOn, Key: f.key, Client: f.service.Client(),
 		CanonicalOrigin: canonical, ServedOrigins: []string{served}, FormerOrigins: []string{former}, EndpointOrigins: []string{f.service.URL()},
 	}
 }
@@ -148,7 +148,7 @@ func (f *senderTest) put(s pushstore.Subscription) {
 func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) error {
 	return pushstore.Put(ctx, f.db, s, canonical, []string{former},
 		func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
-			pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
+			pairs, err := platform.WaitingPairs(ctx, q, []string{login}, now)
 			if err != nil {
 				return nil, err
 			}
@@ -631,7 +631,7 @@ func TestTwoServersSendOnePush(t *testing.T) {
 		beforeSend <- struct{}{}
 		select {
 		case <-release:
-			return api.AskWaitsOn(ctx, q, askID, login, now)
+			return platform.AskWaitsOn(ctx, q, askID, login, now)
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
