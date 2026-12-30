@@ -1359,6 +1359,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
 	var inFlight []inFlightRun
+	exposedRepair := false
 	defer func() {
 		resolveInFlightRuns(inFlight, false)
 		if err != nil && s.afterSettleCommitFailed != nil {
@@ -1368,28 +1369,21 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
+		exposedRepair = len(flush.repairs) > 0
 		if advanced {
 			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
 		}
 		captures = append(captures, flushCapture(flush))
 	}
-	flush := ledger.flushFor(room)
-	repaired := flush != nil && len(flush.repairs) > 0
 	ledger.flushes = nil
-	settled := ended
-	ended = func(err error) {
-		if !repaired && errors.As(err, new(*store.BeforeCommitError)) {
-			advanced = false
-		}
-		if settled != nil {
-			settled(err)
-		}
-	}
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
+		if !exposedRepair && store.CommitWasNotSent(err) {
+			return false, err
+		}
 		if advanced {
 			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
 		}

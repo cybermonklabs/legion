@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -187,5 +190,79 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	mismatched := core.WithRequestViewerForTest(core.WithRequestViewerForTest(context.Background(), reader), model.BrowserActor(apitest.BrokerTestPerson))
 	if _, _, err := core.SnapshotViewerOfForTest(mismatched, rig.Database.Pool); !errors.Is(err, core.ErrViewerCallerMismatchForTest) {
 		t.Errorf("a carried read that failed answers %v, want %v", err, core.ErrViewerCallerMismatchForTest)
+	}
+}
+
+func TestMyThreadsShowAStatusCommentByTheGrantsThatChoseTheirRows(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		path  string
+		asks  bool
+		reads int64
+	}{
+		{"/api/v1/me/replies?state=inbox", false, 2},
+		{"/api/v2/me/threads?state=inbox", false, 2},
+		{"/api/v2/me/inbox", true, 1},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of the change", nil)
+			hidden := rig.Issue(t, apitest.PrivateTestProject, "Other issue of the change", nil)
+			asked := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+parent+"/asks", map[string]any{
+				"question": "Which way?", "asked_of": apitest.SnapshotReader, "actor": apitest.SessionActor(),
+			})
+			apitest.RequireTaken(t, "ask the reader", asked, http.StatusCreated)
+			root := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Is it moving?"}, "", ""), apitest.SnapshotReader))
+			apitest.RequireTaken(t, "the reader starts a thread", root, http.StatusCreated)
+			reopened := "Dispatch reopened " + parent + " because "
+			apitest.SeedExec(t, rig.Database, "the status comment in the ask's thread",
+				`insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)`,
+				parent, core.ParentStatusRuleActorForTest, reopened+hidden+" is open.", apitest.DecodeBody[model.Ask](t, asked).ID)
+			apitest.SeedExec(t, rig.Database, "the status comment in the reader's thread",
+				`insert into comments (issue_key, author, body, reply_to) values ($1, $2::jsonb, $3, $4::uuid)`,
+				parent, core.ParentStatusRuleActorForTest, reopened+hidden+" is waiting.", apitest.DecodeBody[model.Comment](t, root).ID)
+			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
+			hook.Act = func() {
+				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+				apitest.AccessWrite(t, rig.Database, "open "+apitest.BrokerTestProject+" to the reader", func(tx pgx.Tx) error {
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.BrokerTestProject, model.ProjectPublic,
+						model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+					return err
+				})
+			}
+			read := func() string {
+				t.Helper()
+				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, route.path, nil, "", ""), apitest.SnapshotReader))
+				apitest.RequireTaken(t, "read "+route.path, response, http.StatusOK)
+				return response.Body.String()
+			}
+			hook.Armed.Store(true)
+			answer := read()
+			if !hook.Ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", route.path)
+			}
+			want := []string{reopened + "an issue is waiting."}
+			if route.asks {
+				want = append(want, reopened+"an issue is open.")
+			}
+			for _, text := range want {
+				if !strings.Contains(answer, text) {
+					t.Errorf("%s does not hold %q: %s", route.path, text, answer)
+				}
+			}
+			if strings.Contains(answer, hidden) {
+				t.Errorf("%s names %s, of a project the reader lost before the rows were read: %s", route.path, hidden, answer)
+			}
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			before := hook.Reads.Load()
+			read()
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			if reads := hook.Reads.Load() - before; reads != route.reads {
+				t.Errorf("%s read what its caller sees in %d statements of their own, want %d", route.path, reads, route.reads)
+			}
+		})
 	}
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -269,11 +268,7 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 		calls := rig.DefineCalls()
 		return calls, calls == 1
 	})
-	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval where id = $1::uuid`,
-		id, core.IntervalOfForTest(askrows.RewriteHeartbeatLapse+5*time.Second)); err != nil {
-		t.Fatalf("lapse the first run's heartbeat: %v", err)
-	}
+	testserver.StopDefinition(t, rig.Database, id)
 	mux := http.NewServeMux()
 	deps := (*api.ServerDepsForTest(rig.Served))
 	deps.Notices = nil
