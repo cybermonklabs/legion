@@ -1203,7 +1203,8 @@ var productionPoolSizes = PoolLimits{
 //     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
 //     builds run on the first, and a step of the search index compaction, which holds one while its
 //     process looks on another whether the step has to end (lookAfterSearchIndexStep) and waits for
-//     no such look. The watch runs independently while a build's statement runs, and a
+//     no such look: with two connections, an index build beside a step takes the look's, and then
+//     waits for the step's own end or its own bound. The watch runs independently while a build's statement runs, and a
 //     holder's diagnosis after a timed-out wait acquires the second only within a bound
 //     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).

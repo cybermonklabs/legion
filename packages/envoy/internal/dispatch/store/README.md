@@ -519,8 +519,8 @@ After 30 minutes in which a process has left one index to them, a WARN line `dis
 
 A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
 Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
-A concurrent build or drop of an index of any table waits for that snapshot.
-Most of them give up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`).
+A concurrent build of an index of any table waits for that snapshot, and most of them give up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`).
+A drop does not wait for it: only a drop of the very index that the step joins waits, for the index's lock, which no look sees.
 So the step's process looks every 2 seconds, and cancels the step at its limit, or before it as soon as a session waits for the step's transaction.
 The step gives back the pages that it wrote before its transaction ends, and the build waits for that too: after 110 seconds of work it took about a second, and after 625 seconds of work and 10 GB it took 107.
 A step that was cancelled before its limit logs `dispatch: a step that joins segments of a search index was cancelled`, does not count towards the two cuts in a row, and starts from the beginning at a later poll.
@@ -533,14 +533,21 @@ So before an index comes to 8 there, measure again.
 
 A process that stops leaves its step to PostgreSQL, which goes on with it as with the step of a process that was killed.
 The step keeps the lease until it ends, so no other process begins one, and its join stands once it is published.
-Each process with the role `worker` looks at each of its polls, about every 5 seconds, whether a session waits for the running step, of whichever process, and cancels it then (`store.EndSearchIndexStepWaitedFor`).
+Each process with the role `worker` looks at each of its polls, about every 5 seconds and up to a minute apart after passes that failed, whether a session waits for the running step, of whichever process, and cancels it then (`store.EndSearchIndexStepWaitedFor`).
+No process cancels a step that is older than 16 minutes (a minute past the limit), its own process included.
+The step's `statement_timeout`, at 20 minutes, also counts through the clean-up after a cancel and would end it, so an older step is left to that timeout.
+An index build that comes to wait for so old a step waits for up to 4 minutes and the clean-up, and can reach its own limit of 5 minutes.
 Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build with the limit of 5 minutes that waits for it gives up.
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
 
-To end a step by hand, cancel it once, with `select pg_cancel_backend(pid) from pg_stat_activity where application_name = 'dispatch-search-index-compaction'`, and wait until no session has that name any more.
+To end a step by hand, run `envoy-dispatch end-search-index-step` with the server's `DATABASE_URL`.
+It cancels the running step as the processes do, whoever waits for it, and returns once the step has ended.
+Do not use `pg_cancel_backend` for that.
 After a cancel pg_textsearch gives back the pages that the join wrote, and a second cancel in the middle of that ends it, so the rest of those pages is lost to the index until a `REINDEX`.
-`pg_terminate_backend` loses all of them.
-The processes keep to the same rule: they cancel under the lease `search-index-compaction-end`, which the one that cancelled holds until the step has ended (20 minutes at most, also where its process stops), and nobody cancels a step that is past its `statement_timeout`, since that was its one cancel.
+A process that finds a build waiting would send that second cancel, because a cancel by hand takes no lease.
+`pg_terminate_backend` loses all of the pages at once.
+The command and the processes cancel under the lease `search-index-compaction-end`, which the session that cancelled holds until the step has ended (20 minutes at most, also where its process stops or is killed).
+A step that fails by itself, as at a lock timeout, gives its pages back in the same way, and a process that cancels it in that time ends this too: nothing shows from outside that it is no longer joining.
 
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Taking it can wait for a step as long as a join may take, and without it the `REINDEX` waits that long, and every search and every write of `search_items` waits behind it.

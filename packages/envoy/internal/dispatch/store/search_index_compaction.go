@@ -39,17 +39,30 @@ import (
 // before you raise it.
 //
 // The statement_timeout of a step (searchIndexStepStatementTimeout), in place of the role's default
-// (RoleStatementTimeout), is a third longer. It ends a step whose process stalls or is gone, and
-// nobody cancels a step that is older, so it is the only cancel there. No limit holds for the whole
-// step: SearchIndexStepLockTimeout holds for each lock wait and SearchIndexStepIdleTimeout for each gap
-// between two statements. A transaction_timeout would hold for all of it, but would end a session
-// inside a join too, and the pages that the join had written would be lost to the index until a
-// REINDEX.
+// (RoleStatementTimeout), is a third longer. It ends a step whose process stalls or is gone. It fires
+// once, but also into the clean-up after a cancel, which is part of the same statement, and then the
+// pages that are left are lost. So no process cancels a step later than searchIndexStepLastCancel,
+// which leaves a clean-up four minutes. At the slowest rate measured, 14 s for each GB, that is
+// enough for about 17 GB written: measure again before a step can write more.
+//
+// No limit holds for the whole step: SearchIndexStepLockTimeout holds for each lock wait and
+// SearchIndexStepIdleTimeout for each gap between two statements. A transaction_timeout would hold for
+// all of it, but would end a session inside a join too, and the pages that the join had written would
+// be lost to the index until a REINDEX (searchIndexStepSession).
 const SearchIndexStepTimeout = 15 * time.Minute
 
-// searchIndexStepStatementTimeout leaves a step that its process cancels at limit a third of that
-// time for its clean-up.
 func searchIndexStepStatementTimeout(limit time.Duration) time.Duration { return limit + limit/3 }
+
+// searchIndexStepLastCancel is the age of a step from which on no process cancels it, its own
+// included: a minute past the limit, in which its own process finds it there. An older step is left
+// to its statement_timeout.
+func searchIndexStepLastCancel(limit time.Duration) time.Duration { return limit + limit/15 }
+
+// searchIndexStepSession keeps a session at its statement when its process has gone: a step's, and one
+// that waits for a cancelled step under the lease of the cancels. PostgreSQL would end it in the
+// middle once it looked for its client or sent it a notice, and at a transaction_timeout. A step
+// that ends like that gives no page back.
+const searchIndexStepSession = "set local client_connection_check_interval = 0; set local client_min_messages = error; set local transaction_timeout = 0"
 
 // searchIndexStepLookInterval is how often a process looks whether its step has to end.
 const searchIndexStepLookInterval = 2 * time.Second
@@ -113,7 +126,7 @@ var ErrSearchIndexStepGaveWay = errors.New("a search index compaction step was c
 
 const (
 	searchIndexStepLookLine     = "dispatch: looking whether the running step of the search index compaction has to end failed; the next look is due in seconds"
-	searchIndexStepOutlivedLine = "dispatch: a step that joins segments of a search index runs on past this process's stop; another process looks after it"
+	searchIndexStepOutlivedLine = "dispatch: a step that joins segments of a search index runs on past this process's stop; a worker process that runs looks after it"
 )
 
 // SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level (nil
@@ -224,6 +237,7 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	}
 	defer poolguard.Hold(ctx)()
 	tx, err := pooled.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
+		"; " + searchIndexStepSession +
 		"; " + StatementTimeoutSetting(searchIndexStepStatementTimeout(limit)) +
 		"; set local " + idleTransactionSetting + " = " + strconv.FormatInt(AtLeastMilliseconds(idleTimeout), 10) +
 		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
@@ -249,7 +263,7 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 		return step, fmt.Errorf("read the levels of %s: %w", index, err)
 	}
 	looking, stop := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
-	looked := make(chan error, 1)
+	looked := make(chan bool, 1)
 	go func() { looked <- s.lookAfterSearchIndexStep(looking, limit) }()
 	started := time.Now()
 	worked := make(chan searchIndexStepAnswer, 1)
@@ -265,7 +279,7 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 		outlived = true
 	}
 	stop()
-	ended := <-looked
+	atLimit := <-looked
 	step.Took = time.Since(started)
 	if outlived {
 		slog.Info(searchIndexStepOutlivedLine, "index", index, "took", step.Took)
@@ -274,7 +288,7 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	}
 	step.Levels = answer.levels
 	if err := answer.err; err != nil {
-		reason := searchIndexStepEnd(err, ended, step.Took, limit, lockTimeout)
+		reason := searchIndexStepEnd(err, atLimit, step.Took, lockTimeout)
 		if errors.Is(reason, ErrSearchIndexStepCut) {
 			_ = tx.Rollback(ctx)
 			if readErr := pooled.QueryRow(ctx, searchIndexLevelCountsQuery, index).Scan(&step.Levels); readErr != nil {
@@ -304,11 +318,12 @@ type searchIndexStepAnswer struct {
 	err    error
 }
 
-func searchIndexStepEnd(err, ended error, took, limit, lockTimeout time.Duration) error {
+// searchIndexStepEnd names the end of a step that failed with err. atLimit says that the step's own
+// process looked under the lease of the cancels once the step had reached its limit, so that a cancel
+// is that process's: the time that the step took says no such thing, since its clean-up is in it.
+func searchIndexStepEnd(err error, atLimit bool, took, lockTimeout time.Duration) error {
 	switch state := ReadSQLState(err); {
-	case state.Is(pgerrcode.QueryCanceled) && ended != nil:
-		return ended
-	case state.Is(pgerrcode.QueryCanceled) && took < limit:
+	case cancelRequested(err) && !atLimit:
 		return ErrSearchIndexStepGaveWay
 	case state.Is(pgerrcode.QueryCanceled):
 		return ErrSearchIndexStepCut
@@ -321,63 +336,83 @@ func searchIndexStepEnd(err, ended error, took, limit, lockTimeout time.Duration
 }
 
 // lookAfterSearchIndexStep cancels this process's own step once it has worked for limit, or as soon
-// as a session waits for it, and answers which of the two it was.
-func (s *Store) lookAfterSearchIndexStep(ctx context.Context, limit time.Duration) error {
+// as a session waits for it, and answers whether it was at the limit (searchIndexStepEnd).
+func (s *Store) lookAfterSearchIndexStep(ctx context.Context, limit time.Duration) (atLimit bool) {
 	began := s.clk().Now()
 	for s.clk().Sleep(ctx, searchIndexStepLookInterval) == nil {
-		reason := ErrSearchIndexStepGaveWay
 		pastLimit := s.clk().Now().Sub(began) >= limit
-		if pastLimit {
-			reason = ErrSearchIndexStepCut
-		}
-		ended, err := s.endSearchIndexStep(ctx, pastLimit)
+		held, ended, err := s.endSearchIndexStep(ctx, pastLimit)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn(searchIndexStepLookLine, "error", err)
 		}
+		atLimit = atLimit || held && pastLimit
 		if ended {
-			return reason
+			break
 		}
 	}
-	return nil
+	return atLimit
 }
 
+const searchIndexStepCancelled = "dispatch.search_index_step_cancelled"
+
 var endSearchIndexStepQuery = `
-	select coalesce(bool_or(pg_cancel_backend(step.pid)), false)
+	select set_config('` + searchIndexStepCancelled + `', coalesce(bool_or(pg_cancel_backend(step.pid)), false)::text, true)::boolean
 	  from pg_locks step
 	  join pg_stat_activity session on session.pid = step.pid
 	 where ` + duty.LeaseHeldCondition("step", QuoteLiteral(searchIndexCompactionLease)) + `
-	   and session.application_name = '` + SearchIndexStepApplicationName + `'
-	   and session.query_start > now() - make_interval(secs => $1::float8)
+	   and session.application_name = '` + SearchIndexStepApplicationName + `' and session.state = 'active'
+	   and session.query_start > clock_timestamp() - make_interval(secs => $1::float8)
 	   and ($2 or exists (select from pg_locks waiter
 	                       where waiter.locktype = 'virtualxid' and not waiter.granted
 	                         and waiter.virtualxid = step.virtualtransaction))`
 
+const awaitSearchIndexStepEndQuery = `
+	select pg_advisory_xact_lock($1, hashtext($2)) where current_setting('` + searchIndexStepCancelled + `')::boolean`
+
 // EndSearchIndexStepWaitedFor cancels the running step, of whichever process, where another session
-// waits for its transaction to end, as a concurrent build or drop of an index of any table does. It
-// answers whether it did, once that step has ended. Each process that joins segments calls it at each
-// of its polls, because PostgreSQL goes on with the step of a process that has stopped or was killed.
+// waits for its transaction to end, as a concurrent build of an index of any table does. It answers
+// whether it did, once that step has ended. Each process that joins segments calls it at each of its
+// polls, because PostgreSQL goes on with the step of a process that has stopped or was killed.
 //
-// A step gets one cancel at most. pg_textsearch answers a cancel by giving back the pages that the
-// join wrote, and a second cancel in the middle of that loses the rest of them to the index until a
-// REINDEX. So one session at a time may cancel, under the lease search-index-compaction-end, which
-// it keeps until the step has ended, also past the end of ctx and of this process. Nobody cancels a
-// step that its statement_timeout has ended. The same time bounds the wait for the step's end, for a
-// step that hangs: the wait began after the step, so nobody cancels the step once the wait gives up.
+// A step gets one cancel at most from these processes. pg_textsearch answers a cancel by giving back
+// the pages that the join wrote, and a second cancel in the middle of that loses the rest of them to
+// the index until a REINDEX. So one session at a time may cancel, under the lease
+// search-index-compaction-end, which it keeps until the step has ended. The cancel and the wait for
+// that end go to PostgreSQL in one message, so its session waits and keeps the lease also where ctx
+// ends or this process is killed. The answer is then only that ctx has ended.
+//
+// Nobody cancels a step that is older than searchIndexStepLastCancel, since its statement_timeout
+// could be the second cancel. The time of that timeout also bounds the wait for the step's end, for a
+// step that hangs: the wait began after the step, so the step is too old for a cancel once the wait
+// gives up.
+//
+// A step that fails by itself, as at its lock timeout, cleans up in the same way, and nothing tells
+// that from its work. A cancel that meets this clean-up ends it.
 func (s *Store) EndSearchIndexStepWaitedFor(ctx context.Context) (ended bool, err error) {
-	return s.endSearchIndexStep(ctx, false)
+	_, ended, err = s.endSearchIndexStep(ctx, false)
+	return ended, err
 }
 
-func (s *Store) endSearchIndexStep(ctx context.Context, pastLimit bool) (ended bool, err error) {
+// EndSearchIndexStep is EndSearchIndexStepWaitedFor whether or not a session waits for the step, for
+// an operator (envoy-dispatch end-search-index-step). It answers held false where another session
+// has the lease of the cancels, and so has cancelled the step already.
+func (s *Store) EndSearchIndexStep(ctx context.Context) (held, ended bool, err error) {
+	return s.endSearchIndexStep(ctx, true)
+}
+
+func (s *Store) endSearchIndexStep(ctx context.Context, whoeverWaits bool) (held, ended bool, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
+	limit := cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
-		return false, fmt.Errorf("take a connection for the look at a compaction step: %w", err)
+		return false, false, fmt.Errorf("take a connection for the look at a compaction step: %w", err)
 	}
 	defer poolguard.Hold(ctx)()
 	defer pooled.Release()
-	tx, err := pooled.Begin(ctx)
+	tx, err := pooled.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + searchIndexStepSession +
+		"; " + StatementTimeoutSetting(searchIndexStepStatementTimeout(limit))})
 	if err != nil {
-		return false, fmt.Errorf("begin the look at a compaction step: %w", err)
+		return false, false, fmt.Errorf("begin the look at a compaction step: %w", err)
 	}
 	outlived := false
 	defer func() {
@@ -385,36 +420,28 @@ func (s *Store) endSearchIndexStep(ctx context.Context, pastLimit bool) (ended b
 			_ = tx.Rollback(ctx)
 		}
 	}()
-	took, err := duty.TryTransactionLease(ctx, tx, searchIndexStepEndLease)
-	if err != nil || !took {
-		return false, err
+	held, err = duty.TryTransactionLease(ctx, tx, searchIndexStepEndLease)
+	if err != nil || !held {
+		return false, false, err
 	}
-	statementTimeout := searchIndexStepStatementTimeout(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout))
-	uncancelled := context.WithoutCancel(ctx)
-	if err := tx.QueryRow(uncancelled, endSearchIndexStepQuery, statementTimeout.Seconds(), pastLimit).Scan(&ended); err != nil {
-		return false, fmt.Errorf("cancel a compaction step that has to end: %w", err)
-	}
-	if !ended {
-		return false, nil
-	}
-	freed := make(chan error, 1)
-	go func() {
-		if _, err := tx.Exec(uncancelled, StatementTimeoutSetting(statementTimeout)); err != nil {
-			freed <- err
-			return
-		}
-		freed <- ExecLockWait(uncancelled, tx, `select pg_advisory_xact_lock($1, hashtext($2))`, duty.LeaseNamespace, searchIndexCompactionLease)
-	}()
+	var cancelled bool
+	look := &pgx.Batch{}
+	look.Queue(endSearchIndexStepQuery, searchIndexStepLastCancel(limit).Seconds(), whoeverWaits).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&cancelled)
+	})
+	QueueLockWait(look, "", awaitSearchIndexStepEndQuery, duty.LeaseNamespace, searchIndexCompactionLease)
+	answered := make(chan error, 1)
+	go func() { answered <- tx.SendBatch(context.WithoutCancel(ctx), look).Close() }()
 	select {
-	case err := <-freed:
+	case err := <-answered:
 		if err != nil {
-			return true, fmt.Errorf("wait for the cancelled compaction step to end: %w", err)
+			return true, cancelled, fmt.Errorf("cancel a compaction step and wait for its end: %w", err)
 		}
-		return true, nil
+		return true, cancelled, nil
 	case <-ctx.Done():
 		outlived = true
-		go s.closeOnceAnswered(pooled.Hijack(), func() { <-freed })
-		return true, ctx.Err()
+		go s.closeOnceAnswered(pooled.Hijack(), func() { <-answered })
+		return true, false, ctx.Err()
 	}
 }
 

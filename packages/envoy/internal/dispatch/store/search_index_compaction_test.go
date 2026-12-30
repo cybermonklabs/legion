@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -87,14 +90,69 @@ func awaitStepLeaseFree(t *testing.T, s *Store) {
 
 const stepGate = 4711
 
+const sessionsEndAfter = 3 * time.Second
+
+// standInFirst puts the schema of the stand-ins first, and makes the server end each session whose
+// client is gone, and each transaction after sessionsEndAfter, where the session does not say
+// otherwise.
+func standInFirst(config *pgxpool.Config) {
+	config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
+	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
+	config.ConnConfig.RuntimeParams["transaction_timeout"] = fmt.Sprintf("%dms", sessionsEndAfter.Milliseconds())
+}
+
+// processOf is a store of a process of its own on s's database, and kill ends that process for
+// PostgreSQL: its sockets close, whatever its sessions are at, and it opens no other, on which pgx
+// would send a cancel for a session whose socket broke.
+func processOf(t *testing.T, s *Store) (process *Store, kill func()) {
+	t.Helper()
+	config := s.Pool.Config()
+	dial := config.ConnConfig.DialFunc
+	var mu sync.Mutex
+	var killed bool
+	var sockets []net.Conn
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if killed {
+			return nil, errors.New("the process was killed")
+		}
+		socket, err := dial(ctx, network, address)
+		if err == nil {
+			sockets = append(sockets, socket)
+		}
+		return socket, err
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the process's pool: %v", err)
+	}
+	t.Cleanup(func() { testwait.Returns(t, "the process's pool to close", pool.Close) })
+	return withTestDeadline(t, &Store{Pool: NewPool(pool)}), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		killed = true
+		for _, socket := range sockets {
+			_ = socket.Close()
+		}
+	}
+}
+
+// outwaitTheServer waits until the server has ended each session that lets it (standInFirst).
+func outwaitTheServer(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if _, err := connectForTest(t, ctx, s).Exec(ctx, `set transaction_timeout = 0; select pg_sleep(`+fmt.Sprint(sessionsEndAfter.Seconds()+1)+`)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // openStoreWithALongStep is a store whose steps join nothing and take a minute: a stand-in for
 // bm25_compact_step, first on the search_path. A cancel ends its work and begins its clean-up, which
 // waits at the lock stepGate. Only a clean-up that gets to its end counts in the sequence.
 func openStoreWithALongStep(t *testing.T) *Store {
 	t.Helper()
-	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
-	})
+	s := openTestStoreWithPool(t, standInFirst)
 	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
 	seedSearchItemsExec(t, s, "the count of the clean-ups", `create sequence stand_in.cleaned_up`)
 	seedSearchItemsExec(t, s, "the stand-in", fmt.Sprintf(`create function stand_in.bm25_compact_step(regclass) returns boolean
@@ -161,6 +219,13 @@ func awaitAsleep(t *testing.T, s *Store, pid uint32) {
 	awaitTrue(t, s, "the step to work", `select coalesce(bool_or(wait_event = 'PgSleep'), false) from pg_stat_activity where pid = $1`, int64(pid))
 }
 
+// awaitOlder waits until the statement of the session pid is older than age, or is over.
+func awaitOlder(t *testing.T, s *Store, pid uint32, age time.Duration) {
+	t.Helper()
+	awaitTrue(t, s, fmt.Sprintf("the step to be older than %s", age), `select coalesce(bool_or(query_start < clock_timestamp() - make_interval(secs => $2::float8)), true)
+		from pg_stat_activity where pid = $1`, int64(pid), age.Seconds())
+}
+
 // buildElsewhere starts a concurrent build of a table that no step touches, and returns once it waits
 // for the session pid. Before that it can wait for any other older snapshot, such as that of a read.
 func buildElsewhere(t *testing.T, s *Store, pid uint32) <-chan error {
@@ -169,7 +234,10 @@ func buildElsewhere(t *testing.T, s *Store, pid uint32) <-chan error {
 	conn := connectForTest(t, ctx, s)
 	built := make(chan error, 1)
 	go func() {
-		_, err := conn.Exec(ctx, `create index concurrently on stand_in.elsewhere (v)`)
+		_, err := conn.Exec(ctx, `set transaction_timeout = 0`)
+		if err == nil {
+			_, err = conn.Exec(ctx, `create index concurrently on stand_in.elsewhere (v)`)
+		}
 		built <- err
 	}()
 	awaitTrue(t, s, "the concurrent build to wait for the step", `select $2::int = any(pg_blocking_pids($1))`, int64(conn.PgConn().PID()), int64(pid))
@@ -254,7 +322,7 @@ func beginLongStep(t *testing.T, s *Store, name, lease bool) (pid uint32, work f
 	if lease && !takeStepLease(t, tx) {
 		t.Fatal("the step did not get the free lease")
 	}
-	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local transaction_timeout = 0`); err != nil {
 		t.Fatal(err)
 	}
 	return conn.PgConn().PID(), func() <-chan error {
@@ -270,22 +338,24 @@ func beginLongStep(t *testing.T, s *Store, name, lease bool) (pid uint32, work f
 
 // The step of a process that is gone gets one cancel, however many processes find a session waiting
 // for it: while it cleans up, a second process leaves it alone, and the clean-up gets to its end.
-// The process that cancelled it answers once it has ended. Where that process stops meanwhile, its
-// session still keeps the lease of the cancels until the step has ended.
+// The process that cancelled it answers once it has ended. Where that process stops or is killed
+// meanwhile, its session still keeps the lease of the cancels until the step has ended, though the
+// server looks for clients that are gone and ends long transactions.
 //
 // Negative controls: where the second process does not try the lease of the cancels, it cancels the
-// clean-up, which then does not count; the same comes of a lease that ends with the process.
+// clean-up, which then does not count; the same comes of a lease that ends with the process, and of a
+// session that the server may end.
 func TestAStepThatSeveralProcessesFindWaitedForGetsOneCancel(t *testing.T) {
 	t.Parallel()
-	for _, stops := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the first process stops: %v", stops), func(t *testing.T) {
+	for _, first := range []string{"waits", "stops", "is killed"} {
+		t.Run("the first process "+first, func(t *testing.T) {
 			t.Parallel()
-			oneCancelFromSeveralProcesses(t, stops)
+			oneCancelFromSeveralProcesses(t, first)
 		})
 	}
 }
 
-func oneCancelFromSeveralProcesses(t *testing.T, stops bool) {
+func oneCancelFromSeveralProcesses(t *testing.T, then string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	s := openStoreWithALongStep(t)
@@ -300,23 +370,28 @@ func oneCancelFromSeveralProcesses(t *testing.T, stops bool) {
 		ended bool
 		err   error
 	}
-	process, stop := context.WithCancel(ctx)
+	process, kill := processOf(t, s)
+	living, stop := context.WithCancel(ctx)
 	defer stop()
 	first := make(chan answer, 1)
 	go func() {
-		ended, err := s.EndSearchIndexStepWaitedFor(process)
+		ended, err := process.EndSearchIndexStepWaitedFor(living)
 		first <- answer{ended, err}
 	}()
 	awaitAtStepGate(t, s, "the step to clean up")
-	if stops {
+	switch then {
+	case "stops":
 		stop()
-		if got := testwait.Receive(t, "the process that cancelled the step to stop", first); !errors.Is(got.err, context.Canceled) || !got.ended {
-			t.Errorf("the process that cancelled the step and stopped answers %+v, want that it did, and %v", got, context.Canceled)
+		if got := testwait.Receive(t, "the process that cancelled the step to stop", first); !errors.Is(got.err, context.Canceled) {
+			t.Errorf("the process that cancelled the step and stopped answers %+v, want %v", got, context.Canceled)
 		}
-		// A session that ends with its process is gone within a second, and its lease with it.
-		if _, err := s.Pool.Exec(ctx, `select pg_sleep(1)`); err != nil {
-			t.Fatal(err)
+		outwaitTheServer(t, s)
+	case "is killed":
+		kill()
+		if got := testwait.Receive(t, "the process that cancelled the step to be gone", first); got.err == nil {
+			t.Errorf("the process that cancelled the step and was killed answers %+v, want an error", got)
 		}
+		outwaitTheServer(t, s)
 	}
 	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
 		t.Errorf("beside the clean-up a second process answers %v, %v, want no second cancel", ended, err)
@@ -325,7 +400,7 @@ func oneCancelFromSeveralProcesses(t *testing.T, stops bool) {
 		t.Error("the process that cancelled the step answered before the step had ended")
 	}
 	letGo()
-	if !stops {
+	if then == "waits" {
 		if got := testwait.Receive(t, "the process that cancelled the step to answer", first); got.err != nil || !got.ended {
 			t.Errorf("the process that cancelled the step answers %+v, want that it did", got)
 		}
@@ -341,6 +416,112 @@ func oneCancelFromSeveralProcesses(t *testing.T, stops bool) {
 	}
 }
 
+// An operator ends a step for which nobody waits, and no process cancels it again while it cleans up,
+// although a build waits by then. A second operator hears that it is cancelled already.
+//
+// Negative control: an operator's cancel without the lease of the cancels is followed by a second one,
+// of the next process that looks.
+func TestAnOperatorEndsAStepWithOneCancel(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openStoreWithALongStep(t)
+	if held, ended, err := s.EndSearchIndexStep(ctx); err != nil || !held || ended {
+		t.Fatalf("with no step running the operator hears %v, %v, %v, want that there was none to end", held, ended, err)
+	}
+	pid, stepped := startLongStep(t, s, true, true)
+	letGo := holdStepGate(t, s)
+	type answer struct {
+		held, ended bool
+		err         error
+	}
+	operator := make(chan answer, 1)
+	go func() {
+		held, ended, err := s.EndSearchIndexStep(ctx)
+		operator <- answer{held, ended, err}
+	}()
+	awaitAtStepGate(t, s, "the step to clean up")
+	built := buildElsewhere(t, s, pid)
+	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
+		t.Errorf("beside the clean-up after the operator's cancel a process answers %v, %v, want no second cancel", ended, err)
+	}
+	if held, ended, err := s.EndSearchIndexStep(ctx); err != nil || held || ended {
+		t.Errorf("a second operator hears %v, %v, %v, want that the step is cancelled already", held, ended, err)
+	}
+	letGo()
+	if got := testwait.Receive(t, "the operator's command to answer", operator); got != (answer{held: true, ended: true}) {
+		t.Errorf("the operator hears %+v, want that the step has ended", got)
+	}
+	if err := testwait.Receive(t, "the step to end", stepped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the step ended with %v, want a cancel", err)
+	}
+	if err := testwait.Receive(t, "the build to end", built); err != nil {
+		t.Errorf("the build beside the step: %v", err)
+	}
+	if !cleanedUp(t, s) {
+		t.Error("the clean-up of the step did not get to its end")
+	}
+}
+
+// A process that looks while a step is between two of its statements cancels nothing, since a cancel
+// has no effect there, and keeps nobody from the cancel that the step then needs.
+//
+// Negative control: a query that asks for no running statement counts that as its cancel, and waits
+// for the step's end under the lease of the cancels.
+func TestAStepBetweenItsStatementsIsCancelledAtALaterLook(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openStoreWithALongStep(t)
+	pid, work := beginLongStep(t, s, true, true)
+	built := buildElsewhere(t, s, pid)
+	looked := make(chan error, 1)
+	go func() {
+		ended, err := s.EndSearchIndexStepWaitedFor(ctx)
+		if ended {
+			err = errors.Join(err, errors.New("it cancelled a step that ran no statement"))
+		}
+		looked <- err
+	}()
+	if err := testwait.Receive(t, "the look between two statements to answer", looked); err != nil {
+		t.Fatal(err)
+	}
+	ended := work()
+	awaitAsleep(t, s, pid)
+	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || !ended {
+		t.Errorf("once the step works a process answers %v, %v, want its cancel", ended, err)
+	}
+	if err := testwait.Receive(t, "the step to end", ended); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the step ended with %v, want a cancel", err)
+	}
+	if err := testwait.Receive(t, "the build to end", built); err != nil {
+		t.Errorf("the build: %v", err)
+	}
+}
+
+// A cancel counts as a cut where the step's own process had looked at the limit, or where no process
+// sent it. One that another process sent before the limit does not, also where the clean-up after it
+// went on past the limit.
+//
+// Negative control: a step that is judged by its time alone was cut off there.
+func TestAStepsCancelIsACutOnlyAtItsLimit(t *testing.T) {
+	t.Parallel()
+	asked := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}
+	timedOut := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	for _, row := range []struct {
+		what    string
+		err     error
+		atLimit bool
+		want    error
+	}{
+		{"another process's cancel", asked, false, ErrSearchIndexStepGaveWay},
+		{"its own process's cancel at the limit", asked, true, ErrSearchIndexStepCut},
+		{"its statement_timeout", timedOut, false, ErrSearchIndexStepCut},
+	} {
+		if got := searchIndexStepEnd(row.err, row.atLimit, SearchIndexStepTimeout+time.Minute, SearchIndexStepLockTimeout); !errors.Is(got, row.want) {
+			t.Errorf("%s ends a step with %v, want %v", row.what, got, row.want)
+		}
+	}
+}
+
 // A step that does not end after its cancel keeps the session that waits for it no longer than the
 // statement_timeout of a step.
 //
@@ -350,7 +531,7 @@ func TestAStepThatHangsAfterItsCancelIsNotWaitedForForever(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	s := openStoreWithALongStep(t)
-	s.searchIndexStepTimeout = 6 * time.Second
+	s.searchIndexStepTimeout = 7500 * time.Millisecond
 	letGo := holdStepGate(t, s)
 	pid, work := beginLongStep(t, s, true, true)
 	built := buildElsewhere(t, s, pid)
@@ -417,14 +598,78 @@ func TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp(t *testing.T) {
 	}
 }
 
-// Another process ends only a step, and only before the step's statement_timeout has: that cancel is
-// then the one the step gets. An operator who took the lease for a REINDEX keeps it, though a build
+// A step that is near its statement_timeout is left to it, though a build waits: the timeout is then
+// the one cancel, and the clean-up gets to its end. That holds for another process, where the step's
+// own has stopped, and for the step's own process that looks again after a standstill past the limit.
+//
+// Negative control: a process that may cancel until the statement_timeout does so here, and the
+// timeout ends the clean-up, which then does not count.
+func TestAStepNearItsStatementTimeoutIsLeftToIt(t *testing.T) {
+	t.Parallel()
+	for _, stops := range []bool{true, false} {
+		t.Run(fmt.Sprintf("its process has stopped: %v", stops), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openStoreWithALongStep(t)
+			s.searchIndexStepTimeout = 6 * time.Second
+			fake := clocktest.New(time.Unix(0, 0))
+			s.locking.Clock = fake
+			letGo := holdStepGate(t, s)
+			process, stop := context.WithCancel(ctx)
+			defer stop()
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.CompactSearchIndex(process, compactedIndex)
+				done <- err
+			}()
+			first := fake.AwaitArmed(t, "the step's first look", 1)[0]
+			pid := awaitStepAsleep(t, s)
+			if stops {
+				stop()
+				if err := testwait.Receive(t, "the process to stop beside its step", done); !errors.Is(err, context.Canceled) {
+					t.Fatalf("the step whose process stopped answered %v, want %v", err, context.Canceled)
+				}
+			}
+			built := buildElsewhere(t, s, pid)
+			awaitOlder(t, s, pid, searchIndexStepLastCancel(s.searchIndexStepTimeout))
+
+			if stops {
+				if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
+					t.Fatalf("near the step's statement_timeout another process answers %v, %v, want no cancel; the clean-up got to its end: %v", ended, err, cleanedUp(t, s))
+				}
+			} else {
+				back := first.Add(s.searchIndexStepTimeout)
+				fake.Set(back)
+				testwait.UntilBeforeAnswer(t, "the look after the one that came back past the limit", "the step", done, func() (struct{}, bool) {
+					return struct{}{}, slices.Contains(fake.Armed(), back.Add(searchIndexStepLookInterval))
+				})
+			}
+			awaitAtStepGate(t, s, "the step to clean up")
+			awaitOlder(t, s, pid, searchIndexStepStatementTimeout(s.searchIndexStepTimeout)+time.Second)
+			letGo()
+			if !stops {
+				if err := testwait.Receive(t, "the step to end", done); !errors.Is(err, ErrSearchIndexStepCut) {
+					t.Errorf("the step answered %v, want %v", err, ErrSearchIndexStepCut)
+				}
+			}
+			if err := testwait.Receive(t, "the build to end", built); err != nil {
+				t.Errorf("the build beside the step: %v", err)
+			}
+			awaitStepLeaseFree(t, s)
+			if !cleanedUp(t, s) {
+				t.Error("the clean-up of the step did not get to its end")
+			}
+		})
+	}
+}
+
+// Another process ends only a step, and none that is past searchIndexStepLastCancel. An operator who took the lease for a REINDEX keeps it, though a build
 // waits for that session too.
 //
 // Negative controls: a query that asks for the lease alone cancels the operator's session, one that
 // asks for the name alone the session without the lease, and one that reads no time the step that
-// is past its statement_timeout.
-func TestAnotherProcessEndsOnlyAStepBeforeItsStatementTimeout(t *testing.T) {
+// is too old.
+func TestAnotherProcessEndsOnlyAStepBeforeItsLastCancel(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		what        string
@@ -433,7 +678,7 @@ func TestAnotherProcessEndsOnlyAStepBeforeItsStatementTimeout(t *testing.T) {
 		want        bool
 	}{
 		{what: "a step", name: true, lease: true, want: true},
-		{what: "a step past its statement_timeout", name: true, lease: true, limit: time.Millisecond},
+		{what: "a step past its last cancel", name: true, lease: true, limit: time.Second},
 		{what: "an operator's session with the lease of the steps", lease: true},
 		{what: "a session with the name of a step and no lease", name: true},
 	} {
@@ -444,6 +689,9 @@ func TestAnotherProcessEndsOnlyAStepBeforeItsStatementTimeout(t *testing.T) {
 			s.searchIndexStepTimeout = row.limit
 			pid, done := startLongStep(t, s, row.name, row.lease)
 			built := buildElsewhere(t, s, pid)
+			if row.limit > 0 {
+				awaitOlder(t, s, pid, searchIndexStepLastCancel(row.limit))
+			}
 			if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended != row.want {
 				t.Errorf("beside %s that a build waits for, a process answers %v, %v, want %v", row.what, ended, err, row.want)
 			}
@@ -463,48 +711,60 @@ func TestAnotherProcessEndsOnlyAStepBeforeItsStatementTimeout(t *testing.T) {
 	}
 }
 
-// A step runs on in PostgreSQL past the stop of its process, which cancels nothing. Its session keeps
-// the lease of the steps, so the step of the next process joins nothing meanwhile. The join is
+// A step runs on in PostgreSQL past the end of its process, which stopped and cancelled nothing or was
+// killed, though the server looks for clients that are gone and ends long transactions. Its session
+// keeps the lease of the steps, so the step of the next process joins nothing meanwhile. The join is
 // published and stands, although nobody reads its answer, and then the next process gets the lease.
 // The stand-in for bm25_compact_step waits for a lock that the test holds before it joins.
 //
-// Negative control: a step that ends with its process's context is cancelled at the stop, and leaves
-// its segments as they were.
-func TestAStepRunsOnPastItsProcesssStopAndItsJoinStands(t *testing.T) {
+// Negative controls: a step that ends with its process's context is cancelled at the stop, and leaves
+// its segments as they were; one that the server may end is gone after the kill.
+func TestAStepRunsOnPastItsProcesssEndAndItsJoinStands(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
-	})
-	before := oweAJoin(t, s, 0)
-	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
-	seedSearchItemsExec(t, s, "the stand-in", fmt.Sprintf(`create function stand_in.bm25_compact_step(index regclass) returns boolean
-		language plpgsql as $$ begin
-			perform pg_advisory_xact_lock(%d);
-			return public.bm25_compact_step(index);
-		end $$`, stepGate))
-	letGo := holdStepGate(t, s)
-	process, stop := context.WithCancel(ctx)
-	defer stop()
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.CompactSearchIndex(process, compactedIndex)
-		done <- err
-	}()
-	awaitAtStepGate(t, s, "the step to begin")
-	stop()
-	if err := testwait.Receive(t, "the process to stop beside its step", done); !errors.Is(err, context.Canceled) || errors.Is(err, ErrSearchIndexStepCut) {
-		t.Fatalf("the step whose process stopped answered %v, want %v and no cut", err, context.Canceled)
-	}
+	for _, killed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the process was killed: %v", killed), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openTestStoreWithPool(t, standInFirst)
+			before := oweAJoin(t, s, 0)
+			seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
+			seedSearchItemsExec(t, s, "the stand-in", fmt.Sprintf(`create function stand_in.bm25_compact_step(index regclass) returns boolean
+				language plpgsql as $$ begin
+					perform pg_advisory_xact_lock(%d);
+					return public.bm25_compact_step(index);
+				end $$`, stepGate))
+			letGo := holdStepGate(t, s)
+			process, kill := processOf(t, s)
+			living, stop := context.WithCancel(ctx)
+			defer stop()
+			done := make(chan error, 1)
+			go func() {
+				_, err := process.CompactSearchIndex(living, compactedIndex)
+				done <- err
+			}()
+			awaitAtStepGate(t, s, "the step to begin")
+			if killed {
+				kill()
+				if err := testwait.Receive(t, "the process to be gone", done); err == nil {
+					t.Fatal("the step whose process was killed answered no error")
+				}
+			} else {
+				stop()
+				if err := testwait.Receive(t, "the process to stop beside its step", done); !errors.Is(err, context.Canceled) || errors.Is(err, ErrSearchIndexStepCut) {
+					t.Fatalf("the step whose process stopped answered %v, want %v and no cut", err, context.Canceled)
+				}
+			}
+			outwaitTheServer(t, s)
 
-	awaitAtStepGate(t, s, "the step to run on")
-	if step, err := s.CompactSearchIndex(ctx, compactedIndex); !errors.Is(err, ErrSearchIndexStepHeld) {
-		t.Fatalf("beside the step that runs on, the next process's step answered %+v, %v, want %v", step, err, ErrSearchIndexStepHeld)
-	}
-	letGo()
-	awaitStepLeaseFree(t, s)
-	if after := compactionLevels(t, s); after.Levels[0] >= before.Levels[0] || after.Levels[1] <= before.Levels[1] {
-		t.Errorf("the step that ran on moved the segments from %v to %v, want its join to stand", before.Levels, after.Levels)
+			if step, err := s.CompactSearchIndex(ctx, compactedIndex); !errors.Is(err, ErrSearchIndexStepHeld) {
+				t.Fatalf("beside the step that runs on, the next process's step answered %+v, %v, want %v", step, err, ErrSearchIndexStepHeld)
+			}
+			letGo()
+			awaitStepLeaseFree(t, s)
+			if after := compactionLevels(t, s); after.Levels[0] >= before.Levels[0] || after.Levels[1] <= before.Levels[1] {
+				t.Errorf("the step that ran on moved the segments from %v to %v, want its join to stand", before.Levels, after.Levels)
+			}
+		})
 	}
 }
 
@@ -786,23 +1046,27 @@ func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
 // of events pass over it (textVersionsOpenWritersQuery): a row of the test's own shows that the
 // count sees one.
 //
-// Negative controls: a step that sets no statement_timeout reads the session's; a step that writes
-// a row counts 1.
+// Negative controls: a step that sets no statement_timeout, or lets the server end its session, reads
+// the session's; a step that writes a row counts 1.
 func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	migrated := openTestStore(t)
+	migrated := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "1s"
+		config.ConnConfig.RuntimeParams["transaction_timeout"] = "1h"
+	})
 	oweAJoin(t, migrated, 0)
 	s, _ := singleConnection(t, migrated)
-	const settings = `select current_setting('statement_timeout'), current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('application_name')`
+	const settings = `select current_setting('statement_timeout'), current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('application_name'),
+		current_setting('client_connection_check_interval') || ' ' || current_setting('transaction_timeout') || ' ' || current_setting('client_min_messages')`
 	const writtenRows = `select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint from pg_stat_xact_all_tables`
-	type bounds struct{ statement, lock, idle, name string }
+	type bounds struct{ statement, lock, idle, name, server string }
 	var before, inside, after bounds
-	if err := s.Pool.QueryRow(ctx, settings).Scan(&before.statement, &before.lock, &before.idle, &before.name); err != nil {
+	if err := s.Pool.QueryRow(ctx, settings).Scan(&before.statement, &before.lock, &before.idle, &before.name, &before.server); err != nil {
 		t.Fatal(err)
 	}
 	s.beforeSearchIndexStepCommit = func(ctx context.Context, tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, settings).Scan(&inside.statement, &inside.lock, &inside.idle, &inside.name); err != nil {
+		if err := tx.QueryRow(ctx, settings).Scan(&inside.statement, &inside.lock, &inside.idle, &inside.name, &inside.server); err != nil {
 			return err
 		}
 		var written, witness int64
@@ -820,10 +1084,10 @@ func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	if step, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !step.Ran {
 		t.Fatalf("the step answered %+v, %v, want a join", step, err)
 	}
-	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name); err != nil {
+	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name, &after.server); err != nil {
 		t.Fatal(err)
 	}
-	if want := (bounds{fmt.Sprintf("%.0fmin", searchIndexStepStatementTimeout(SearchIndexStepTimeout).Minutes()), "40s", "30s", SearchIndexStepApplicationName}); inside != want {
+	if want := (bounds{fmt.Sprintf("%.0fmin", searchIndexStepStatementTimeout(SearchIndexStepTimeout).Minutes()), "40s", "30s", SearchIndexStepApplicationName, "0 0 error"}); inside != want {
 		t.Errorf("the step ran under %+v, want %+v", inside, want)
 	}
 	if after != before || after.name == inside.name {
