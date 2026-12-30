@@ -136,7 +136,7 @@ func (k *KMS) logFingerprint(ctx context.Context, logger *slog.Logger, version s
 
 func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, secret GitHubAppKMSValue) error {
 	const what = "read the GitHub App a Cloud KMS key version signs for"
-	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/app", token, nil)
+	request, err := githubRequest(withMintCallLine(ctx, m.logger(), secret.AppID, 0), http.MethodGet, m.base()+"/app", token, nil)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}

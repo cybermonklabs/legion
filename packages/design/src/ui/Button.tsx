@@ -46,7 +46,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -65,7 +64,7 @@ export function PressButton({
   title,
   children,
   ...props
-}: Omit<PressProps, "variant"> &
+}: PressProps &
   (
     | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
     | {
@@ -93,8 +92,10 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            const form = type === "submit" ? event.currentTarget.form : null;
-            if (form !== null && !form.noValidate) form.reportValidity();
+            const { form, formNoValidate } = event.currentTarget;
+            if (type !== "submit" || form === null || formNoValidate) return;
+            if (Element.prototype.hasAttribute.call(form, "novalidate")) return;
+            HTMLFormElement.prototype.reportValidity.call(form);
             return;
           }
           onClick?.(event);
@@ -114,7 +115,7 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+export type ButtonProps = PressProps & { readonly children: string } & (
     | {
         readonly variant?: StandardButtonVariant;
         readonly icon?: IconName;
