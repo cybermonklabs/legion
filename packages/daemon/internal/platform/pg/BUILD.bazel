@@ -24,6 +24,7 @@ go_library(
         "sessionstore.go",
         "statement.go",
         "tx.go",
+        "ways_back.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],

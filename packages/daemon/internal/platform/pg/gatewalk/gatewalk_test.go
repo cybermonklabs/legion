@@ -46,11 +46,13 @@ var allowed = []string{
 	"internal/daemon: run uses store.OpenGated",
 	"internal/platform/pg: (*Pool).Ping uses AcquireUngated",
 	"internal/platform/pg: (*Pool).TakeEpoch uses AcquireUngated",
+	"internal/platform/pg: (*Pool).WaysBack uses MigrateUngated",
 	"internal/platform/pg: (*Pool).applyMigration uses MigrateUngated",
 	"internal/platform/pg: (*Pool).rawText uses AcquireUngated",
 	"internal/store: Open uses store.OpenGated",
 	"internal/store: OpenGated uses pg.Open",
 	"internal/store: concurrently uses ExecUngated",
+	"internal/waysback: (*runner).run uses pg.Open",
 }
 
 type use struct {

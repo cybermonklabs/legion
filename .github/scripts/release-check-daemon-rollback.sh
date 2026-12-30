@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version=${1:?previous published Legion version}
+# release-check-daemon-rollback.sh <previous> <candidate> [<reserved tag>]
+# <previous> is the previous published Legion version, such as 1.2.3 (its tag legion-v1.2.3), or the
+# 40-character commit of an earlier daemon image, such as the image a rollback returns to.
+previous_release=${1:?previous published Legion version or commit}
 candidate=${2:?candidate commit}
 reserved=${3:-}
 [[ $# -le 3 && $candidate =~ ^[0-9a-f]{40}$ ]]
-[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+if [[ ! $previous_release =~ ^[0-9a-f]{40}$ && ! $previous_release =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "The previous daemon release $previous_release is neither a version such as 1.2.3 nor a 40-character commit." >&2
+  exit 1
+fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 
 if [[ $(git rev-parse HEAD) != "$candidate" ]]; then
@@ -20,15 +26,23 @@ if [[ -n $reserved ]]; then
     exit 1
   fi
 fi
-if [[ $version == 0.0.0 ]]; then
+if [[ $previous_release == 0.0.0 ]]; then
   echo 'There is no previous published daemon release.'
   exit 0
 fi
-previous_ref=refs/tags/legion-v$version
-previous_object=$(git show-ref --verify --hash -- "$previous_ref")
-previous=$(git rev-parse --verify "$previous_object^{commit}")
+if [[ $previous_release =~ ^[0-9a-f]{40}$ ]]; then
+  previous_ref=$previous_release
+  if ! previous=$(git rev-parse --verify --quiet --end-of-options "$previous_release^{commit}"); then
+    echo "The previous daemon release $previous_release is not a commit of this checkout." >&2
+    exit 1
+  fi
+else
+  previous_ref=refs/tags/legion-v$previous_release
+  previous_object=$(git show-ref --verify --hash -- "$previous_ref")
+  previous=$(git rev-parse --verify "$previous_object^{commit}")
+fi
 if ! git merge-base --is-ancestor "$previous" "$candidate"; then
-  echo "Published daemon $previous_ref ($previous) is not an ancestor of the image commit $candidate." >&2
+  echo "The previous daemon release $previous_ref ($previous) is not an ancestor of the image commit $candidate." >&2
   exit 1
 fi
 path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'

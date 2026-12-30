@@ -62,23 +62,37 @@ For each such migration, in that order, it prints a line `-- <migration>` and th
 It reads the store and runs nothing.
 It refuses with `<tag> holds no store migration` where `<tag>` names no release, and it stops with `no migration of this checkout has version <version>` where the store recorded a migration that the checkout does not hold: the store ran a newer release, so check out that one.
 
+**The command that runs them.**
+`legiond ways-back`, run with the image of the release the rollback leaves, runs in one transaction what steps 3 to 5 below run by hand: each procedure of "The SQL that belongs to no migration" whose entry applies, then the delete of the queued rows of each outbox kind the target release does not know, then the ways back the command above prints, in its order.
+It reads the database from `postgres_dsn` in the `legion.yaml` that `--config` names.
+It names the target release by a checkout that holds the whole history of main, `--repository <dir> --target <tag or commit>`, or by the manifest that `legiond ways-back manifest --repository <dir> --target <tag or commit>` printed from one, `--target-manifest <file>`, so a cluster Job with no checkout can run it.
+That manifest holds the target's migrations, the outbox kinds its daemon decodes, and for each procedure whether the target lacks the feature commit that procedure takes back; a shallow clone is refused.
+Before it writes anything, it refuses, and names what it refuses: a daemon that holds the lock of a project it takes back, a way back that holds `<PROJECT>`, an inner comment that marks an optional part, a way back of more than one transaction or with a statement that runs only outside one, a migration that carries no way back and whose header asks for a restore, the case of step 4, a version that the store recorded or the target holds and this release does not, and a file of `packages/daemon/internal/store` it has no rule for.
+Where a way back or a procedure refuses, the whole transaction rolls back, so the run changes nothing and the release the rollback leaves can start again.
+While it runs, it holds the lock of each project it takes back, so none of their daemons starts until it ends.
+Where a migration's way back runs, the procedures run for every project of the database, since the schema they share goes back; where none runs, `--project <key>` names each project that rolls back, and the procedures and the delete take that project's rows alone.
+`--plan` prints the migrations it would take back in their order, the projects, each procedure with its feature commit, the delete, each daemon it finds and each refusal, in a read-only transaction that takes no lock, so it is safe while the daemons run.
+It exits 0 when it is done or has nothing to do, 1 on an error such as a database it cannot reach or a manifest it cannot read, 2 on a usage error, and 3 on a refusal; with `--plan`, 3 says that a run would refuse.
+
 **How to run them.**
 
 1. Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
    Read "The SQL that belongs to no migration" below as well, and take here the steps its entries place while this release still runs, such as the Dispatch check that `attestation_record_way_back.sql` says to stop requiring before the daemon goes back.
-   The command prints none of those procedures, so this step is the only place a rollback meets them.
+   The command prints none of those procedures, and `legiond ways-back` takes none of the steps they place before the daemons stop, so this step is the only place a rollback meets those steps.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
 3. Run, with every daemon still stopped, each procedure of "The SQL that belongs to no migration" below whose entry applies to this rollback.
-   They belong to changes that carry no migration, so no header holds them and nothing prints them; run them before step 5 runs the first way back, unless their entry names another moment.
+   They belong to changes that carry no migration, so no header holds them and the command above does not print them; run them before step 5 runs the first way back, unless their entry names another moment.
    Then delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
    That delete comes second, and never first: a procedure above can couple the rows it takes to a rewrite in one transaction, as `attestation_record_way_back.sql` couples its `attestation_record` deletes to its `plan_record` rewrite, and a delete that took those rows before the transaction began would stay deleted when the rewrite failed.
+   `legiond ways-back` runs those procedures and that delete itself, in this order, in the transaction of step 5.
 
 4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
    The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out.
 
 5. Run each way back the command printed, and the block A of step 4 where it applies, in that order.
+   `legiond ways-back` runs them, in that order and in one transaction, with every daemon still stopped, and refuses by name a rollback that step 4 applies to; where it refuses, it changed nothing, so resolve what it names, or take this step by hand as the lines below say.
    Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) says.
    Run them separately unless their procedure requires a grouped transaction.
    The saved-workspace ways back require one transaction for their selected group blocks, not separate executions.
@@ -137,7 +151,10 @@ Each statement runs again with no error, and a second run changes nothing.
 
 *The SQL that belongs to no migration.*
 `packages/daemon/internal/store/` holds the procedures below beside the migrations.
-Each is a file an operator runs, not a way back of a migration, so nothing prints it: this list is where a rollback finds it.
+Each is a file that `legiond ways-back` or an operator runs, not a way back of a migration, so the command above does not print it: this list, and the table `Features` in `packages/daemon/internal/waysback/features.go` that the runner reads, are where a rollback finds it.
+An entry applies to a rollback where the target release lacks the change its procedure takes back: where the feature commit that `Features` names for the file is not an ancestor of the target's commit (`git merge-base --is-ancestor <feature> <target>` exits 1).
+Whether the target's checkout holds the file is no test of that: some files moved into `packages/daemon/internal/store/` long after their change, as `fee55f80` moved `plan_needs_way_back.sql`, `step_variant_way_back.sql`, `followed_topic_way_back.sql` and `check_look_way_back.sql` out of this guide on 2026-12-10, and `14bf4b8d` moved `deployment_roles_way_back.sql` out of `docs/rollbacks/` on 2026-12-29.
+The runner refuses a file of `packages/daemon/internal/store/` that `Features` does not name, unless `NotRollbackSQL` in the same file says it is no rollback's, as it says of `obsolete_holds_precheck.sql`, the read-only check before an upgrade past `20261223231252_obsolete_holds`.
 Print one for inspection with the project's key in place of `LEGION`, then run it:
 
 ```sh
@@ -220,8 +237,14 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   Then start the previous daemon with its matching plugin and worker image.
   This step is needed only when that previous daemon lacks the explicit `checkOpenedAt` request field.
 
+- `deployment_roles_way_back.sql`, for a rollback below the release that brought the roles of a deployment and the step phase (`20261130141605_deployment_roles`).
+  That release queues work for a role of the deployment, controller notices of a pod that such a role waits for (`pod-wait-held`), the role of a running step on each issue of a catch-up (`stepRole`), and state events that name either, and an earlier release knows neither those roles nor that phase.
+  Run it with the daemon of the project that rolls back stopped, before the earlier image is pinned.
+  It deletes that project's queued work for a role outside the six an earlier release knows, its `pod-wait-held` notices, its hook prompts of a move that leaves or reaches `step`, its state events that name `stepRole` or a claim of such a role, and its conflict notices to such a claim, and it takes `stepRole` off each issue of its queued catch-ups.
+
 *The procedures below are retired: a rollback from this release meets no row they take.*
 Each is kept because a checkout of an older release still holds it, and its own release's rollback still runs it from that checkout.
+`legiond ways-back` runs each of them where its entry of `Features` applies, and finds no row to take.
 `stalled_merge_way_back.sql` takes `stalledMerges` off a queued controller tick; this release writes no such key (`record.ControllerTick` has none) and `20261228153529_admission_timer_notices_dropped` takes it off every queued tick it found, so no row of this release can carry it.
 `stacked_carry_read_way_back.sql` deletes queued `stacked_carry_read` rows; that kind is retired, and this release refuses such a row as an `unknown kind` (`record`'s outbox decode).
 `packages/daemon/internal/store/forward_merge_carry_way_back.sql` is gone: it, its test, its page and the `carry` key it took went together with the move of Legion scheduling to Dispatch tasks, and `20261228153512_github_read_rows_removed` deletes every queued `forward_merge_read` row whatever it carries.

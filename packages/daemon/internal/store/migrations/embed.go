@@ -67,6 +67,12 @@ func wayBack(all []Migration, version int) (string, error) {
 	return "", fmt.Errorf("no migration has version %d", version)
 }
 
+// WayBackOf returns the way back the last paragraph of migration's header holds, or an error that
+// wraps ErrNoWayBack where the header says the migration carries none.
+func WayBackOf(migration Migration) (string, error) {
+	return wayBackOf(migration)
+}
+
 func wayBackOf(migration Migration) (string, error) {
 	var paragraph []string
 	for line := range strings.SplitSeq(migration.SQL, "\n") {
@@ -154,6 +160,11 @@ func load(fsys fs.FS, check func(map[int]string) error) ([]Migration, error) {
 		return nil, err
 	}
 	return all, nil
+}
+
+// VersionOf reads the version of a migration file's name, <version>_<slug>.up.sql.
+func VersionOf(name string) (int, error) {
+	return versionOf(name)
 }
 
 func versionOf(name string) (int, error) {

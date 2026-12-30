@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+    `legiond ways-back`, run with the image of the release a rollback leaves, takes the daemon's
+    database back to an earlier release in one transaction: the procedures of
+    packages/daemon/internal/store whose feature commit the target lacks, once for each project,
+    then the delete of queued outbox rows of kinds the target does not know, then the way back of
+    each migration the store recorded and the target does not hold, newest first by what the store
+    recorded. It names the target by a checkout (`--repository DIR --target REV`) or by the manifest
+    `legiond ways-back manifest` prints (`--target-manifest FILE`). Before any write it refuses, by
+    name, a daemon that holds a project's lock, a way back with `<PROJECT>`, an optional block or
+    more than one transaction, a migration whose header asks for a restore, and a store SQL file it
+    has no rule for; a way back that refuses rolls the whole transaction back. `--plan` prints what
+    a run would do and changes nothing. It exits 0 when done, 1 on an error, 2 on a usage error and
+    3 on a refusal. The release job's daemon rollback check also takes a previous commit in place
+    of a version.
+time: 2026-12-30T19:38:14Z
+custom:
+    Issue: INFRA-10310

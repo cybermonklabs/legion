@@ -1,9 +1,41 @@
 package waysback
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
+
+func TestOfTheReleasesMigrationsOnlyTheTwoOneWayMigrationsAskForARestore(t *testing.T) {
+	t.Parallel()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var none, asking []string
+	for _, migration := range all {
+		if _, err := migrations.WayBackOf(migration); !errors.Is(err, migrations.ErrNoWayBack) {
+			continue
+		}
+		none = append(none, migration.Name)
+		if _, asks := asksForRestore(migration.SQL); asks {
+			asking = append(asking, migration.Name)
+		}
+	}
+	if len(none) == 0 {
+		t.Fatal("UNKNOWN: no embedded migration carries no way back, so the test read no header")
+	}
+	// 0033's header has the database restored from the dump taken before the upgrade, and
+	// 20261105231916's says going back needs the database restored from a backup. Each other header
+	// that names a restore names one of a pod's bundle, of an ask or of a claim, or says that going
+	// back needs no restore.
+	if want := []string{"0033_tree_lifecycle.up.sql", "20261105231916_production_check_role_and_wake.up.sql"}; !slices.Equal(asking, want) {
+		t.Fatalf("of %d migrations that carry no way back, %q ask for a restore by the runner's reading; want %q", len(none), asking, want)
+	}
+}
 
 func TestTheRunnerTakesTheBeginAndCommitOffAWayBackAndKeepsWhatItRuns(t *testing.T) {
 	t.Parallel()
