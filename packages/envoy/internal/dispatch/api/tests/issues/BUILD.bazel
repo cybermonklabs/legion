@@ -407,3 +407,9 @@ test_parts(
         "norace_test",
     ],
 )
+
+# keep
+exports_files(
+    ["projection_sql_guard_test.go"],
+    visibility = ["//packages/envoy/internal/dispatch/eventidtest:__pkg__"],
+)

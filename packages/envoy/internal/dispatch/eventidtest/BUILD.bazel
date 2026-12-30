@@ -19,8 +19,19 @@ go_library(
 go_test(
     name = "eventidtest_test",
     srcs = [
+        "equivalence_inputs_test.go",
+        "equivalence_test.go",
         "parse_test.go",
         "walk_test.go",
     ],
+    data = [
+        "//packages/envoy/internal/dispatch/api/tests/issues:projection_sql_guard_test.go",
+        "//packages/envoy/internal/dispatch/store:sqlfunctions_test.go",
+    ],  # keep
     embed = [":eventidtest"],
+    services = ["postgres_dispatch"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
 )

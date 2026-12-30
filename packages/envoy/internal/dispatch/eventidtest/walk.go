@@ -46,6 +46,7 @@ func Walk(sql string, visitor Visitor) error {
 // A zero ParseCache is ready to use. Use the cache from one goroutine at a time.
 type ParseCache struct {
 	sql, routines parsedTrees
+	readNodes     nodeReader
 }
 
 // Walk reads sql as Walk does, reusing immutable parse trees for nested text.

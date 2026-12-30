@@ -347,3 +347,9 @@ go_control_test(
 
 # keep
 request_role_tests()
+
+# keep
+exports_files(
+    ["sqlfunctions_test.go"],
+    visibility = ["//packages/envoy/internal/dispatch/eventidtest:__pkg__"],
+)
