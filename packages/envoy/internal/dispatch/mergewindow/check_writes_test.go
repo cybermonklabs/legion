@@ -158,7 +158,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 	}{
 		{name: "held_by_the_pull_request_it_frees", pFile: "s.txt", hold: "Held by #2"},
 		{name: "waiting_for_the_queue_cap_place_it_takes", pFile: "p.txt", queueCap: 1, hold: "Waiting for the queue cap: "},
-		{name: "not_judged_against_the_pull_request_it_frees", pFile: "s.txt", unanswered: true, hold: "Not judged: the conflict of #1 with #2"},
+		{name: "not_judged_against_the_pull_request_it_frees", pFile: "s.txt", unanswered: true, hold: "Not judged: #1 waits for its conflict with #2"},
 		{name: "held_after_its_first_success_lost_its_answer", pFile: "s.txt", lostAnswer: true, hold: "Held by #2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

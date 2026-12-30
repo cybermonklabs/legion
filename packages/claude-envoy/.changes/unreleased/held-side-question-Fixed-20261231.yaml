@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A side question (BTW) that Claude Code left open because a hook still checked another message now
+  tells the person that it did not run and to ask it again. Before, they read an internal error.
+time: 2026-12-31T05:00:00Z
+custom:
+  Issue: INFRA-8612

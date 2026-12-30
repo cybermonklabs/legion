@@ -679,3 +679,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_overlap",
+    size = "small",
+    srcs = ["src/host/store-hold.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/store-hold.test.ts", "-t", "'calls that overlap count once'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "overlap"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

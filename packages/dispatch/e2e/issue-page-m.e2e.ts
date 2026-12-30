@@ -3225,7 +3225,7 @@ test("the People section counts the subscribed agents and requests the unsubscri
 
       await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
       await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-      await expect(listed).toContainText("No released agent program can confirm this yet");
+      await expect(listed).toContainText("the agent's program has not confirmed it yet");
       await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>

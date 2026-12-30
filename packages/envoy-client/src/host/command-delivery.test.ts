@@ -427,14 +427,9 @@ describe("guarded command start", () => {
     const records = store.open();
     const observed: ConfirmedHostRecords = {
       ...records,
-      async append(binding, batch) {
-        const result = await records.append(binding, batch);
-        if (
-          result.kind === "committed" &&
-          batch.some((record) => record.kind === "command-state")
-        ) {
-          order.push("reserved");
-        }
+      async appendIf(...start) {
+        const result = await records.appendIf(...start);
+        if (result.kind === "committed") order.push("reserved");
         return result;
       },
     };
@@ -514,9 +509,9 @@ describe("a command is decided where it starts", () => {
     const coordinator = createDeliveryCoordinator({
       records: {
         ...records,
-        async append(binding, batch) {
-          if (batch.some(({ kind }) => kind === "command-state")) await savingStart();
-          return await records.append(binding, batch);
+        async appendIf(...start) {
+          await savingStart();
+          return await records.appendIf(...start);
         },
       },
       now: () => T0,
@@ -607,6 +602,33 @@ describe("a command is decided where it starts", () => {
       expect({ launches, recovered }).toEqual({ launches: 0, recovered: ["result-not-known"] });
     }
   );
+
+  test("a process that read the records before another one started the command does not run it", async () => {
+    const { store, waiting } = await opened();
+    const records = store.open();
+    const before = await records.read(BINDING);
+    expect(await waiting(PERSON).start()).toBe("runs");
+    let launches = 0;
+    let recoveries = 0;
+    await createDeliveryCoordinator({
+      records: { ...records, read: async () => before },
+      now: () => T0,
+    }).deliver({
+      binding: BINDING,
+      identity: PERSON,
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
+      recoverCommand: () => {
+        recoveries += 1;
+        return immediate(answer);
+      },
+    }).effect;
+    expect({ launches, recoveries }).toEqual({ launches: 0, recoveries: 1 });
+    expect(store.raw.filter((row) => row.includes('"state":"started"'))).toHaveLength(1);
+  });
 
   test("a copy that the coordinator starts itself is recovered where another one starts first", async () => {
     const { coordinator, waiting } = await opened();
