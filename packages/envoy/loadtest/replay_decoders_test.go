@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -90,6 +91,7 @@ func decodeRecords() map[string]decodeRecord {
 		"main.servedArtifact":               {servedArtifact{}, "a row of an issue's artifact listing", goType(model.Artifact{})},
 		"main.servedArtifactBlock":          {servedArtifactBlock{}, "a block of GET /api/v1/artifacts/{id}/blocks", goType(model.ArtifactBlock{})},
 		"main.servedAsk":                    {servedAsk{}, "an ask", goType(model.Ask{})},
+		"main.servedSubscriber":             {servedSubscriber{}, "a row of a document's or an issue's subscribers", goType(core.Subscriber{})},
 		"main.stubEmbedRequest":             {stubEmbedRequest{}, "the body Dispatch's Azure client sends (Azure's embeddings request)", goType(embed.AzureEmbedRequest{})},
 	}
 }

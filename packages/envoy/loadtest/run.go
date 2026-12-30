@@ -1467,7 +1467,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
 	if cfg.replay == nil {
 		if err := st.writeWindowRequests(); err != nil {
-			return fmt.Errorf("write window-requests.txt: %w", err)
+			return fmt.Errorf("write %s: %w", windowRequestsFile, err)
 		}
 	}
 	end := readPGClock(context.Background(), cfg.ep.pg)
@@ -2360,8 +2360,10 @@ func (st *step) takeRequestSlot() bool {
 	return false
 }
 
+const windowRequestsFile = "window-requests.txt"
+
 func (st *step) writeWindowRequests() (err error) {
-	f, err := os.Create(filepath.Join(st.cfg.out, "window-requests.txt"))
+	f, err := os.Create(filepath.Join(st.cfg.out, windowRequestsFile))
 	if err != nil {
 		return err
 	}

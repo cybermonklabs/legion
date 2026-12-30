@@ -34,7 +34,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 	{"the pods' whole specifications, with their settings", []string{podsWindowStartFile, podsWindowEndFile, "pods-watch.*"}},
 	{"statement texts", []string{pgStatementsFileName, "index-upkeep.json", "neighbour-profile.json"}},
 	{"ids of what the copy holds", []string{conditionalPrimeFile, openDocsListsDocs, openDocsListsFallback, "phase-rooms", effectsInputFile, lostPairsName,
-		prSubscribersFile, prewindowRoomsFile, "relay-frames.csv", "roster-sessions.json"}},
+		prSubscribersFile, prewindowRoomsFile, "relay-frames.csv", "roster-sessions.json", routeSeedIDsFile, seedReadersFile, windowRequestsFile}},
 	{"the words of an error or of a refusal", []string{"accept-backlog.json", "cgroup.json", "cgroup.jsonl", githubFakeFile, mergesFile, "phase-probes", "samples.json", "step-failed.json"}},
 	{"a process's profile", []string{cpuProfileFileName, "goroutines*.txt", "heap*.pprof", "heap*.txt"}},
 	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-top-up-*", "schedule", "search-profile-*", "webhook-rates.json"}},

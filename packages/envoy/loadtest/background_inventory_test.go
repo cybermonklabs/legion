@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -19,109 +20,63 @@ import (
 
 const serverCommand = "../cmd/dispatch"
 
+// serverStartLoops names the loop of each start of background work in the server's package that is
+// no job of its job table.
 var serverStartLoops = map[string]string{
-	"startPprof: server.Close":                                           "pprof",
-	"startPprof: server.Serve":                                           "pprof",
-	"startServing: server.Serve":                                         "HTTP server",
-	"closeNATSOnExit: closeClient":                                       "shutdown",
-	"shutdown: server.Shutdown":                                          "shutdown",
-	"closePool: pool.Close":                                              "shutdown",
-	"endCIVerifyWatch: bus.Bounded":                                      "shutdown",
-	"healthzHandler: fileStore.Healthy":                                  "/healthz file store probe",
-	"serve: processes.RunPrune":                                          "registry prune",
-	"startAnnouncer: state.announcer.Run":                                "startup announcer",
-	"connectMessageBus: presence.follow":                                 "NATS stream presence",
-	"configureRuntime: receipts.Run":                                     "GitHub call receipts",
-	"configureRuntime: commitStampListener().Run":                        "commit stamps",
-	"configureRuntime: liveDelivery.SendCommits":                         "commit stamps",
-	"startIssuers: state.signIn.Run":                                     "sign-in discovery",
-	"startIssuers: state.serviceTokens.Run":                              "service token discovery",
-	"startOutbox: running.Run":                                           "outbox publisher",
-	"prepareServer: textversions.Run":                                    "keyword fill",
-	"prepareServer: embedqueue.RunCounts":                                "search coverage counts",
-	"prepareServer: state.shares.Run":                                    "database time shares",
-	"startPush: push.NewSender().Run":                                    "push sender",
-	"startEmbeddingQueue: embedqueue.Run":                                "embedding queue",
-	"startKeepWarm: embed.KeepWarm":                                      "embedding keep-warm",
-	"startSearchIndexBuild: api.RunSearchIndexBuild":                     "search index build",
-	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":            "search index build",
-	"startStoreLoops: api.RunIndexRetirement":                            "index retirement",
-	"startStoreLoops: schemanodes.Installer.Run":                         "schema installer",
-	"startStoreLoops: api.RunMeaningVectorsFill":                         "meaning vectors fill",
-	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":       "meaning vector index build",
-	"startStoreLoops: api.RunMeaningVectorPrewarm":                       "meaning vector prewarm",
-	"startStoreLoops: api.RunSearchItemsWorker":                          "search items worker",
-	"startStoreLoops: api.RunFileTextExtractor":                          "file text extractor",
-	"startStoreLoops: api.RunSearchWordCountsFill":                       "search word counts walk",
-	"startStoreLoops: api.RunBM25CountsFill":                             "BM25 counts fill",
-	"startStoreLoops: api.RunSearchIndexCompaction":                      "search index compaction",
-	"startStoreLoops: sampler.Run":                                       "database sampler",
-	"startStoreLoops: sizes.Run":                                         "table sizes",
-	"startStoreLoops: sizes.RunOn":                                       "table sizes",
-	"startLateBackgroundLoops: api.RunDeliveryResume":                    "delivery resume",
-	"serve: embedqueue.RunReport":                                        "search coverage report",
-	"startStoreLoops: mergewindow.RunJournalPrune":                       "merge window journal prune",
-	"startStoreLoops: documentService.RunSettlementResumption":           "settlement resumption",
-	"startStoreLoops: runRoomSync":                                       "room sync",
-	"prepareServer: state.listenerHub.Run":                               "listener hub",
-	"startStoreLoops: documentService.RunSchemaAdmission":                "schema admission",
-	"startStoreLoops: api.RunSearchTermStatsRefresh":                     "term statistics refresh",
-	"startStoreLoops: documentService.RunTaskProgressReconciliation":     "task progress reconciliation",
-	"startStoreLoops: documentService.RunReferenceExcerptReconciliation": "reference excerpt reconciliation",
-	"startStoreLoops: documentService.RunCompactionSweep":                "compaction sweep",
-	"startTextTreeFill: texttreefill.Run":                                "display tree fill",
-	"startStoreLoops: hnswfreeze.Worker.Run":                             "HNSW freeze",
-	"startStoreLoops: documentService.RunEditNotices":                    "edit notices",
-	"startStoreLoops: documentService.RunBlockIndexReconciliation":       "block index reconciliation",
-	"startStoreLoops: documentService.RunBlockIndexReconciliationOnWake": "block index reconciliation",
-	"startStoreLoops: documentService.RunRefsFormsReconciliation":        "refs forms reconciliation",
-	"startStoreLoops: decisionStep.Run":                                  "decision step",
-	"serve: decisionStep.Run":                                            "decision step",
-	"startBootRepairs: job.run":                                          "issue ask repair",
-	"startBootRepairs: runBootRepairs":                                   "boot repairs",
-	"serve: database.MigrateDeferredIndexes":                             "deferred index build",
-	"openStepDatabase: openServerStore":                                  "database open",
-	"openDatabase: startup.gate.poll":                                    "readiness gate",
-	"startPrivateProjects: privateprojects.Writer.Run":                   "private projects bucket",
-	"startGitHubLoops: gitHubReadCopy.Run":                               "GitHub reads copy",
-	"startGitHubLoops: sweeper.Run":                                      "webhook redelivery sweep",
-	"startGitHubLoops: startup.runLegacyCIPolling":                       "CI serving mode watch",
-	"runLegacyCIPolling: duty.RunLeased(r.Pass)":                         "CI reconcile",
-	"runLegacyCIPolling: duty.RunWoken(r.Verify)":                        "CI verify",
-	"startGitHubLoops: duty.RunWoken(mergeReads)":                        "merge-state reader",
-	"startGitHubLoops: window.Run":                                       "merge window reconcile",
-	"startGitHubLoops: bot.Run":                                          "merge bot",
-	"startGitHubLoops: mergewindow.Run":                                  "merge window",
-	"startGitHubLoops: mergecancel.Worker.Run":                           "merge-group cancel",
-	"startGitHubLoops: architecture.Run":                                 "architecture import",
-	"startGitHubLoops: runRateReading":                                   "GitHub rate reading",
-	"startGitHubLoops: githubRatePass().RunEvery":                        "GitHub rate messages",
-	"startDelivery: reconcile.Run":                                       "delivery reconcile",
-	"startDelivery: delivery.RunDeployFanOut":                            "deploy fan-out",
-	"startDelivery: delivery.StartIntakes":                               "delivery intakes",
-	"startDelivery: legion.StartIntake":                                  "Legion state intake",
-	"startDelivery: delivery.StartDedicatedCIIntake":                     "CI intake",
-	"startLateBackgroundLoops: background.RunGitHubSnippetEvictions":     "GitHub snippet evictions",
-	"startLateBackgroundLoops: api.RunSuggestionOutcomeSweep":            "suggestion outcome sweep",
-	"startLateBackgroundLoops: background.RunCheckStates":                "check states settler",
-	"startLateBackgroundLoops: legionfacts.Run":                          "Legion facts",
-	"startLateBackgroundLoops: api.RunMaintenanceSweep":                  "maintenance sweep",
-	"startLateBackgroundLoops: refs.KeptCounts.Run":                      "kept backlink counts",
-	"startEventStoreMigrations: runEventStore":                           "ClickHouse event store",
-	"joinRegistry: processes.Register":                                   "registry heartbeat",
-	"prepareServer: routes.New":                                          "test hook listener",
-	"newDocumentService: docs.New":                                       "compaction sweep",
-	"gatedDocumentService: docs.New":                                     "compaction sweep",
-	"connectMessageBus: bus.Connect":                                     "NATS connection upkeep",
-	"connectMessageBus: bus.Dial":                                        "NATS connection upkeep",
-	"connectMessageBus: agentstream.NewNATS":                             "NATS connection upkeep",
-	"startDelivery: bus.Connect":                                         "NATS connection upkeep",
-	"startPrivateProjects: envoybus.ConnectPrivateProjects":              "NATS connection upkeep",
-	"redeliverWebhooks: bus.Connect":                                     "NATS connection upkeep",
-	"runCIBackfill: bus.Connect":                                         "NATS connection upkeep",
-	"ciLaneControl: bus.Connect":                                         "NATS connection upkeep",
-	"ciReconciler: cistore.OpenWriter":                                   "NATS connection upkeep",
-	"webhookSweeper: redeliver.OpenState":                                "NATS connection upkeep",
+	"startPprof: server.Close":                              "pprof",
+	"startPprof: server.Serve":                              "pprof",
+	"startServing: server.Serve":                            "HTTP server",
+	"listen: listener.Close":                                "HTTP server",
+	"closeNATSOnExit: closeClient":                          "shutdown",
+	"connectMessageBus: closeNATSOnExit":                    "shutdown",
+	"shutdown: server.Shutdown":                             "shutdown",
+	"closePool: pool.Close":                                 "shutdown",
+	"endCIVerifyWatch: bus.Bounded":                         "shutdown",
+	"healthzHandler: fileStore.Healthy":                     "/healthz file store probe",
+	"configureRuntime: commitStampListener().Run":           "commit stamps",
+	"configureRuntime: liveDelivery.SendCommits":            "commit stamps",
+	"startBootRepairs: job.run":                             "issue ask repair",
+	"startBootRepairs: runBootRepairs":                      "boot repairs",
+	"openStepDatabase: openServerStore":                     "database open",
+	"openDatabase: startup.gate.poll":                       "readiness gate",
+	"startGitHubLoops: startup.runLegacyCIPolling":          "CI serving mode watch",
+	"startCIRecordRevisions: revisions.Run":                 "CI record revisions",
+	"runLegacyCIPolling: duty.RunLeasedFenced(r.Pass)":      "CI reconcile",
+	"runLegacyCIPolling: duty.RunWoken(r.Verify)":           "CI verify",
+	"startDelivery: delivery.StartIntakes":                  "delivery intakes",
+	"startDelivery: legion.StartIntake":                     "Legion state intake",
+	"startDelivery: delivery.StartDedicatedCIIntake":        "CI intake",
+	"joinRegistry: processes.Register":                      "registry heartbeat",
+	"prepareServer: routes.New":                             "test hook listener",
+	"newDocumentService: docs.New":                          "compaction sweep",
+	"gatedDocumentService: docs.New":                        "compaction sweep",
+	"connectMessageBus: bus.Connect":                        "NATS connection upkeep",
+	"connectMessageBus: bus.Dial":                           "NATS connection upkeep",
+	"connectMessageBus: agentstream.NewNATS":                "NATS connection upkeep",
+	"startDelivery: bus.Connect":                            "NATS connection upkeep",
+	"startPrivateProjects: envoybus.ConnectPrivateProjects": "NATS connection upkeep",
+	"redeliverWebhooks: bus.Connect":                        "NATS connection upkeep",
+	"runCIBackfill: bus.Connect":                            "NATS connection upkeep",
+	"ciLaneControl: bus.Connect":                            "NATS connection upkeep",
+	"ciReconciler: cistore.OpenWriter":                      "NATS connection upkeep",
+	"webhookSweeper: redeliver.OpenState":                   "NATS connection upkeep",
+	"startOutboxDial: dialOutbox":                           "NATS connection upkeep",
+	"dialOutbox: bus.DialReplyPath":                         "NATS connection upkeep",
+}
+
+// serverJobStarters are the methods of the server's job runner, each of which runs its last argument
+// as a job of the table jobs.
+var serverJobStarters = []string{"startJob", "startTrackedJob"}
+
+// serverJobLoops names the loop of a job that the server's table jobs calls by another name.
+var serverJobLoops = map[string]string{
+	"caller shares":             "database time shares",
+	"GitHub rate publisher":     "GitHub rate messages",
+	"private projects":          "private projects bucket",
+	"embedder keep-warm":        "embedding keep-warm",
+	"merge-state reads":         "merge-state reader",
+	"event store migrations":    "ClickHouse event store",
+	"deferred index migrations": "deferred index build",
 }
 
 var serverLeaseLoops = map[string]string{
@@ -156,13 +111,15 @@ var serverLeaseLoops = map[string]string{
 	"delivery resume":                      "delivery resume",
 }
 
-func serverLeases(dir string) (map[string][]string, error) {
+// serverJobs reads the server's table jobs: where each job stands, by its name, and where each lease
+// caller that a row lists stands. A row that takes its lease callers from a function lists none here.
+func serverJobs(dir string) (named map[string]string, leases map[string][]string, err error) {
 	fset := token.NewFileSet()
 	files, err := gosource.ParseDir(fset, dir, gosource.BuildSelected)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	leases := map[string][]string{}
+	named, leases = map[string]string{}, map[string][]string{}
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
 			spec, ok := node.(*ast.ValueSpec)
@@ -185,18 +142,23 @@ func serverLeases(dir string) (map[string][]string, error) {
 					err = fmt.Errorf("%s: a row of jobs is not a job with its name, roles, lease callers and duties", at)
 					return false
 				}
+				var name string
+				if name, err = literalString(job.Elts[0]); err != nil {
+					err = fmt.Errorf("%s: the name of a job: %w", at, err)
+					return false
+				}
+				if was, twice := named[name]; twice {
+					err = fmt.Errorf("%s: the job %q stands at %s too", at, name, was)
+					return false
+				}
+				named[name] = at
 				callers, listed := job.Elts[2].(*ast.CompositeLit)
 				if !listed {
 					continue
 				}
 				for _, caller := range callers.Elts {
-					lit, literal := caller.(*ast.BasicLit)
-					if !literal || lit.Kind != token.STRING {
-						err = fmt.Errorf("%s: jobs names a lease caller by something other than a string literal", at)
-						return false
-					}
-					var name string
-					if name, err = strconv.Unquote(lit.Value); err != nil {
+					if name, err = literalString(caller); err != nil {
+						err = fmt.Errorf("%s: a lease caller of a job: %w", at, err)
 						return false
 					}
 					leases[name] = append(leases[name], at)
@@ -205,7 +167,15 @@ func serverLeases(dir string) (map[string][]string, error) {
 			return true
 		})
 	}
-	return leases, err
+	return named, leases, err
+}
+
+func literalString(expr ast.Expr) (string, error) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", fmt.Errorf("%T is no string literal", expr)
+	}
+	return strconv.Unquote(lit.Value)
 }
 
 var backgroundDrains = []struct {
@@ -239,7 +209,7 @@ func inventoryClasses() map[string][]string {
 
 func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 	t.Parallel()
-	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand)
+	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand, serverJobStarters...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,9 +242,21 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 			t.Errorf("serverStartLoops names %s (%s), which no start of %s holds", key, loop, serverCommand)
 		}
 	}
-	leases, err := serverLeases(serverCommand)
+	jobs, leases, err := serverJobs(serverCommand)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(jobs) < 50 {
+		t.Fatalf("UNKNOWN: %s holds %d jobs by this reading, so the reading missed its table jobs", serverCommand, len(jobs))
+	}
+	for name, at := range jobs {
+		loop := cmp.Or(serverJobLoops[name], name)
+		started[loop] = append(started[loop], at)
+	}
+	for name, loop := range serverJobLoops {
+		if jobs[name] == "" {
+			t.Errorf("serverJobLoops names the job %q (%s), which the table jobs of %s does not hold", name, loop, serverCommand)
+		}
 	}
 	if len(leases) < len(serverLeaseLoops)/2 {
 		t.Fatalf("UNKNOWN: %s reserves %d leases by this reading, under half of the %d serverLeaseLoops names, so the reading missed them", serverCommand, len(leases), len(serverLeaseLoops))

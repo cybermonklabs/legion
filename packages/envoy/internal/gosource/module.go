@@ -11,7 +11,10 @@ import (
 	"strings"
 )
 
-func BackgroundStarts(root, module, dir string) ([]Start, error) {
+// BackgroundStarts is every start of background work in the Go package at dir outside the jobs that
+// the methods jobStarters names start (StartOptions): its goroutines, and its calls of functions of
+// module, whose source is at root, that leave a goroutine running.
+func BackgroundStarts(root, module, dir string, jobStarters ...string) ([]Start, error) {
 	fset := token.NewFileSet()
 	files, err := ParseDir(fset, dir, BuildSelected)
 	if err != nil {
@@ -26,7 +29,7 @@ func BackgroundStarts(root, module, dir string) ([]Start, error) {
 		}
 		imports[file] = names
 	}
-	return Starts(fset, files, StartOptions{Goroutines: true, reaches: func(file *ast.File, call *ast.CallExpr) (string, error) {
+	return Starts(fset, files, StartOptions{Goroutines: true, JobStarters: jobStarters, reaches: func(file *ast.File, call *ast.CallExpr) (string, error) {
 		return calls.reaches(imports[file], call)
 	}})
 }

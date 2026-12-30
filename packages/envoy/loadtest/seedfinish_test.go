@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -187,11 +189,23 @@ func count(ran []string, sql string) int {
 	return n
 }
 
-func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
+func openServedDatabase(t *testing.T) *store.Store {
+	t.Helper()
 	db := storetest.Open(t)
+	if err := texttreefill.RecordBuild(t.Context(), db.Pool, "seed-finish-test"); err != nil {
+		t.Fatalf("record the build that serves the database: %v", err)
+	}
+	if _, err := texttreefill.FinishRows(t.Context(), db.Pool); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
+	db := openServedDatabase(t)
 	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
 	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
-		t.Fatalf("seed-finish waited for work that a migrated database does not owe: %v", err)
+		t.Fatalf("seed-finish waited for work that a database with its display trees filled does not owe: %v", err)
 	}
 	var recorder bool
 	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
@@ -201,7 +215,7 @@ func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 
 func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := openServedDatabase(t)
 	if _, err := db.Pool.Exec(t.Context(), `
 		create function refuse_a_bounded_delete() returns trigger language plpgsql as $$
 		begin

@@ -402,7 +402,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"HTTP server", "this process's listener (cmd/dispatch/shutdown.go's startServing): its work is the window's own requests, which the replay sends at its rate multiple"},
 	{"readiness gate", "polls the release prerequisites of a step-on process until its gate opens, then stops (cmd/dispatch/startup_database.go's openDatabase); per-process"},
 	{"database open", "retries the open of a step-on process's database until it opens, before the process serves (cmd/dispatch/readyz.go's openStepDatabase); per-process"},
-	{"deferred index build", "a step-off process's build of the optional indexes once it serves, which then stops; a step-on process runs none, since its migrate step built them (cmd/dispatch/startup_http.go's serve)"},
+	{"deferred index build", "a step-off process's build of the optional indexes once it serves, which then stops; a step-on process runs none, since its migrate step built them (cmd/dispatch/startup_http.go's startDeferredIndexMigrations)"},
 	{"boot repairs", "a boot pass with retries over the one-shot repairs, each of which counts finished on this process once done (cmd/dispatch/boot_repairs.go's startBootRepairs); this build's writes owe them nothing"},
 	{"private projects bucket", "keeps the NATS bucket of private project keys equal to the database's private projects, a pass at each event commit's wake and each interval (internal/dispatch/privateprojects/privateprojects.go's Writer.Run); its work is the project list, not the load"},
 	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go's closeNATSOnExit, shutdown and closePool) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/cireconcile.go's endCIVerifyWatch)"},
@@ -454,6 +454,11 @@ var backgroundOutLoops = []backgroundOut{
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go's startBootRepairs)"},
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go's RunJournalPrune): a row is owed only that long after its write, past any window"},
+	{"version pass", "packs the stored versions of the documents that a version's write marks, a pass each interval, only where DISPATCH_VERSION_PASS is not off (cmd/dispatch/startup_version_pass.go's startVersionPass): " +
+		"production's processes run with it off, and the copy's take production's value"},
+	{"comment list warm-up", "builds the answers of up to 200 issues' comment lists once, in the 30 seconds after this process starts and at half of its time (internal/dispatch/api/comment_list_warm.go's server.warmCommentLists), and then stops; per-process memory"},
+	{"event horizon observer", "reads the event log's safe horizon at an interval for the process's own gauge (internal/dispatch/api/metrics_horizon.go's server.observeHorizon); no write owes it an item"},
+	{"CI record revisions", "watches the CI records' bucket and keeps each record's revision in memory for the merge bot (cmd/dispatch/cireconcile.go's startCIRecordRevisions, internal/cistore/revisions.go's RecordRevisions.Run); per-process state"},
 	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored"},
 	{"merge window GitHub readiness repair", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
 		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +

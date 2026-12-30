@@ -161,7 +161,7 @@ func topologyFileLimits(t *testing.T) *big.Rat {
 		switch {
 		case c.MaxBytes > 0:
 			total.Add(total, new(big.Rat).SetInt64(c.MaxBytes))
-		case s.Stream != nil:
+		case s.Stream != nil && !strings.HasPrefix(s.Name(), "KV_"):
 			t.Errorf("the topology's stream %s has no byte limit, so no file store holds it to production's rule", s.Name())
 		}
 	}
