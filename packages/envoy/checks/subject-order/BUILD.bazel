@@ -59,18 +59,22 @@ _PACKAGES = [
 ) for name, arguments, data in [
     (
         "subject_order_test",
-        _PACKAGES,
+        ["./..."],
         [],
     ),
     (
         "subject_order_testhooks_test",
-        ["--build-tags=testhooks"] + _PACKAGES,
+        [
+            "--build-tags=testhooks",
+            "--disable=revive",
+        ] + _PACKAGES,
         [],
     ),
     (
         "subject_order_test_files_test",
         [
             "--tests",
+            "--disable=revive",
             "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
             "./internal/dispatch/asks/...",
         ],

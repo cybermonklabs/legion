@@ -1257,6 +1257,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- Production code imports no test support: revive's `imports-blocklist`, in the same `checks/subject-order/depguard.yml`, refuses the import in each non-test file of the Envoy module but those that it excepts.
+  It counts as test support each package whose import path holds an element that ends in `test`, a new one too, and each package that the file names.
+  A package of the server that only tests, CI or seeding use, and whose path holds no such element, is refused once the file names it, so name it there.
+  `exclude` names where the import may stand: test support itself, and the test, CI, seed and development programs that need it.
+  revive matches `exclude` against a file's absolute path, so each line starts at `/packages/envoy/`: a shorter one can match a folder above the checkout and switch the rule off with no message.
+  A file under the `testhooks` tag may import test support, so only the run without a tag, `subject_order_test`, has the rule on.
+  revive reads no file that carries Go's generated-code line, so a generator writes no import of test support.
+
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
