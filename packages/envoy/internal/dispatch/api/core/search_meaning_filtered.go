@@ -366,7 +366,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 		if filters&meaningFilterAuthor == 0 {
 			return ""
 		}
-		test := "(s." + store.SearchItemsAuthorIDSQL + ") = q.author_filter"
+		test := "(s." + store.FilteredPassAuthorIDSQL + ") = q.author_filter"
 		if !lead {
 			test = meaningVectorTestNeutral(test)
 		}
