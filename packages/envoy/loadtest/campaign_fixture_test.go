@@ -1346,7 +1346,7 @@ func (f *fakeCampaignTools) ImageDigest(_ context.Context, image, tag string) (s
 	return image + "-" + tag + testDigest, nil
 }
 
-func (f *fakeCampaignTools) UnruledTables(context.Context, string) ([]string, error) {
+func (f *fakeCampaignTools) UnruledTables(context.Context, string, string, string) ([]string, error) {
 	return f.unruled, nil
 }
 

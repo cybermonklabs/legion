@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,6 +246,79 @@ func TestCampaignDryRunOnTheSeedChoosesNoShapeAndSaysHowItsCheckEnded(t *testing
 			out := strings.Split(tc.out.String(), "\n")
 			if i := slices.IndexFunc(out, testClaimsAShape); i >= 0 {
 				t.Errorf("the dry run printed a claim of a chosen shape: %q", out[i])
+			}
+		})
+	}
+}
+
+// The two halves of the dry run are one run each, through every step. A second run would cost what the
+// first did and choose no shape, so only a void run is made again; and no half's missed limit ends the
+// dry run while the other half still goes on or waits for its place.
+func TestCampaignDryRunMakesEachShapesRunOnce(t *testing.T) {
+	t.Parallel()
+	const word = "dispatch://example/comment/first-passed"
+	both := []string{"ep-32-cache/first", "seed-shared/first"}
+	for _, c := range []struct {
+		name     string
+		shapes   int
+		places   int
+		alone    bool
+		outcomes map[string][]string
+		want     []string
+		stopped  string
+	}{
+		{name: "one shape", shapes: 1, places: 1, want: both[:1]},
+		{name: "one shape that goes alone, at its word", shapes: 1, places: 1, alone: true, want: both[:1]},
+		{name: "two shapes at once", shapes: 2, places: 2, want: both},
+		{name: "two shapes, one alone until its word", shapes: 2, places: 2, alone: true, want: both},
+		{name: "a missed limit while the other half runs", shapes: 2, places: 2, want: both,
+			outcomes: map[string][]string{"ep-32-cache/first": {"fail"}, "seed-shared/first": {"measures-late"}}},
+		{name: "a missed limit while the other half waits for its place", shapes: 2, places: 1, want: both, outcomes: map[string][]string{"ep-32-cache/first": {"fail"}}},
+		{name: "a void run", shapes: 2, places: 2, want: append(slices.Clone(both), "seed-shared/rerun"), outcomes: map[string][]string{"seed-shared/first": {"void-cpu"}}},
+		{name: "a missed limit in each half", shapes: 2, places: 2, want: both, stopped: "no candidate of the case meets",
+			outcomes: map[string][]string{"ep-32-cache/first": {"fail"}, "seed-shared/first": {"fail"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, c.outcomes)
+			table := testShapeTable()
+			shared, ep := testTableShapeAt(table, 0), testTableShapeAt(table, 5)
+			shared["name"] = "seed-shared"
+			table["shapes"], table["ladders"] = []any{ep, shared}[:c.shapes], map[string]any{"shared": []any{}, "alone": []any{}}
+			if c.shapes == 1 {
+				table["ladders"] = map[string]any{"alone": []any{}}
+			}
+			table["fleet"].(map[string]any)["places"] = c.places
+			table["fleet"].(map[string]any)["larger"].(map[string]any)["places"] = c.places
+			delete(table, "ladder_disk_limits")
+			start := append(dropFlags(testDryRunStart(tc.start), "-aprime-sql"), "-table", writeShapeTable(t, t.TempDir(), table),
+				"-first-wave-waits", table["shapes"].([]any)[c.shapes-1].(map[string]any)["name"].(string), "-one-recall-check", "-no-controls")
+			var exit exitStatusError
+			if c.alone {
+				if err := tc.run(append(start, "-first-alone", "ep-32-cache")...); !errors.As(err, &exit) || exit.status != campaignExitWaits {
+					t.Fatalf("the dry run ended with %v, want its wait for -first-passed; it printed:\n%s", err, &tc.out)
+				}
+				start = []string{"-state", tc.state, "-resume", "-first-passed", word}
+			}
+			err := tc.run(start...)
+			st := tc.stateNow()
+			runs := shapeJobs(st, 0)
+			slices.Sort(runs)
+			if !slices.Equal(runs, c.want) {
+				t.Errorf("the dry run made %v, want %v; it ended with %v and printed:\n%s", runs, c.want, err, &tc.out)
+			}
+			for _, j := range st.Jobs {
+				if j.Role == campaignRoleShape && !j.Judged {
+					t.Errorf("%s's %s run was not judged", j.Shape, j.Kind)
+				}
+			}
+			switch {
+			case c.stopped != "":
+				if !errors.As(err, &exit) || exit.status != campaignExitStopped || !strings.Contains(err.Error(), c.stopped) {
+					t.Errorf("the dry run whose halves both missed a limit ended with %v, want its stop by name", err)
+				}
+			case err != nil || st.Outcome == nil || st.Outcome.Ended == "" || st.Outcome.Named != "" || st.Outcome.Stopped != "":
+				t.Errorf("the dry run ended with %v and %+v, want it ended once each shape had its run", err, st.Outcome)
 			}
 		})
 	}
