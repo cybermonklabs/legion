@@ -29,6 +29,16 @@ It takes role sends within 15 minutes of an upgrade of the auth service, when it
 It loses them within the same time after the auth service goes back a release.
 At a stop it takes no new one and answers each that runs.
 
+The same guarded listener answers the role service on `envoy.roles.v1.pass.read`, in the same queue as the sends.
+It reads the claims and the holder's session from their leaders, keeps the caller's visibility, and answers a failed read as `unavailable`, never as no holder.
+The questions have their own grant, log and gauge, `envoy_listener_role_question_subscribed`: a refused question subscription leaves a granted send subscription standing and the listener ready.
+Each subscription confirms on its own after a reconnect.
+A confirmation that gets no answer keeps one retry loop, with a five-second pause and a ten-second bound shared by the NATS flush and its refusal callbacks.
+Stopping the listener cancels that loop.
+At each sign-in, and before each hand-over, the listener checks that the server still asks for a credential.
+Where it does not, the listener answers hand-overs as unavailable and logs that they have stopped until a guarded connection returns.
+Shutdown retires each subscription's current handle, including one restored after a connection replacement, before waiting for admitted requests.
+
 ## Core pieces
 
 - `packages/contracts`
@@ -890,6 +900,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
+| `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's questions who holds a role stands, 0 otherwise; independent of the sends subscription, and the log says why | maximum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |

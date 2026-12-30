@@ -1151,10 +1151,12 @@ The five grants:
   The machine id is in the listener's spelling, so `a.b` is `a%2Eb`.
   The context id is the hash of the scope that `natsgrant.RoleListenerScope` makes from the entry: every project, or the projects of an edge listener.
   The hub refuses a call under any other scope, so an edge listener cannot call for a project that its entry does not name.
-  The grant also asks for the info of each store of the role service, `$JS.API.STREAM.INFO.<stream>`, by which a listener learns whether the hub has it: `KV_envoy_role_groups`, `KV_envoy_role_groups_copy`, `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and `ENVOY_ROLE_MAILBOXES`.
-  It reads the messages of the first two, `$JS.API.STREAM.MSG.GET.<stream>`, which say who serves a role, and writes none of the six.
+  The grant also asks for the info of each store of the role service, `$JS.API.STREAM.INFO.<stream>`, by which a listener learns whether the hub has it: `KV_envoy_role_groups`, `KV_envoy_role_groups_copy`, `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and the four streams `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, named by `topology.RoleMailStream.Name`.
+  It reads the messages of the first two, `$JS.API.STREAM.MSG.GET.<stream>`, which say who serves a role, and writes none of these stores.
   No listener of this release makes one of these calls or reads.
   Upgrade the auth service before the listener that does.
+  Every listener's presence grant (`natsgrant.Presence`) also writes the exact shared key `$KV.envoy_presence._listeners`, named by `native.ListenersKey`, beside the session-presence writes of two tokens.
+  A host's shared user, the old shared login and Dispatch cannot write that key.
 
 - `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send` and of `envoy.roles.v1.pass.read`, each in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
 

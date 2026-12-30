@@ -358,16 +358,25 @@ func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			queue := cmp.Or(tc.queue, "live")
 			client := &Client{Conn: current}
-			client.subscriptions[coreSubscription] = recoverableSubscription{
-				transport: coreSubscription,
-				subject:   "notifications.>",
-				queue:     queue,
-				handler:   func(*nats.Msg) {},
+			client.coreSubscriptions = map[string]*recoverableSubscription{
+				"notifications.>": {transport: coreSubscription, subject: "notifications.>", queue: queue, handler: func(*nats.Msg) {}},
 			}
 			client.onAsyncError(tc.conn, tc.err)
-			if got := client.subscriptions[coreSubscription].refused; got != tc.want {
+			if got := client.coreSubscriptions["notifications.>"].refused; got != tc.want {
 				t.Fatalf("refused = %t after %v, want %t", got, tc.err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAReplacedConnectionsLateErrorDoesNotHideTheCurrentSubscriptionAnswer(t *testing.T) {
+	t.Parallel()
+	current := &nats.Conn{}
+	client := &Client{Conn: current}
+	refusal := fmt.Errorf("%w: Permissions Violation for Subscription to %q using queue %q", nats.ErrPermissionViolation, "roles.read", "listeners")
+	client.onAsyncError(current, refusal)
+	client.onAsyncError(&nats.Conn{}, nats.ErrSlowConsumer)
+	if client.coreAnswerConn != current || !sameError(client.coreAnswerError, refusal) {
+		t.Fatal("a retired connection replaced the current connection's recorded answer")
 	}
 }

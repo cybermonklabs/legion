@@ -78,7 +78,10 @@ func roleListenerPublishes(identity, contextID string) []string {
 		"$JS.API.STREAM.INFO.KV_envoy_role_leases",
 		"$JS.API.STREAM.INFO.KV_envoy_role_succession",
 		"$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
 	}
 }
 
@@ -173,7 +176,8 @@ func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
 }
 
 func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleService(t *testing.T) {
-	stores := []string{"KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "ENVOY_ROLE_MAILBOXES"}
+	stores := []string{"KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes",
+		"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3"}
 	readers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")

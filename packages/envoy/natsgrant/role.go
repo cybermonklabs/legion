@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // RoleServiceInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's connection. A
@@ -115,8 +116,10 @@ func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, e
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleLeasesBucket,
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,
-		jsAPI + "STREAM.INFO." + native.RoleMailboxStream,
 	})
+	for n := range topology.RoleMailStreams {
+		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+n.Name())
+	}
 	return built(grant), nil
 }
 

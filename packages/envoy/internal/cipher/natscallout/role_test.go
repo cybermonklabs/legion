@@ -729,7 +729,9 @@ var (
 	}
 	roleStoreLooks = []string{
 		"$JS.API.STREAM.INFO.KV_envoy_role_leases", "$JS.API.STREAM.INFO.KV_envoy_role_succession",
-		"$JS.API.STREAM.INFO.KV_envoy_role_outcomes", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
 	}
 )
 
@@ -738,7 +740,10 @@ func TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone(t *tes
 	refused := []string{
 		"$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.rest", "$KV.envoy_role_leases.INFRA.controller",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_role_leases", "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes", "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0", "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2", "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
 	}
 	for _, bucket := range []string{"KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		refused = append(refused, "$JS.API.STREAM.CREATE."+bucket, "$JS.API.STREAM.UPDATE."+bucket, "$JS.API.STREAM.DELETE."+bucket,
@@ -776,11 +781,12 @@ func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
 	const replies = "_INBOX_envoy.listener.example-hub.roles." + hubContext
 	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
 	rights := natsgrant.Permissions{
-		Publish: append([]string{
+		Publish: slices.Concat([]string{
 			"envoy.roles.v1.send.listener.example-hub." + hubContext, "envoy.roles.v1.claim.listener.example-hub." + hubContext,
 			"envoy.roles.v1.release.listener.example-hub." + hubContext, "envoy.roles.v1.read.listener.example-hub." + hubContext,
 			"envoy.roles.v1.holders.listener.example-hub." + hubContext,
-		}, roleGroupReads...),
+			"$KV.envoy_presence._listeners",
+		}, roleGroupReads, roleStoreLooks),
 		Subscribe: []string{replies + ".>"},
 	}
 	for _, row := range []struct {
@@ -807,6 +813,26 @@ func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
 					}
 					require.Equal(t, row.reaches, hub.receives(t, conn, replies+".>", "", replies+".reply"), "its replies")
 				})
+			}
+		})
+	}
+}
+
+func TestAListenersSharedPresenceGrantNamesOneExactSingleTokenKey(t *testing.T) {
+	t.Parallel()
+	hub := startRoleHub(t, natsgrant.Permissions{})
+	for _, caller := range listenerCallers {
+		t.Run(caller.name, func(t *testing.T) {
+			conn := hub.service(t, caller.account)
+			for _, row := range []struct {
+				subject string
+				writes  bool
+			}{
+				{"$KV.envoy_presence._listeners", true},
+				{"$KV.envoy_presence._read_service", false},
+				{"$KV.envoy_presence._another", false},
+			} {
+				require.Equal(t, row.writes, hub.publishes(t, conn, row.subject), row.subject)
 			}
 		})
 	}
