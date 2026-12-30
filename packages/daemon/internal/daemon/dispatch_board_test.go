@@ -77,6 +77,7 @@ type liveDispatch struct {
 	closeAsks         map[string][]dispatch.CloseRequest
 	closeRecords      map[string]dispatch.CloseRecord
 	closeRefusals     map[string][]liveCloseRefusal
+	verifiedCloses    map[string]bool
 	runReports        map[string]report.Receipt
 	workflows         map[string]dispatch.WorkflowSnapshot
 	taskPlans         map[string][]dispatch.TaskPlanWrite

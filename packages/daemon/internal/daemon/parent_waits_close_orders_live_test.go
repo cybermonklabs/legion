@@ -149,6 +149,8 @@ type closeOrder struct {
 
 func (o closeOrder) reopens() bool { return len(o.moves) > 0 }
 
+func (o closeOrder) todoReopen() bool { return o.reopens() && o.moves[len(o.moves)-1] == "todo" }
+
 type orderTree struct {
 	order       closeOrder
 	root, child string
@@ -245,6 +247,9 @@ func (p *parentWaitsTree) closeChild(tree *orderTree, holdParent bool) {
 		}
 		p.front.mu.Unlock()
 	}
+	if tree.order.todoReopen() {
+		p.board.verifyCloses(tree.child)
+	}
 	p.front.pass(tree.child, "original")
 	closed := p.waitClose(tree.child, "")
 	if !settledClose(closed) || closed.Expected <= tree.echo {
@@ -320,7 +325,10 @@ func (p *parentWaitsTree) launched(issue string, role claim.Role) []fake.Call {
 func (p *parentWaitsTree) finish(trees []*orderTree, control controlTree, restarted bool) {
 	p.t.Helper()
 	for _, tree := range trees {
-		if tree.order.reopens() {
+		switch {
+		case tree.order.todoReopen():
+			p.requestedWork(tree)
+		case tree.order.reopens():
 			p.closedAgain(tree)
 		}
 		testwait.Eventually(p.t, fmt.Sprintf("row %d: the declared consumer of %s started", tree.order.row, tree.child), func() bool {
@@ -348,25 +356,29 @@ func (p *parentWaitsTree) finish(trees []*orderTree, control controlTree, restar
 	if testwait.Holds(time.Second, 100*time.Millisecond, func() bool {
 		for _, tree := range trees {
 			takes, childTakes := p.front.takesOf(tree.root, "waiting"), p.front.takesOf(tree.child, "original")
+			requestedTakes := p.front.takesOf(tree.child, "requested")
 			childCloses := slices.DeleteFunc(p.front.closesOf(tree.child), func(asked treeClose) bool { return asked.Code != "" })
 			rootCloses := slices.DeleteFunc(p.front.closesOf(tree.root), func(asked treeClose) bool { return asked.Code != "" })
 			rootRefusals := slices.DeleteFunc(p.front.closesOf(tree.root), func(asked treeClose) bool { return asked.Code != "CLOSE_CHILD_OPEN" })
-			closes := 1
+			closes, requested := 1, 0
 			if tree.order.reopens() {
 				closes = 2
+			}
+			if tree.order.todoReopen() {
+				requested = 1
 			}
 			switch {
 			case len(takes) != 1 || !takes[0].Ready:
 				broken = fmt.Sprintf("row %d: the declared consumer of %s was taken %+v, want once while ready", tree.order.row, tree.child, takes)
 			case p.front.attempt(tree.root, "preceding") != tree.preceding:
 				broken = fmt.Sprintf("row %d: the preceding attempt of %s is %s, want %s kept", tree.order.row, tree.root, p.front.attempt(tree.root, "preceding"), tree.preceding)
-			case len(childTakes) != 1 || len(childCloses) != closes:
-				broken = fmt.Sprintf("row %d: %s's original task was taken %d times and Dispatch closed it %d times, want once and %d",
-					tree.order.row, tree.child, len(childTakes), len(childCloses), closes)
+			case len(childTakes) != 1 || len(requestedTakes) != requested || len(childCloses) != closes:
+				broken = fmt.Sprintf("row %d: %s's original task was taken %d times, its requested task %d times, and Dispatch closed it %d times, want once, %d and %d",
+					tree.order.row, tree.child, len(childTakes), len(requestedTakes), len(childCloses), requested, closes)
 			case len(rootCloses) != 1 || len(rootRefusals) != 1:
 				broken = fmt.Sprintf("row %d: Dispatch closed %s %d times and refused its close %d times, want once each", tree.order.row, tree.root, len(rootCloses), len(rootRefusals))
-			case len(p.launched(tree.root, claim.RoleTester)) != 1 || !restarted && len(p.launched(tree.child, claim.RoleImplementer)) != 1:
-				broken = fmt.Sprintf("row %d: %s's implementer started %d times and %s's tester %d times, want the tester once, and the implementer once where no restart relaunched its claim",
+			case len(p.launched(tree.root, claim.RoleTester)) != 1 || !restarted && len(p.launched(tree.child, claim.RoleImplementer)) != 1+requested:
+				broken = fmt.Sprintf("row %d: %s's implementer started %d times and %s's tester %d times, want the tester once, and the implementer once a task taken where no restart relaunched its claim",
 					tree.order.row, tree.child, len(p.launched(tree.child, claim.RoleImplementer)), tree.root, len(p.launched(tree.root, claim.RoleTester)))
 			}
 			if broken != "" {
@@ -381,7 +393,7 @@ func (p *parentWaitsTree) finish(trees []*orderTree, control controlTree, restar
 		p.noDuplicateEffects(tree.moved, tree.root, tree.child)
 	}
 	p.noDuplicateEffects(0, control.root)
-	p.note("read back over 1s: each declared consumer taken once while ready, each preceding attempt kept, each child's task taken once and closed once a revision, each parent closed once, and no notice published twice for one input")
+	p.note("read back over 1s: each declared consumer taken once while ready, each preceding attempt kept, each child's task taken once and closed once a revision, a requested task taken once where a person's todo asked for it, each parent closed once, and no notice published twice for one input")
 }
 
 func (p *parentWaitsTree) closedAgain(tree *orderTree) {
@@ -399,6 +411,75 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 		tree.order.row, tree.child, tree.order.moves[len(tree.order.moves)-1], closes[1].Expected, tree.root)
 }
 
+func (p *parentWaitsTree) requestedWork(tree *orderTree) {
+	p.t.Helper()
+	settled := func() []treeClose {
+		return slices.DeleteFunc(p.front.closesOf(tree.child), func(asked treeClose) bool { return asked.Code != "" })
+	}
+	testwait.Eventually(p.t, fmt.Sprintf("row %d: %s back in its work after the person's todo", tree.order.row, tree.child), func() bool {
+		return p.recorded(tree.child).Generation == 2 && p.board.statusOf(tree.child) == "in_progress" || len(settled()) > 1
+	})
+	var broken string
+	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
+		if closes := settled(); len(closes) != 1 {
+			broken = fmt.Sprintf("row %d: Dispatch closed %s %d times with no new work taken, %+v; want the passes from before the person's todo to ask no close while the person's request is open",
+				tree.order.row, tree.child, len(closes), closes)
+		} else if waiting := p.front.takesOf(tree.root, "waiting"); len(waiting) != 0 {
+			broken = fmt.Sprintf("row %d: the declared consumer of %s was taken %+v while the child's request is open, want no take before the child's later close",
+				tree.order.row, tree.child, waiting)
+		}
+		return broken != ""
+	}) {
+		p.t.Fatal(broken)
+	}
+	recorded := p.recorded(tree.child)
+	if recorded.Generation != 2 || recorded.Tree != tree.root || recorded.Parent == nil || *recorded.Parent != tree.root {
+		p.t.Fatalf("row %d: after the person's todo %s stands at generation %d in tree %s under %v, want generation 2 under its open parent %s, in that parent's tree",
+			tree.order.row, tree.child, recorded.Generation, recorded.Tree, recorded.Parent, tree.root)
+	}
+	var requests int
+	var role, person string
+	if err := p.st.Pool().QueryRow(context.Background(), `select count(*), coalesce(min(role), ''), coalesce(min(person), '') from defects
+		where issue = $1 and kind = 'request' and carried_by = 2 and withdrawn_at is null and merged_at is null`, tree.child).
+		Scan(&requests, &role, &person); err != nil {
+		p.t.Fatalf("row %d: read the open requests of %s: %v", tree.order.row, tree.child, err)
+	}
+	if requests != 1 || role != string(record.RequesterPerson) || person != "smoke" {
+		p.t.Fatalf("row %d: %s holds %d open requests carried by generation 2 (role %q, person %q), want the person smoke's one request",
+			tree.order.row, tree.child, requests, role, person)
+	}
+	p.noBlanketWait(tree.root)
+	p.note("read back over 2s: row %d's person moved %s to todo after its close; it runs generation 2 under %s with the person's request open, its standing pass asked no second close, and the declared consumer was not taken",
+		tree.order.row, tree.child, tree.root)
+	p.front.selectPlan(tree.child, treePlan(tree.child, "owner", 2, treeWork("original", "implementer"), treeWork("requested", "implementer")))
+	requested := treeTaskKey(tree.child, "requested")
+	testwait.Eventually(p.t, fmt.Sprintf("row %d: the daemon's recorded take of %s's requested task", tree.order.row, tree.child), func() bool {
+		var taken bool
+		if err := p.st.Pool().QueryRow(context.Background(), `select exists (select 1 from task_take_requests
+			where issue = $1 and task_key = $2 and attempt is not null and not refused)`, tree.child, requested).Scan(&taken); err != nil {
+			p.t.Fatalf("row %d: read the takes of %s: %v", tree.order.row, tree.child, err)
+		}
+		return taken
+	})
+	takes := p.front.takesOf(tree.child, "requested")
+	if len(takes) != 1 || !takes[0].Ready || len(settled()) != 1 || len(p.front.takesOf(tree.root, "waiting")) != 0 {
+		p.t.Fatalf("row %d: the takes of %s's requested task are %+v, Dispatch closed it %d times and the declared consumer was taken %+v; want one take while ready, one close and no take of the consumer",
+			tree.order.row, tree.child, takes, len(settled()), p.front.takesOf(tree.root, "waiting"))
+	}
+	p.front.pass(tree.child, "requested")
+	var closes []treeClose
+	testwait.Eventually(p.t, fmt.Sprintf("row %d: the daemon's close of %s after its requested task passed", tree.order.row, tree.child), func() bool {
+		closes = settled()
+		return len(closes) == 2
+	})
+	if closes[1].Expected <= takes[0].Revision || closes[1].Expected <= closes[0].Expected {
+		p.t.Fatalf("row %d: the closes of %s = %+v, want the second after the take of its requested task at revision %d", tree.order.row, tree.child, closes, takes[0].Revision)
+	}
+	p.noBlanketWait(tree.root)
+	p.note("read back: row %d's daemon took %s's requested task once at revision %d and asked its close again at revision %d, after that task passed, and %s kept its slot",
+		tree.order.row, tree.child, takes[0].Revision, closes[1].Expected, tree.root)
+}
+
 // TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 to 3 of the order table in
 // scripts/e2e/docs/parent-waits.md on the current task wire, each in a tree of its own in one daemon,
 // beside a parent whose plan binds no task to its open child. An earlier release's own testing write
@@ -406,10 +487,13 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 // testing now. The stand-in holds the child's events until the close is recorded with both held. The
 // daemon's own verified close of the child then reaches it after that echo (row 1) or before it (row
 // 2), or a person takes the child back to todo as Dispatch closes it (row 3); the case checks which
-// held events the stand-in sent, in which order. The person's move leaves the child's passed task
-// standing, so the daemon asks Dispatch to close the child again. Each parent keeps its slot and its
-// preceding attempt, Dispatch refuses each premature close, only the task that declares the child's
-// result waits, and it starts once after the child's last close.
+// held events the stand-in sent, in which order. The person's todo is a request for new work (R22,
+// v-new-work): the child starts its next generation under its open parent, in the parent's tree, with
+// the request recorded, and its standing pass asks no close while the request is open. The architect's
+// next plan then adds a requested task, which the daemon takes once, and the child's second close
+// follows that task's pass. Each parent keeps its slot and its preceding attempt, Dispatch refuses
+// each premature close, only the task that declares the child's result waits, and it starts once after
+// the child's last close.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
 func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) {

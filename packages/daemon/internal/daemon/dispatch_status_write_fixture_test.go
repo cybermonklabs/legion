@@ -180,6 +180,10 @@ func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.Re
 		if changed {
 			payload["changed"] = []string{"status"}
 		}
+		if changed && b.verifiedCloses[key] {
+			payload["close"] = map[string]any{"disposition": "verified", "request_id": ask.RequestID}
+			payload["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		return payload
 	})
 	// A close request is not a status write: Dispatch commits done itself, so it is kept apart
@@ -190,6 +194,17 @@ func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.Re
 	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the close record of %s: %v", key, err)
+	}
+}
+
+func (b *liveDispatch) verifyCloses(keys ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.verifiedCloses == nil {
+		b.verifiedCloses = map[string]bool{}
+	}
+	for _, key := range keys {
+		b.verifiedCloses[key] = true
 	}
 }
 
