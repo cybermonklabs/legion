@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -280,6 +282,116 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		if ranks := apitest.CountRows(t, rig.database, `select count(*) from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2`,
 			node.Address[len(node.Address)-36:], graphstore.AttributePlace); ranks != 0 {
 			t.Fatalf("the requirement %s, written with no after, holds %d ranks, want none: it stands by its time", node.Address, ranks)
+		}
+	}
+}
+
+func TestTheIssueReadSaysWhetherTheConversationHoldsARequirementOrACheck(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	other := apitest.CreateInteractionIssue(t, rig.handler, "SIDE", "Another conversation tree", "A spec.\n").Key
+	holds := func(when, issue string, want bool) {
+		t.Helper()
+		response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "bob"), http.StatusOK)
+		read := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+		if wanted, _ := json.Marshal(want); string(read["conversation_nodes"]) != string(wanted) {
+			t.Fatalf("%s, the read of %s answers conversation_nodes %q, want %s", when, issue, read["conversation_nodes"], wanted)
+		}
+	}
+
+	holds("on a new issue", rig.issue, false)
+	source := rig.source()
+	rig.comment("alice", map[string]any{"body": "Which order?"})
+	apitest.CreateIssueAsk(t, rig.handler, rig.issue, "Which order do writes keep?")
+	holds("with only posts and an ask", rig.issue, false)
+
+	proposal := rig.requirement(nodeOperationsAgent, source)
+	holds("after an agent proposes a requirement", rig.issue, true)
+	holds("with a requirement on another issue alone", other, false)
+	if rejected := rig.write("alice rejects the proposal", "alice", nodeOp("delete", proposal))[0]; rejected.State != graphstore.StateGone {
+		t.Fatalf("the rejected proposal is %s, want gone", rejected.State)
+	}
+	holds("after alice rejects the requirement", rig.issue, true)
+}
+
+func conversationOf(t *testing.T, handler http.Handler, issue, login string) []displaymodel.IssueTreeNode {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/tree?view=conversation", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the conversation of %s as %s: status=%d body=%s", issue, login, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[displaymodel.IssueTreeRead](t, response).Nodes
+}
+
+// The issue read's conversation_nodes is, for each reader, whether the conversation read of that
+// reader lists a requirement or a check of the issue. A proposal a person rejected is listed; a
+// requirement its own writer withdrew, a requirement whose of_issue a later tuple retracted, and a
+// requirement kept for its author, from every other reader, are not. The kept requirement is
+// seeded: no route writes one.
+func TestConversationNodesIsWhetherTheReadersConversationListsARequirementOrACheck(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	create := func(issue, login string) nodeOperationAnswer {
+		t.Helper()
+		source := "dispatch://" + issue + "/message/" + rig.item("message", "/api/v1/issues/"+issue+"/messages",
+			map[string]any{"body": "Every write keeps its order."}, "alice")
+		response := rig.sendTo(issue, login, map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source})
+		if response.Code != http.StatusOK {
+			t.Fatalf("create a requirement on %s: status=%d body=%s", issue, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[nodeOperationsAnswer](t, response).Nodes[0]
+	}
+	write := func(issue, login string, op map[string]any) {
+		t.Helper()
+		if response := rig.sendTo(issue, login, op); response.Code != http.StatusOK {
+			t.Fatalf("%s on %s: status=%d body=%s", op["op"], issue, response.Code, response.Body.String())
+		}
+	}
+	idOf := func(node nodeOperationAnswer) string { return addressedNode(node.Address).ID }
+	for _, row := range []struct {
+		name       string
+		arrange    func(issue string)
+		alice, bob bool
+	}{
+		{"posts alone", func(issue string) {
+			rig.item("message", "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "Every write keeps its order."}, "alice")
+		}, false, false},
+		{"an agent's proposal", func(issue string) { create(issue, nodeOperationsAgent) }, true, true},
+		{"a person's requirement", func(issue string) { create(issue, "alice") }, true, true},
+		{"a proposal a person rejected", func(issue string) {
+			write(issue, "alice", nodeOp("delete", create(issue, nodeOperationsAgent)))
+		}, true, true},
+		{"a requirement its writer withdrew", func(issue string) {
+			write(issue, "alice", nodeOp("delete", create(issue, "alice")))
+		}, false, false},
+		{"a requirement whose of_issue is retracted", func(issue string) {
+			apitest.SeedExec(t, rig.database, "retract the requirement's of_issue", `
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ('requirement', $1, 'of_issue', 'issue', $2, now(), '{"kind":"user","id":"alice"}', 0, false)
+			`, idOf(create(issue, "alice")), issue)
+		}, false, false},
+		{"a requirement alice keeps for herself", func(issue string) {
+			apitest.SeedExec(t, rig.database, "keep the requirement for alice",
+				`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, idOf(create(issue, "alice")))
+		}, true, false},
+	} {
+		issue := createUnderIssue(t, rig.handler, "TREE", row.name)
+		row.arrange(issue)
+		for _, reader := range []struct {
+			login string
+			want  bool
+		}{{"alice", row.alice}, {"bob", row.bob}} {
+			lists := false
+			for _, node := range conversationOf(t, rig.handler, issue, reader.login) {
+				lists = lists || node.Kind == graphstore.KindRequirement || node.Kind == graphstore.KindCheck
+			}
+			if lists != reader.want {
+				t.Errorf("%s: %s's conversation read lists a requirement or a check: %t, want %t", row.name, reader.login, lists, reader.want)
+			}
+			response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, reader.login), http.StatusOK)
+			if field := apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]; string(field) != strconv.FormatBool(lists) {
+				t.Errorf("%s: %s's issue read answers conversation_nodes %s, and the conversation read lists a node: %t", row.name, reader.login, field, lists)
+			}
 		}
 	}
 }
