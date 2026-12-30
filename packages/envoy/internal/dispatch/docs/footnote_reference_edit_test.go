@@ -329,7 +329,7 @@ func TestRefersAheadAgreesWithAComparisonOfEveryLabelPair(t *testing.T) {
 		references, definitions, footnotes := labels(4), labels(4), labels(4)
 		fragment, out := tree("footnote_reference", references), tree("footnote_definition", definitions)
 		want := pairwise(fragment, out, footnotes)
-		if got := refersAhead(fragment, out, footnotes); got != want {
+		if got := refersAhead(fragment, pmdoc.WholeDocument(out), footnotes); got != want {
 			t.Fatalf("a write referring to %q, in a document defining %q, whose batch defines %q, refers ahead: %t, want %t", references, definitions, footnotes, got, want)
 		}
 		answers[want]++

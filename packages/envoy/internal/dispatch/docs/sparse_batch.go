@@ -26,7 +26,7 @@ type sparseBatch struct {
 	named     []uint64
 }
 
-func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.Schema, layout *pmdoc.Layout, markdown string) (*sparseBatch, error) {
+func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.Schema, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
 	if txn == nil || fragment == nil {
 		return nil, errDocUnloaded
 	}
@@ -39,7 +39,7 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 		return nil, documentSchemaError(err)
 	}
 	write.blockWork().streamedPass("BlockIDCensus")
-	if census.StrictReaderRefuses() && len(census.RepairBlocks()) > 0 {
+	if strictRepair && census.StrictReaderRefuses() && len(census.RepairBlocks()) > 0 {
 		if _, err := treeOfTransaction(txn, fragment); err != nil {
 			return nil, err
 		}

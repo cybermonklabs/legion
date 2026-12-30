@@ -352,8 +352,8 @@ func TestAnEditOfTheSameTextOverABlockWithNoID(t *testing.T) {
 
 // TestAnEditBesideContentTheStrictReaderRefuses: a browser leaves an embed in one paragraph, which a
 // read of the document passes over and the reader of a whole write refuses. An edit of another
-// paragraph is refused, and one that deletes the paragraph is taken. While a block has no id, the
-// write reads the whole document with that reader first, so it refuses the deletion too.
+// paragraph is refused, and one that deletes the paragraph is taken. While a block has no id, an
+// edit that names the document it read reads all of it with that reader, so it refuses both.
 func TestAnEditBesideContentTheStrictReaderRefuses(t *testing.T) {
 	t.Parallel()
 	const (
@@ -389,15 +389,16 @@ func TestAnEditBesideContentTheStrictReaderRefuses(t *testing.T) {
 						return err
 					})
 				}
+				strict := named && unstamped
 				requireRefused := func(what string, err error) {
 					t.Helper()
-					if err == nil || !strings.Contains(err.Error(), refusal) || errors.Is(err, ErrDocSchema) != unstamped || errors.Is(err, pmdoc.ErrSchema) == unstamped {
-						t.Errorf("%s answers %v, want the refusal %q, with the document's own class %t", what, err, refusal, unstamped)
+					if err == nil || !strings.Contains(err.Error(), refusal) || errors.Is(err, ErrDocSchema) != strict || errors.Is(err, pmdoc.ErrSchema) == strict {
+						t.Errorf("%s answers %v, want the refusal %q, with the document's own class %t", what, err, refusal, strict)
 					}
 				}
 				requireRefused("an edit of another paragraph", apply(model.EditOp{Op: "replace", Find: "Bravo paragraph holds", With: "Bravo paragraph now holds"}))
 				err = apply(model.EditOp{Op: "delete", Block: tree.Children[2].ID()})
-				if unstamped {
+				if strict {
 					requireRefused("the deletion", err)
 					return
 				}

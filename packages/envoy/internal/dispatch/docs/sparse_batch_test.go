@@ -42,7 +42,7 @@ func TestSparseBatchReadsEachTouchedBlockOnceAndSeesEarlierOperations(t *testing
 		t.Fatal(err)
 	}
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		batch, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown)
+		batch, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown, false)
 		if err != nil {
 			return err
 		}
@@ -110,7 +110,7 @@ func TestSparseBatchMissingBlockIsARealMissAndKeepsBlocksUnread(t *testing.T) {
 	service := &Service{}
 	doc := documentOf(t, "First.\n\nSecond.\n")
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		batch, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), nil, "")
+		batch, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), nil, "", false)
 		if err != nil {
 			return err
 		}
@@ -143,7 +143,7 @@ func TestSparseBatchIDRepairIsNotAContentTouch(t *testing.T) {
 		})
 	})
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		batch, err := service.newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "")
+		batch, err := service.newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "", false)
 		if err != nil {
 			return err
 		}
@@ -195,7 +195,7 @@ func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testi
 	}
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		fragment := txn.GetXmlFragment(fragmentName)
-		sparse, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout.ForEdit(), markdown)
+		sparse, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout.ForEdit(), markdown, false)
 		if err != nil {
 			return err
 		}
@@ -207,14 +207,14 @@ func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testi
 			{Op: "replace", Find: "First paragraph.", With: "First changed."},
 			{Op: "replace", Find: "First changed.", With: "First changed again."},
 			{Op: "replace", Find: "Second paragraph.", With: "Second changed."},
-		}, nil, before)
+		}, nil, before, func() error { return nil })
 		if err != nil {
 			return err
 		}
 		if _, read := sparse.doc.Block(2); read {
 			t.Fatal("an operation decoded an untouched block")
 		}
-		if _, err := applyBatch(sparseBatchTree(sparse), []model.EditOp{{Op: "delete", Block: "no-such-block"}}, nil, before); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+		if _, err := applyBatch(sparseBatchTree(sparse), []model.EditOp{{Op: "delete", Block: "no-such-block"}}, nil, before, func() error { return nil }); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 			t.Fatalf("missing block answered %v", err)
 		}
 		valid, err := sparse.layout.ValidateSparseDocument(batch.tree, "UpdateDocumentBlocks")
@@ -486,7 +486,7 @@ func BenchmarkAgentBatchTreeRead(b *testing.B) {
 					if err != nil {
 						return err
 					}
-					_, err = applyBatch(newBatchTree(valid.Node()), ops, nil, "")
+					_, err = applyBatch(newBatchTree(valid.Node()), ops, nil, "", func() error { return nil })
 					return err
 				}); err != nil {
 					b.Fatal(err)
@@ -498,7 +498,7 @@ func BenchmarkAgentBatchTreeRead(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if err := live.TransactE(func(txn *crdt.Transaction) error {
-					sparse, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), layout.ForEdit(), markdown)
+					sparse, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), layout.ForEdit(), markdown, false)
 					if err != nil {
 						return err
 					}
@@ -506,7 +506,7 @@ func BenchmarkAgentBatchTreeRead(b *testing.B) {
 					if err != nil {
 						return err
 					}
-					_, err = applyBatch(sparseBatchTree(sparse), ops, nil, before)
+					_, err = applyBatch(sparseBatchTree(sparse), ops, nil, before, func() error { return nil })
 					return err
 				}); err != nil {
 					b.Fatal(err)

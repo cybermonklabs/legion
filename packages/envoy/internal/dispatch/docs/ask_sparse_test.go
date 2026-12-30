@@ -58,7 +58,7 @@ func TestSparseAskIDStampKeepsTheFirstHoldersCredit(t *testing.T) {
 				}
 			})
 			if err := doc.TransactE(func(txn *crdt.Transaction) error {
-				sparse, err := (&Service{}).newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "")
+				sparse, err := (&Service{}).newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "", false)
 				if err != nil {
 					return err
 				}

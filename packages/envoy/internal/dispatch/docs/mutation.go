@@ -2328,7 +2328,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	write := joinedLiveWrite(ctx, artifactID)
 	fragment := txn.GetXmlFragment(fragmentName)
 	layout, markdown := heldBatchLayout(write)
-	sparse, err := s.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown)
+	sparse, err := s.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown, precondition != nil)
 	if err != nil {
 		return writtenOperation{}, err
 	}
