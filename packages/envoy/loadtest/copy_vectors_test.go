@@ -5,13 +5,17 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -165,6 +169,191 @@ func TestEachReplicaOfAnEmbeddingHoldsItsOwnVectorNearItsSource(t *testing.T) {
 	}
 	if replicas != 2 || distinct != 3 {
 		t.Errorf("the copy holds %d replicas of the embedding and %d distinct vectors, want 2 replicas and 3 vectors", replicas, distinct)
+	}
+}
+
+// writeReplicaTextSource writes six issues of project VEC, each with one window beside it. Issue 1
+// names nothing that a replica renames; the others name an issue, in the title or in the spec, an
+// issue's page or a document's id. Issue 5 holds the vector of an older text, as one edited with the
+// triggers off does, and issue 6 waits for its first.
+func writeReplicaTextSource(t *testing.T, ctx context.Context, database *store.Store, model string) {
+	t.Helper()
+	t.Run("write source", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"VEC","name":"Copy source"}`)
+		issue := func(title, spec string) {
+			copyTestPost(t, handler, "/api/v1/issues", `{"project":"VEC","title":"`+title+`","spec":"`+spec+`"}`)
+		}
+		issue("Harbour crane calibration", "It names nothing.")
+		issue("Follow VEC-1", "It names nothing.")
+		issue("Glacier survey logistics", "See dispatch://VEC-1 and https://dispatch.example.test/issues/VEC-1 first.")
+		var document string
+		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'VEC-1' and is_primary`).Scan(&document); err != nil {
+			t.Fatal(err)
+		}
+		issue("Violin bridge repair", "The document is "+document+".")
+		issue("Repeat VEC-2", "It names nothing.")
+		issue("Wait for VEC-3", "It names nothing.")
+	})
+	for n := 1; n <= 6; n++ {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			values ('document_block', 'VEC-' || $1::integer || '/doc#1', 'A window that names VEC-1.', 'w', 'VEC')`, n); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			update embeddings set embedded_hash = content_hash, model = $3, embedding = $2::vector, embedded_at = now() - interval '1 hour'
+			where id in ('VEC-' || $1::integer, 'VEC-' || $1::integer || '/doc#1') and id <> 'VEC-6'`, n, copyTestVector(n), model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update embeddings set content_hash = 'older', embedded_hash = 'older' where id = 'VEC-5'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAMendedCopyOwesTheVectorsItsSourceOwesAlone copies a source at m = 3 and lets the server's
+// coverage pass and queue run on it. Each issue whose vector the source owes is embedded once in
+// each replica, whether or not replica-issue-hashes.sql ran. The replicas of the source's other
+// issues, whose texts name their own keys and ids, are embedded too where it did not run, and none
+// is where it did: on the finished copy, or on one that stopped before its index builds and then
+// went on.
+func TestAMendedCopyOwesTheVectorsItsSourceOwesAlone(t *testing.T) {
+	t.Parallel()
+	statements, err := os.ReadFile("replica-issue-hashes.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mend := func(t *testing.T, ctx context.Context, database *store.Store) string {
+		t.Helper()
+		conn, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		results, err := conn.Conn().PgConn().Exec(ctx, string(statements)).ReadAll()
+		if err != nil {
+			t.Fatalf("mend the copy: %v", err)
+		}
+		var said []string
+		for _, result := range results {
+			for _, row := range result.Rows {
+				for i, value := range row {
+					said = append(said, result.FieldDescriptions[i].Name+" "+string(value))
+				}
+			}
+		}
+		return strings.Join(said, ", ")
+	}
+	graphs := func(t *testing.T, ctx context.Context, database *store.Store) int {
+		t.Helper()
+		var n int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_index x join pg_class i on i.oid = x.indexrelid
+			join pg_am a on a.oid = i.relam where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var owed, again []string
+	for r := range 3 {
+		owed = append(owed, "issue VEC-"+strconv.Itoa(5+6*r), "issue VEC-"+strconv.Itoa(6+6*r))
+		if r > 0 {
+			again = append(again, "issue VEC-"+strconv.Itoa(2+6*r), "issue VEC-"+strconv.Itoa(3+6*r), "issue VEC-"+strconv.Itoa(4+6*r))
+		}
+	}
+	slices.Sort(owed)
+	for _, c := range []struct {
+		name           string
+		mended, midway bool
+		want           []string
+	}{
+		{"not mended", false, false, slices.Sorted(slices.Values(slices.Concat(owed, again)))},
+		{"mended once it is finished", true, false, owed},
+		{"mended before its index builds", true, true, owed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := t.Context()
+			embedder := embed.NewDev()
+			writeReplicaTextSource(t, ctx, database, embedder.Identity())
+			opts := copyOptions{CopyID: "replica-hashes", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+			if c.midway {
+				short := opts
+				short.EndBy, short.IndexAllowance = time.Now().Add(time.Hour), 2*time.Hour
+				if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), short); err == nil || !strings.Contains(err.Error(), "after -end-by") {
+					t.Fatalf("a copy whose index builds are allowed past its -end-by ended with %v, want a stop after its last replica", err)
+				}
+				if n := graphs(t, ctx, database); n != 0 {
+					t.Fatalf("before the index builds embeddings has %d HNSW indexes, want none", n)
+				}
+			} else if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+				t.Fatalf("copyDatabase: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `create table vectors_before as select kind, id, embedding, model, embedded_at from embeddings`); err != nil {
+				t.Fatal(err)
+			}
+			changed := func() []string {
+				t.Helper()
+				rows, err := database.Pool.Query(ctx, `select e.kind || ' ' || e.id from embeddings e full join vectors_before b using (kind, id)
+					where (e.embedding::text, e.model, e.embedded_at) is distinct from (b.embedding::text, b.model, b.embedded_at)`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				made, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				slices.Sort(made)
+				return made
+			}
+			if c.mended {
+				for run, want := range []string{"mended 6, unlike_source 0, sources_current 4, sources_owing 2", "mended 0, unlike_source 0, sources_current 4, sources_owing 2"} {
+					if said := mend(t, ctx, database); said != want {
+						t.Errorf("run %d of the mend answered %q, want %q", run+1, said, want)
+					}
+				}
+				if made := changed(); len(made) != 0 {
+					t.Errorf("the mend changed the vectors of %v, want none", made)
+				}
+				var other int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e join issues i on e.kind = 'issue' and i.key = e.id
+					where (i.number - 1) % 6 < 4 and e.text_snapshot <> issue_embedding_text(i.title, issue_embedding_spec(i.key))`).Scan(&other); err != nil {
+					t.Fatal(err)
+				}
+				if other != 0 {
+					t.Errorf("%d rows hold a hash beside a text_snapshot that is not the text it is of", other)
+				}
+			}
+			if c.midway {
+				if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+					t.Fatalf("the resumed copy: %v", err)
+				}
+			}
+			if n := graphs(t, ctx, database); n == 0 {
+				t.Fatal("the finished copy has no HNSW index on embeddings, so its mend met none")
+			}
+
+			deps := embedqueue.Deps{Store: database, Embedder: embedder}
+			if err := embedqueue.Cover(ctx, deps); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				if _, err := database.Pool.Exec(ctx, `update embeddings set next_attempt_at = now() where next_attempt_at > now()`); err != nil {
+					t.Fatal(err)
+				}
+				done, failed, _, _, err := embedqueue.ProcessBatch(ctx, deps)
+				if err != nil || failed != 0 {
+					t.Fatalf("the queue embedded %d rows and failed %d: %v", done, failed, err)
+				}
+				if done == 0 {
+					break
+				}
+			}
+			if made := changed(); !slices.Equal(made, c.want) {
+				t.Errorf("the server embedded %d rows, %v; want the %d rows %v", len(made), made, len(c.want), c.want)
+			}
+		})
 	}
 }
 
