@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -388,6 +390,71 @@ func TestANamedVersionAcrossAnInstallStoresTheServedSchemasWholeRender(t *testin
 	stored := latestVersionMarkdown(t, service, id)
 	if strings.Count(stored, calloutKindDefault) != 2 || !strings.Contains(stored, "Which cache TTL?") {
 		t.Errorf("the named version stored %q, want the ask and both callouts in the installed schema's spelling", stored)
+	}
+}
+
+// A write that drops its image links to fit, and that an install overtakes, answers what it
+// stores, spelled whole under the installed schema, and logs the dropped links once.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testing.T) {
+	const address = "https://u.com/"
+	linked := "\n" + strings.Repeat("[![](i)]("+address+strings.Repeat("a", 9_900)+")\n\n", 104)
+	prose := strings.TrimSpace(strings.Repeat("word ", 6_000))
+	for _, test := range []struct {
+		name, before string
+		write        func(ctx context.Context, service *Service, id string) (text, token string, err error)
+	}{
+		{"an upload", calloutsDocument, func(ctx context.Context, service *Service, id string) (string, string, error) {
+			answered, err := service.ReplaceText(ctx, id, calloutsDocument+linked+prose+"\n", reuseAgent, nil)
+			return answered.Markdown, "", err
+		}},
+		{"an edit", calloutsDocument + linked, func(ctx context.Context, service *Service, id string) (string, string, error) {
+			outcome, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: prose}}, reuseAgent, nil)
+			return "", outcome.Token, err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			database := storetest.Open(t)
+			id := createDocument(t, database, "# First")
+			logs, logger := testLogger(slog.LevelWarn)
+			service := newTestServiceOnTo(t, database, logger)
+			service.settle = time.Hour
+			seedServiceText(t, service, id, test.before)
+			installAtFirstWriteCheck(t, service)
+			var answered, token string
+			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) (err error) {
+				if answered, token, err = test.write(ctx, service, id); err != nil {
+					return err
+				}
+				_, err = service.SnapshotVersion(ctx, id, reuseAgent)
+				return err
+			}); err != nil {
+				t.Fatalf("a write an install overtook answered %v, want it taken", err)
+			}
+
+			stored := latestVersionMarkdown(t, service, id)
+			if strings.Count(stored, calloutKindDefault) != 2 || strings.Count(stored, "![](i)") != 104 || strings.Contains(stored, address) || !strings.HasSuffix(stored, prose+"\n") {
+				t.Errorf("the version holds %d bytes opening %.120q, want both callouts in the installed schema's spelling, the images with no link and the prose", len(stored), stored)
+			}
+			text, held, err := service.TextWithToken(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text != stored {
+				t.Errorf("the document reads %d bytes opening %.120q, want the %d of its version", len(text), text, len(stored))
+			}
+			if answered != "" && answered != stored {
+				t.Errorf("the write answers %d bytes opening %.120q, want the %d of its version", len(answered), answered, len(stored))
+			}
+			if token != "" && token != held {
+				t.Errorf("the write answers token %s, and the document's is %s", token, held)
+			}
+			if said := strings.Count(logs.String(), "without their links"); said != 1 {
+				t.Errorf("the log names the dropped links %d times, want once: %.600s", said, logs)
+			}
+		})
 	}
 }
 
