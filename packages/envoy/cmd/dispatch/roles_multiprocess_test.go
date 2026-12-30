@@ -200,10 +200,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		if settings[i].set == roomsRole {
 			fault = logLineStarting("").at("ERROR")
 		}
+		stopRepairBoot(t, p)
 		if faults := p.linesMatching(fault); len(faults) != 0 {
 			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, rawLines(faults))
 		}
-		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
 		}
