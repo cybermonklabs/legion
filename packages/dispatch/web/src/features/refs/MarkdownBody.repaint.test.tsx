@@ -2,14 +2,22 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { act, waitFor, within } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
+import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import {
+  type PaintMarkdown,
+  type PaintMarkdownInSlices,
+  useRenderedMarkdown,
+} from "./useRenderedMarkdown";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -334,61 +342,122 @@ for (const [name, [initial, final]] of mutatingCases) {
   });
 }
 
+const CORE_ONE: IssueReferenceSummary = {
+  documents: [],
+  key: "CORE-1",
+  project: "CORE",
+  status: "in_progress",
+  title: "Core one",
+};
+
+function focusedSpot(container: HTMLElement) {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement) || !container.contains(focused)) {
+    return { inBody: false, tag: focused?.tagName ?? null };
+  }
+  return {
+    bare: focused.getAttribute("data-dispatch-bare"),
+    href: focused.getAttribute("href"),
+    inBody: true,
+    picture: focused.getAttribute("data-dispatch-picture"),
+    reference: focused.getAttribute("data-dispatch-ref"),
+    tag: focused.tagName,
+    text: focused.textContent,
+  };
+}
+
+const resolvingCases = [
+  {
+    drawn: 'a[href="https://example.com/a"]',
+    expected: { href: "https://example.com/a", inBody: true, text: "a page elsewhere" },
+    markdown: "Read [a page elsewhere](https://example.com/a) and CORE-1.",
+    name: "a link",
+    target: 'a[href="https://example.com/a"]',
+  },
+  {
+    drawn: 'a[data-dispatch-ref="dispatch://CORE-1"]',
+    expected: { bare: null, inBody: true, reference: "dispatch://CORE-1", tag: "A" },
+    markdown: "See CORE-1 and [the issue](dispatch://CORE-1).",
+    name: "a reference link its author wrote, when the same reference in its words becomes a link",
+    target: 'a[data-dispatch-ref="dispatch://CORE-1"]',
+  },
+  {
+    drawn: "a[data-dispatch-picture] img",
+    expected: { inBody: true, picture: "dispatch://CORE-1/artifact/shot-png@v1", tag: "A" },
+    markdown: "![shot.png](dispatch://CORE-1/artifact/shot-png@v1) beside CORE-1.",
+    name: "a picture",
+    target: "a[data-dispatch-picture]",
+  },
+] as const;
+
 for (const [variant, preservePaintedNodes] of [
   ["block", false],
   ["inline", false],
   ["block", true],
 ] as const) {
-  test(`a ${variant} body ${preservePaintedNodes ? "that keeps its nodes" : "that paints anew"} keeps a focused link focused when a reference it names resolves`, async () => {
-    const held = Promise.withResolvers<IssueReferenceSummary>();
-    const summary = spyOn(api, "getIssueSummary").mockImplementation(() => held.promise);
-    const view = renderWithQueries(
-      <MarkdownBody
-        markdown="Read [a page elsewhere](https://example.com/a) and CORE-1."
-        preservePaintedNodes={preservePaintedNodes}
-        taskComments={WHOLE_TEXT}
-        variant={variant}
-      />
-    );
-    try {
-      const link = await within(view.container).findByRole("link", { name: "a page elsewhere" });
-      await waitFor(() => expect(summary).toHaveBeenCalled());
-      expect(view.container.querySelector("a[data-dispatch-ref]")).toBeNull();
-      link.focus();
-      expect(document.activeElement).toBe(link);
-      await act(async () => {
-        held.resolve({
-          documents: [],
-          key: "CORE-1",
-          project: "CORE",
-          status: "in_progress",
-          title: "Core one",
-        });
-        await held.promise;
-      });
-      await waitFor(() =>
-        expect(
-          view.container.querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')
-        ).not.toBeNull()
+  for (const { drawn, expected, markdown, name, target } of resolvingCases) {
+    test(`a ${variant} body ${preservePaintedNodes ? "that keeps its nodes" : "that paints anew"} keeps focus on ${name} when a reference it names resolves`, async () => {
+      const held = Promise.withResolvers<IssueReferenceSummary>();
+      const summary = spyOn(api, "getIssueSummary").mockImplementation(() => held.promise);
+      const view = renderWithQueries(
+        <MarkdownBody
+          markdown={markdown}
+          preservePaintedNodes={preservePaintedNodes}
+          taskComments={WHOLE_TEXT}
+          variant={variant}
+        />
       );
-      const focused = document.activeElement;
-      expect({
-        connected: focused?.isConnected,
-        href: focused?.getAttribute("href"),
-        inBody: view.container.contains(focused),
-        text: focused?.textContent,
-      }).toEqual({
-        connected: true,
-        href: "https://example.com/a",
-        inBody: true,
-        text: "a page elsewhere",
-      });
-    } finally {
-      view.unmount();
-      summary.mockRestore();
-    }
-  });
+      try {
+        await waitFor(() => {
+          expect(summary).toHaveBeenCalled();
+          expect(view.container.querySelectorAll(target)).toHaveLength(1);
+          expect(view.container.querySelector(drawn)).not.toBeNull();
+        });
+        expect(view.container.querySelector("[data-dispatch-bare]")).toBeNull();
+        const before = view.container.querySelector<HTMLElement>(target);
+        before?.focus();
+        expect(document.activeElement).toBe(before);
+        await act(async () => {
+          held.resolve(CORE_ONE);
+          await held.promise;
+        });
+        await waitFor(() =>
+          expect(
+            view.container.querySelector('[data-dispatch-bare="key"][data-dispatch-ref]')
+          ).not.toBeNull()
+        );
+        expect(focusedSpot(view.container)).toMatchObject(expected);
+      } finally {
+        view.unmount();
+        summary.mockRestore();
+      }
+    });
+  }
 }
+
+test("a body that paints anew keeps focus on the words of a reference link when an edit swaps two links to that reference", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const view = mountPaint("[one](dispatch://CORE-1) and [two](dispatch://CORE-1).", MarkdownBody);
+  const links = () =>
+    Array.from(view.body.querySelectorAll<HTMLElement>('a[data-dispatch-ref="dispatch://CORE-1"]'));
+  const words = () => links().map((link) => link.textContent?.trim());
+  try {
+    await view.waitForPaint(0);
+    await waitFor(() => expect(words()).toEqual(["one", "two"]));
+    const two = links()[1];
+    two?.focus();
+    expect(document.activeElement).toBe(two);
+    await view.waitForPaint(
+      view.rerender("[two](dispatch://CORE-1) and [one](dispatch://CORE-1).")
+    );
+    await waitFor(() => expect(words()).toEqual(["two", "one"]));
+    expect(document.activeElement).not.toBe(two);
+    expect(document.activeElement).toBe(links()[0]);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
 
 test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {
   const text = (tail: string) =>
@@ -416,5 +485,240 @@ test("a large body that paints anew across tasks keeps a focused link focused wh
     });
   } finally {
     view.unmount();
+  }
+});
+
+interface GatedPaints {
+  readonly opened: number[];
+  readonly reached: string[];
+  readonly paintInSlices: PaintMarkdownInSlices;
+}
+
+function gatedPaints(): GatedPaints {
+  const opened: number[] = [];
+  const reached: string[] = [];
+  let paints = 0;
+  return {
+    opened,
+    *paintInSlices(element, parsed, { serializer }) {
+      const at = paints;
+      paints += 1;
+      const built = serializer.serializeFragment(parsed.content);
+      reached[at] = "built";
+      while ((opened[at] ?? 0) < 1) yield "page";
+      const held = document.createDocumentFragment();
+      held.append(...element.childNodes);
+      reached[at] = "detached";
+      let landed = false;
+      try {
+        while ((opened[at] ?? 0) < 2) yield "page";
+        const lead = built.firstChild;
+        if (lead !== null) element.append(lead);
+        reached[at] = "partly";
+        while ((opened[at] ?? 0) < 3) yield "page";
+        element.append(built);
+        landed = true;
+      } finally {
+        if (!landed) element.replaceChildren(held);
+      }
+    },
+    reached,
+  };
+}
+
+const paintWhole: PaintMarkdown = (element, parsed, { serializer }) => {
+  element.replaceChildren(serializer.serializeFragment(parsed.content));
+};
+
+function GatedBody({ markdown, paints }: { markdown: string; paints: GatedPaints }): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  const { portals } = useRenderedMarkdown(root, markdown, undefined, paintWhole, {
+    paintInSlices: paints.paintInSlices,
+    taskComments: WHOLE_TEXT,
+  });
+  return (
+    <>
+      <button type="button">Elsewhere</button>
+      <div ref={root} />
+      {portals}
+    </>
+  );
+}
+
+const FIRST = "https://example.com/a";
+const SECOND = "https://example.com/b";
+const OPEN = 3;
+
+function mountGated(
+  paints: GatedPaints,
+  text = (tail: string) => `${list(300)}\n\n[first](${FIRST}) and [second](${SECOND}).${tail}`
+) {
+  paints.opened[0] = OPEN;
+  const view = renderWithQueries(<GatedBody markdown={text("")} paints={paints} />);
+  return {
+    container: view.container,
+    link: (href: string) => view.container.querySelector<HTMLElement>(`a[href="${href}"]`),
+    painted: (words: string) =>
+      waitFor(() => expect(view.container.textContent).toContain(words), { timeout: 10_000 }),
+    reach: (paint: number, stage: string) =>
+      waitFor(() => expect(paints.reached[paint]).toBe(stage), { timeout: 10_000 }),
+    rerender: (tail: string) => view.rerender(<GatedBody markdown={text(tail)} paints={paints} />),
+    unmount: view.unmount,
+  };
+}
+
+test("a paint across tasks gives the focus back to the link the reader moved to while it built", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  try {
+    await body.painted("second");
+    body.link(FIRST)?.focus();
+    body.rerender(" More.");
+    await body.reach(1, "built");
+    body.link(SECOND)?.focus();
+    paints.opened[1] = 1;
+    await body.reach(1, "detached");
+    expect(document.activeElement).toBe(document.body);
+    paints.opened[1] = OPEN;
+    await body.painted("More.");
+    expect(focusedSpot(body.container)).toMatchObject({
+      href: SECOND,
+      inBody: true,
+      text: "second",
+    });
+  } finally {
+    body.unmount();
+  }
+});
+
+test("a paint across tasks that a newer paint replaces gives the focus back to the link", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  try {
+    await body.painted("second");
+    body.link(FIRST)?.focus();
+    paints.opened[1] = 1;
+    body.rerender(" More.");
+    await body.reach(1, "detached");
+    expect(document.activeElement).toBe(document.body);
+    paints.opened[2] = OPEN;
+    body.rerender(" Most.");
+    await body.painted("Most.");
+    expect(focusedSpot(body.container)).toMatchObject({
+      href: FIRST,
+      inBody: true,
+      text: "first",
+    });
+  } finally {
+    body.unmount();
+  }
+});
+
+test("a paint across tasks that a newer paint replaces passes on the focus of a link only it had drawn", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints, (tail) =>
+    tail === "" ? `Intro.\n\n${list(300)}` : `See [second](${SECOND}).\n\n${list(300)}${tail}`
+  );
+  try {
+    await body.painted("Intro.");
+    paints.opened[1] = 2;
+    body.rerender("\n\nMore.");
+    await body.reach(1, "partly");
+    const drawn = body.link(SECOND);
+    drawn?.focus();
+    expect(document.activeElement).toBe(drawn);
+    paints.opened[2] = OPEN;
+    body.rerender("\n\nMost.");
+    await body.painted("Most.");
+    expect(focusedSpot(body.container)).toMatchObject({
+      href: SECOND,
+      inBody: true,
+      text: "second",
+    });
+  } finally {
+    body.unmount();
+  }
+});
+
+test("a paint across tasks leaves the focus off a link the reader left while it built", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  try {
+    await body.painted("second");
+    const first = body.link(FIRST);
+    first?.focus();
+    body.rerender(" More.");
+    await body.reach(1, "built");
+    first?.blur();
+    expect(document.activeElement).toBe(document.body);
+    paints.opened[1] = OPEN;
+    await body.painted("More.");
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    body.unmount();
+  }
+});
+
+test("a paint across tasks leaves the focus on a control outside its body", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  try {
+    await body.painted("second");
+    body.link(FIRST)?.focus();
+    body.rerender(" More.");
+    await body.reach(1, "built");
+    const elsewhere = within(body.container).getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    paints.opened[1] = OPEN;
+    await body.painted("More.");
+    expect(document.activeElement).toBe(elsewhere);
+  } finally {
+    body.unmount();
+  }
+});
+
+function LinkCard({ host }: { host: AskBlockHost }): ReactNode {
+  return createPortal(<a href="/asks/one">Open the ask</a>, host.header);
+}
+
+test("a body that paints anew gives the focus back to a link its ask card draws after the paint", async () => {
+  const held = Promise.withResolvers<IssueReferenceSummary>();
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(() => held.promise);
+  const view = renderWithQueries(
+    <TextAskCard.Provider value={LinkCard}>
+      <MarkdownBody
+        markdown={
+          ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n\nSee CORE-1.'
+        }
+        taskComments={WHOLE_TEXT}
+      />
+    </TextAskCard.Provider>
+  );
+  try {
+    await waitFor(() => {
+      expect(summary).toHaveBeenCalled();
+      expect(view.container.querySelector('a[href="/asks/one"]')).not.toBeNull();
+    });
+    const before = view.container.querySelector<HTMLElement>('a[href="/asks/one"]');
+    before?.focus();
+    expect(document.activeElement).toBe(before);
+    await act(async () => {
+      held.resolve(CORE_ONE);
+      await held.promise;
+    });
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-dispatch-bare="key"][data-dispatch-ref]')
+      ).not.toBeNull()
+    );
+    expect(focusedSpot(view.container)).toMatchObject({
+      href: "/asks/one",
+      inBody: true,
+      text: "Open the ask",
+    });
+    expect(document.activeElement).not.toBe(before);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
   }
 });
