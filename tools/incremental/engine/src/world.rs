@@ -1160,6 +1160,15 @@ impl World {
         {
             return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
         }
+        // Where looks are kept, the path itself is looked at first: where that finds no link, it is the one look at the path,
+        // which serves the answer and the walk along the path alike. A unit's record asks for both of each file that it read,
+        // so this saves one look at each such file in each turn. Where it finds nothing, nothing can be followed either.
+        if follow && !is_kept && self.looks.borrow().is_some() {
+            match self.looked(path, false) {
+                Ok((there, _)) if there.is_symlink() => {}
+                found => return found,
+            }
+        }
         let (once, again) = &mut *self.looked.borrow_mut();
         if !once.insert(number_of(path, follow)) {
             *again += 1;
