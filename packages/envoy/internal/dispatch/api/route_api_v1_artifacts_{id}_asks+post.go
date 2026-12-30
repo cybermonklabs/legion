@@ -24,5 +24,4 @@ var routePostV1ArtifactsIdAsks = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.AskMentionResponse{}, Request: core.CreateAskInput{}, Advice: core.WriteAdvice{},
 	},
-	DecisionBlockExempt: core.AskExemption,
 })
