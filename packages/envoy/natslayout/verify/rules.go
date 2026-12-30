@@ -39,6 +39,7 @@ var rules = []func(*judge){
 	bookingImport,
 	controlDirectGet,
 	wakeCrossing,
+	leaseWatchCrossing,
 	familyCoverage,
 	captureResidual,
 	containmentAccount,
@@ -1087,6 +1088,30 @@ func liveCrossing(j *judge) {
 	}
 	if crossings != 1 {
 		j.refuse(RuleCatchupLiveExport, natslayout.ClientsAccount, live, "it takes %s from %s, the holder of %s, in %d same-name stream imports, not one", live, holder, native.MailboxStream, crossings)
+	}
+}
+
+func leaseWatchCrossing(j *judge) {
+	const (
+		watch      = natsgrant.RoleStorageInbox + ".>"
+		allReplies = natsgrant.ReplyRoot + ".>"
+	)
+	holder := j.holder(kvStream + bus.RoleLeasesBucket)
+	for _, x := range j.arrivals {
+		if x.Service != nil {
+			if local := x.Service.LocalSubject(); natsgrant.SubjectsOverlap(x.Subject, watch) || natsgrant.SubjectsOverlap(local, watch) {
+				j.refuse(RuleLeaseWatchCrossing, x.From, x.Subject, "the service import from %s as %s reaches %s, which crosses only as a stream", x.Account, local, watch)
+			}
+			continue
+		}
+		subject := x.Stream.Subject
+		switch {
+		case !natsgrant.SubjectsOverlap(subject, watch) && !natsgrant.SubjectsOverlap(x.Subject, watch):
+		case x.Account == natslayout.RoleAccount && x.From == holder && subject == watch && x.Subject == watch:
+		case j.l.Step == natslayout.StepFirstHold && x.Account == natslayout.ClientsAccount && x.From == holder && subject == allReplies && x.Subject == allReplies:
+		default:
+			j.refuse(RuleLeaseWatchCrossing, x.Account, x.Subject, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", subject, x.From, watch, natslayout.RoleAccount, holder, kvStream+bus.RoleLeasesBucket)
+		}
 	}
 }
 
