@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A table of the command bar by claim holder names each holder: the title of the agent session, or the person or the session's id where there is no title. An issue whose claim had no session title was counted under \"none\", with the issues that nobody holds, and a list of the issues by claim holder could leave out the column with the holders."
+time: 2026-12-30T13:07:54Z
+custom:
+  Issue: INFRA-1588

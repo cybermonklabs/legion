@@ -602,6 +602,9 @@ func TestEveryGroupThatAQuestionNamesIsDrawnFromTheRowsOfTheAPI(t *testing.T) {
 			Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-1", Origin: &model.ActorOrigin{SessionTitle: "First agent"}}}, CreatedAt: *at(time.October, 1), ClosedAt: at(time.October, 2)},
 		{Key: "OPS-2", Title: "Nightly backup", Status: "todo", Labels: []string{}, CreatedAt: *at(time.November, 11), ClosedAt: at(time.November, 12)},
 	}
+	untitled := slices.Clone(held)
+	untitled[0].Claim = &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-2"}}
+	untitled[1].Claim = &model.IssueClaim{Actor: model.Actor{Kind: "user", ID: "ana@example.com"}}
 	bare := []displaymodel.IssueSummary{{Key: "OPS-1", Title: "Quote commas", Status: "todo", Labels: []string{}, CreatedAt: *at(time.November, 11)},
 		{Key: "FERRY-3", Title: "Harbour light", Status: "in_progress", Labels: []string{}, CreatedAt: *at(time.October, 1)}}
 	asked := []model.Ask{
@@ -622,7 +625,7 @@ func TestEveryGroupThatAQuestionNamesIsDrawnFromTheRowsOfTheAPI(t *testing.T) {
 		sets                    []rowSet
 	}{
 		{"issues", "/api/v2/issues?limit=200&offset=0", aspectListing, "key", issueGroups,
-			[]rowSet{{"rows that hold it", held, 3}, {"rows that hold only what every issue has", bare, 2}, {"no rows", []displaymodel.IssueSummary{}, 0}}},
+			[]rowSet{{"rows that hold it", held, 3}, {"rows whose claims have no session title", untitled, 3}, {"rows that hold only what every issue has", bare, 2}, {"no rows", []displaymodel.IssueSummary{}, 0}}},
 		{"asks", "/api/v2/asks?limit=200&offset=0&state=all", aspectAskListing, "issue_key", []string{"project", "ask_state", "ask_waiting_on"},
 			[]rowSet{{"rows that hold it", asked, 3}, {"rows that hold only what every ask has", bareAsks, 2}, {"no rows", []model.Ask{}, 0}}},
 	} {
@@ -660,7 +663,7 @@ func TestEveryGroupThatAQuestionNamesIsDrawnFromTheRowsOfTheAPI(t *testing.T) {
 						continue
 					}
 					first, column := answered.Blocks[0].Rows[0], groupColumn(group, grouping)
-					if wish.items && group != "claim" {
+					if wish.items {
 						column = grouping.field
 					}
 					if (first[kind.key] != nil) != wish.items || first[column] == nil {

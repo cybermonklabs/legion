@@ -61,7 +61,7 @@ var groupings = map[string]grouping{
 	"label":          {field: "labels", words: "by label"},
 	"project":        {field: "project", words: "by project"},
 	"parent":         {field: "parent", words: "by parent", held: "that have a parent"},
-	"claim":          {field: "claim.actor.origin.session_title", words: "by claim holder"},
+	"claim":          {field: going.FieldClaim, words: "by claim holder"},
 	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", held: "that are closed", time: true},
 	"created_week":   {field: "created_at", per: going.PerWeek, words: "created per week", time: true},
 	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", held: "that are closed", time: true},
@@ -522,8 +522,6 @@ func groupColumn(id string, group grouping) string {
 	switch {
 	case group.per != "":
 		return group.per
-	case id == "claim":
-		return "claim"
 	case id == "label":
 		return "label"
 	}
@@ -611,12 +609,8 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: columns[0], Order: "asc"})
 		if within != "" {
 			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
-			shown := within
-			if l.group == "claim" {
-				shown = going.FieldClaim
-			}
-			if !slices.Contains(columns, shown) {
-				columns = append(columns, shown)
+			if !slices.Contains(columns, within) {
+				columns = append(columns, within)
 			}
 		}
 		if len(matched) > listedMax {

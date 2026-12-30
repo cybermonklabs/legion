@@ -521,6 +521,9 @@ func chainValue(row map[string]any, field string) (any, bool) {
 	if field == FieldProject && !held {
 		return keyProject(row)
 	}
+	if claim, isObject := value.(map[string]any); isObject && field == FieldClaim {
+		return claimHolder(claim)
+	}
 	if field != FieldPriority || value != nil {
 		return value, held
 	}
@@ -528,6 +531,13 @@ func chainValue(row map[string]any, field string) (any, bool) {
 		return resolved, true
 	}
 	return value, held
+}
+
+func claimHolder(claim map[string]any) (any, bool) {
+	if title, _ := fieldValue(claim, "actor.origin.session_title"); title != nil && title != "" {
+		return title, true
+	}
+	return fieldValue(claim, "actor.id")
 }
 
 func keyProject(row map[string]any) (any, bool) {

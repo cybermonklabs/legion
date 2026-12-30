@@ -121,6 +121,14 @@ func TestATableShowsWhoHoldsTheClaimOfAnIssue(t *testing.T) {
 		!strings.Contains(got, `{"claim":"First agent","issues":1}`) {
 		t.Errorf("the table of the claims by holder drew %s, %v", got, err)
 	}
+	if got, err := draw(t, steps+`"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`, issues); err != nil ||
+		got != `[{"claim":"First agent","issues":1},{"claim":"none","issues":2},{"claim":"s-2","issues":1}]` {
+		t.Errorf("the count of the claims of each holder drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim","order":"desc"}],"columns":["key","claim"]}`, issues); err != nil ||
+		got != `[{"claim":"s-2","key":"DEMO-2"},{"claim":"First agent","key":"DEMO-1"}]` {
+		t.Errorf("the claimed issues in the order of their holders drew %s, %v", got, err)
+	}
 }
 
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
