@@ -7,7 +7,7 @@ part_recall_prepared() {
   local run=lt-prepared-rc1 claim=lt-prepared-rc1-evidence name version file_version binary_sha got
   local head main image scenario before calls private_dir
   local -a args inputs=() limit_args=()
-  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api"
+  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api/core"
   cat >"$tools/kubectl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -105,8 +105,8 @@ EOF
     [ "$name" = meaning-recall-check.sh ] || inputs+=(--check-input "$source_dir/$name")
   done
   head -c 140000 /dev/zero | tr '\0' x >>"$source_dir/meaning-recall-check.md"
-  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
-  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
+  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go"
+  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_contract_test.go"
   version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
   file_version=$(
     for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
@@ -138,6 +138,11 @@ EOF
     mkdir -p "$RECALL_FAKE_ROOT"
     printf 'M|head|%s|main|%s|multiple|1|version|%s\nV|pass\nE|wall_seconds|7|exit|0|version|%s\n' "$head" "$main" "$version" "$version" >"$RECALL_FAKE_ROOT/protocol"
     case $scenario in
+      success)
+        printf 'M|head|%s|main|%s|multiple|1|version|%s\n%s\nV|pass\nE|wall_seconds|7|exit|0|version|%s\n' "$head" "$main" "$version" \
+          'K|document|author_t|one|1700|1700|1000|5000|12|3|0|0|12|0|18|17|0.9950|0.9600|halving_2|850|850|850|0.9600|0.8800|pass|9617|6488|at_or_below_t||0.9931|2' \
+          "$version" >"$RECALL_FAKE_ROOT/protocol"
+        ;;
       nonzero) export RECALL_FAKE_EXIT=3 ;;
       no-exit) export RECALL_FAKE_NO_EXIT=yes ;;
       logs-failed) export RECALL_FAKE_LOG_FAIL=yes ;;
@@ -159,7 +164,7 @@ EOF
         export RECALL_FAKE_EXIT=5
         limit_args=(--check-limit 4h --check-stop 60s)
         {
-          printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nP|issue|none|every|40|0.9950|0.9700|0\n' "$head" "$main" "$version"
+          printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nP|issue|none|every|40|0.9950|0.9700|0\nP|document|author_t|one|0|||\n' "$head" "$main" "$version"
           [ "$scenario" = limit ] || printf 'P|ask|project|one|40|0.9612|0.8800|1\n'
           printf 'E|wall_seconds|14412|exit|5|version|%s\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|60|stop_elapsed|12|stopped|1|units|2\n' "$version"
         } >"$RECALL_FAKE_ROOT/protocol"
@@ -221,10 +226,16 @@ EOF
     cmp -s "$got/recall.log" "$RECALL_FAKE_ROOT/protocol" || fail "prepared $scenario dropped collected public protocol lines"
     if [ "$scenario" = success ] || [ "$scenario" = annotation-failed ] || [ "$scenario" = large-protocol ]; then
       jq -e '.outcome == "pass" and .verdict == "pass" and .exit_status == 0 and .took_s == 7 and .terminal.job_uid == "writer-uid" and .terminal.pod_uid == "pod-uid"' "$got/recall.json" >/dev/null || fail "prepared $scenario lost actual terminal identity or protocol"
+      [ "$scenario" != success ] ||
+        jq -e '.unparsed == [] and (.readings | length) == 1 and (.readings[0] | .mean == 0.995 and .t == 9617 and .cap == 6488 and .t_class == "at_or_below_t"
+          and .reason == null and .mean_walked == 0.9931 and .queries_marked == 2)' "$got/recall.json" >/dev/null ||
+        fail "prepared recall did not record the marked answers of the check's reading: $(jq -c '{unparsed, readings}' "$got/recall.json")"
     elif [[ $scenario == limit* ]]; then
       jq -e --arg outcome "$([ "$scenario" = limit ] && echo incomplete_at_limit || echo miss)" --argjson below "$([ "$scenario" = limit ] && echo '[]' || echo '[{"kind":"ask","case":"project","form":"one","queries":40,"mean":0.9612,"lowest":0.88,"below_floor":true}]')" '
         .outcome == $outcome and .verdict == null and .exit_status == 5 and .job_condition == "Failed" and .unparsed == []
-        and .read_forms == [{kind: "issue", case: "none", form: "every", queries: 40, mean: 0.995, lowest: 0.97, below_floor: false}] + $below
+        and .read_forms == [{kind: "issue", case: "none", form: "every", queries: 40, mean: 0.995, lowest: 0.97, below_floor: false},
+          {kind: "document", case: "author_t", form: "one", queries: 0, mean: null, lowest: null, below_floor: null}] + $below
+        and (.reason | contains("undecided") and contains("document author_t one (every answer marked)"))
         and .limit == {seconds: 14400, elapsed: 14412, stop_seconds: 60, stop_elapsed: 12, stopped: true, units: 2}' "$got/recall.json" >/dev/null ||
         fail "prepared recall did not record the $scenario check stopped at its limit from the collected limit record and forms: $(jq -c '{outcome, reason, limit, read_forms, unparsed}' "$got/recall.json")"
     else
@@ -296,7 +307,7 @@ part_recall_observe() {
   local run=lt-observe-rc1 claim=lt-observe-rc1-evidence uid=11111111-2222-3333-4444-555555555555
   local name version file_version binary_sha head main image goarch approved op
   local -a args inputs=()
-  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api"
+  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api/core"
   cat >"$tools/kubectl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -378,15 +389,15 @@ EOF
   cat >"$source_dir/meaning-recall-check.sh" <<'EOF'
 #!/usr/bin/env bash
 case $1 in contract | observe-contract) printf '%s\n' "$1" >>"$OBS_FAKE_CONTRACTS" ;; *) exit 76 ;; esac
-[ -f "$2/meaning-recall.test" ] && [ -f "$2/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" ] || exit 77
+[ -f "$2/meaning-recall.test" ] && [ -f "$2/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go" ] || exit 77
 EOF
   for name in meaning-recall-check.md api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
     printf 'synthetic original %s\n' "$name" >"$source_dir/$name"
     inputs+=(--check-input "$source_dir/$name")
   done
   head -c 140000 /dev/zero | tr '\0' x >>"$source_dir/meaning-recall-check.md"
-  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
-  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
+  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go"
+  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_contract_test.go"
   version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
   file_version=$(
     for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
@@ -430,7 +441,7 @@ EOF
     and ([.spec.template.spec.containers[0].env[] | select(.name == "DSN_USER" or .name == "DSN_PASSWORD") | .valueFrom.secretKeyRef.name] == ["scratch-login", "scratch-login"])
     and ([.spec.template.spec.volumes[] | select(.name == "evidence") | .persistentVolumeClaim.claimName] == [$claim])' "$OBS_FAKE_ROOT/Job.$run-observe" >/dev/null ||
     fail "rendered observation writer lost tokenless/image/login/claim boundaries"
-  cmp -s "$source_dir/api__meaning_recall_check_test.go" "$OBS_FAKE_ROOT/$run-observe/stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" ||
+  cmp -s "$source_dir/api__meaning_recall_check_test.go" "$OBS_FAKE_ROOT/$run-observe/stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go" ||
     fail "stage transfer changed staged Go source bytes"
   run_cluster "${args[@]}" --observe-operation submit
   ((RC != 0)) || fail "duplicate observation writer submission succeeded"
