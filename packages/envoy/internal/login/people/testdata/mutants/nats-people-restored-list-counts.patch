@@ -3,8 +3,8 @@
 # must fail: TestUnreadableAppliedStateRefusesDependentAuthority/restored
 --- a/packages/envoy/internal/login/people/access.go
 +++ b/packages/envoy/internal/login/people/access.go
-@@ -33,7 +33,7 @@
- 	left, begunLeft   *time.Duration
+@@ -32,7 +32,7 @@
+ 	left, begunLeft *time.Duration
  }
  
 -const countedHash = `case when fresh_after is null then coalesce(hash, '') else '' end`

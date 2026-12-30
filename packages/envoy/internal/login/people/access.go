@@ -22,14 +22,14 @@ type Access struct {
 
 // Reading is what one statement reads of the applied list, by SelectReading.
 type Reading struct {
-	access            *Access
-	kept              *Source
-	generation, epoch *int64
-	hash, signed      *string
-	body              []byte
-	lost              *bool
-	at, begunAt       *time.Time
-	left, begunLeft   *time.Duration
+	access          *Access
+	kept            *Source
+	epoch           *int64
+	hash, signed    *string
+	body            []byte
+	lost            *bool
+	at, begunAt     *time.Time
+	left, begunLeft *time.Duration
 }
 
 const countedHash = `case when fresh_after is null then coalesce(hash, '') else '' end`
@@ -39,7 +39,7 @@ const countedHash = `case when fresh_after is null then coalesce(hash, '') else 
 // where the state has none, so the statement has to join it to a row of its own.
 func SelectReading(schema, known string) string {
 	other := `nullif(` + countedHash + `, '') <> ` + known + `::text`
-	return `select generation, epoch, ` + countedHash + ` as hash,
+	return `select epoch, ` + countedHash + ` as hash,
 			signed_record, case when ` + other + ` then body end as body,
 			lost, contact_at, begun_contact_at, contact_at + ` + contactLasts + ` - clock_timestamp() as contact_left,
 			begun_contact_at + ` + contactLasts + ` - clock_timestamp() as begun_contact_left
@@ -69,7 +69,7 @@ func (r *Reading) Known() *string {
 
 // Into is where to scan the columns of SelectReading, in their order.
 func (r *Reading) Into() []any {
-	return []any{&r.generation, &r.epoch, &r.hash, &r.signed, &r.body, &r.lost, &r.at, &r.begunAt, &r.left, &r.begunLeft}
+	return []any{&r.epoch, &r.hash, &r.signed, &r.body, &r.lost, &r.at, &r.begunAt, &r.left, &r.begunLeft}
 }
 
 // State is the applied list as the statement read it, nil for a nil Access.
@@ -77,14 +77,14 @@ func (r *Reading) State() *State {
 	switch {
 	case r.access == nil:
 		return nil
-	case r.generation == nil:
+	case r.epoch == nil:
 		return &State{Unread: ErrNoState}
 	}
 	at, left := r.at, r.left
 	if r.access.CutOn {
 		at, left = r.begunAt, r.begunLeft
 	}
-	state := &State{Generation: *r.generation, Epoch: *r.epoch, Hash: *r.hash}
+	state := &State{Epoch: *r.epoch, Hash: *r.hash}
 	if at != nil {
 		state.ContactAt = *at
 	}

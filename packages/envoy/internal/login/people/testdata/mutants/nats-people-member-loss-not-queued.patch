@@ -5,12 +5,12 @@
 # must fail: TestLimitedMemberLossCutsWithoutPrivateRowChange
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
-@@ -35,7 +35,7 @@
+@@ -37,7 +37,7 @@
  		}
  	}
  	for _, person := range after.Limited {
 -		if !slices.Contains(before.Limited, person) {
 +		if false && !slices.Contains(before.Limited, person) {
- 			events = append(events, event{KindMember, person, causeMember})
+ 			events = append(events, ends.End{Kind: KindMember, Record: person, Cause: causeMember})
  		}
  	}
