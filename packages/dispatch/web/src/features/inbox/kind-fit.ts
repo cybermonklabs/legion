@@ -11,8 +11,13 @@ function columnGap(element: Element): number {
   return Number.parseFloat(getComputedStyle(element).columnGap) || 0;
 }
 
+const OUT_OF_FLOW = new Set(["absolute", "fixed"]);
+
 function besideTheTitle(issue: Element, title: Element): number {
-  const others = [...issue.children].filter((part) => !part.contains(title) && wide(part) > 0);
+  const others = [...issue.children].filter(
+    (part) =>
+      !part.contains(title) && wide(part) > 0 && !OUT_OF_FLOW.has(getComputedStyle(part).position)
+  );
   return others.reduce((room, part) => room + wide(part) + columnGap(issue), 0);
 }
 

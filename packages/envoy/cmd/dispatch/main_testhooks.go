@@ -64,6 +64,7 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	}
 	built.TestHooks = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	built.RoomFaults = boot.RoomFaults
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {

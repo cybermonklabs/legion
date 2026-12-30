@@ -627,7 +627,7 @@ test("on a phone a finger presses the rewrite badge over 44 px of height under t
 
 const LONG_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
-const SHORT_TITLE = "Lease mirror";
+const SHORT_TITLE = "Lease log";
 
 interface TitledItem extends Item {
   readonly assigns: boolean;
@@ -727,6 +727,9 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
     const inMenu = row != null && getComputedStyle(row).display !== "none";
     const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
     const band = box(controls);
+    const group = controls.lastElementChild;
+    const margin = group === null ? 0 : Number.parseFloat(getComputedStyle(group).marginRight) || 0;
+    const edge = Math.min(band.right + Math.max(0, -margin), box(frame).right);
     const apart = (a: DOMRect, b: DOMRect) =>
       a.right <= b.left + 0.5 ||
       b.right <= a.left + 0.5 ||
@@ -737,7 +740,7 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       clear: drawn.every(
         (control, at) =>
           box(control).left >= band.left - 0.5 &&
-          box(control).right <= band.right + 0.5 &&
+          box(control).right <= edge + 0.5 &&
           drawn.slice(at + 1).every((other) => apart(box(control), box(other)))
       ),
       lines: new Set(

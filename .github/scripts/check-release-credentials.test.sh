@@ -76,7 +76,8 @@ on:
         required: true
         type: string
 concurrency:
-  group: release-packages-${{ github.event_name == 'push' && 'main' || github.run_id }}
+  group: >-
+    release-packages-${{ github.event_name == 'push' && ((endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\n"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r\n"'))) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 permissions: {}
 jobs:
@@ -663,6 +664,7 @@ jobs:
   publish_worker:
     needs: publish
     if: ${{ !cancelled() && needs.publish.outputs.worker == 'true' }}
+    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}
     runs-on: ubuntu-24.04
     environment: {name: release, deployment: false}
     permissions:
@@ -2353,16 +2355,23 @@ refuses "$RELEASE" planning-caller-actions-read $'    uses: ./'"$BACKFILL"$'\n'"
   $'    uses: ./'"$BACKFILL"$'\n'"$planning_lock"$'    permissions:\n      contents: write\n      actions: read\n' \
   "job 'plan_and_reserve' must call planning with contents: write only"
 
-echo "case: every push run shares one group that never cancels the running run, and each manual run has a group of its own"
-release_group=$'concurrency:\n  group: release-packages-${{ github.event_name == \'push\' && \'main\' || github.run_id }}\n  cancel-in-progress: false\n'
-release_rule="release.yaml must hold one fixed group for every push run"
+echo "case: push runs share one group, urgent push runs a second, neither cancels its running run, and each manual run has a group of its own"
+release_group=$'concurrency:\n  group: >-\n    release-packages-${{ github.event_name == \'push\' && ((endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))) && \'main-urgent\' || \'main\') || github.run_id }}\n  cancel-in-progress: false\n'
+release_rule="release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line Release-Lane: urgent"
 refuses "$RELEASE" group-missing "$release_group" '' "$release_rule"
 refuses "$RELEASE" group-cancels "$release_group" "${release_group/false/true}" "$release_rule"
 refuses "$RELEASE" group-cancels-pushes "$release_group" \
   "${release_group%  cancel-in-progress:*}"$'  cancel-in-progress: ${{ github.event_name == \'push\' }}\n' "$release_rule"
 refuses "$RELEASE" group-keeps-every-push "$release_group" "$release_group"$'  queue: max\n' "$release_rule"
-refuses "$RELEASE" group-push-by-commit "&& 'main' ||" '&& github.sha ||' "$release_rule"
-refuses "$RELEASE" group-manual-with-pushes "github.event_name == 'push' && 'main' || github.run_id" "'main'" "$release_rule"
+refuses "$RELEASE" group-push-by-commit "|| 'main') ||" '|| github.sha) ||' "$release_rule"
+refuses "$RELEASE" group-urgent-by-commit "&& 'main-urgent' ||" '&& github.sha ||' "$release_rule"
+refuses "$RELEASE" group-urgent-shares-main "&& 'main-urgent' ||" "&& 'main' ||" "$release_rule"
+refuses "$RELEASE" group-urgent-anywhere-in-message $'endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' \
+  $'contains(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' "$release_rule"
+refuses "$RELEASE" group-urgent-line-start-missed $'fromJSON(\'"\\nRelease-Lane: urgent"\')' "'Release-Lane: urgent'" "$release_rule"
+refuses "$RELEASE" group-urgent-final-lf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-urgent-crlf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-manual-with-pushes "|| 'main') || github.run_id" "|| 'main') || 'main'" "$release_rule"
 refuses "$RELEASE" group-manual-by-ref '|| github.run_id' '|| github.ref' "$release_rule"
 refuses "$RELEASE" group-held-by-job $'  image_source:\n' $'  image_source:\n    concurrency: release-packages-main\n' \
   "job 'image_source' must not hold the group of release.yaml's runs"
@@ -2555,14 +2564,24 @@ refuses "$INFRA" postgres-wrong-subject "subject-name: \${{ env.POSTGRES_IMAGE }
 refuses "$INFRA" postgres-wrong-attestation "subject-digest: \${{ inputs.postgres_digest }}" "subject-digest: \${{ inputs.nats_digest }}" \
   "job 'publish_postgres' step 'Attest the PostgreSQL fixture'"
 
-echo "case: a signer's queue belongs to its job 'publish' alone"
+echo "case: a signer's queue belongs to its job 'publish' alone, and release-publish-legion to the worker's publish_worker"
 refuses "$PROVIDER" provider-signer-queue 'group: release-production' 'group: release-publish-infra' \
   "job 'reserve' must not hold a signer's queue"
-refuses "$WORKER" worker-unqueued-queue $'  publish_worker:\n' \
-  $'  publish_worker:\n    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
-  "job 'publish_worker' must hold no queue"
+legion_queue='concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}'
+legion_rule="job 'publish_worker' must hold release-publish-legion with cancel-in-progress: false and queue: max"
+refuses "$WORKER" legion-queue-missing $'    '"$legion_queue"$'\n' '' "$legion_rule"
+refuses "$WORKER" legion-queue-worker-signer "$legion_queue" "${legion_queue/legion,/worker,}" "$legion_rule"
+per_run=$'\'release-publish-legion-${{ github.run_id }}\','
+refuses "$WORKER" legion-queue-per-run "$legion_queue" "${legion_queue/release-publish-legion,/$per_run}" "$legion_rule"
+refuses "$WORKER" legion-queue-single "$legion_queue" "${legion_queue/, queue: max/}" "$legion_rule"
+refuses "$WORKER" legion-queue-cancels "$legion_queue" "${legion_queue/false/true}" "$legion_rule"
+refuses "$WORKER" legion-queue-in-publish $'    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
+  $'    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}\n' \
+  "job 'publish' must hold release-publish-worker"
+refuses "$LISTENER" legion-queue-elsewhere $'  publish_indexes:\n' $'  publish_indexes:\n    '"$legion_queue"$'\n' \
+  "job 'publish_indexes' must not hold a signer's queue"
 
-echo "case: the unqueued signer jobs write only what their commit or version fixes, behind their own guard"
+echo "case: the signer jobs outside the signer's queue write only what their commit or version fixes, behind their own guard"
 refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests oci:worker "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"' \
   $'run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy 1.0.0 package.tgz\'' \
   "job 'publish_worker' step 'Push the worker commit tag' moves a shared name"

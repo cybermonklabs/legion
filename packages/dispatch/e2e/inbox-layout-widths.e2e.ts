@@ -137,14 +137,17 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
       await expect(box).toBeFocused();
       await expect(box).toHaveValue(query);
       await expect
-        .poll(() => box.evaluate((input: HTMLInputElement) => {
-          const canvas = document.createElement("canvas").getContext("2d");
-          if (canvas === null) throw new Error("Cannot measure the query's font");
-          const style = getComputedStyle(input);
-          canvas.font = style.font;
-          const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
-          return input.clientWidth - padding - canvas.measureText(input.value).width;
-        }))
+        .poll(() =>
+          box.evaluate((input: HTMLInputElement) => {
+            const canvas = document.createElement("canvas").getContext("2d");
+            if (canvas === null) throw new Error("Cannot measure the query's font");
+            const style = getComputedStyle(input);
+            canvas.font = style.font;
+            const padding =
+              Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+            return input.clientWidth - padding - canvas.measureText(input.value).width;
+          })
+        )
         .toBeGreaterThanOrEqual(0);
       const longQuery = "W".repeat(100);
       await box.fill(longQuery);
@@ -160,7 +163,10 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
   }
 });
 
-for (const [start, end] of [[1279, 1280], [1280, 1279]] as const) {
+for (const [start, end] of [
+  [1279, 1280],
+  [1280, 1279],
+] as const) {
   // SLOW(>=2s): seed a real Inbox, then type across the change in the navigation layout.
   test(`Search keeps its input and selection from ${start} to ${end}`, async ({ page }) => {
     await seedQuestions(2, (index) => `Mirror replay window ${index + 1}?`);
@@ -178,8 +184,9 @@ for (const [start, end] of [[1279, 1280], [1280, 1279]] as const) {
     expect(await input.evaluate((node) => node.isConnected)).toBe(true);
     await expect(search).toBeFocused();
     await expect(search).toHaveValue("Mirror replay");
-    expect(await search.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd]))
-      .toEqual([12, 13]);
+    expect(
+      await search.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd])
+    ).toEqual([12, 13]);
     await page.keyboard.type("s");
     await expect(search).toHaveValue("Mirror replas");
     await expect.poll(query).toBe("Mirror replas");
@@ -187,46 +194,54 @@ for (const [start, end] of [[1279, 1280], [1280, 1279]] as const) {
 }
 
 // SLOW(>=2s): seed the Inbox and cross the breakpoint once for each visible focus destination.
-test("resizing from Search hands focus to the visible reading or selection view", async ({ page }) => {
+test("resizing from Search hands focus to the visible reading or selection view", async ({
+  page,
+}) => {
   const { asks } = await seedQuestions(3, (index) => `Mirror replay window ${index + 1}?`);
   const item = asks[2];
   if (item === undefined) throw new Error("the Inbox needs three seeded questions");
 
   for (const marked of [false, true]) {
-    await test.step(marked ? "the selection bar replaces Search" : "the open item replaces Search", async () => {
-      await openInbox(page, SPLIT_WIDTH, 3);
-      await expect(inboxPane(page)).toBeVisible();
-      if (marked) {
-        await page.locator('[data-inbox-row][data-inbox-selected="true"]').getByRole("checkbox").check();
-      } else {
-        await selectRow(page, item);
-      }
-      const search = page.getByRole("searchbox", { name: "Search asks" });
-      await search.fill("Mirror replay");
-      await expect(search).toBeFocused();
-      const query = () => new URL(page.url()).searchParams.get("q");
-      await expect.poll(query).toBe("Mirror replay");
-      await page.setViewportSize({ height: HEIGHT, width: PHONE_LAYOUT_WIDTH });
+    await test.step(
+      marked ? "the selection bar replaces Search" : "the open item replaces Search",
+      async () => {
+        await openInbox(page, SPLIT_WIDTH, 3);
+        await expect(inboxPane(page)).toBeVisible();
+        if (marked) {
+          await page
+            .locator('[data-inbox-row][data-inbox-selected="true"]')
+            .getByRole("checkbox")
+            .check();
+        } else {
+          await selectRow(page, item);
+        }
+        const search = page.getByRole("searchbox", { name: "Search asks" });
+        await search.fill("Mirror replay");
+        await expect(search).toBeFocused();
+        const query = () => new URL(page.url()).searchParams.get("q");
+        await expect.poll(query).toBe("Mirror replay");
+        await page.setViewportSize({ height: HEIGHT, width: PHONE_LAYOUT_WIDTH });
 
-      if (marked) {
-        const selection = page.getByRole("toolbar", { name: "Selected rows" });
-        await expect(selection).toBeFocused();
-        await expect(selection).toContainText("1 selected");
-        await selection.getByRole("button", { name: "Clear selection" }).click();
-      } else {
-        await expectOpen(page, item, "the item remains open below the split");
-        await expect(paneScroller(page)).toBeFocused();
-        await page.keyboard.press("Escape");
+        if (marked) {
+          const selection = page.getByRole("toolbar", { name: "Selected rows" });
+          await expect(selection).toBeFocused();
+          await expect(selection).toContainText("1 selected");
+          await selection.getByRole("button", { name: "Clear selection" }).click();
+        } else {
+          await expectOpen(page, item, "the item remains open below the split");
+          await expect(paneScroller(page)).toBeFocused();
+          await page.keyboard.press("Escape");
+        }
+        await expect.poll(query).toBe("Mirror replay");
+        await page.keyboard.press("f");
+        await expect(search).toBeFocused();
+        await expect(search).toHaveValue("Mirror replay");
+        await search.press("End");
+        await search.pressSequentially(" window");
+        await expect.poll(query).toBe("Mirror replay window");
+        await expect(search).toBeFocused();
       }
-      await expect.poll(query).toBe("Mirror replay");
-      await page.keyboard.press("f");
-      await expect(search).toBeFocused();
-      await expect(search).toHaveValue("Mirror replay");
-      await search.press("End");
-      await search.pressSequentially(" window");
-      await expect.poll(query).toBe("Mirror replay window");
-      await expect(search).toBeFocused();
-    });
+    );
   }
 });
 
@@ -234,7 +249,9 @@ test("resizing from Search hands focus to the visible reading or selection view"
 test("resizing across the split preserves the draft, focus and selected answer text", async ({
   page,
 }) => {
-  const { asks: [item] } = await seedQuestions(1);
+  const {
+    asks: [item],
+  } = await seedQuestions(1);
   if (item === undefined) throw new Error("the Inbox needs a seeded question");
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
   await page.goto(`/?item=${item}`);
@@ -250,8 +267,9 @@ test("resizing across the split preserves the draft, focus and selected answer t
     await expectOpen(page, item, "the question being answered");
     await expect(answer).toBeFocused();
     await expect(answer).toHaveValue("Keep the ledger open.");
-    expect(await answer.evaluate((box: HTMLTextAreaElement) => [box.selectionStart, box.selectionEnd]))
-      .toEqual([1, 2]);
+    expect(
+      await answer.evaluate((box: HTMLTextAreaElement) => [box.selectionStart, box.selectionEnd])
+    ).toEqual([1, 2]);
     await page.keyboard.type("a");
     await expect(answer).toHaveValue("Kaep the ledger open.");
     await page.keyboard.press("Shift+ArrowLeft");
@@ -261,8 +279,12 @@ test("resizing across the split preserves the draft, focus and selected answer t
 });
 
 // SLOW(>=2s): start on a plain Inbox, without explicitly choosing an item.
-test("a draft started in the automatic first pane stays open when the phone folds", async ({ page }) => {
-  const { asks: [id] } = await seedQuestions(1);
+test("a draft started in the automatic first pane stays open when the phone folds", async ({
+  page,
+}) => {
+  const {
+    asks: [id],
+  } = await seedQuestions(1);
   if (id === undefined) throw new Error("the Inbox needs a seeded question");
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH });
   await page.goto("/");
@@ -286,7 +308,9 @@ test("a draft started in the automatic first pane stays open when the phone fold
 });
 
 // SLOW(>=2s): seed the real list, then drag the divider from both sides in a touch viewport.
-test("touch drags the split divider outside its visible line @phone @phone-only", async ({ page }) => {
+test("touch drags the split divider outside its visible line @phone @phone-only", async ({
+  page,
+}) => {
   const { asks } = await seedQuestions(3);
   const item = asks[0];
   if (item === undefined) throw new Error("the Inbox needs a seeded question");
@@ -296,8 +320,10 @@ test("touch drags the split divider outside its visible line @phone @phone-only"
   const dragSide = async (side: -1 | 1) => {
     const center = await centerOf(divider);
     const start = { x: center.x + side * 20, y: center.y };
-    const hits = await divider.evaluate((node, point) =>
-      document.elementFromPoint(point.x, point.y) === node, start);
+    const hits = await divider.evaluate(
+      (node, point) => document.elementFromPoint(point.x, point.y) === node,
+      start
+    );
     expect(hits, `touch ${side * 20} px from the visible divider`).toBe(true);
     await touchDrag(page, start, { x: start.x + side * 320, y: start.y }, 0);
   };
@@ -745,7 +771,9 @@ test.describe("the middle-width Inbox", () => {
       const fold = list.getByRole("button", { exact: true, name: "Questions (3)" });
       await expect(fold).toBeVisible();
       const firstTop = (await boxOf(first, "first row")).y;
-      expect(firstTop, `${size.width}px: first row under its group heading`).toBeLessThanOrEqual(176);
+      expect(firstTop, `${size.width}px: first row under its group heading`).toBeLessThanOrEqual(
+        176
+      );
       await fold.tap();
       await expect(source).toHaveCount(0);
       await fold.tap();
@@ -760,7 +788,9 @@ test.describe("the middle-width Inbox", () => {
         .filter({ visible: true })
         .first();
       await expect(card).toBeVisible();
-      expect((await boxOf(card, "open item")).y, `${size.width}px: card top`).toBeLessThanOrEqual(128);
+      expect((await boxOf(card, "open item")).y, `${size.width}px: card top`).toBeLessThanOrEqual(
+        128
+      );
       if (size.width >= SPLIT_WIDTH) {
         await expect(list).toBeVisible();
         const listBox = await boxOf(list, "list");
@@ -823,9 +853,14 @@ test.describe("the middle-width Inbox", () => {
     const { asks } = await seedQuestions(3);
     const [item] = asks;
     if (item === undefined) throw new Error("the Inbox needs a seeded question");
-    for (const size of [{ height: 768, width: 1024 }, { height: 820, width: 1180 }]) {
+    for (const size of [
+      { height: 768, width: 1024 },
+      { height: 820, width: 1180 },
+    ]) {
       await page.setViewportSize(size);
-      await page.goto(`/?item=${item}&priority=P0,P1,P2,P3,none&type=question,decision,approval,reply`);
+      await page.goto(
+        `/?item=${item}&priority=P0,P1,P2,P3,none&type=question,decision,approval,reply`
+      );
       await expectOpen(page, item, "the filtered item");
       const divider = page.getByRole("separator", { name: "Resize the list" });
       await divider.dblclick();
@@ -839,13 +874,19 @@ test.describe("the middle-width Inbox", () => {
       const taps = await page.evaluateHandle(() => {
         const events: string[] = [];
         for (const type of ["pointerdown", "pointerup", "pointercancel", "touchend", "click"]) {
-          document.addEventListener(type, (event) => {
-            const target = event.target;
-            if (!(target instanceof Element)) return;
-            const control = target.closest("button, hr");
-            if (control === null) return;
-            events.push(`${event.isTrusted ? "native" : "synthetic"} ${event.type} ${control.getAttribute("aria-label")}`);
-          }, { capture: true, passive: true });
+          document.addEventListener(
+            type,
+            (event) => {
+              const target = event.target;
+              if (!(target instanceof Element)) return;
+              const control = target.closest("button, hr");
+              if (control === null) return;
+              events.push(
+                `${event.isTrusted ? "native" : "synthetic"} ${event.type} ${control.getAttribute("aria-label")}`
+              );
+            },
+            { capture: true, passive: true }
+          );
         }
         return events;
       });
@@ -858,18 +899,22 @@ test.describe("the middle-width Inbox", () => {
           await touchDrag(page, start, { x: start.x - drawn + list, y: start.y }, 0);
           await expect(divider).toHaveAttribute("aria-valuenow", String(list));
         }
-        await expect(steps, `${named} list: Previous item and Next item`).toHaveCount(narrow ? 0 : 2);
+        await expect(steps, `${named} list: Previous item and Next item`).toHaveCount(
+          narrow ? 0 : 2
+        );
         await expect(search).toBeVisible();
         const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {
           const style = getComputedStyle(input);
           const canvas = document.createElement("canvas").getContext("2d");
           if (canvas === null) throw new Error("Cannot measure the Search placeholder");
           canvas.font = style.font;
-          const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+          const padding =
+            Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
           return input.clientWidth - padding - canvas.measureText(input.placeholder).width;
         });
-        expect(placeholderRoom, `${size.width}px viewport, ${named} list`)
-          .toBeGreaterThanOrEqual(0);
+        expect(placeholderRoom, `${size.width}px viewport, ${named} list`).toBeGreaterThanOrEqual(
+          0
+        );
         const trailing = await boxOf(compose, "New message");
         const dividing = await boxOf(divider, "list divider");
         expect(dividing.x - trailing.x - trailing.width).toBeGreaterThanOrEqual(12);

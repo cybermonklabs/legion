@@ -274,7 +274,7 @@ html[data-issue-page-drawn] {
 
   .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
     top: calc(50% + 4px);
-    z-index: 1;
+    z-index: var(--layer-rail-overlap);
   }
 
   .ds-press-down [data-byline-badge] > button {
@@ -900,6 +900,19 @@ html[data-issue-page-drawn]
   }
 }
 .dispatch-markdown mark[data-search-highlight] .proof-code-token {
+  color: inherit;
+}
+
+.agent-code-diff .proof-code-token {
+  color: var(--code-dark);
+}
+
+@media (prefers-color-scheme: light) {
+  .agent-code-diff .proof-code-token {
+    color: var(--code-light);
+  }
+}
+.agent-code-diff :where([data-kind="added"], [data-kind="removed"]) .proof-code-token {
   color: inherit;
 }
 
