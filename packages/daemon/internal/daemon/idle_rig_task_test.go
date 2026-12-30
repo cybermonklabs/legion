@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -161,35 +160,35 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 		return
 	}
 	board := w.rig.board
+	at := time.Now().UTC().Format(time.RFC3339Nano)
 	board.mu.Lock()
 	through := board.lastSeq(key)
 	held := map[int64]json.RawMessage{}
 	for _, raw := range board.events[key] {
 		held[liveEventSeq(t, key, raw)] = raw
 	}
-	body, project := board.issueBody(key), board.project
-	board.mu.Unlock()
-	at := time.Now().UTC().Format(time.RFC3339Nano)
 	page := []json.RawMessage{}
 	for seq := after + 1; seq <= through && len(page) < limit; seq++ {
-		if raw, stored := held[seq]; stored {
-			page = append(page, raw)
-			continue
-		}
-		filler := issueUpdatedEvent(project, key, int(seq), priorityBody(maps.Clone(body), int(seq), at), at)
-		filler["id"] = idleRigFillerEvents + seq
-		raw, err := json.Marshal(filler)
-		if err != nil {
-			t.Errorf("encode the filler event of %s at %d: %v", key, seq, err)
-			http.Error(rw, "unavailable", http.StatusServiceUnavailable)
-			return
+		raw, stored := held[seq]
+		if !stored {
+			id := board.nextEventIDLocked()
+			filler := issueUpdatedEvent(board.project, key, int(seq), priorityBody(board.issueBody(key), int(seq), at), at)
+			filler["id"] = id
+			encoded, err := json.Marshal(filler)
+			if err != nil {
+				board.mu.Unlock()
+				t.Errorf("encode the filler event of %s at %d: %v", key, seq, err)
+				http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			board.putEvent(key, id, encoded)
+			raw = encoded
 		}
 		page = append(page, raw)
 	}
+	board.mu.Unlock()
 	w.answer(rw, req, page)
 }
-
-const idleRigFillerEvents = 9_000_000
 
 func (w *idleRigTaskWork) releaseOf(key, path string) string {
 	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
