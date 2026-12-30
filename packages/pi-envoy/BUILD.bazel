@@ -21,7 +21,7 @@ _SRCS = glob(
 
 _PACK_DATA = _SRCS + [
     "README.md",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",

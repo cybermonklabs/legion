@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 type appInstallationResponse struct {
@@ -14,9 +15,9 @@ type appInstallationResponse struct {
 }
 
 func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
-	owner, name, err := githubRepoPath(r)
+	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, errorf(apicode.InvalidRepository, "%v", err))
 		return
 	}
 	installed, err := s.deps.GitHub.Installed(r.Context(), owner, name)
@@ -32,13 +33,4 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	default:
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
 	}
-}
-
-func githubRepoPath(r *http.Request) (owner, name string, err error) {
-	owner, name, err = parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-	if err != nil {
-		return "", "", errorf(apicode.InvalidRepository, `the path must name a repository "owner/name" (got %q)`,
-			r.PathValue("owner")+"/"+r.PathValue("repo"))
-	}
-	return owner, name, nil
 }

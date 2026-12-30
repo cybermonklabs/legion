@@ -3765,7 +3765,7 @@ func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
 // A rate limit carries GitHub's whole body in its error too, and none of it reaches the detail:
 // GitHub's 429, which needs no header to be a limit, is named by its status and the `message`
 // of its JSON body alone. The error's text ends with the body as githubapp.ShownBody shows it, and
-// that is what gives way to the message (gitHubErrorText), so a body padded far past ShownBody's
+// that is what gives way to the message (githubapp.ErrorText), so a body padded far past ShownBody's
 // 512 characters is named by its message alone too, with none of its padding. Each case has a
 // server and a database of its own, so no limit one case's 429 leaves recorded holds a read of
 // the other.

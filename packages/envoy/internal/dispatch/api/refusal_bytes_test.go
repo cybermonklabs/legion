@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -124,14 +125,18 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	found := make([]apiRefusalRows, len(databases))
 	ended := make([]bool, len(databases))
 	t.Run("databases", func(t *testing.T) {
+		var running sync.WaitGroup
 		for index, database := range databases {
 			found[index] = make(apiRefusalRows)
-			t.Run(database.name, func(t *testing.T) {
-				t.Parallel()
-				database.rows(t, found[index])
-				ended[index] = true
+			running.Go(func() {
+				// Not parallel: the databases run together in this test's own slot, since a parallel subtest waits for a slot behind every parallel test of the binary.
+				t.Run(database.name, func(t *testing.T) {
+					database.rows(t, found[index])
+					ended[index] = true
+				})
 			})
 		}
+		running.Wait()
 	})
 	var unended []string
 	for index, database := range databases {

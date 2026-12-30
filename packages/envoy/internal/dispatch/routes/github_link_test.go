@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
@@ -100,6 +102,26 @@ func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
+var (
+	onwardRefresh = regexp.MustCompile(`<meta http-equiv="refresh" content="0; url=([^"]+)">`)
+	onwardLink    = regexp.MustCompile(`<a href="([^"]+)">`)
+)
+
+func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
+	t.Helper()
+	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)
+	refresh, link := onwardRefresh.FindStringSubmatch(start.Body.String()), onwardLink.FindStringSubmatch(start.Body.String())
+	if start.Code != http.StatusOK || start.Header().Get("Referrer-Policy") != "no-referrer" || start.Header().Get("Cache-Control") != "no-store" ||
+		refresh == nil || link == nil || refresh[1] != link[1] {
+		t.Fatalf("the link start: %d %v %s, want 200 with a page that goes on to the address it links, not stored, sending no referrer", start.Code, start.Header(), start.Body.String())
+	}
+	address, err := url.Parse(html.UnescapeString(link[1]))
+	if err != nil {
+		t.Fatalf("the link start sends the browser to %q: %v", link[1], err)
+	}
+	return address
+}
+
 var linkSettings = GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin, CallbackURL: linkCallback}
 
 func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipal(t *testing.T) {
@@ -108,12 +130,9 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	before := time.Now()
 	start := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
 	after := time.Now()
-	if start.Code != http.StatusSeeOther {
-		t.Fatalf("the link start: %d %s, want 303 to GitHub's authorization", start.Code, start.Body.String())
-	}
-	location, err := url.Parse(start.Header().Get("Location"))
-	if err != nil || location.Scheme+"://"+location.Host != linkGitHubOrigin || location.Path != "/login/oauth/authorize" {
-		t.Fatalf("the link start sent the browser to %q, want %s/login/oauth/authorize", start.Header().Get("Location"), linkGitHubOrigin)
+	location := onwardAddress(t, start, "dispatch.example")
+	if location.Scheme+"://"+location.Host != linkGitHubOrigin || location.Path != "/login/oauth/authorize" {
+		t.Fatalf("the link start sent the browser to %q, want %s/login/oauth/authorize", location, linkGitHubOrigin)
 	}
 	query := location.Query()
 	if query.Get("client_id") != linkClientID || query.Get("redirect_uri") != linkCallback || query.Get("code_challenge_method") != "S256" {
@@ -200,8 +219,8 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 			tc.status != 0 && (response.Code != tc.status || tc.code != "" && errorCodeOf(t, response) != tc.code) {
 			t.Errorf("%s: %d %s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)
 		}
-		if flowCookieOf(response) != nil || response.Header().Get("Location") != "" {
-			t.Errorf("%s started a link: flow cookie %v, Location %q", name, flowCookieOf(response), response.Header().Get("Location"))
+		if flowCookieOf(response) != nil || onwardLink.MatchString(response.Body.String()) {
+			t.Errorf("%s started a link: flow cookie %v, %s", name, flowCookieOf(response), response.Body.String())
 		}
 	}
 
@@ -283,7 +302,7 @@ func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() {
 		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
-	if response.Header().Get("Location") != "" || flowCookieOf(response) != nil {
-		t.Errorf("a start without the client secret started a link: Location %q, flow cookie %v", response.Header().Get("Location"), flowCookieOf(response))
+	if onwardLink.MatchString(response.Body.String()) || flowCookieOf(response) != nil {
+		t.Errorf("a start without the client secret started a link: %s, flow cookie %v", response.Body.String(), flowCookieOf(response))
 	}
 }

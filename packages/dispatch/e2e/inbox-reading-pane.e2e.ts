@@ -69,6 +69,7 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
+import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
 import {
@@ -77,6 +78,7 @@ import {
   expectRunsPast,
   walkTabStops,
 } from "./scroll-box-stops";
+import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -866,6 +868,50 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await alice.close();
   }
 });
+
+// SLOW(>=2s): a question asked through the server, then drawn once in the column.
+test("no press square of Assign to me in the column head covers the link above it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "The release train leaves with its three cars once the signed build is ready",
+  });
+  const ask = await createAsk(issue.key, { question: "Which release path?" }, session);
+  await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto("/?assignee=unassigned");
+    const head = await askControls(page, ask.id);
+    const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+    await expect(assign).toBeInViewport({ ratio: 1 });
+    const button = await assign.boundingBox();
+    if (button === null) throw new Error("Assign to me is not drawn");
+    const link = head.getByRole("link", { name: issue.title });
+    const read = await link.evaluate(
+      (node, under) => {
+        const box = node.getBoundingClientRect();
+        let elsewhere = 0;
+        for (let x = Math.ceil(box.left); x < box.right; x += 2) {
+          for (let y = Math.ceil(box.top); y < box.bottom; y += 1) {
+            if (!node.contains(document.elementFromPoint(x, y))) elsewhere += 1;
+          }
+        }
+        return { elsewhere, overTheButton: box.left <= under && under <= box.right };
+      },
+      button.x + button.width / 2
+    );
+    expect(read).toEqual({ elsewhere: 0, overTheButton: true });
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): seeding fourteen asks so the Inbox list overflows beside the reading column and
 test("the Inbox list beside the reading column is a Tab stop with a name @firefox", async ({
   browser,
