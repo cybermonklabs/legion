@@ -198,7 +198,6 @@ func (m *Mail) take(d *delivery, data []byte) {
 
 // put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
-	message.Stopped, message.Dropped = m.names.wasDropped(message.ID), func() { m.names.drop(message.ID) }
 	m.cfg.Put(message, func(refused string) {
 		// A message that a person took back was in the conversation.
 		if e := d.envelope; refused != "" && refused != "taken_back" && fromAgent(e) {

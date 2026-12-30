@@ -44,13 +44,13 @@ type Message struct {
 	Blocks []acp.ContentBlock
 	// Quiet: it never starts a turn. It goes into the one that runs, or else into the next one.
 	Quiet bool
-	// Stopped: a stop dropped it, or may have. It starts no turn until one has ended without a stop.
-	Stopped bool
-	// Dropped runs when a stop drops it, or may have.
-	Dropped func()
 }
 
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
+//
+// Only the launcher knows whether a person's stop holds a message back. So after each join and each end
+// of a turn the message is offered again, and the launcher answers with the line "dropped" while a stop
+// holds it.
 type Conversation struct {
 	dial func(context.Context) (io.ReadWriteCloser, error)
 	log  *slog.Logger
@@ -58,7 +58,9 @@ type Conversation struct {
 	mu       sync.Mutex
 	changed  chan struct{}
 	open     []*entry
+	current  *handler
 	turnEnds int
+	stopped  bool // the last turn that ended was stopped
 	session  string
 	sources  json.RawMessage
 	ended    bool
@@ -68,12 +70,6 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
-	// heard: this connection told of the drop. The launcher tells of it again each time it gets the
-	// message while no turn runs.
-	heard bool
-	// again: a line told of a drop that was heard, while the message was on its way. The answer says
-	// whether it is a new one.
-	again   bool
 	refused int
 	after   time.Time
 }
@@ -87,8 +83,9 @@ const (
 	sending
 	// sent: the launcher took it and has not said yet what became of it.
 	sent
-	// dropped: the launcher does not have it, and it waits for the next turn.
-	dropped
+	// held: the launcher does not have it, and it may start no turn. It is offered again when a turn
+	// begins, or when one ends without a stop.
+	held
 )
 
 // NewConversation returns a Conversation that dials the launcher with dial.
@@ -177,8 +174,13 @@ func (c *Conversation) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// An earlier connection can still hand over lines, and they say nothing of this one.
+	lines := &handler{c}
+	c.mu.Lock()
+	c.current = lines
+	c.mu.Unlock()
 	conn, err := acpclient.Connect(ctx, rw, acpclient.Options{
-		Client: acp.Implementation{Name: "envoy", Version: "1"}, Handler: handler{c}, Log: c.log,
+		Client: acp.Implementation{Name: "envoy", Version: "1"}, Handler: lines, Log: c.log,
 	})
 	if err != nil {
 		return err
@@ -193,8 +195,7 @@ func (c *Conversation) serve(ctx context.Context) error {
 		return err
 	}
 	c.began(joined.Meta)
-	_, turn := joined.Meta[legionacp.KeyTurn]
-	if !c.joined(joined.SessionID, turn) {
+	if !c.joined(joined.SessionID) {
 		return ErrSessionEnded
 	}
 	session := conn.Session(acp.SessionId(joined.SessionID))
@@ -241,10 +242,10 @@ func (c *Conversation) Sources() json.RawMessage {
 	return c.sources
 }
 
-// joined makes every message that the launcher took and did not settle one to send again: the
-// launcher finds out by its ID whether the conversation has it. It answers false for another session
-// than the first join's: that one's messages are not for it.
-func (c *Conversation) joined(session string, turn bool) bool {
+// joined makes every open message one to send again: the launcher finds out by its ID whether the
+// conversation has it. It answers false for another session than the first join's: that one's messages
+// are not for it.
+func (c *Conversation) joined(session string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.session == "" {
@@ -256,10 +257,7 @@ func (c *Conversation) joined(session string, turn bool) bool {
 		return false
 	}
 	for _, e := range c.open {
-		e.heard = false
-		if e.state != dropped || turn {
-			e.state = toSend
-		}
+		e.state = toSend
 	}
 	return true
 }
@@ -296,57 +294,48 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	}
 	c.mu.Lock()
 	ends := c.turnEnds
-	e.state, e.again = sending, false
+	e.state = sending
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	never := errors.Is(err, acpclient.ErrNoSteering)
 	if (never || errors.Is(err, acpclient.ErrIdle)) && c.starts(e) {
-		err = c.prompt(ctx, session, e, blocks, meta)
+		err = c.prompt(ctx, session, e, blocks, meta, ends)
 		if never && errors.Is(err, acpclient.ErrBusy) {
-			c.turnEnd(ctx, conn, ends)
+			err = errors.Join(acpclient.ErrNoSteering, err)
 		}
 	}
-	c.answered(ctx, e, err)
+	c.answered(ctx, e, err, ends)
 }
 
 // starts reports whether a message that no running turn takes may start one.
 func (c *Conversation) starts(e *entry) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return e.state == sending && !e.waits()
+	return e.state == sending && !e.Quiet
 }
 
-func (e *entry) waits() bool { return e.Quiet || e.Stopped }
-
-func (e *entry) stopped() {
-	e.Stopped = true
-	if e.Dropped != nil {
-		e.Dropped()
-	}
-}
-
-// answered notes what the launcher said to a message. A line can have said more already.
-func (c *Conversation) answered(ctx context.Context, e *entry, err error) {
+// answered notes what the launcher said to a message that was sent after the first ends ends of turns.
+// A line can have said more already.
+func (c *Conversation) answered(ctx context.Context, e *entry, err error, ends int) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	ended := c.turnEnds != ends
 	switch {
-	case err == nil && e.state == sending && e.again:
-		e.state = toSend
-		e.stopped()
-		c.change()
-	case err == nil && e.state == sending:
-		e.state, e.heard = sent, false
-	case err == nil:
+	case err == nil && e.state == sending && !ended:
+		e.state = sent
+	case err == nil && e.state != sending:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 		// The next join sends it again.
-	case c.entry(e.ID) != e || e.state == dropped || e.state == toSend:
-	case (errors.Is(err, acpclient.ErrIdle) || errors.Is(err, acpclient.ErrNoSteering)) && e.waits():
-		e.state = dropped
-	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrBusy):
+	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
+	case errors.Is(err, acpclient.ErrIdle) && e.Quiet,
+		errors.Is(err, acpclient.ErrNoSteering) && (e.Quiet || !ended || c.stopped):
+		// A program without steering takes a message only as a turn of its own, after the one that runs.
+		e.state = held
+	case err == nil, errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
 		c.change()
 	default:
@@ -362,7 +351,7 @@ func (e *entry) wait() time.Duration {
 }
 
 // prompt starts a turn with the message, and returns when the launcher took it. The turn goes on.
-func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any) error {
+func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any, ends int) error {
 	encoded, err := acp.NewMeta(meta)
 	if err != nil {
 		return err
@@ -379,7 +368,7 @@ func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e
 		if taken {
 			go func() {
 				if err := <-ended; err != nil {
-					c.answered(ctx, e, err)
+					c.answered(ctx, e, err, ends)
 				}
 			}()
 			return nil
@@ -387,25 +376,6 @@ func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e
 		select {
 		case err := <-ended:
 			return err
-		case <-wake:
-		}
-	}
-}
-
-// turnEnd returns when a turn ended after the first ends ones, or the connection did.
-func (c *Conversation) turnEnd(ctx context.Context, conn *acpclient.Conn, ends int) {
-	for {
-		c.mu.Lock()
-		ended, wake := c.turnEnds != ends, c.changed
-		c.mu.Unlock()
-		if ended {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-conn.Done():
-			return
 		case <-wake:
 		}
 	}
@@ -429,7 +399,7 @@ func (c *Conversation) settle(id, refused string) {
 // handler takes the launcher's lines.
 type handler struct{ c *Conversation }
 
-func (h handler) Update(u acpclient.Update) {
+func (h *handler) Update(u acpclient.Update) {
 	var line struct {
 		Update struct {
 			Message    string `json:"messageId"`
@@ -446,46 +416,37 @@ func (h handler) Update(u acpclient.Update) {
 		h.c.log.Warn("a line of the launcher cannot be read", "kind", u.Kind, "error", err)
 		return
 	}
+	h.c.mu.Lock()
+	if h.c.current != h {
+		h.c.mu.Unlock()
+		return
+	}
 	if u.Kind == updateMessageState && line.Update.State == messageSaved {
+		h.c.mu.Unlock()
 		h.c.settle(line.Update.Message, "")
 		return
 	}
-	h.c.mu.Lock()
 	defer h.c.mu.Unlock()
 	switch u.Kind {
 	case updateMessageState:
 		if e := h.c.entry(line.Update.Message); e != nil && line.Update.State == messageDropped {
-			if e.heard && e.state == sending {
-				e.again = true
-				return
-			}
-			e.state, e.heard = dropped, true
-			e.stopped()
+			e.state = held
 		}
 	case legionacp.UpdateTurnStarted:
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:
-				e.state, e.heard = sent, false
-			case e.state == dropped, e.state == sent, e.state == sending && e.waits():
-				// The launcher takes each message once. After a stop it does not say of every one what
-				// became of it.
+				e.state = sent
+			case e.state == held, e.state == sending && e.Quiet:
 				e.state = toSend
 			}
 		}
 	case legionacp.UpdateTurnComplete:
 		h.c.turnEnds++
+		h.c.stopped = line.Update.StopReason == string(acp.StopReasonCancelled)
 		for _, e := range h.c.open {
-			switch {
-			case line.Update.StopReason == string(acp.StopReasonCancelled):
-				if e.state == sent {
-					e.stopped()
-				}
-			case e.Stopped:
-				e.Stopped = false
-				if e.state != sending && !e.Quiet {
-					e.state = toSend
-				}
+			if e.state == sent || e.state == held && !h.c.stopped {
+				e.state = toSend
 			}
 		}
 	case legionacp.UpdateSessionEnded:
@@ -494,10 +455,10 @@ func (h handler) Update(u acpclient.Update) {
 	h.c.change()
 }
 
-func (h handler) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+func (h *handler) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
 }
 
-func (h handler) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
+func (h *handler) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
 	return nil, acp.NewMethodNotFound(method)
 }
