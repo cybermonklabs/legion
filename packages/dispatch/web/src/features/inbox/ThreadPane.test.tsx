@@ -446,6 +446,7 @@ const posted = (id: string, body: string, at: string, by = "bob") => ({
   edited_at: null,
   id,
   issue_key: "CORE-7",
+  suggestion: null,
   target: null,
 });
 
