@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -55,7 +55,7 @@ func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning
 		warns      bool
 		afterIsSet bool
 	}{
-		{"queueLocalSetting", func(batch *pgx.Batch) { core.QueueLocalSettingForTest(batch, "work_mem", "8MB") }, false, false},
+		{"QueueLocalSetting", func(batch *pgx.Batch) { store.QueueLocalSetting(batch, "work_mem", "8MB") }, false, false},
 		{"control: set local", func(batch *pgx.Batch) { batch.Queue(`set local work_mem = '8MB'`) }, true, false},
 		{"control: a session setting", func(batch *pgx.Batch) { batch.Queue(`select set_config('work_mem', '8MB', false)`) }, false, true},
 	} {

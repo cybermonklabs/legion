@@ -19,6 +19,6 @@ var routeDeleteV1IssuesKeyClaim = core.DeclareRoute(core.RouteDecl{
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.ClaimAnswer{}, Request: core.ActorInput{},
-		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}},
+		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}},
 	},
 })
