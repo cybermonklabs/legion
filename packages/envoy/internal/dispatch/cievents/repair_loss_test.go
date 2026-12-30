@@ -1892,101 +1892,66 @@ func TestCIStopCauseStatusVersionRuleFailureKeepsCheckpoint(t *testing.T) {
 	}
 }
 
-// A read whose answer settles nothing gives its claim back, as a read never sent does, so a
-// database failure of that give-back is a database failure of the repair: on a page with a
-// selected unknown sequence the interior pass saves and wraps nothing
-// (TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint). The notification stream receipt here
-// names the version of its status, 202, and the REST status list that the repair reads names 201
-// as the newest status of that second, so the answer settles nothing. The control row gives the
-// claim back, counts the read, and saves the cursor past the receipt.
-// Mutant: the give-back's failure returned as an ordinary error (the pass saves its cursor past the
-// receipt; fails).
-func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
+// An older GraphQL status leaves the receipt unanswered and keeps the sent claim. The interior
+// pass saves its checkpoint before the next unknown sequence. A trigger refuses a claim release
+// so the test catches that extra write as well as a lost checkpoint.
+func TestCIUnsettledSentStatusReadKeepsClaimAndProgress(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name         string
-		refuse       bool
-		wantClaimed  bool
-		wantAttempts int
-		wantCursor   interiorCursor
-	}{
-		{name: "giveBackRefusedThenUnknown", refuse: true, wantClaimed: true},
-		{
-			name: "giveBackThenUnknownControl", wantAttempts: 1,
-			wantCursor: interiorCursor{through: 9, after: lossPosition{5, 7, "status-version"}},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCIAllowanceRepairRig(t, []exactCIReceipt{{raw: 6, receipt: 8, id: 91, guid: "unknown-check"}}, 6, 5)
-			tie := stamp(50)
-			var lists atomic.Int32
-			rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /repos/octo-org/octo-repo/installation":
-					fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"statuses":"read","metadata":"read"}}`)
-				case "POST /app/installations/1/access_tokens":
-					w.WriteHeader(http.StatusCreated)
-					fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"statuses":"read","metadata":"read"}}`,
-						time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-				case "GET /repos/octo-org/octo-repo/commits/" + readerSHA + "/statuses":
-					lists.Add(1)
-					body, err := json.Marshal([]map[string]any{restStatus(201, "ci/s", "success", tie)})
-					if err != nil {
-						t.Error(err)
-					}
-					_, _ = w.Write(body)
-				default:
-					t.Errorf("unexpected repair request: %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
-				}
-			})
-			rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.step.Publisher.Bus, GitHub: rig.app.client,
-				Readers: Readers(), RawStream: testnatsstream.NotificationsStream}, rig.step.Logger)
-			rig.step.ReadsPerPass = 2
-			if _, err := rig.app.client.RepositoryToken(testwait.Context(t), "octo-org", "octo-repo"); err != nil {
-				t.Fatal(err)
-			}
-			requireCIAllowanceRequests(t, rig, 0,
-				"GET /repos/octo-org/octo-repo/installation", "POST /app/installations/1/access_tokens")
-			payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status",`+
-				`"context":"ci/s","raw_sequence":5,"status_created_at":%q,"status_id":202}`, readerSHA, tie.UTC().Format(time.RFC3339))
-			receipt := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "status-version",
-				Topic: "notifications.github.octo-org.octo-repo.ci.receipt", Payload: payload,
-				DedupeKey: contracts.GitHubCIReceiptDedupeKey("status-version")}, rig.epoch, 7)
-			receipt.Stream = testnatsstream.NotificationsStream
-			if r := applyCommitted(t, rig.pool, NewRegistry(), receipt)[0]; r.Refused != "" || r.Parked != "" {
-				t.Fatalf("apply the status receipt: %+v", r)
-			}
-			if row.refuse {
-				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_give_back() returns trigger language plpgsql as $$
+	rig := newCIAllowanceRepairRig(t, []exactCIReceipt{{raw: 6, receipt: 8, id: 91, guid: "unknown-check"}}, 6, 5)
+	tie := stamp(50)
+	rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/octo-org/octo-repo/installation":
+			fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"statuses":"read","metadata":"read"}}`)
+		case "POST /app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"statuses":"read","metadata":"read"}}`,
+				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case "POST /graphql":
+			fmt.Fprint(w, statusContextAt("ci/s", "success", stamp(49)))
+		default:
+			t.Errorf("unexpected repair request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.step.Publisher.Bus, GitHub: rig.app.client,
+		Readers: Readers(), RawStream: testnatsstream.NotificationsStream}, rig.step.Logger)
+	rig.step.ReadsPerPass = 2
+	if _, err := rig.app.client.RepositoryToken(testwait.Context(t), "octo-org", "octo-repo"); err != nil {
+		t.Fatal(err)
+	}
+	requireCIAllowanceRequests(t, rig, 0,
+		"GET /repos/octo-org/octo-repo/installation", "POST /app/installations/1/access_tokens")
+	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status",`+
+		`"context":"ci/s","raw_sequence":5,"status_created_at":%q,"status_id":202}`, readerSHA, tie.UTC().Format(time.RFC3339))
+	receipt := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "status-version",
+		Topic: "notifications.github.octo-org.octo-repo.ci.receipt", Payload: payload,
+		DedupeKey: contracts.GitHubCIReceiptDedupeKey("status-version")}, rig.epoch, 7)
+	receipt.Stream = testnatsstream.NotificationsStream
+	if r := applyCommitted(t, rig.pool, NewRegistry(), receipt)[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply the status receipt: %+v", r)
+	}
+	if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_give_back() returns trigger language plpgsql as $$
 					begin raise exception 'give-back refused by test' using errcode = 'P0001'; end $$;
 					create trigger refuse_ci_give_back before update of claimed_through on ci_receipt_debts
 					for each row when (old.delivery_guid = 'status-version' and old.claimed_through > 0 and new.claimed_through = 0)
 					execute function refuse_ci_give_back()`); err != nil {
-					t.Fatal(err)
-				}
-			}
-			requireUnresolvedCISequence(t, 6, passCIAllowance(t, rig, 6, []uint64{5, 6}))
-			if got := lists.Load(); got != 1 {
-				t.Errorf("the pass read the REST status list %d times, want once", got)
-			}
-			if refused := strings.Contains(rig.logs.String(), "give-back refused by test"); refused != row.refuse {
-				t.Errorf("logged give-back refusal = %t, want %t: %s", refused, row.refuse, rig.logs.String())
-			}
-			var claimed int64
-			var attempts int
-			if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through, read_attempts from ci_receipt_debts
-				where delivery_guid = 'status-version'`).Scan(&claimed, &attempts); err != nil {
-				t.Fatal(err)
-			}
-			if (claimed != 0) != row.wantClaimed || attempts != row.wantAttempts {
-				t.Errorf("status receipt claimed through %d after %d counted reads, want claimed=%t and %d counted reads",
-					claimed, attempts, row.wantClaimed, row.wantAttempts)
-			}
-			requireCIPageCursor(t, rig, row.wantCursor)
-		})
+		t.Fatal(err)
 	}
+	requireUnresolvedCISequence(t, 6, passCIAllowance(t, rig, 6, []uint64{5, 6}))
+	requireCIAllowanceRequests(t, rig, 2, "POST /graphql")
+	if strings.Contains(rig.logs.String(), "give-back refused by test") {
+		t.Errorf("the repair tried to release a sent claim: %s", rig.logs.String())
+	}
+	var claimed, answered int64
+	if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through, answered_through from ci_receipt_debts
+				where delivery_guid = 'status-version'`).Scan(&claimed, &answered); err != nil {
+		t.Fatal(err)
+	}
+	if claimed < 5 || answered >= 5 {
+		t.Errorf("status receipt claimed through %d and answered through %d, want the sent claim and no answer", claimed, answered)
+	}
+	requireCIPageCursor(t, rig, interiorCursor{through: 9, after: lossPosition{5, 7, "status-version"}})
 }
 
 type ledgerStreams struct {
