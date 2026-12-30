@@ -331,7 +331,7 @@ func (r *rig) secondWriter(t *testing.T) (*Writer, *logtest.Buffer) {
 	t.Helper()
 	logs := &logtest.Buffer{}
 	writer := r.process(t, logs)
-	writer.Bucket = r.connect(t, "second")
+	writer.Bucket, writer.DB = r.connect(t, "second"), storetest.SecondProcess(t, r.database).Pool
 	return writer, logs
 }
 
@@ -378,6 +378,45 @@ func TestARepairThatWaitsForItsProjectHoldsUpNoOther(t *testing.T) {
 	r.requireKeys(t, "HELDA", "HELDB", "ONE")
 	require.Len(t, compared, 1)
 	require.NoError(t, <-compared)
+}
+
+func TestARepairWaitsForItsBusyProjectWithNoConnection(t *testing.T) {
+	r := newPublicRig(t)
+	r.putByHand(t, "ONE")
+	writer := r.restarted(t)
+	storetest.RequireWaitWithoutConnection(t, r.database, store.ProjectOwner("ONE"), "the repair of a private project", func(ctx context.Context) error {
+		writer.pass(ctx)
+		return nil
+	})
+	r.requireRestoredOnce(t)
+}
+
+func TestARepairGivesUpItsWaitInMemory(t *testing.T) {
+	r := newPublicRig(t)
+	r.putByHand(t, "ONE")
+	holder, err := r.database.Pool.BeginInTurn(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.ProjectOwner("ONE"))
+	})
+	require.NoError(t, err)
+	defer holder.Rollback(context.Background())
+	writer := r.restarted(t)
+	writer.lockWait = time.Millisecond
+	compared := make(chan error, 1)
+	writer.Compared = compared
+	writer.pass(t.Context())
+	require.True(t, writer.locked, "a pass that gave up a busy project does not follow at once")
+	require.Empty(t, compared, "a pass that could not store a repair reads as a comparison that ended")
+	require.Contains(t, r.logs.String(), errLocked.Error())
+	require.Equal(t, "public", r.visibility(t, "ONE"))
+	require.NoError(t, holder.Rollback(t.Context()))
+	writer.pass(t.Context())
+	r.requireRestoredAfterAFailure(t)
+}
+
+func (r *rig) requireRestoredAfterAFailure(t *testing.T) {
+	t.Helper()
+	require.Equal(t, "private", r.visibility(t, "ONE"))
+	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
 }
 
 // With the timed pass an hour away, only the pass that follows a held lock at once can repair the
