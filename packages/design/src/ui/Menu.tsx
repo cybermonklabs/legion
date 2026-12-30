@@ -107,16 +107,17 @@ export type MenuPopupProps = Omit<BaseMenu.Popup.Props, "className" | "finalFocu
     container?: PortalContainer | null;
   };
 
-function triggersOf(menu: HTMLElement, anchor: MenuPopupProps["anchor"]) {
+function triggerOf(menu: HTMLElement, anchor: MenuPopupProps["anchor"]) {
+  const own = menu.ownerDocument.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`);
+  if (own !== null) return own;
   const place = typeof anchor === "function" ? anchor() : anchor;
   const anchored = place && "current" in place ? place.current : place;
-  const own = menu.ownerDocument.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`);
-  return [own, anchored].filter((control) => control instanceof Element);
+  return anchored instanceof Element ? anchored : null;
 }
 
 function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>, anchor: MenuPopupProps["anchor"]) {
-  const { currentTarget: menu, key, nativeEvent, target } = event;
-  if ((key !== "Enter" && key !== " ") || isInputMethodKey(nativeEvent)) return;
+  const { currentTarget: menu, key, target } = event;
+  if (key !== "Enter" && key !== " ") return;
   if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
   if (!menu.contains(target)) return;
   if (event.repeat) {
@@ -124,7 +125,7 @@ function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>, anchor: MenuPopupPr
     event.stopPropagation();
     return;
   }
-  const triggers = triggersOf(menu, anchor);
+  const trigger = triggerOf(menu, anchor);
   const page = menu.ownerDocument;
   const hold = new AbortController();
   const heard = { capture: true, signal: hold.signal };
@@ -134,7 +135,7 @@ function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>, anchor: MenuPopupPr
     (next) => {
       if (next.key !== key || isInputMethodKey(next)) return;
       if (!next.repeat) release();
-      else if (triggers.some((trigger) => next.composedPath().includes(trigger))) {
+      else if (trigger !== null && next.composedPath().includes(trigger)) {
         next.preventDefault();
         next.stopPropagation();
       }
