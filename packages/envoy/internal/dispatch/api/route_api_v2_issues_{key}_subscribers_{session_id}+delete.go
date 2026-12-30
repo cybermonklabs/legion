@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Caller: callerRule{Kind: callerSubscriptionRemover}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Caller: core.CallerRule{Kind: core.CallerSubscriptionRemoverForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Ask a session's own program to end the session's subscription to an issue. A person asks it for any " +
 			"session, at a browser or with a credential that holds the person scope; a session asks it for itself alone, " +
 			"with a credential that proves the session and needs no scope. Every other credential is refused " +
@@ -25,11 +27,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"ISSUE_NOT_FOUND, before the Envoy listener is asked. For a project-scoped broker token, the project " +
 			"check instead returns 403 PROJECT_SCOPE for a missing issue or a project the token cannot access. " +
 			"The person scope permits removing another session's subscription; it does not grant access to the issue.",
-		Handler:  s.unsubscribeIssueSessionV2,
-		Resource: "subscribers", Kind: kindItem, Key: "{session_id}",
-		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusAccepted, Response: unsubscribeAnswer{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue, SessionPath: "session_id",
-		Refusals: unsubscribeRefusals(undeclaredKeyRefusal, issueMissingRefusal, unsubscribeUnprovenRefusal),
+		Handler:  (&server{Server: s}).unsubscribeIssueSessionV2,
+		Resource: "subscribers", Kind: core.KindItemForAPI, Key: "{session_id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, SessionPath: "session_id",
+		Refusals: core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.UnsubscribeUnprovenRefusal),
 	}
 })
