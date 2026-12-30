@@ -9,6 +9,7 @@ export interface UnreadLossesOptions {
   readonly leave: () => Promise<void>;
   readonly comeBack: () => Promise<void>;
   readonly handle: (label: string) => Promise<void>;
+  /** The text of each row of the conversation that holds the words. */
   readonly rows: (words: string) => Promise<readonly string[]>;
 }
 
