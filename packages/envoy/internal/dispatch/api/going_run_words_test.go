@@ -257,9 +257,12 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 		seedExec(t, w.db, "save what the run read", `insert into going_run_steps (run_id, step, kind, body, note)
 			values ($1::uuid, 1, 'model', jsonb_build_object('made_from', jsonb_build_object('project', jsonb_build_array($2::text))), 'Read')`, id, run.readFrom)
 		w.tell(t, path, calledFrame(t, "Read "+run.named), replyFrame(t, "The ferry work waits for "+run.named+"."))
-		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: reason}); err != nil {
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
 			t.Fatalf("end the run that %s: %v", run.name, err)
 		}
+		seedExec(t, w.db, "let the stored reason name the issue", `update going_runs set stop_reason = $2 where id = $1::uuid`, id, reason)
+		seedExec(t, w.db, "let the stored end event name the issue",
+			`update going_run_events set data = jsonb_set(data, '{reason}', to_jsonb($2::text)) where run_id = $1::uuid and name = 'end'`, id, reason)
 		paths[run.name] = path
 	}
 	check := func(reader string, handler http.Handler, token string, sees bool) {

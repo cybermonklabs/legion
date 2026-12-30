@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ type goingLease struct {
 	sources goingSourceList
 	stop    context.CancelFunc
 	refused *agentwire.Error
+	told    bool
 }
 
 func (l *goingLeases) hold(run string, lease *goingLease) {
@@ -77,13 +79,20 @@ func (l *goingLeases) refuse(run, token string, refusal *agentwire.Error) {
 	}
 }
 
-func (l *goingLeases) refusal(run, token string) *agentwire.Error {
+func (l *goingLeases) refusals(named map[string]string) []agentwire.RefusedRun {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if lease := l.runs[run]; lease != nil && lease.token == token {
-		return lease.refused
+	var refused []agentwire.RefusedRun
+	for run, lease := range l.runs {
+		token, held := named[run]
+		if lease.refused == nil || held && token != lease.token || !held && lease.told {
+			continue
+		}
+		lease.told = true
+		refused = append(refused, agentwire.RefusedRun{Run: run, Error: lease.refused})
 	}
-	return nil
+	slices.SortFunc(refused, func(a, b agentwire.RefusedRun) int { return strings.Compare(a.Run, b.Run) })
+	return refused
 }
 
 func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claimed, caller resolvedCaller, claimed *agentwire.ClaimedRun) (*goingLease, error) {

@@ -110,13 +110,11 @@ func (a *AgentListener) goingRunStopped(ctx context.Context, run string) (bool, 
 }
 
 func (a *AgentListener) refusedLeases(leases []agentwire.Lease) []agentwire.RefusedRun {
-	var refused []agentwire.RefusedRun
+	named := make(map[string]string, len(leases))
 	for _, lease := range leases {
-		if refusal := a.leases.refusal(lease.Run, lease.LeaseToken); refusal != nil {
-			refused = append(refused, agentwire.RefusedRun{Run: lease.Run, Error: refusal})
-		}
+		named[lease.Run] = lease.LeaseToken
 	}
-	return refused
+	return a.leases.refusals(named)
 }
 
 func (a *AgentListener) LastRenewal() time.Time {
