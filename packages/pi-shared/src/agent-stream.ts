@@ -796,19 +796,30 @@ export class AgentStreamPublisher {
     cursorPrefix = ""
   ): void {
     this.#seq += 1;
+    const walkedAt = (messages: readonly M[], key: string): number | undefined => {
+      const walk = transcriptWalk();
+      for (const candidate of messages) {
+        const entry = this.#placeNext(walk, candidate, undefined);
+        if (entry?.key === key) return entry.at;
+      }
+      return undefined;
+    };
     const member = (
       transcript: AgentStreamHistoryRead<M, Body> | undefined,
       row: OrderedHistoryEntry,
       raw?: unknown
     ): boolean => {
+      if (transcript === undefined) return false;
       const matches = (candidate: M) => readSlot(candidate, row.at)?.key === row.key;
-      const first = transcript?.messages.find(matches);
-      const selected = transcript?.messages.findLast(matches);
+      const first = transcript.messages.find(matches);
+      const selected = transcript.messages.findLast(matches);
       return (
         first !== undefined &&
         selected !== undefined &&
         (raw === undefined || selected === raw) &&
-        (transcript?.positionOf?.(first)?.at ?? row.at) === row.at
+        (transcript.positionOf === undefined
+          ? walkedAt(transcript.messages, row.key)
+          : transcript.positionOf(first)?.at) === row.at
       );
     };
     const history: AttachedHistory = {

@@ -922,3 +922,30 @@ test("T17 a restore that stops at the row limit sets no cursor when the source c
   expect(ids(replay.frames)).toEqual(rows.slice(1).map(({ streamId }) => streamId));
   expect(replay.earlier).toBeNull();
 });
+
+test("T4 a source copy at another place cannot prove a refusal's cutoff without a position reader", () => {
+  const failures: string[] = [];
+  const old = row("old", 1, "older source");
+  const refused = row("refused", 2, "r".repeat(6_000));
+  const newest = row("newest", 3, "tail");
+  const stream = new agentStream.AgentStreamPublisher({
+    failed: (_error, kind) => failures.push(kind),
+    now: () => 1_000,
+    publish: () => undefined,
+    ringBytes: 5_000,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(
+    SESSION,
+    { read: () => materializedHistory([old, newest, { ...refused, timestamp: 10 }]) },
+    () => false,
+    SECRET
+  );
+  stream.noteViewer();
+  for (const raw of [old, refused, newest])
+    stream.record(SUBJECT, raw, false, undefined, "journal");
+  expect({ failures, rows: ids(stream.replay(SESSION).frames) }).toEqual({
+    failures: ["row-over-budget"],
+    rows: ["old", "newest"],
+  });
+});
