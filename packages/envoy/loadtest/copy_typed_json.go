@@ -76,7 +76,7 @@ var copyPlanTask = copyJSONFields(map[string]string{
 	copyJSONRole:       "role",
 	copyJSONWord:       "workspace",
 	copyJSONRepository: "repository",
-	copyJSONNumber:     "merges pull_request revoked_by_fold",
+	copyJSONNumber:     "merges pull_request revoked_by_fold team_seq",
 	copyJSONProse:      "text role_prompt",
 }, map[string]*copyJSONShape{
 	"steps":     copyJSONList(copyJSONLeaf(copyJSONSteps)),
