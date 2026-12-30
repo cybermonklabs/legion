@@ -267,6 +267,7 @@ func TestTheCopyKeepsTheTargetServersWords(t *testing.T) {
 		{"workflow_run_launches.scope_end", "attested"},
 		{"workflow_run_report_refusals.code", "RUN BODY CAP EXCEEDED"},
 		{"workflow_run_reports.protected_test_evidence", "Delivery CheckRepository Finalization Serial Inputs Head Base Merge Number Attests"},
+		{"workflow_task_attempts.task", "implementation implementer joiner joining review reviewer testing"},
 		{"workflow_task_github_readiness_owed.basis", "Approvals CodeOwners LastPushApproval ThreadResolution RequiredReviewers Read CheckApps MergeQueue REVIEW REQUIRED CHANGES REQUESTED SUCCESS FAILURE COMPLETED"},
 	} {
 		for word := range strings.FieldsSeq(held.words) {

@@ -329,6 +329,7 @@ go_library(
         "copy_largest.go",
         "copy_multiple.go",
         "copy_multiply.go",
+        "copy_owed_marks.go",
         "copy_parallel.go",
         "copy_private_ids.go",
         "copy_private_paths.go",
@@ -630,6 +631,7 @@ go_library(
         "copy-ledger-084016198.json",
         "copy-ledger-f86034166.json",
         "copy_checkpoint.go",
+        "copy_owed_marks.go",
         "copy_private_ids.go",
         "copy_private_paths.go",
         "copy_private_text.go",
@@ -2020,6 +2022,29 @@ go_test(
         "copy_fill_fixture_test.go",
         "copy_replica_fixture_test.go",
         "copy_target_replicas_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_target_steps_test.go
+# keep
+go_test(
+    name = "loadtest_copy_target_steps_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_target_steps_test.go",
         "testmain_test.go",
     ],
     data = ["testdata/fillcompat/f860341/database.sql.gz"],
