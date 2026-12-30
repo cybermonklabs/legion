@@ -886,7 +886,7 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 			listed.Plan = &plan
 		}
 		for _, selection := range issue.Plans {
-			listed.Plans = append(listed.Plans, planRecord(selection))
+			listed.Plans = append(listed.Plans, core.PlanRecord(selection))
 		}
 		if issue.Experiment != nil {
 			drawn := *issue.Experiment
