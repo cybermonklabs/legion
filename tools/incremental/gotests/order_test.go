@@ -374,13 +374,17 @@ func TestC(t *testing.T) { t.Parallel() }
 	}
 }
 
-// go test runs as many packages beside each other as -p says. Here each test waits until those of all five are there.
+// go test runs as many packages beside each other as -p says. Here each test waits until three of the four are there, and fails
+// where the fourth comes too.
 func TestAsManyPackagesRunBesideEachOtherAsTheUserSays(t *testing.T) {
-	if runtime.GOMAXPROCS(0) < 5 {
-		t.Skip("the engine opens no more requests at once than there are processors")
+	if runtime.GOMAXPROCS(0) < 4 {
+		t.Skip("the engine opens no more requests at once than there are processors, so three would run whatever -p says")
 	}
 	files, there := map[string]string{}, t.TempDir()
-	for _, name := range []string{"a", "b", "c", "d", "e"} {
+	if err := os.Mkdir(filepath.Join(there, "in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c", "d"} {
 		files[name+"/p_test.go"] = `package p
 
 import (
@@ -390,27 +394,42 @@ import (
 )
 
 func TestMeets(t *testing.T) {
-	const there = ` + strconv.Quote(there) + `
-	if err := os.WriteFile(there+"/` + name + `", nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		all, err := os.ReadDir(there)
-		if len(all) == 5 {
-			return
-		}
-		if err != nil || time.Now().After(end) {
+	const in, met = ` + strconv.Quote(filepath.Join(there, "in")) + `, ` + strconv.Quote(filepath.Join(there, "met")) + `
+	inside := func() int {
+		all, err := os.ReadDir(in)
+		if err != nil || len(all) > 3 {
 			t.Fatal(all, err)
 		}
+		return len(all)
 	}
+	if err := os.WriteFile(in+"/` + name + `", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(in + "/` + name + `")
+	for end := time.Now().Add(20 * time.Second); inside() < 3; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(met); err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			// The others need not wait as long again.
+			os.WriteFile(met, nil, 0o644)
+			t.Fatal("no three packages run beside each other")
+		}
+	}
+	if err := os.WriteFile(met, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The fourth would come in now.
+	time.Sleep(500 * time.Millisecond)
+	inside()
 }
 `
 	}
 	h := only(t, files)
-	h.args = append(h.args, "-p", "5", "./...")
+	h.args = append(h.args, "-p", "3", "./...")
 	lines, said, err := h.try("run", program(t), t.TempDir())
-	if passed := strings.Count(strings.Join(lines, "\n"), " TestMeets (pass)"); err != nil || passed != 5 {
-		t.Errorf("%d of the five tests passed: %v\n%s\n%s", passed, err, strings.Join(lines, "\n"), said)
+	if passed := strings.Count(strings.Join(lines, "\n"), " TestMeets (pass)"); err != nil || passed != 4 {
+		t.Errorf("%d of the four tests passed: %v\n%s\n%s", passed, err, strings.Join(lines, "\n"), said)
 	}
 }
 
