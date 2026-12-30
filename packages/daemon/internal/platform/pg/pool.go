@@ -247,6 +247,23 @@ func (r *singleRow) Scan(dest ...any) error {
 	return r.row.Scan(dest...)
 }
 
+// ReadRow sends one read with no transaction around it, on a gated pool too: it takes a Read
+// statement alone, so no write goes past the leader's gate.
+func ReadRow(ctx context.Context, pool BeginPool, s Statement) Row {
+	p := layerOf(pool)
+	if err := s.refusal(); err != nil {
+		return errRow{err: err}
+	}
+	if p == nil || s.kind != KindRead {
+		return errRow{err: fmt.Errorf("platform/pg: ReadRow takes a %s and a pool of this layer, not a %s", KindRead, s.kind)}
+	}
+	conn, unmark, err := p.AcquireUngated(poolguard.ForConcurrentWorker(ctx))
+	if err != nil {
+		return errRow{err: err}
+	}
+	return &singleRow{row: conn.QueryRow(ctx, s.sql, storableArgs(s.args)...), conn: conn, unmark: unmark}
+}
+
 func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err

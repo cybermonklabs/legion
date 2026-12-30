@@ -708,6 +708,14 @@ func (s *Postgres) ProcessedOrDiscarded(ctx context.Context, tx pgx.Tx, project 
 	return ended, nil
 }
 
+func (s *Postgres) ProcessedOrDiscardedPlain(ctx context.Context, pool pg.BeginPool, project string, consumers []string, source, eventID string) (bool, error) {
+	var ended bool
+	err := pg.ReadRow(ctx, pool, pg.Read(`select exists (select 1 from processed_events where source = $3 and event_id = $4)
+		or exists (select 1 from intake_failures where project = $1 and consumer = any($2) and closed_how = '`+string(IntakeDiscarded)+`'
+			and event_source = $3 and event_id = $4)`, project, consumers, source, eventID)).Scan(&ended)
+	return ended, err
+}
+
 func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, selector IntakeSelector, by, reason string, staleAfter time.Duration, now time.Time) ([]int64, error) {
 	if err := selector.Validate(); err != nil {
 		return nil, err

@@ -2,7 +2,9 @@ package intake
 
 import (
 	"context"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
@@ -80,7 +82,57 @@ func (r consumerRun) readEarly(ctx context.Context, metadata *jetstream.MsgMetad
 	return endsNotEarly, nil
 }
 
+var measureForm = os.Getenv("MEASURE_FORM")
+
+func (r consumerRun) placeDue(position *streamPosition) bool {
+	now, last := r.spec.Clock.Now().UnixNano(), r.placed.Load()
+	return position.openFailure || now-last >= int64(time.Second) && r.placed.CompareAndSwap(last, now)
+}
+
+func (r consumerRun) readWakeCheap(ctx context.Context, position *streamPosition, decoded decodedMessage, wake ListenerWake) (earlyEnd, error) {
+	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
+	defer cancel()
+	end, err := endsNotEarly, error(nil)
+	asks := func(ctx context.Context, tx pgx.Tx) (earlyEnd, error) {
+		if measureForm == "ro" {
+			ended, err := record.NewStore().ProcessedOrDiscarded(ctx, tx, r.spec.Project, wakeConsumerNames(r.spec.Project), storetext.Text(decoded.Source), storetext.Text(decoded.EventID))
+			if err != nil || ended {
+				return endsAsDuplicate, err
+			}
+		}
+		if r.spec.KnowsSession == nil || !wake.NamesSession() {
+			return endsNotEarly, nil
+		}
+		known, err := r.spec.KnowsSession(ctx, tx, wake.Session)
+		if err != nil || known {
+			return endsNotEarly, err
+		}
+		return endsUnmarked, nil
+	}
+	if measureForm == "one" {
+		var ended bool
+		if ended, err = record.NewStore().ProcessedOrDiscardedPlain(read, r.pool, r.spec.Project, wakeConsumerNames(r.spec.Project), storetext.Text(decoded.Source), storetext.Text(decoded.EventID)); err != nil {
+			return endsNotEarly, err
+		}
+		if ended {
+			end = endsAsDuplicate
+		}
+	}
+	if end == endsNotEarly {
+		if end, err = store.ReadOnly(read, r.pool, "read whether a wake still has work", asks); err != nil {
+			return endsNotEarly, err
+		}
+	}
+	if end == endsNotEarly || !r.placeDue(position) {
+		return end, nil
+	}
+	return end, store.Transact(read, r.pool, position.record)
+}
+
 func (r consumerRun) readWake(ctx context.Context, position *streamPosition, decoded decodedMessage, wake ListenerWake) (earlyEnd, error) {
+	if measureForm != "" {
+		return r.readWakeCheap(ctx, position, decoded, wake)
+	}
 	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
 	defer cancel()
 	var end earlyEnd
