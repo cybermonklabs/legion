@@ -260,7 +260,7 @@ func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {
 	const wait = 2 * time.Second
 	database, issues := openTestStore(t), turnIssues(1)
 	limits := defaultTurnLimits
-	limits.Wait = wait
+	limits.Release = wait
 	process := newTurnProcess(t, database, "turn-load-long", limits)
 	registry := metrics.New()
 	process.pool.RegisterTurnMetrics(registry)
@@ -269,9 +269,17 @@ func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {
 	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, lockEach(issues[0]))
 	testwait.Receive(t, "the edit to load", load.reached)
 	comment := process.begin(turnRequestContext(t), "a comment while the edit loads", issues[0])
-	testwait.Span(t, wait+wait/10, "the load takes longer than a request may wait")
+	testwait.Span(t, wait+wait/10, "the load takes longer than a write may hold up others for something free")
 	load.finish()
 	process.awaitCounts("the loaded edit behind the comment", turnCounts{inMemory: 1, working: 1})
+	queue := process.pool.turns
+	queue.mu.Lock()
+	for _, writer := range queue.byLock[turnLock{owner: issues[0]}] {
+		if writer.aged {
+			t.Error("the time of its load counts as a time that the edit waited")
+		}
+	}
+	queue.mu.Unlock()
 	requireTurnCommit(t, comment)
 	requireTurnCommit(t, process.granted(edit, "the edit after a load that is longer than its limit"))
 	load.requireLoads(t, "the edit", 1)
