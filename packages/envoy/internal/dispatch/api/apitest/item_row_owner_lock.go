@@ -61,7 +61,7 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 			"main's row lock did. Take %s before the write.",
 			writer, answer, held, write.Writes, take)
 	}
-	if holdsTransactionID(t, holder, write.Pid) {
+	if HoldsTransactionID(t, holder, write.Pid) {
 		t.Fatalf("%s waits for %s, the lock of %s, with a transaction id already open: it "+
 			"wrote before it locked, so what it wrote landed under a writer holding that lock. "+
 			"Take %s in the read phase, before the first write.",
@@ -78,7 +78,7 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 	write.Wrote(t)
 }
 
-func holdsTransactionID(t *testing.T, holder pgx.Tx, pid uint32) bool {
+func HoldsTransactionID(t *testing.T, holder pgx.Tx, pid uint32) bool {
 	t.Helper()
 	var held bool
 	if err := holder.QueryRow(context.Background(), `

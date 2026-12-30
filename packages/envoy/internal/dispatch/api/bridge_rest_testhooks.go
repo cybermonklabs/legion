@@ -95,6 +95,12 @@ const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
 const IndexesRetiredLineForTest = indexesRetiredLine
 
+func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
+
+type InvocationRefusalWriterForTest = invocationRefusalWriter
+
+func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
+
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 var ListIssueMessageRootsQueryForTest = listIssueMessageRootsQuery

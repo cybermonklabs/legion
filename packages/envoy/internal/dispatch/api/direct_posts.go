@@ -63,7 +63,7 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
-		direct.SendRequestKey = &claim.Key
+		direct.SendRequestKey = &claim.Logical
 	}
 	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), input.comment(), direct)
 }

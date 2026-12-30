@@ -41,7 +41,7 @@ const (
 	ReviewSite         = "usecases/asking/endings.go#AnswerRequest asks.NowAnswered"
 	CommentSite        = "api/comment_create.go#writeComment queueCommentRow"
 	QueueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
-	SystemCommentSite  = "api/comment_create.go#queueIssueCommentAs queueCommentRow"
+	SystemCommentSite  = "api/comment_create.go#queuePreparedIssueComment queueCommentRow"
 	SessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
 	OwnDirectPostSite  = "api/direct_posts.go#queueDirectPost queueCommentRow"
 )

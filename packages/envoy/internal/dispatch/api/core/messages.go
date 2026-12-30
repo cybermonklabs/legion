@@ -14,7 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type CreateMessageInput struct {
@@ -27,6 +30,17 @@ type CreateMessageInput struct {
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
+}
+
+func MessageBody(body string, blank apicode.Code) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", Errorf(blank, "message body is required")
+	}
+	if err := BlockBoundError(itemblocks.Check("body", body)); err != nil {
+		return "", err
+	}
+	return body, nil
 }
 
 func MessageReplyInputRefusal(inReplyTo, block, quote *string, occurrence *int) error {
