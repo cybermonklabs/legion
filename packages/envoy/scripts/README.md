@@ -2195,35 +2195,14 @@ read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
-## Measuring search on a copy of the corpus
+## Measuring search on a corpus database
 
-Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
-Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
-The copy stays in the Job.
+These scripts measure search on a disposable database that holds a corpus.
+`search-smoke.sh` and `search-reads-compare.sh` take a seeded one (`cmd/dispatch-seed`) or one you restore yourself from production data.
+`search-latency-compare.sh` takes only a restored one.
 
-`corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
-For its own tests, it can also restore a local directory that holds a dump of a seeded database.
-It prints the restored database's `DATABASE_URL`.
-It restores each table that `corpus-copy-tables.txt` lists.
-The `version_texts` stage runs after `load` and repoints a delta whose base is newer than the document's newest copied whole version onto that whole version.
-In the same transaction, it records documents with a copied whole Markdown row beside a delta form, plus every document returned by the base repair.
-These sets cover saves between the separate exports: a save can demote the copied newest whole row against an absent newer version, or repoint equal-text members beyond the copied rows.
-One bounded structural query checks that every true delta (`markdown IS NULL AND text_form = 2`) reaches a copied whole version through increasing bases in at most 15 steps, without reading Markdown or delta bodies.
-Only the recorded documents get full `artifact_version_text` reads and reconstruction, length and SHA-256 checks, in document UUID and version-number order.
-The stage returns no version text, rejects an unexpected null document text, and names the document and version on failure; corruption reports `XX001`, while other errors report only their SQLSTATE.
-Orphan form rows are accepted and counted as `{"kind":"ignored","name":"artifact_version_forms","rows":N}`.
-Delta bodies and digests of unaffected documents are not checked, so this is not a full integrity audit of their text.
-An originally null Markdown row with a missing form is indistinguishable from a file version in these exports, so validation cannot prove that every copied version is readable.
-It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
-It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
-The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
-It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
-A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
-So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
-
-Run `search-smoke.sh` inside the same Job with `--no-snippets`.
-For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
-The flag omits snippets and delete marks, so the Job's output carries no item text.
+`search-smoke.sh` prints, for each query in `--queries` (for example, `search-smoke-queries.txt`), totals, a `took_ms` line, and one `pos kind owner id` line per hit, from the database that `DATABASE_URL` names.
+With `--no-snippets`, it omits snippets and delete marks, so its output carries no item text.
 If the server fails to start, the flag makes the script report the server log's path and line count instead of its contents.
 Without the flag, the script prints up to 60 characters of each snippet or the delete mark.
 
@@ -2231,34 +2210,26 @@ The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
 The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
 The server migrates its database at startup. Give it only a disposable database.
 
-In the build's `scripts` list, use an entry like this:
-
-```json
-{
-  "path": "packages/envoy/scripts/search-smoke.sh",
-  "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
-  "starts_server": true
-}
-```
-
-To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
-to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
-The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
+`search-latency-compare.sh` compares this checkout with a base checkout on the database that `DISPATCH_BENCH_DATABASE_URL` names.
+Give it a database restored from production data.
+Its benchmark searches ten fixed terms chosen for that data and does not fail on a search that finds nothing, so on a seeded database it would time searches that find nothing.
 The script alternates the restored-corpus benchmark from each checkout for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
-base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
+base's. A database answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
+```bash
+DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
+```
+
 `TestSearchLatencyOnCorpus`, in the shards of `internal/dispatch/api/tests/search`, uses its own seeded test database instead.
-It samples the same queries without needing a corpus export and does not stand in for the comparison on production data.
+It samples the same queries without needing a corpus database and does not stand in for the comparison on one.
 
-See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
-
-`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
-may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on the one database
+that `DISPATCH_BENCH_DATABASE_URL` names. It copies this checkout's
 `TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
 and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
-a 30-word sentence chosen from the copy's own words (words as written, none of them a stop word), the
+a 30-word sentence chosen from the database's own words (words as written, none of them a stop word), the
 test runs a full search and a `keywords_only` search for a page of 20 and reads, under
 `explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
 of the keyword statement that ran. It replays each statement in a transaction with the settings the
@@ -2272,7 +2243,7 @@ of dispatch://INFRA-5540.
 No CI target selects `TestSearchReadsOnCorpus`; a run by hand skips it when `DISPATCH_BENCH_DATABASE_URL` is unset, and that skip is not an executed measurement or a passing comparison.
 
 ```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
+DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
 ```
 
 ## Measuring the card on a fixed set of questions
