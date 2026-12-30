@@ -133,7 +133,17 @@
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
 #                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
-#                           made; the 3 most recently used are kept.
+#                           made; the 3 most recently used are kept. Before the migrate it repairs two
+#                           things of an older seed in the template: a project whose creation names no
+#                           person gets person-seed as its creator, since a build at or after migration
+#                           20261111210103 refuses a project with no default assignee; and an id map and
+#                           anchors in the schema loadtest take the names loadgen reads,
+#                           public.loadtest_replay_ids and public.loadtest_replay_anchors.
+#                           The waits leave out the four documents of common.sh's
+#                           REPLAY_UNINDEXABLE_ARTIFACTS, for that one seed dump alone: each has a stored
+#                           state whose rendering fails readback under block schema 15, so Dispatch owes
+#                           it for good, and tries it again during the steps too. The record names them
+#                           as block_index_excluded (null for every other seed).
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
 # commit's packages/envoy and any root go.mod/go.sum under

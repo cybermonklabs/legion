@@ -456,7 +456,7 @@ To make a seed that a current build takes:
    Start a current build on it only then: that build drops the fills' tables, and no release can finish a fill after that.
    On the 2026-10-26 dump, migration `20261111210103_projects_default_assignee_not_null` first needs `update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null;` after migration `0116_project_default_assignee`.
 
-3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`.
+3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`; `replay-prepare` does it in its template alone.
 
 4. Once `loadgen replay-check-seed` passes against the unchanged bundle, dump it (`pg_dump -Fc`), upload the parts, and give a manifest whose `seed` names the new dump and its passed check with `--manifest`.
 

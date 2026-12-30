@@ -77,7 +77,9 @@
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
 #       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
-#       template of the same seed dump is reused.
+#       template of the same seed dump is reused. The block-index wait leaves out the same four
+#       documents of the same seed dump as stack.sh replay-prepare, and replay-prepared.json names
+#       them as block_index_excluded.
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
 #                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
 #       The reset from dispatch_replay (refused without it), the bundle into the runner, then
@@ -3234,8 +3236,17 @@ wait_dispatch_quiet() {
 }
 
 wait_block_index() {
-  local db=$1 counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
-  if pg_has_table "$db" document_block_versions; then counts="(select count(*) from document_block_versions where version is null)"; fi
+  local db=$1 skip='' counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
+  BLOCK_INDEX_EXCLUDED=null
+  if pg_has_table "$db" document_block_versions; then
+    skip=$(replay_block_index_skip "$2")
+    if [ -n "$skip" ]; then
+      BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$2" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+        --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+      note "seed dump $2: the block-index wait leaves out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
+    fi
+    counts="(select count(*) from document_block_versions where version is null$skip)"
+  fi
   if pg_has_table "$db" block_grammar_owed; then counts="${counts:+$counts+}(select count(*) from block_grammar_owed)"; fi
   if [ -z "$counts" ]; then
     note "database $db has no block-index backfill tables"
@@ -3359,7 +3370,7 @@ replay_prepare_run() {
   [[ $schema =~ ^[0-9]+$ ]] || die "Dispatch's /healthz reports no schema_version: $HEALTHZ"
   s_migrate=$(elapsed_since "$t0")
   t0=$EPOCHREALTIME
-  wait_block_index dispatch
+  wait_block_index dispatch "$dump_sha"
   s_backfill=$(elapsed_since "$t0")
   wait_dispatch_quiet
   stop_copy
@@ -3382,10 +3393,11 @@ replay_prepare_run() {
     --argjson inputs "$s_inputs" --argjson stream "$s_stream" --argjson restore "$s_restore" \
     --argjson migrate "$s_migrate" --argjson backfill "$s_backfill" --argjson quiet "$QUIET_SECONDS" \
     --argjson vacuum "$s_vacuum" --argjson csum "$s_checksum" --argjson total "$(elapsed_since "$total0")" \
+    --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     '{template: $template, manifest: $manifest, seed_dump_sha256: $dump, bundle_tar_zst_sha256: $tar,
       bundle_meta_sha256: $meta, dispatch_commit: $commit, dispatch_image: $image,
       migration_before: $before, migration_after: $after, schema_version: $schema, checksum: $checksum,
-      postgres_version: $pg, prepared_at: $at,
+      postgres_version: $pg, prepared_at: $at, block_index_excluded: $excluded,
       seconds: {inputs: $inputs, stream: $stream, restore: $restore, migrate: $migrate, backfill: $backfill,
         quiet: $quiet, vacuum: $vacuum, checksum: $csum, total: $total}}' >"$rec"
   note "replay-prepare done: template $REPLAY_TEMPLATE; $(jq -c '{migration_before, migration_after, schema_version, checksum, seconds}' "$rec")"
