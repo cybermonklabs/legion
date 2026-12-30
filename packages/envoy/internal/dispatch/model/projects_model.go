@@ -179,8 +179,8 @@ const (
 // channel id. The visibility is what Legion's event store reads to keep a private project's rows
 // out of what every tailnet member reads (internal/dispatch/telemetry). Who the change named, and
 // the project's owner as it left it, are the server's own record of the event
-// (project_access_changes), which a later slice's live resume is to read to tell whether the
-// change moved what its caller sees. A reader that needs the list reads it under the read rule of
+// (project_access_changes), which access.LossesSince reads to tell whether the change took the
+// project from a viewer. A reader that needs the list reads it under the read rule of
 // the route a later slice adds, and every reader that resolved a viewer resolves again. It is
 // owned by the project and never notifies.
 type ProjectAccessEventPayload struct {

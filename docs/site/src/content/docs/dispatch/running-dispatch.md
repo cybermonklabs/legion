@@ -384,7 +384,9 @@ each step above is one `pulumi up` of the component's `signingKeyGenerations`, t
 of key generations `DISPATCH_SIGNING_KEY` holds. A deployment running one key is at `[0]`; step 1
 is `[0, 1]`, step 2 is `[1, 0]`, and step 3 is `[1]`. The component generates each generation's
 key, renders them in the list's order and replaces the app's pods on each apply, which is the
-restart each step needs. Its README (`packages/envoy/infra/README.md`) holds the rest of the
+restart each step needs. Where you keep the keys in Kubernetes Secrets of your own, the component's
+`signingKeys` holds the same ordered list by the Secrets' names, and each step is one `pulumi up`
+of it. Its README (`packages/envoy/infra/README.md`) holds the rest of the
 procedure: which pods roll, what a dropped generation costs, and the two lists the component
 refuses.
 
