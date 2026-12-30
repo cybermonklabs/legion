@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -23,12 +24,12 @@ import type { ShownArtifact } from "../../api/read-shapes";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
-import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
+  type HostedBlock,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
@@ -39,7 +40,8 @@ import {
   scrollElementToTop,
   stuckHeadRoom,
 } from "../doc/scroll-block";
-import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import type { AskBlockSlots } from "../doc/typed-block-drawing";
+import { DOCUMENT_SETTLE_MS, HOSTED_BLOCK_WAIT_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
@@ -78,6 +80,28 @@ function sectionBarOf(
 
 function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): boolean {
   return left?.height === right?.height && left?.top === right?.top;
+}
+
+function hostedElement(root: ParentNode, blockId: string): HTMLElement | null {
+  return root.querySelector<HTMLElement>(`[data-dispatch-ask-block="${CSS.escape(blockId)}"]`);
+}
+
+function opensAtSection(heading: HTMLElement | null): "heading" | "start" {
+  return heading === null ? "start" : "heading";
+}
+
+function opensAt(
+  column: HTMLElement,
+  heading: HTMLElement | null,
+  block: HTMLElement
+): "block" | "heading" | "start" {
+  const options = [...block.querySelectorAll("[data-ask-option-key]")].at(-1);
+  const top = heading === null ? column.firstElementChild : foldAnchor(heading);
+  const from = (top ?? column).getBoundingClientRect().top;
+  const room = column.clientHeight - (heading === null ? 0 : stuckHeadRoom(column));
+  return (options ?? block).getBoundingClientRect().bottom - from <= room
+    ? opensAtSection(heading)
+    : "block";
 }
 
 const ANCHORED_COMMENT = "[data-dispatch-thread-slot] [data-inbox-thread-turn]";
@@ -178,12 +202,18 @@ export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus |
   }
 }
 
+export interface DocumentFailure {
+  readonly error: unknown;
+  readonly reason: string;
+  readonly retry: () => void;
+  readonly retrying: boolean;
+}
+
 export interface DocumentAtBlock {
   readonly artifact: ShownArtifact | undefined;
-  readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
-  readonly error: unknown;
-  readonly failed: boolean;
+  readonly failure: DocumentFailure | undefined;
+  readonly hostedBlock: HostedBlock | undefined;
   readonly isClosed: boolean;
   readonly onBusy: () => void;
   readonly onUnavailable: () => void;
@@ -191,42 +221,50 @@ export interface DocumentAtBlock {
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
   readonly sectionBlockId: string | undefined;
-  readonly showsDocument: boolean;
-  readonly releasePlacement: () => void;
-  readonly retry: () => void;
-  readonly retrying: boolean;
   readonly skipToBlock: () => void;
+  readonly slots: AskBlockSlots | undefined;
   readonly user: SignedInUser | undefined;
+}
+
+interface Placement {
+  readonly hold: SectionHold;
+  readonly visit: string;
+  at?: "block" | "heading" | "start";
 }
 
 function useDocumentAtBlock({
   artifactId,
   blockId,
+  hosted,
   issueKey,
   item,
+  loadingName,
   markId,
-  openAt,
 }: {
   artifactId: string;
   blockId: string;
+  hosted: boolean;
   issueKey: string | null;
   item: string;
+  loadingName: string;
   markId: string | null;
-  openAt: "section" | "start";
 }): DocumentAtBlock {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
-  const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
-  const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
+  const visit = `${item} ${blockId} ${attempt}`;
+  const [blockGoneAt, setBlockGoneAt] = useState<string | undefined>(undefined);
+  const [undrawnAt, setUndrawnAt] = useState<string | undefined>(undefined);
+  const [filled, setFilled] = useState<{ blockId: string; slots: AskBlockSlots } | undefined>(
+    undefined
+  );
+  const slots = filled?.blockId === blockId ? filled.slots : undefined;
+  const drawn = useRef(false);
+  const placement = useRef<Placement | undefined>(undefined);
+  const placeNow = useRef<(() => void) | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is the trigger: another item opens at the start of the column, which keeps its scroller, and the effect reads nothing of the item
-  useLayoutEffect(() => {
-    const column = scroller.current;
-    if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
-  }, [item, openAt]);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
@@ -238,25 +276,29 @@ function useDocumentAtBlock({
     queryClient.getQueryState(artifactQueryOptions(artifactId).queryKey);
   const artifactQuery = useQuery({
     ...artifactRowQuery(artifactId),
-    enabled: settled,
     initialData: () => readWithVersions()?.data,
     initialDataUpdatedAt: () => {
       const read = readWithVersions();
       return read?.isInvalidated === true ? 0 : read?.dataUpdatedAt;
     },
   });
-  const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+  const textQuery = useQuery(liveTextQueryOptions(artifactId));
 
   const artifact = artifactQuery.data;
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
+  const [retrying, setRetrying] = useState<string | undefined>(undefined);
   const refused = unavailable === artifactId;
-  const failed =
+  const blockGone = blockGoneAt === visit;
+  const fails =
     busy === artifactId ||
     failedUnread(artifactQuery) ||
     failedUnread(textQuery) ||
-    (refused && textQuery.isError);
-  const showsDocument = !failed && artifact !== undefined;
+    (refused && textQuery.isError) ||
+    retrying === artifactId ||
+    blockGone ||
+    undrawnAt === visit;
+  const showsDocument = !fails && artifact !== undefined;
   useEffect(() => {
     if (refused && !textQuery.isError) setUnavailable(undefined);
   }, [refused, textQuery.isError]);
@@ -266,70 +308,101 @@ function useDocumentAtBlock({
     failed: textQuery.isError,
     watches: settled && textQuery.data !== undefined,
   });
+  const ready =
+    settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined;
+  const waitsForBlock = hosted && ready && !fails && slots === undefined;
+
+  const hostedBlock = useMemo<HostedBlock | undefined>(
+    () =>
+      hosted
+        ? {
+            blockId,
+            onSlots: (given) =>
+              setFilled(given === undefined ? undefined : { blockId, slots: given }),
+            onUndrawn: () => setUndrawnAt(visit),
+          }
+        : undefined,
+    [blockId, hosted, visit]
+  );
 
   useEffect(() => {
     setSectionBar(undefined);
     setSectionBlockId(undefined);
-    setBlockFound(undefined);
     const column = scroller.current;
-    const drawn = content.current;
-    if (column === null || drawn === null || !showsDocument) {
+    const root = content.current;
+    if (column === null || root === null || !showsDocument) {
       return;
     }
-    if (placement.current?.item !== item) {
+    if (placement.current?.visit !== visit) {
       placement.current?.hold.release();
-      placement.current = { hold: holdSection(column), item };
+      placement.current = { hold: holdSection(column), visit };
     }
     const place = () => {
-      const hold = placement.current?.hold;
-      const block = blockElement(drawn, blockId);
+      const held = placement.current;
+      const block = hosted ? hostedElement(root, blockId) : blockElement(root, blockId);
       if (block === null) {
-        if (drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
+        if (root.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
           return;
         }
-        hold?.drawing();
-        setBlockFound(false);
+        held?.hold.drawing();
+        setBlockGoneAt(visit);
         return;
       }
-      hold?.drawing();
-      setBlockFound(true);
-      const headingId = sectionHeadingId(drawn, blockId);
-      const heading = headingId === undefined ? null : blockElement(drawn, headingId);
+      held?.hold.drawing();
+      if (hosted && !drawn.current) {
+        return;
+      }
+      const headingId = sectionHeadingId(root, blockId);
+      const heading = headingId === undefined ? null : blockElement(root, headingId);
       setSectionBlockId(headingId);
-      const placesAtStart = openAt === "start" || headingId === undefined;
-      if (hold?.writes() === true && (placesAtStart || heading !== null)) {
+      if (held?.hold.writes() === true && (headingId === undefined || heading !== null)) {
         const before = column.scrollTop;
-        if (placesAtStart || heading === null) {
+        held.at ??= hosted ? opensAt(column, heading, block) : opensAtSection(heading);
+        const target = held.at === "block" ? block : heading;
+        if (held.at === "start" || target === null) {
           putTheBoxAt(column, 0);
         } else {
-          scrollElementToTop(heading, column);
+          scrollElementToTop(target, column);
         }
         if (markId !== null) {
-          bringMarkIntoView(drawn, markId, column);
+          bringMarkIntoView(root, markId, column);
         }
         recordSectionPlacement(column, before);
-        if (openAt === "start") hold.release();
+        if (hosted) held.hold.release();
       }
-      const bar = sectionBarOf(drawn, heading, block);
+      const bar = sectionBarOf(root, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
     };
+    placeNow.current = place;
     place();
     const drawing = new MutationObserver(place);
-    drawing.observe(drawn, {
+    drawing.observe(root, {
       attributes: true,
       characterData: true,
       childList: true,
       subtree: true,
     });
     const resizing = new ResizeObserver(place);
-    resizing.observe(drawn);
+    resizing.observe(root);
     return () => {
+      placeNow.current = undefined;
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, markId, openAt, showsDocument]);
+  }, [blockId, hosted, markId, showsDocument, visit]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
+  useLayoutEffect(() => {
+    drawn.current = slots !== undefined;
+    if (slots !== undefined) placeNow.current?.();
+  }, [slots]);
+
+  useEffect(() => {
+    if (!waitsForBlock) return;
+    const wait = window.setTimeout(() => setUndrawnAt(visit), HOSTED_BLOCK_WAIT_MS);
+    return () => window.clearTimeout(wait);
+  }, [visit, waitsForBlock]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `visit` is what this effect is of - it holds the placement for as long as that visit to the item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -337,7 +410,7 @@ function useDocumentAtBlock({
       cancelBlockScroll();
       setBusy(undefined);
     };
-  }, [item, openAt]);
+  }, [visit]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -347,46 +420,48 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const retry = () => {
+  const { refetch: readArtifact } = artifactQuery;
+  const { refetch: readText } = textQuery;
+  const retry = useCallback(() => {
     setBusy(undefined);
-    setUnavailable(undefined);
-    void queryClient.refetchQueries({
-      predicate: ({ state }) => state.status === "error",
-      queryKey: ["artifact", artifactId],
-      type: "active",
+    setRetrying(artifactId);
+    void Promise.all([readArtifact(), readText()]).then(([, text]) => {
+      setRetrying((current) => (current === artifactId ? undefined : current));
+      if (text.isError) return;
+      setUnavailable(undefined);
+      setAttempt((count) => count + 1);
     });
-  };
+  }, [artifactId, readArtifact, readText]);
 
-  const releasePlacement = useCallback(() => {
-    placement.current?.hold.release();
-    cancelBlockScroll();
-  }, []);
-
+  const name = artifact?.name ?? loadingName;
   return {
     artifact,
-    blockFound,
     content,
-    error:
-      busy === artifactId
-        ? undefined
-        : errorWorthRetry(
-            [artifactQuery, textQuery].filter((read) => read.isError).map((read) => read.error)
-          ),
-    failed,
+    failure: fails
+      ? {
+          error:
+            busy === artifactId
+              ? undefined
+              : errorWorthRetry(
+                  [artifactQuery, textQuery]
+                    .filter((read) => read.isError)
+                    .map((read) => read.error)
+                ),
+          reason: blockGone ? `The question is no longer in ${name}.` : `Could not open ${name}.`,
+          retry,
+          retrying: retrying === artifactId,
+        }
+      : undefined,
+    hostedBlock,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onBusy: () => setBusy(artifactId),
     onUnavailable: () => setUnavailable(artifactId),
-    releasePlacement,
-    ready:
-      failed ||
-      (settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined),
-    retry,
-    retrying: artifactQuery.isFetching || textQuery.isFetching,
+    ready,
     scroller,
     sectionBar,
     sectionBlockId,
-    showsDocument,
     skipToBlock,
+    slots,
     user,
   };
 }
@@ -395,14 +470,12 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
-  hostedBlockId,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: ShownArtifact;
   document: DocumentAtBlock;
-  hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
   user: SignedInUser;
 }): ReactNode {
@@ -411,7 +484,7 @@ function PaneDocument({
       anchoredThread={anchoredThread}
       artifact={artifact}
       highlight={undefined}
-      hostedBlockId={hostedBlockId}
+      hostedBlock={document.hostedBlock}
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
@@ -452,7 +525,7 @@ export function DocumentPane({
   artifactId,
   blockId,
   fallback,
-  hostedBlockId,
+  hosted = false,
   issueKey,
   item,
   label,
@@ -464,12 +537,12 @@ export function DocumentPane({
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
   // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
-  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
+  around: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
-  // biome-ignore lint/plugin/free-element-prop: drawn in place of a document that cannot be opened, as an error boundary's fallback is; each caller draws its own card there
-  fallback: ReactNode;
-  hostedBlockId?: string;
+  // biome-ignore lint/plugin/free-element-prop: the caller draws its own card when the document cannot be read, with the reason and the Retry this pane hands it
+  fallback: (failure: DocumentFailure) => ReactNode;
+  hosted?: boolean;
   issueKey: string | null;
   item: string;
   label?: string;
@@ -477,45 +550,40 @@ export function DocumentPane({
   onAskAnswered?: AskAnswered;
   paneBody?: "ask" | "document";
 }): ReactNode {
-  const openAt = hostedBlockId === undefined ? "section" : "start";
   const document = useDocumentAtBlock({
     artifactId,
     blockId,
+    hosted,
     issueKey,
     item,
+    loadingName,
     markId: anchoredThread?.markId ?? null,
-    openAt,
   });
-  const { artifact, blockFound, failed, user } = document;
-  const saysUnread = failed && hostedBlockId !== undefined;
-  const fallsBack =
-    (failed && !saysUnread) ||
-    (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined));
+  const { artifact, failure, ready, slots, user } = document;
 
   const body = (): ReactNode => {
-    if (fallsBack) {
-      return fallback;
+    if (failure !== undefined) {
+      return fallback(failure);
     }
-    const drawn = saysUnread ? (
-      <QueryError
-        error={document.error}
-        message={`Could not open ${artifact?.name ?? loadingName}.`}
-        onRetry={document.retry}
-        retrying={document.retrying}
-      />
-    ) : !document.ready || artifact === undefined || user === undefined ? (
-      <DocumentLoading name={loadingName} />
-    ) : (
-      <PaneDocument
-        anchoredThread={anchoredThread}
-        artifact={artifact}
-        document={document}
-        hostedBlockId={hostedBlockId}
-        onAskAnswered={onAskAnswered}
-        user={user}
-      />
+    const opened = ready && artifact !== undefined && user !== undefined;
+    const drawn = !hosted || slots !== undefined;
+    const wrapped = around(
+      <>
+        {opened && drawn ? null : <DocumentLoading name={loadingName} />}
+        {opened ? (
+          <div className={drawn ? undefined : "invisible absolute inset-x-0 h-0 overflow-hidden"}>
+            <PaneDocument
+              anchoredThread={anchoredThread}
+              artifact={artifact}
+              document={document}
+              onAskAnswered={onAskAnswered}
+              user={user}
+            />
+          </div>
+        ) : null}
+      </>,
+      document
     );
-    const wrapped = around === undefined ? drawn : around(drawn, document);
     return paneBody === undefined ? (
       wrapped
     ) : (

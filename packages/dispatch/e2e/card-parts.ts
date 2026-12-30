@@ -35,7 +35,7 @@ export async function watchParts(
           const seen = new Map<string, number>();
           for (const node of root.querySelectorAll<HTMLElement>(css)) {
             const box = node.getBoundingClientRect();
-            if (box.height === 0 || !node.checkVisibility()) continue;
+            if (box.height === 0 || !node.checkVisibility({ visibilityProperty: true })) continue;
             const name =
               part === "button"
                 ? `button ${(node.getAttribute("aria-label") ?? node.textContent ?? "").trim()}`

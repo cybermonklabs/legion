@@ -2503,7 +2503,11 @@ test("in the Inbox a decision's card offers Quote reply and Define, and its bloc
   const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
-  await expectNoQuoteReply(page);
+  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
+  await page.keyboard.press("q");
+  await expect(
+    inboxPane(page).locator(`[data-ask-card="${block.askId}"] [data-held-foot] [data-ask-answer]`)
+  ).toHaveValue("> flip audit\n\n");
   await selectWords(
     inboxPane(page).locator(`[data-ask-card="${block.askId}"] fieldset`),
     "Run it first"
