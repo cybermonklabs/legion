@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -299,11 +300,9 @@ func persistedThrough(ctx context.Context, horizon *events.Horizon, newest int64
 				done <- nil
 				return
 			}
-			select {
-			case <-ctx.Done():
-				done <- ctx.Err()
+			if err := clock.Real().Sleep(ctx, 10*time.Millisecond); err != nil {
+				done <- err
 				return
-			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}()
