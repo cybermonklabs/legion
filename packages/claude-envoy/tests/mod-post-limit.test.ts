@@ -112,11 +112,11 @@ async function startMod() {
   await until("the mod's first events", () =>
     ["hello", "model"].every((kind) => events.some((event) => event.kind === kind)),
   )
-  const toolResult = (uuid: string, content: readonly ModContentBlock[]) =>
+  const toolResult = (uuid: string, content: readonly ModContentBlock[], tool = "Read") =>
     run("session.append", {
       door: "tool-result",
       uuid,
-      origin: { kind: "tool", tool: "Read" },
+      origin: { kind: "tool", tool },
       message: {
         type: "user",
         role: "user",
@@ -252,13 +252,14 @@ test("a row of text whose post is one character over the limit arrives shortened
   expect(text).toContain(`[${chars - 65_536 - 1_024} characters left out]`)
 })
 
-test("a row of too many short texts arrives as one text that names its size", async () => {
+test("a row that shortening does not bring under the limit arrives as one text that names its size", async () => {
   const { refused, toolResult, turnOf } = await startMod()
 
   const arrived = await turnOf("text", async () => {
     await toolResult(
       "many",
       Array.from({ length: 5_000 }, () => ({ type: "text", text: "a".repeat(1_000) })),
+      "t".repeat(CLAUDE_CODE_BODY_CHARS),
     )
   })
 
@@ -270,7 +271,7 @@ test("a row of too many short texts arrives as one text that names its size", as
   ])
   expect(arrived[1]).toMatchObject({
     message: {
-      content: [{ type: "text", text: expect.stringMatching(/^\[5\d{6} characters left out\]$/) }],
+      content: [{ type: "text", text: expect.stringMatching(/^\[9\d{6} characters left out\]$/) }],
     },
   })
   expect(refused).toEqual([])

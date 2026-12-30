@@ -117,7 +117,7 @@ function postedEvent(event: ModEvent): string {
   for (const text of [JSON.stringify(light), JSON.stringify(light, shortened)]) {
     if (fits(text)) return text
   }
-  return JSON.stringify(holding([{ type: "text", text: leftOut(whole.length) }]))
+  return JSON.stringify(holding([{ type: "text", text: leftOut(whole.length) }]), shortened)
 }
 
 interface ModHost extends WriterHost {
