@@ -172,7 +172,7 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 	served := newPrioritiesReadServer(t, database, prioritiesReadPlans[0])
 	out := make([]flatCostForm, len(prioritytest.RouteForms))
 	for i, form := range prioritytest.RouteForms {
-		warm, request := served.warm(t, form.Target)
+		warm, request := served.warmUncounted(t, form.Target)
 		stored := storedPrioritiesText(form.Summary)
 		if !slices.ContainsFunc(request.own, func(s prioritiesReadStatement) bool { return s.Sql == stored }) {
 			t.Fatalf("%s sends no statement over the stored membership and its fields", form.Name)

@@ -140,6 +140,13 @@ func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.Respo
 	for id, calls := range prioritiesReadCalls(t, s.store) {
 		s.calls[id] = calls
 	}
+	return s.warmUncounted(t, target)
+}
+
+// warmUncounted reads target as warm does, without first reading the calls of pg_stat_statements
+// that a timing subtracts, so it serves a reading of buffers on a server that does not preload it.
+func (s prioritiesReadServer) warmUncounted(t *testing.T, target string) (*httptest.ResponseRecorder, prioritiesRequest) {
+	t.Helper()
 	s.Read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
