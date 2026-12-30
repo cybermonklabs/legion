@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,9 +35,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			laterPostDescription,
 		Handler:  (&server{Server: s}).putDeliveryStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"accepted": acceptDeliveryStateInput{},
-			"saved":    acceptDeliveryStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"accepted": reflect.TypeFor[acceptDeliveryStateInput](),
+			"saved":    reflect.TypeFor[acceptDeliveryStateInput](),
 		}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.AcceptedDelivery{}},
 		Scope: core.ScopeSessionForAPI,

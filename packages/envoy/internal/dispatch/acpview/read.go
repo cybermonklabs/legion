@@ -11,6 +11,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -106,6 +107,8 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 		for _, l := range c.state {
 			if l.number < r.start {
 				f.setState(l)
+			} else if l.update.Kind == "subagent_update" {
+				f.names[l.update.SessionID] = capText(l.update.Title, contracts.AgentStreamWorkTextChars)
 			}
 		}
 		if err := r.forward(ctx, f); err != nil {
