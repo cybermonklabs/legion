@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -191,6 +192,28 @@ func refuseRows(t *testing.T, database *store.Store, event, table, when string) 
 	}
 }
 
+func takeAwayAfterStep(t *testing.T, database *store.Store, served *api.ServerForTest, step int, table string) {
+	t.Helper()
+	*api.ServerStatusChangeAfterStepForTest(served) = func(ctx context.Context, done int) {
+		if done != step {
+			return
+		}
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`alter table %[1]s rename to %[1]s_away`, table)); err != nil {
+			t.Errorf("take away %s after step %d: %v", table, step, err)
+		}
+	}
+}
+
+func createParentAndChild(t *testing.T, setup http.Handler) {
+	t.Helper()
+	for _, issue := range []map[string]any{
+		{"project": "TEST", "title": "Harvest rota"},
+		{"project": "TEST", "title": "Count the empty crates", "parent": "TEST-1"},
+	} {
+		apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, setup, http.MethodPost, "/api/v1/issues", issue, "alice"))
+	}
+}
+
 type blockableServer struct {
 	mux    *http.ServeMux
 	served *api.ServerForTest
@@ -262,10 +285,10 @@ func TestASearchableWriteWaitsForNoStderr(t *testing.T) {
 func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 	const keptUpload = `msg="dispatch: remove a multipart upload's spooled files" error="remove \S+/multipart-\d+: directory not empty"`
 	for _, row := range []struct {
-		name, path, key string
-		body            string
-		fail            func(t *testing.T, setup http.Handler, database *store.Store, served *api.ServerForTest)
-		line            string
+		name, method, path, key, invocation string
+		body                                string
+		fail                                func(t *testing.T, setup http.Handler, database *store.Store, served *api.ServerForTest)
+		line                                string
 	}{
 		{
 			name: "request key release", path: "/api/v1/projects", key: "release-fails",
@@ -291,23 +314,20 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 			name: "closed issue's ask sweep", path: "/api/v1/issues/TEST-1/status-change",
 			body: `{"status":"done","include_children":true}`,
 			fail: func(t *testing.T, setup http.Handler, database *store.Store, served *api.ServerForTest) {
-				for _, issue := range []map[string]any{
-					{"project": "TEST", "title": "Harvest rota"},
-					{"project": "TEST", "title": "Count the empty crates", "parent": "TEST-1"},
-				} {
-					apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, setup, http.MethodPost, "/api/v1/issues", issue, "alice"))
-				}
+				createParentAndChild(t, setup)
 				refuseRows(t, database, "insert", "comments", "new.issue_key = 'TEST-1'")
-				*api.ServerStatusChangeAfterStepForTest(served) = func(ctx context.Context, step int) {
-					if step != 1 {
-						return
-					}
-					if _, err := database.Pool.Exec(ctx, `alter table asks rename to asks_away`); err != nil {
-						t.Errorf("take away the table the sweep reads: %v", err)
-					}
-				}
+				takeAwayAfterStep(t, database, served, 1, "asks")
 			},
 			line: `msg="dispatch: sweep the ask blocks of a closed issue" issue=TEST-1 error="read the issue's asks: .*asks.*"`,
+		},
+		{
+			name: "invocation's step read", method: http.MethodPatch, path: "/api/v2/issues/TEST-1", key: "close-rota", invocation: "harvest",
+			body: `{"status":"done","include_children":true}`,
+			fail: func(t *testing.T, setup http.Handler, database *store.Store, served *api.ServerForTest) {
+				createParentAndChild(t, setup)
+				takeAwayAfterStep(t, database, served, 0, "request_invocation_steps")
+			},
+			line: `msg="dispatch: read durable invocation steps for a refusal" error=".*request_invocation_steps.*"`,
 		},
 		{name: "v1 upload cleanup", path: "/api/v1/projects/TEST/artifacts", line: keptUpload},
 		{name: "v2 upload cleanup", path: "/api/v2/projects/TEST/artifacts", line: keptUpload},
@@ -342,7 +362,7 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 				_ = server.reader.Close()
 				listener.Close()
 			}()
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+row.path, body)
+			request, err := http.NewRequestWithContext(t.Context(), cmp.Or(row.method, http.MethodPost), listener.URL+row.path, body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,6 +370,10 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 			request.Header.Set("X-Dispatch-User", "alice")
 			if row.key != "" {
 				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+			}
+			if row.invocation != "" {
+				request.Header.Set(contracts.DispatchInvocationIDHeader, row.invocation)
+				request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
 			}
 			client := listener.Client()
 			client.Timeout = 10 * time.Second
