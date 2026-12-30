@@ -1,14 +1,13 @@
 package main
 
 type docsBootConfig struct {
+	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	MaxLiveRooms      int
 	MaxDocConnections int
-	OutboxLaneWindow  int
 }
 
 func collectBootDocsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
 	maxLiveRooms, _, err := integerSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
 	boot.MaxLiveRooms = int(maxLiveRooms)
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)

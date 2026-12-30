@@ -30,7 +30,6 @@ type identityBootConfig struct {
 	OIDCAudience          string
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	InvocationsDeclared   bool
 	ProofOrigins          []string
 	DevSignIn             bool
 	DevSignInSharedKey    string

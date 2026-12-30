@@ -53,8 +53,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		boot.EnvoyURL = value
 	}
 
-	boot, issuersRead := collectBootIdentityServiceTokens(env, boot, problems)
-	boot = collectBootProjectsFeatures(env, boot, issuersRead, problems)
+	boot, issuersJudged := collectBootIdentityServiceTokens(env, boot, problems)
+	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectResultsGitHub(env, &boot, problems)

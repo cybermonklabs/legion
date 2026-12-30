@@ -50,18 +50,18 @@ func adminsSetting(env settingValues) ([]string, error) {
 	return admins, nil
 }
 
-func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersRead bool, problems *settingProblems) bootConfig {
+func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudged bool, problems *settingProblems) bootConfig {
 	var err error
 	// A missing or invalid issuer must not mask a list entry with no subject.
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
-	if issuersRead {
+	if issuersJudged {
 		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
 	} else {
 		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
 	}
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
 	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
-	if issuersRead {
+	if issuersJudged {
 		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
 	} else {
 		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
@@ -73,13 +73,13 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersRead
 			accessAccounts = append(accessAccounts, subject)
 		}
 	}
-	if issuersRead {
+	if issuersJudged {
 		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
 	} else {
 		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
 	}
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
-	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersRead)
+	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)

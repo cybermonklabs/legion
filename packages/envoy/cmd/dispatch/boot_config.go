@@ -74,26 +74,27 @@ type bootConfig struct {
 	PoolBudget                    int
 	PoolIdle                      time.Duration
 	MigrateWaitOnce               bool
-	DecisionsStepInterval         time.Duration
-	VersionPassInterval           time.Duration
-	ServedOrigins                 []string
-	FormerOrigins                 []string
-	Push                          pushSettings
-	ConversationFrameOrigins      []string
-	TrustedProxyRanges            []netip.Prefix
-	FileStoreBucket               string
-	LargeFileStorage              string
-	ListenAddr                    string
-	ListenSocket                  *listenfd.Socket
-	PprofAddr                     string
-	WebDist                       string
-	RUM                           *routes.RUMConfig
-	APIV1End                      time.Time
-	EnvoyToken                    string
-	EnvoyAccountTokenFile         string
-	EnvoyGoogleAudience           string
-	EnvoyCallDeadline             clock.Deadline
-	RoleHolderWindows             roles.Windows
+	// kept for one release: decisions-step
+	DecisionsStepInterval    time.Duration
+	VersionPassInterval      time.Duration
+	ServedOrigins            []string
+	FormerOrigins            []string
+	Push                     pushSettings
+	ConversationFrameOrigins []string
+	TrustedProxyRanges       []netip.Prefix
+	FileStoreBucket          string
+	LargeFileStorage         string
+	ListenAddr               string
+	ListenSocket             *listenfd.Socket
+	PprofAddr                string
+	WebDist                  string
+	RUM                      *routes.RUMConfig
+	APIV1End                 time.Time
+	EnvoyToken               string
+	EnvoyAccountTokenFile    string
+	EnvoyGoogleAudience      string
+	EnvoyCallDeadline        clock.Deadline
+	RoleHolderWindows        roles.Windows
 	identityBootConfig
 	projectsBootConfig
 	issuesBootConfig
@@ -113,6 +114,8 @@ type bootConfig struct {
 	goingBootConfig
 	telemetryBootConfig
 	agentsBootConfig
+	InvocationsDeclared bool
+	OutboxLaneWindow    int
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
