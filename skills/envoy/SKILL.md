@@ -40,7 +40,8 @@ The listener drops a role message whose source holds that role.
 
 - **Handle redelivery.** Envoy delivers at least once and may deliver out of order across topics.
   A repeated `id`, or a line that says a delivery may be a repeat, does not show that the work was done.
-  If your conversation does not show it either, check the live source, then do only what is missing.
+  If your conversation does not show it either, first check what was done, for example in the sent mail or the pull request, then do only what is missing.
+  Without that check you can do the work twice, for example send a mail twice.
   When two deliveries conflict, act on the one with the later `at`.
   Do not act again on a comment or message ID that you have acted on, unless its `edited_at` is later or its `attempt` is higher.
   Where you have seen a later `edited_at` for this ID, read the comment by its ID before you act.
