@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -227,18 +226,7 @@ type githubSessionRoute struct {
 }
 
 func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedirects, stderr io.Writer) (*githubSessionRoute, error) {
-	var released releasedEnv
-	if g.airlock.RequirePodProof {
-		host, err := airlockTLSProxy(os.Environ())
-		if err != nil {
-			return nil, err
-		}
-		if host == "" {
-			return nil, fmt.Errorf("the managed pod's airlock needs %s for its TLS proxy", airlockTLSURLVar)
-		}
-		released.tlsProxy = host
-	}
-	proxy, err := released.proxyURL(g.airlock)
+	proxy, err := airlockProxyURL(g.airlock)
 	if err != nil {
 		return nil, err
 	}
@@ -251,12 +239,8 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	if !roots.AppendCertsFromPEM([]byte(g.airlock.CACertificate)) {
 		return nil, errors.New("the Airlock release supplied no usable CA certificate")
 	}
-	var proxyRoots *x509.CertPool
-	if g.airlock.RequirePodProof {
-		proxyRoots = roots
-	}
-	api := githubProxyTransport(proxyURL, roots, proxyRoots)
-	download := githubProxyTransport(proxyURL, nil, proxyRoots)
+	api := githubSessionTransport(proxyURL, roots)
+	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
 		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, api, download, redirects, stderr),
 		expires: g.expires,
@@ -444,10 +428,6 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func githubSessionTransport(proxyURL *url.URL, roots *x509.CertPool) *http.Transport {
-	return githubProxyTransport(proxyURL, roots, nil)
-}
-
-func githubProxyTransport(proxyURL *url.URL, roots, proxyRoots *x509.CertPool) *http.Transport {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	proxyAddress := *proxyURL
 	password, _ := proxyAddress.User.Password()
@@ -462,22 +442,11 @@ func githubProxyTransport(proxyURL *url.URL, roots, proxyRoots *x509.CertPool) *
 		DisableKeepAlives:  true,
 		GetProxyConnectHeader: func(context.Context, *url.URL, string) (http.Header, error) {
 			basic := base64.StdEncoding.EncodeToString([]byte(caller + rand.Text() + ":" + password))
-			headers := http.Header{"Proxy-Authorization": {"Basic " + basic}}
-			if proxyRoots != nil {
-				podToken, err := managedPodToken()
-				if err != nil {
-					return nil, err
-				}
-				if podToken == "" {
-					return nil, errors.New("the managed pod has no readable projected token for its airlock")
-				}
-				headers.Set(oauthwire.ManagedPodProofHeader, podToken)
-			}
-			return headers, nil
+			return http.Header{"Proxy-Authorization": {"Basic " + basic}}, nil
 		},
 	}
 	if proxyURL.Scheme == "https" {
-		transport.DialTLSContext = (&tls.Dialer{NetDialer: dialer, Config: &tls.Config{RootCAs: proxyRoots, MinVersion: tls.VersionTLS12}}).DialContext
+		transport.DialTLSContext = (&tls.Dialer{NetDialer: dialer}).DialContext
 	}
 	return transport
 }

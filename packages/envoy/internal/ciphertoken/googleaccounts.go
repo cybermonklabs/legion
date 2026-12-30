@@ -1,6 +1,7 @@
 package ciphertoken
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync"
@@ -18,6 +19,11 @@ type GoogleAccounts struct {
 var errNoAccount = errors.New("no service account to read the identity token of")
 
 func (g *GoogleAccounts) Read(account string) (string, error) {
+	return g.ReadWith(context.Background(), g.HTTP, account)
+}
+
+// ReadWith mints the account's identity token with the caller's request context and HTTP client.
+func (g *GoogleAccounts) ReadWith(ctx context.Context, client *http.Client, account string) (string, error) {
 	if account == "" {
 		return "", errNoAccount
 	}
@@ -28,9 +34,9 @@ func (g *GoogleAccounts) Read(account string) (string, error) {
 			g.readers = map[string]*GoogleAccount{}
 		}
 		reader = NewGoogleAccount(g.Audience)
-		reader.ServiceAccount, reader.IAMCredentialsURL, reader.HTTP = account, g.IAMCredentialsURL, g.HTTP
+		reader.ServiceAccount, reader.IAMCredentialsURL = account, g.IAMCredentialsURL
 		g.readers[account] = reader
 	}
 	g.mu.Unlock()
-	return reader.mint()
+	return reader.mint(ctx, client)
 }

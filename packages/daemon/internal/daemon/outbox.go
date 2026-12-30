@@ -2116,6 +2116,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	var withheld *bool
 	if payload.CatchUp != nil {
+		unread, err := r.endedUnread(ctx, row, payload)
+		if err != nil {
+			return err
+		}
+		if unread {
+			r.log.Info("outbox catch-up finished without publishing: Envoy reported before this send that nobody read it", "row", row.ID, "issue", row.Issue,
+				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
+			return nil
+		}
 		view, err := r.heldClaim(ctx, nil, architect)
 		if err != nil {
 			return err
@@ -3964,6 +3973,51 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 	return read && now == pod
 }
 
+var errIssueSuspensionSuperseded = errors.New("the issue suspension no longer holds for its task Pod")
+
+func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.NativeTaskScopeEndReader, issue, target string) (*string, error) {
+	if reader == nil {
+		return nil, nil
+	}
+	census, ok := r.trees.(interface {
+		NativeIssueTaskScopes(context.Context, string, string) ([]store.NativeTaskScope, error)
+	})
+	if !ok {
+		return nil, errors.New("issue suspension cannot read its native task launches")
+	}
+	launches, err := census.NativeIssueTaskScopes(ctx, r.project, issue)
+	if err != nil || len(launches) == 0 {
+		return nil, err
+	}
+	pod, err := reader.NativeIssuePod(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if target != "" && pod != target {
+		return nil, errIssueSuspensionSuperseded
+	}
+	for _, launch := range launches {
+		loc := launch.ProcessLocator
+		if loc == nil || loc.Claim != launch.Claim || loc.Sandbox == nil || loc.Sandbox.PodUID == "" {
+			return nil, wait.Errorf("issue %s suspension cannot read the Pod of native task claim %s", issue, launch.Claim)
+		}
+		if loc.Sandbox.PodUID != pod {
+			continue
+		}
+		ended, err := reader.NativeTaskScopeEnd(ctx, *loc, launch.ProcessGeneration, launch.LaunchRecordedAt)
+		if errors.Is(err, runtime.ErrPodGone) {
+			return nil, errIssueSuspensionSuperseded
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !ended {
+			return nil, wait.Errorf("issue %s suspension waits for native task scope of claim %s in Pod %s", issue, launch.Claim, pod)
+		}
+	}
+	return &pod, nil
+}
+
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) (runErr error) {
 	var authorized bool
 	if r.releaseOutsideForTeam != nil {
@@ -3984,23 +4038,84 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
 	ended := true
-	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
+	scopeReader, _ := suspender.(runtime.NativeTaskScopeEndReader)
+	var nativePod *string
+	reauthorize := func(ctx context.Context) (bool, error) {
+		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
+		if err != nil || !act {
+			ended = false
+		}
+		return act, err
+	}
+	authorize := func(ctx context.Context) (bool, error) {
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
 			r.log.Info("outbox suspension finished without acting: the runtime did not confirm the target pod",
 				"issue", row.Issue, "pod", value.PodUID)
 			ended = false
 			return false, nil
 		}
-		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
-		ended = act
-		authorized = act && err == nil
-		if authorized && r.releaseOutsideForTeam != nil {
+		act, err := reauthorize(ctx)
+		if err != nil || !act {
+			return false, err
+		}
+		nativePod, err = r.checkNativeTaskScopes(ctx, scopeReader, row.Issue, value.PodUID)
+		if err != nil {
+			return false, err
+		}
+		if nativePod != nil {
+			act, err = reauthorize(ctx)
+			if err != nil || !act {
+				return false, err
+			}
+		}
+		authorized = true
+		if r.releaseOutsideForTeam != nil {
 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return false, err
 			}
 		}
-		return act, err
-	}); err != nil {
+		return true, nil
+	}
+	settle := func(ctx context.Context, _ runtime.ActRead) error {
+		if nativePod == nil {
+			return nil
+		}
+		current, err := scopeReader.NativeIssuePod(ctx, row.Issue)
+		if err != nil {
+			return err
+		}
+		if current != *nativePod {
+			return errIssueSuspensionSuperseded
+		}
+		return nil
+	}
+	var err error
+	if resumable, ok := suspender.(runtime.IssueSuspenderWithReceipt); ok && row.LeaseToken != "" {
+		receipt := runtime.IssueSuspensionReceipt{
+			Key:               fmt.Sprintf("%d/%d", row.ID, row.CreatedAt.UnixMicro()),
+			SandboxUID:        value.SandboxUID,
+			SandboxGeneration: value.SandboxGeneration,
+			BindSandbox: func(ctx context.Context, uid string, generation int64) error {
+				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.BindIssueSuspensionSandbox(ctx, tx, row, uid, generation)
+				})
+			},
+			Reauthorize: reauthorize,
+		}
+		var resumed bool
+		resumed, err = resumable.SuspendIssueWithReceipt(ctx, row.Issue, value.Tree, receipt, authorize, settle)
+		authorized = authorized || resumed
+	} else {
+		err = suspender.SuspendIssue(ctx, row.Issue, value.Tree, authorize, settle)
+	}
+	switch {
+	case errors.Is(err, runtime.ErrSandboxChanged):
+		r.log.Info("outbox suspension left a changed Sandbox alone", "issue", row.Issue)
+		ended = false
+	case errors.Is(err, errIssueSuspensionSuperseded):
+		r.log.Info("outbox suspension finished without acting: the native task Pod changed", "issue", row.Issue)
+		ended, authorized = false, false
+	case err != nil:
 		return err
 	}
 	if ended {

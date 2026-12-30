@@ -13,17 +13,23 @@ import (
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+const AnswerEndedQueryForTest = answerEndedQuery
+
 const AuthSecondsMetricForTest = authSecondsMetric
 
 func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
 	return v.run
 }
 
+var DeploysOnlyRefusalForTest = deploysOnlyRefusal
+
 func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { return v.actor }
 
 type DocumentSocketReaderForTest = documentSocketReader
 
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
+
+const KeyedClaimTriesForTest = keyedClaimTries
 
 const MeInboxChunkEntriesForTest = meInboxChunkEntries
 

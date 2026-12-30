@@ -107,6 +107,7 @@ go_test(
         "reasoning_display_trees_test.go",
         "reasoning_routes_test.go",
         "reasoning_write_test.go",
+        "v2_asks_grant_test.go",
         "write_advice_declined_asks_test.go",
     ],
     args = skipped_tests(),  # keep
@@ -175,6 +176,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
@@ -188,7 +190,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()
