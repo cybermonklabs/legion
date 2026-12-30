@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -560,9 +562,7 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 			if strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
 				t.Fatal("a rate limit after two failures passed the list over")
 			}
-			if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-				t.Fatalf("end the rate limit: %v", err)
-			}
+			ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 			h.wantRerunSettled(settlements, 3*time.Minute, 2, 0, 2)
 		})
 	})
@@ -581,9 +581,7 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 				if listed := h.github.countPath(rerunJobsPath); listed != limit {
 					t.Fatalf("GitHub was asked for the run's jobs %d times by limit %d, want %d", listed, limit, limit)
 				}
-				if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-					t.Fatalf("end rate limit %d: %v", limit, err)
-				}
+				ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 			}
 			h.wantRerunSettled(settlements, 3*time.Minute, 2, 0, 2)
 		})

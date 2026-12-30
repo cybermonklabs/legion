@@ -135,9 +135,7 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 				h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
 				h.verifyPass()
 				if row.status == http.StatusTooManyRequests {
-					if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-						t.Fatalf("pass the answered rate limit: %v", err)
-					}
+					ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 				}
 				h.requireProofHold(request)
 				want := row.pulls / 2
@@ -271,9 +269,7 @@ func TestRunningSuiteCurrentnessRetriesAnUnsentNamedReadOnTheNextPass(t *testing
 			h.noSettlement(settlements, "after currentness was stopped before its HTTP request")
 
 			if gate == "hold" {
-				if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-					t.Fatalf("end the learned installation hold: %v", err)
-				}
+				ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 				h.github.clock.Advance(91 * time.Second)
 			}
 			h.advanceSummaryTo(h.ciClock.Now().Add(time.Minute))
