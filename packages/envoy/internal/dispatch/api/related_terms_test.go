@@ -620,6 +620,7 @@ func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
 	if term, picked := pickedTerm(picks()[0], "fathom"); picked {
 		t.Fatalf("control: with the messages' rows beside the comments' the check picks fathom at df %d, want it dropped as common", term.DF)
 	}
+	seedExec(t, database, "a copy that is not done", `update moved_posts_copy set step = '', cursor = null, done = false`)
 	storetest.CopyMovedPosts(t, database)
 	require := func(when string) {
 		t.Helper()

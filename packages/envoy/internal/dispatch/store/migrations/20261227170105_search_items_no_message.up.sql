@@ -1,23 +1,26 @@
 -- 20261227170105_search_items_no_message.up.sql
 --
--- search_items takes no row of a message, whichever build writes it. A message on an issue is a
--- comment too (20261227170104), with a row of search_items of its own, so a row of kind message
--- beside it counts the post's words twice in search_word_counts and in the statistics of the bm25
--- indexes, which every reader of search_items weighs a word by. The drain and the fill of the
--- release before this one write such rows, and its walk counts them.
+-- search_items holds no row of a message whose comment stands, whichever build writes it. A message
+-- on an issue is a comment too (20261227170104), with a row of search_items of its own, so a row of
+-- kind message beside it counts the post's words twice in search_word_counts and in the statistics
+-- of the bm25 indexes, which every reader of search_items weighs a word by. The drain and the fill
+-- of the release before this one write such rows, and its walk counts them.
 --
 -- search_items_no_message, a BEFORE INSERT OR UPDATE row trigger whose condition is the message
--- kind, drops each such write, returning null. A delete passes. The release pass that copies the
--- moved posts deletes the rows that stand before it in batches (store.DeleteMessageSearchItems),
--- before a process of this release serves. So the counts need no recount, and the release before this
--- one, beside this one or after a rollback, finds the post by its comment's row and has no row of a
--- message to take off a count.
+-- kind, finds the comment by one probe of comments' primary key. Where it stands, the trigger drops
+-- the write, returning null, and deletes the message's row, which holds the words of before that
+-- write: an edited or a deleted message is then found by none of them. A message with no comment is
+-- one the copy has not reached (store.CopyMovedPosts), so its row is what finds it, and the write
+-- passes. So does the write of an id that is no uuid, which names no comment. The release pass that
+-- copies the posts deletes every row that is left, once each comment has its own
+-- (store.DeleteMessageSearchItems), before a process of this release serves. So the counts need no
+-- recount, and the release before this one, beside this one or after a rollback, finds the post by
+-- its comment's row and has no row of a message to take off a count.
 --
--- It stands after the bridge, which gives each message its comment and refuses a database that holds
--- a message with neither an issue nor a session: that database keeps the release before this one,
--- whose messages have no comment and are found by these rows alone. And it stands before the copy's
--- record (20261227170110), which starts done where there is no message: a row written before the
--- trigger is of a message that the record sees, so the pass runs and deletes it.
+-- It stands after the bridge, which makes the comment of each message written from then on and refuses
+-- a database that holds a message with neither an issue nor a session: that database keeps the
+-- release before this one, whose messages have no comment. And it stands before the copy's record (20261227170110), which
+-- starts done where there is no message.
 --
 -- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds every write and no read,
 -- so nothing here reads a table. Half a second, shorter than deadlock_timeout, makes this migration
@@ -27,6 +30,13 @@ set local lock_timeout = '500ms';
 
 create function search_items_no_message() returns trigger language plpgsql as $$
 begin
+  if new.id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    return new;
+  end if;
+  if not exists (select from public.comments c where c.id = new.id::uuid) then
+    return new;
+  end if;
+  delete from public.search_items s where s.kind = new.kind and s.id = new.id;
   return null;
 end $$;
 

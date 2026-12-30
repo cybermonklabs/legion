@@ -12,7 +12,7 @@ import (
 // (store.DeleteMessageSearchItems) and marks it done (store.MarkMovedPostsCopyDone), as the release
 // pass moved-posts-copy does after the migrations, failing t on an error. It drains neither the block
 // texts nor the search items that the copy queued, which the pass drains before the delete
-// (docs.DrainCopiedBlockTexts, store.DrainSearchItemsQueue): they stay queued. A test that writes the
+// (docs.DrainCopiedBlockTexts, store.FileMovedPosts): they stay queued. A test that writes the
 // base's rows and then migrates calls it where it reads what the copy carried.
 func CopyMovedPosts(t testing.TB, database *store.Store) {
 	t.Helper()

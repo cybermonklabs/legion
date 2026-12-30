@@ -152,8 +152,11 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
 	seedSearchItemsProject(t, db)
-	seedSearchItemsIssue(t, db, 1, "First orchard"+strings.Repeat(" filler", 700))
-	seedSearchItemsIssue(t, db, 2, "Second orchard"+strings.Repeat(" filler", 700))
+	seedSearchItemsIssue(t, db, 1, "The comments' issue")
+	for _, body := range []string{"First orchard", "Second orchard"} {
+		seedSearchItemsExec(t, db, "a long comment", `insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2)`,
+			searchItemsAlice, body+strings.Repeat(" filler", 700))
+	}
 	drainSearchItems(t, db)
 	seedSearchItemsExec(t, db, "short row after long rows", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search) values ('issue', 'zz-short', now(), 'issue', 'zz-short', 'small', ''::tsvector)`)
 	seedSearchItemsExec(t, db, "rows stored before the counts", `delete from search_items_bm25_terms`)

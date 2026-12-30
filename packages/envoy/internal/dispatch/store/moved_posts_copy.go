@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -123,9 +125,10 @@ const movedPostsCopyEnded = "ended"
 // in batches that commit on their own, from where moved_posts_copy records the copy stands. It
 // answers whether that record says the copy is done, which costs its one read and no other
 // statement; otherwise it returns once every step has ended, or where options.StopAt says, and
-// leaves the copy not done: the release pass then drains the block texts the copy queued, deletes
-// the messages' rows of search_items (DeleteMessageSearchItems) and marks the copy done
-// (MarkMovedPostsCopyDone), so readiness covers both.
+// leaves the copy not done: the release pass then drains the block texts the copy queued, files the
+// comments in search_items (FileMovedPosts), deletes the messages' rows of it
+// (DeleteMessageSearchItems) and marks the copy done (MarkMovedPostsCopyDone), so readiness covers
+// all of them.
 func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (done bool, err error) {
 	var current string
 	if err := pool.QueryRow(ctx, `select step, done from moved_posts_copy`).Scan(&current, &done); err != nil {
@@ -237,6 +240,39 @@ func MarkMovedPostsCopyDone(ctx context.Context, pool *Pool) error {
 	return nil
 }
 
+const movedPostsWaitingQuery = `
+	select count(*)::int from search_items_queue q
+	 where q.kind = 'comment' and exists (select from comments c where c.id = q.item_id::uuid and c.moved)`
+
+// FileMovedPosts writes the row of search_items of every moved post whose comment waits in the queue,
+// by draining the queue (DrainSearchItemsQueue), so it needs no worker. A queue row that ran into the
+// time limit alone goes to the queue's end and ends one drain. Where no moved post waits any more,
+// that row is of another item, which the next worker takes, so it does not hold the release back;
+// where some do, the drain goes on while their number falls.
+func (s *Store) FileMovedPosts(ctx context.Context) error {
+	for before := math.MaxInt; ; {
+		_, failed := s.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		if failed == nil {
+			return nil
+		}
+		if ReadCancellation(ctx, failed) != TimedOut {
+			return fmt.Errorf("write the search items of the moved posts: %w", failed)
+		}
+		var waiting int
+		if err := s.Pool.QueryRow(ctx, movedPostsWaitingQuery).Scan(&waiting); err != nil {
+			return fmt.Errorf("count the moved posts that wait in the search items queue: %w", err)
+		}
+		if waiting == 0 {
+			slog.WarnContext(ctx, "dispatch: the release pass leaves a search item that ran into its time limit to the worker", "error", failed)
+			return nil
+		}
+		if waiting >= before {
+			return fmt.Errorf("write the search items of the moved posts, %d of which wait: %w", waiting, failed)
+		}
+		before = waiting
+	}
+}
+
 const messageSearchItemsBatch = 500
 
 const deleteMessageSearchItemsQuery = `
@@ -253,11 +289,11 @@ const deleteMessageSearchItemsQuery = `
 // DeleteMessageSearchItems deletes every row of kind message from search_items, and answers how many.
 // A message on an issue is a comment too, whose row stands for the post, so its own row counts the
 // post's words twice wherever a reader weighs a word by its count (search_word_counts, the bm25
-// indexes' statistics). No build writes such a row again: the trigger search_items_no_message drops
-// the write. A search finds the post by its comment's row once the message's is gone, so the caller
-// first drains the queue that the copy filled (DrainSearchItemsQueue). Each batch commits alone under
-// the search items lock, which every writer of search_items takes, and the time it holds the lock
-// sizes the next one (NextTimedBatch, SearchItemsQueueBatchTarget).
+// indexes' statistics). No build writes such a row again once the comment stands: the trigger
+// search_items_no_message drops the write. A search finds the post by its comment's row once the
+// message's is gone, so the caller first files the comments (FileMovedPosts). Each batch commits
+// alone under the search items lock, which the worker waits for, and the time it holds the lock sizes
+// the next one (NextTimedBatch, BM25CountsFillBatchTarget).
 func (s *Store) DeleteMessageSearchItems(ctx context.Context) (int, error) {
 	deleted, size, after := 0, 1, ""
 	for {
@@ -269,7 +305,7 @@ func (s *Store) DeleteMessageSearchItems(ctx context.Context) (int, error) {
 		if taken < size {
 			return deleted, nil
 		}
-		after, size = last, NextTimedBatch(size, messageSearchItemsBatch, held, SearchItemsQueueBatchTarget, false)
+		after, size = last, NextTimedBatch(size, messageSearchItemsBatch, held, BM25CountsFillBatchTarget, false)
 	}
 }
 

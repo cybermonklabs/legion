@@ -55,9 +55,9 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 // DrainSearchItemsQueue drains the queue in batches, each a transaction of its own, until one takes
 // fewer rows than it asked for, and answers how many rows it took in all. Its batches are sized as
 // the worker's are, and share their size (TryDrainSearchItemsQueue). It waits for the search items
-// lock whoever holds it, and tries for no lease, as its caller must: a search where no worker runs
-// drains the queue before it reads (api's drainSearchItemsBeforeSearch), and has to see the queue
-// empty whoever else drains it.
+// lock whoever holds it, and tries for no lease, as its callers must, which have to see the queue
+// empty whoever else drains it: a search where no worker runs, which drains the queue before it reads
+// (api's drainSearchItemsBeforeSearch), and the release pass of the moved posts (FileMovedPosts).
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
 	for {

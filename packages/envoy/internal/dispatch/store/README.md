@@ -403,7 +403,8 @@ The keyword fill starts a version of the comment at each of a message's events a
 A row of `search_text_versions` of that kind is one that a build before release 1 wrote, and the relation answers it as the comment's, the rows of both kinds under one id being the versions of one item (`store.TextVersionKinds`).
 No source of `search_items` reads the kind `message`: a queue row of that kind, which a write of a build before release 1 makes, deletes the item's row of that kind (`DrainSearchItemsQueue`).
 A row of that kind beside the comment's would count the post's words twice in `search_word_counts` and in the bm25 indexes' statistics, so `search_items` holds none once a process of release 1 serves.
-The trigger `search_items_no_message` drops each write of one, because the worker and the fill of a build before release 1 write them, and the release pass deletes the rows that stood before it (`store.DeleteMessageSearchItems`).
+The trigger `search_items_no_message` drops each write of one whose comment stands and deletes the row that holds the words of before, because the worker and the fill of a build before release 1 write them, and the release pass deletes the rows that are left (`store.DeleteMessageSearchItems`).
+A message that the copy has not reached has no comment, so its row is written until then.
 It is made after the bridge (`20261227170105_search_items_no_message`), so a build before release 1 on a database that the bridge refuses still finds its messages by those rows.
 A build before release 1 then finds a moved post by its words as its comment alone, beside release 1 and after a rollback.
 A comment with no issue and no document is in no search source: the `comments_search` trigger's condition leaves its `search` null and `search_items_queue_by_id` queues nothing for it (`20261227170014_comments_search_owned`).
@@ -527,8 +528,9 @@ A batch that meets one of these rolls back and runs again from the last commit, 
 A post still held after the last attempt stays pending with the cursor unchanged; the error names the post and its issue or session, and the next migrate run retries it.
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
 A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
-Once every step has ended, the pass records the block texts the copy queued (below), writes the comments' rows of `search_items` that the copy queued (`store.DrainSearchItemsQueue`), deletes the messages' rows of it in batches (`store.DeleteMessageSearchItems`), and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment or has a row of `search_items`.
-It drains the queue itself, since a search finds a post by its words only through a row of `search_items`, and a worker may not run while the pass does.
+Once every step has ended, the pass records the block texts the copy queued (below), writes the comments' rows of `search_items` that the copy queued (`store.FileMovedPosts`), deletes the messages' rows of it in batches (`store.DeleteMessageSearchItems`), and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment or has a row of `search_items`.
+It drains the queue itself, since a search finds a post by its words only through a row of `search_items`, and the pass cannot count on a worker that runs beside it.
+A queued row of another item that runs into the time limit stays queued for the worker and does not fail the pass.
 Readiness holds a process of this build until then, whatever its roles (`readiness.PassMovedPostsCopy`), so the copy is no role's job.
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 
