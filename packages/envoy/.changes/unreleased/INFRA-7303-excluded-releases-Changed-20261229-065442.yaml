@@ -7,7 +7,7 @@ body: |-
   Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
   A missing or incomplete record allows no such build, also after the first repaired release.
   Where no release with #6846 serves, this rule forbids none of these builds.
-  The owner-lock rule of "Two builds at once" names these builds as the ones that lock an issue before they find it.
+  The owner-lock rule of "Two builds at once" names these builds as the ones that can lock an issue before they find that it exists.
   The rollback floor remains legion-envoy-v56.2.3 (d9a8040c67e0).
 time: 2026-12-29T06:54:42Z
 custom:

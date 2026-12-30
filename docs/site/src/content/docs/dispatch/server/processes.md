@@ -303,8 +303,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
-  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`), except in a build with #13801's admission regression (above).
-  Such a build locks a task write's path issue, a task take's `team_issue` and an issue update's `folded_into` before it finds them.
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`), except in a build with #13801's admission regression ([Running more than one process](#running-more-than-one-process)).
+  Such a build can lock a task write's path issue, a task take's `team_issue` and an issue update's `folded_into` before it finds that they exist.
 
 - **Board moves between equal neighbours.**
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
