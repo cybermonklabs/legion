@@ -136,8 +136,8 @@ func (s *Server) CreateStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if parent.Deleted {
-		return model.Message{}, nil, DeletedPostError(refs.ItemMessage)
+	if err := WithdrawnMessageRefusal(parent.Deleted); err != nil {
+		return model.Message{}, nil, err
 	}
 	var block *NamedBlock
 	var parentRepair refs.ItemRepair
@@ -245,7 +245,7 @@ func (s *Server) CreateStoredMessage(
 	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
-		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.Deps.Origins), nil)
+		mentionTargets, err = VisiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.Deps.Origins), nil)
 		if err != nil {
 			return model.Message{}, nil, err
 		}
@@ -373,17 +373,30 @@ func MessageEvent(message model.Message, eventType string, actor model.Actor, pa
 	return model.Event{Type: eventType, Actor: actor, Payload: payload}
 }
 
-func ValidateCreateMessage(input *CreateMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		return "", Errorf(apicode.InvalidMessage, "message body is required")
+func MessageBody(body string, blank apicode.Code) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", Errorf(blank, "message body is required")
 	}
-	if err := BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	if err := BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return "", err
 	}
+	return body, nil
+}
+
+func ValidateCreateMessage(input *CreateMessageInput) (string, error) {
+	body, err := MessageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
+		return "", err
+	}
+	input.Body = body
+	return validateMessageRouting(input)
+}
+
+func validateMessageRouting(input *CreateMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
-		return "", Errorf(apicode.MessageInput, "%s", err)
+		return "", err
 	}
 	input.Target = target
 	if input.InReplyToBlock != nil && input.InReplyTo == nil {
@@ -407,14 +420,14 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 		return nil, "", nil
 	}
 	if target == nil || strings.TrimSpace(*target) == "" {
-		return nil, "", errors.New("delivery requires target")
+		return nil, "", Errorf(apicode.MessageInput, "delivery requires target")
 	}
 	if delivery == nil || !listenerwire.IsDeliveryMode(*delivery) {
-		return nil, "", errors.New("delivery must be one of btw, aside, steer")
+		return nil, "", InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)
 	if err != nil || (parsed.Kind != "role" && parsed.Kind != "session") {
-		return nil, "", errors.New("target must be role:<name> or session:<id>")
+		return nil, "", Errorf(apicode.MessageInput, "target must be role:<name> or session:<id>")
 	}
 	canonical := parsed.Kind + ":" + parsed.ID
 	return &canonical, *delivery, nil
@@ -441,8 +454,15 @@ func (p MessageReplyParent) Thread(ctx context.Context, tx pgx.Tx) (MessageReply
 	return MessageReplyThread{ReplyBody: p.ReplyBody, ThreadTarget: threadTarget}, nil
 }
 
+func WithdrawnMessageRefusal(deleted bool) error {
+	if deleted {
+		return DeletedPostError(refs.ItemMessage)
+	}
+	return nil
+}
+
 func LoadMessageReplyParent(
-	ctx context.Context, tx pgx.Tx, issueKey, target, inReplyTo *string,
+	ctx context.Context, q Queryer, issueKey, target, inReplyTo *string,
 ) (MessageReplyParent, error) {
 	if inReplyTo == nil {
 		return MessageReplyParent{}, nil
@@ -454,21 +474,21 @@ func LoadMessageReplyParent(
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return MessageReplyParent{}, invalid
 	}
-	if _, err := uuid.Parse(*inReplyTo); err != nil {
+	if !isRowID(*inReplyTo) {
 		return MessageReplyParent{}, invalid
 	}
 	var parent MessageReplyParent
 	var parentBody string
 	var err error
 	if issueKey != nil {
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
 		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
 	} else {
 		if target == nil {
 			return MessageReplyParent{}, invalid
 		}
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
@@ -562,6 +582,13 @@ func MessageTarget(target *string) string {
 		return ""
 	}
 	return *target
+}
+
+func (s *Server) RefuseNamedConversationSession(ctx context.Context, q Queryer, caller model.Actor, session string) error {
+	if CredentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return refuseSessionOfAnotherPerson(ctx, q, caller.Owner, session)
 }
 
 func (s *Server) HydrateMessageThreadRows(ctx context.Context, q Queryer, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
