@@ -28,7 +28,7 @@ func sendOutcome(topic string, a native.RoleSendAnswer) (Published, error) {
 		}
 		return published, nil
 	case native.RoleSendOutcomeStored:
-		published.Kept = true
+		published.Kept = false
 		return published, nil
 	case native.RoleSendOutcomeEnded:
 		return published, failed(&EndedError{Reason: a.Reason})
