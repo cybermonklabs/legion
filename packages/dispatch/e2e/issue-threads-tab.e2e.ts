@@ -536,9 +536,7 @@ test("after End lands on rows that were never drawn, a thread that arrives at th
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(threadsAt(issue.key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
-    await list(page).getByRole("button", { name: "Show more threads" }).click();
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(100);
+    await showRows(page, 100);
     await list(page).focus();
     await page.keyboard.press("End");
     await nextFrames(page);
@@ -552,6 +550,17 @@ test("after End lands on rows that were never drawn, a thread that arrives at th
     await alice.close();
   }
 });
+
+async function showRows(page: Page, count: number): Promise<void> {
+  const rows = list(page).locator("[data-inbox-row]");
+  for (let drawn = 20; drawn < count; drawn += 20) {
+    await expect(rows).toHaveCount(drawn);
+    await list(page)
+      .getByRole("button", { name: /^Show more \(/u })
+      .click();
+  }
+  await expect(rows).toHaveCount(count);
+}
 
 async function seedMirrors(
   count: number
@@ -568,6 +577,40 @@ async function seedMirrors(
   return { key: issue.key, newest: ids.reverse() };
 }
 
+// SLOW(>=2s): it seeds 45 threads, three pages of the list.
+test("the Threads tab draws 20 threads at a time with a control that says how many are left, and a press draws the next ones below without moving the rows on the screen", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(45);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(key));
+    const rows = list(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(20);
+    const more = list(page).getByRole("button", { name: "Show more (25 left)" });
+    await expect(more).toBeVisible();
+    await more.scrollIntoViewIfNeeded();
+    await nextFrames(page);
+    const first = nth(newest, 0);
+    const last = nth(newest, 19);
+    const tops = [await rowTop(page, first), await rowTop(page, last)];
+    await more.click();
+    await expect(rows).toHaveCount(40);
+    await nextFrames(page);
+    expect([await rowTop(page, first), await rowTop(page, last)], "the drawn rows stay").toEqual(
+      tops
+    );
+    await expect(row(page, nth(newest, 20))).toBeAttached();
+    await list(page).getByRole("button", { name: "Show more (5 left)" }).click();
+    await expect(rows).toHaveCount(45);
+    await expect(list(page).getByRole("button", { name: /^Show more/u })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 function nth(ids: readonly string[], index: number): string {
   const id = ids[index];
   if (id === undefined) throw new Error(`no thread at ${index}`);
@@ -581,7 +624,7 @@ declare global {
 }
 
 // SLOW(>=2s): it seeds 50 threads and opens the tab three times at two widths.
-test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened by its address", async ({
+test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened in the list", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(50);
@@ -591,7 +634,7 @@ test("every Threads row stays in the accessibility tree while it is held, a row 
     await page.setViewportSize({ height: 600, width: 1440 });
     await page.goto(threadsAt(key));
     const rows = list(page).locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(50);
+    await showRows(page, 50);
     await expect
       .poll(
         () => list(page).locator("[data-inbox-row-held]").count(),
@@ -602,7 +645,8 @@ test("every Threads row stays in the accessibility tree while it is held, a row 
       list(page).getByRole("listitem").and(rows),
       "the rows in the accessibility tree"
     ).toHaveCount(50);
-
+    await row(page, nth(newest, 1)).scrollIntoViewIfNeeded();
+    await nextFrames(page);
     const title = row(page, nth(newest, 1)).locator("a[href]").first();
     await title.focus();
     await page.keyboard.press("End");
@@ -615,6 +659,7 @@ test("every Threads row stays in the accessibility tree while it is held, a row 
 
     const far = nth(newest, 40);
     await page.goto(threadsAt(key, far));
+    await showRows(page, 50);
     await expect(
       pane(page).getByText("Mirror 10 caught up after the restart.").first()
     ).toBeVisible();
@@ -625,7 +670,10 @@ test("every Threads row stays in the accessibility tree while it is held, a row 
 
     await page.setViewportSize({ height: 844, width: 390 });
     const opened = nth(newest, 45);
-    await page.goto(threadsAt(key, opened));
+    await page.goto(threadsAt(key));
+    await showRows(page, 50);
+    await row(page, opened).scrollIntoViewIfNeeded();
+    await row(page, opened).locator("time").first().click();
     await expect(
       pane(page).getByText("Mirror 5 caught up after the restart.").first()
     ).toBeVisible();
@@ -691,7 +739,7 @@ test("with the browser's scroll anchoring off, a jump to the end or the middle o
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(threadsAt(key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await showRows(page, 50);
     await page.addStyleTag({
       content:
         "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
@@ -699,7 +747,7 @@ test("with the browser's scroll anchoring off, a jump to the end or the middle o
     expect(await rowsMoveAfterJump(page, 1), "after the jump to the end").toBe(0);
 
     await page.goto(threadsAt(key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await showRows(page, 50);
     await page.addStyleTag({
       content:
         "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
@@ -728,12 +776,12 @@ test("on a phone Back returns to the list's place and to the row that was opened
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(threadsAt(issue.key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
-    const more = list(page).getByRole("button", { name: "Show more threads" });
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    const more = list(page).getByRole("button", { name: "Show more (32 left)" });
     await expect(more).toBeVisible();
     await more.scrollIntoViewIfNeeded();
     await nextFrames(page);
-    const lastRow = ids[2] ?? "";
+    const lastRow = ids[32] ?? "";
     const lastTop = await rowTop(page, lastRow);
     const nextPage = (url: URL) =>
       url.pathname === `/api/v1/issues/${issue.key}/comments` && url.searchParams.has("before");
@@ -746,12 +794,13 @@ test("on a phone Back returns to the list's place and to the row that was opened
     expect(await rowTop(page, lastRow), "the last row stands when Show more fails").toBe(lastTop);
     await page.unroute(nextPage);
     await more.click();
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(52);
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(40);
+    await expect(list(page).getByRole("button", { name: "Show more (12 left)" })).toBeVisible();
     await expect(list(page).getByRole("alert")).toHaveCount(0);
 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(threadsAt(issue.key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
     await page.evaluate(() => window.scrollTo({ top: 150 }));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(150);
     const scroller = page.locator("[data-issue-threads-scroller]");
@@ -1567,7 +1616,7 @@ test("away from the top of the list, Jump to latest counts the threads since the
       const readMark = `**/api/v1/me/issues/${issue.key}/state`;
       if (width === 1440) await page.route(readMark, (route) => void held.push(route));
       await page.goto(threadsAt(issue.key));
-      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(30);
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
       await expect(jumpTo).toHaveCount(0);
       await scroller.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
@@ -1622,7 +1671,7 @@ test("sorted by Type, the newest thread's row a pixel inside the list's lower ed
     });
     await page.goto(`${threadsAt(issue.key)}&sort=type`);
     const rows = list(page).locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(31);
+    await showRows(page, 31);
     const row = list(page).locator(`[data-inbox-row="${replyRowId(newest.id)}"]`);
     await expect(rows.last()).toHaveAttribute("data-inbox-row", replyRowId(newest.id));
     const scroller = page.locator("[data-issue-threads-scroller]");

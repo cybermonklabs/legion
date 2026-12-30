@@ -51,6 +51,7 @@ import {
 } from "../inbox/useInboxLayout";
 import { WithinIssueContext } from "../inbox/within-issue";
 import { stateForIssue } from "../issue/pins";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { isEditableTarget } from "../shell/keymap";
@@ -705,7 +706,9 @@ export default function ThreadsTab({
           pending={list.loadingMore}
           variant="link"
         >
-          {list.loadingMore ? "Loading more threads…" : "Show more threads"}
+          {list.loadingMore
+            ? "Loading more threads…"
+            : `${CONTROL_LABELS.show_more} (${list.left} ${CONTROL_LABELS.show_more_left})`}
         </Button>
         {list.moreFailed ? (
           <span className={`text-sm ${dangerText}`} role="alert">

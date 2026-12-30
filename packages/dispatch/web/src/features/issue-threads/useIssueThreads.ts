@@ -5,10 +5,15 @@ import {
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
-import { handoffQuery, handoffsQuery, inboxQuery, myRepliesOwnerQuery } from "../../api/queries";
+import {
+  handoffQuery,
+  handoffsQuery,
+  inboxQuery,
+  myRepliesOwnerQuery,
+} from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import type { HandoffSummary, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
@@ -17,9 +22,10 @@ import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
-import { type HandoffRow, placeHandoffs } from "./handoff-rows";
+import { type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
+  comparePositions,
   type IssueOfThreads,
   type IssueThreadSource,
   type IssueThreadStream,
@@ -27,11 +33,12 @@ import {
   issueAskRow,
   issueThreadRow,
   mergeIssueThreads,
+  threadPosition,
 } from "./issue-thread-rows";
 import type { ThreadsSection } from "./threads-view";
 import { waitingAsks, waitingRows } from "./waiting";
 
-export const ISSUE_THREADS_PAGE = 50;
+export const ISSUE_THREADS_PAGE = 20;
 
 const TAB_READ = "issue-threads";
 
@@ -95,6 +102,7 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
 
 export interface IssueThreadEntry {
   readonly facts?: InboxListRow;
+  readonly position?: string;
   readonly row: InboxListRow;
   readonly thread: MyReplyRow;
 }
@@ -115,11 +123,17 @@ export function entryRecord(entry: IssueThreadsEntry): string {
   return isHandoffEntry(entry) ? entry.row.handoff.id : entry.thread.thread_id;
 }
 
+export function entryPosition(entry: IssueThreadsEntry): string {
+  if (isHandoffEntry(entry)) return handoffPosition(entry.row.handoff);
+  return entry.position ?? threadPosition(entryAt(entry), entry.thread.thread_id);
+}
+
 export interface IssueThreadList {
   readonly closed: ReadonlySet<string>;
   readonly detailFailed: boolean;
   readonly partFailed: boolean;
   readonly error: boolean;
+  readonly left: number;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
@@ -157,7 +171,7 @@ export function waitingEntries(
         };
       }),
   ];
-  return entries.sort((a, b) => compareTimestamps(entryAt(b), entryAt(a)));
+  return entries.sort((a, b) => comparePositions(entryPosition(b), entryPosition(a)));
 }
 
 export function entryAt(entry: IssueThreadEntry): string {
@@ -261,8 +275,7 @@ export function useIssueThreads(
         from: "comments",
         stream: {
           more: comments.hasNextPage,
-          reach: comments.data?.pages.flatMap((page) => page.threads ?? []).at(-1)
-            ?.last_activity_at,
+          reach: comments.data?.pages.at(-1)?.before ?? undefined,
           sources: commentSources,
         },
       });
@@ -272,6 +285,7 @@ export function useIssueThreads(
         from: "messages",
         stream: {
           more: messages.hasNextPage,
+          reach: messages.data.pages.at(-1)?.before ?? undefined,
           sources: messages.data.pages.flatMap((page) =>
             (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "message", row }))
           ),
@@ -283,6 +297,7 @@ export function useIssueThreads(
         from: "asks",
         stream: {
           more: asks.hasNextPage,
+          reach: asks.data.pages.at(-1)?.before ?? undefined,
           sources: asks.data.pages.flatMap((page) =>
             (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "ask", row }))
           ),
@@ -329,34 +344,37 @@ export function useIssueThreads(
   const streams = streamed?.streams;
   const merged = useMemo(():
     | {
-        readonly boundary: string | undefined;
         readonly next: readonly number[];
         readonly rows: readonly IssueThreadsEntry[];
+        readonly unreached: number;
       }
     | undefined => {
     if (section === "waiting") {
-      return waiting === undefined ? undefined : { boundary: undefined, next: [], rows: waiting };
+      return waiting === undefined ? undefined : { next: [], rows: waiting, unreached: 0 };
     }
     if (streams === undefined || handoffsWaiting) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
-    const posts = threads.rows.map((thread): IssueThreadEntry => {
+    const posts = threads.rows.map((thread, index): IssueThreadEntry => {
       const ask = askRows.get(thread.thread_id);
       return {
+        position: threads.positions[index],
         row: ask === undefined ? { kind: "thread", thread } : { ask, kind: "ask" },
         thread,
       };
     });
+    const handoffsRead = section === "agents" ? (handoffRows ?? []) : [];
+    const rows = placeHandoffs(
+      posts,
+      entryPosition,
+      handoffsRead,
+      threads.boundary,
+      (handoff): IssueHandoffEntry => ({ row: { handoff, kind: "handoff" } })
+    );
     return {
-      boundary: threads.boundary,
       next: threads.next,
-      rows: placeHandoffs(
-        posts,
-        entryAt,
-        section === "agents" ? (handoffRows ?? []) : [],
-        threads.boundary,
-        (handoff): IssueHandoffEntry => ({ row: { handoff, kind: "handoff" } })
-      ),
+      rows,
+      unreached: threads.unreached + handoffsRead.length - (rows.length - posts.length),
     };
   }, [askRows, handoffRows, handoffsWaiting, issue, markRows, section, streams, waiting]);
   const closedRootKey = closedRoots.join(" ");
@@ -391,21 +409,29 @@ export function useIssueThreads(
             ? before
             : latest;
         }, null);
-  const holding = useRefill(
-    `${key} ${section} ${mine ?? ""}`,
-    reach,
-    loadingMore || moreFailed || reads.some((read) => read.isFetching),
-    fetchNext
+  const view = `${key} ${section} ${mine ?? ""}`;
+  const busy = loadingMore || moreFailed || reads.some((read) => read.isFetching);
+  const holding = useRefill(view, reach, busy, fetchNext);
+  const steady = useSteadyEntries(merged?.rows, holding);
+  const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
+    busy,
+    failed: moreFailed,
+    fetchNext,
+  });
+  const remaining = streamReads.reduce(
+    (sum, read) => sum + (read.hasNextPage ? (read.data?.pages.at(-1)?.remaining ?? 0) : 0),
+    0
   );
-  const rows = useSteadyEntries(merged?.rows, holding);
+  const left = steady.length - paged.rows.length + (merged?.unreached ?? 0) + remaining;
   const closed = useSteadyClosed(commentSources, closedRootKey, holding);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
-    loadingMore,
+    left,
+    loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
-    more: next.length === 0 || loadingMore ? undefined : fetchNext,
+    more: left > 0 && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
     pending: merged === undefined && !failed,
@@ -419,7 +445,7 @@ export function useIssueThreads(
       if (section === "agents" && handoffs.isError) void handoffs.refetch();
     },
     retrying,
-    rows,
+    rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching),
     waiting: waiting?.length,
   };
@@ -435,10 +461,73 @@ function lostRead(read: { readonly data: unknown; readonly errorUpdateCount: num
   return read.data === undefined && read.errorUpdateCount > 0;
 }
 
-function comparePositions(one: string, two: string): number {
-  const [oneAt = "", oneId = ""] = one.split(",", 2);
-  const [twoAt = "", twoId = ""] = two.split(",", 2);
-  return compareTimestamps(oneAt, twoAt) || (oneId < twoId ? -1 : oneId > twoId ? 1 : 0);
+interface Cut {
+  readonly at: string | null | undefined;
+  readonly pressed: boolean;
+  readonly view: string;
+  readonly want: number | undefined;
+}
+
+function firstCut(view: string): Cut {
+  return { at: undefined, pressed: false, view, want: ISSUE_THREADS_PAGE };
+}
+
+function cutAt(
+  rows: readonly IssueThreadsEntry[],
+  want: number,
+  more: boolean
+): string | null | undefined {
+  const last = rows[Math.min(want, rows.length) - 1];
+  if (rows.length < want && !more) return null;
+  return last === undefined ? undefined : entryPosition(last);
+}
+
+function usePagedEntries(
+  view: string,
+  rows: readonly IssueThreadsEntry[],
+  ready: boolean,
+  more: boolean,
+  reading: { readonly busy: boolean; readonly failed: boolean; readonly fetchNext: () => void }
+): {
+  readonly rows: readonly IssueThreadsEntry[];
+  readonly showMore: () => void;
+  readonly wanting: boolean;
+} {
+  const [cut, setCut] = useState<Cut>(() => firstCut(view));
+  const held = cut.view === view ? cut : firstCut(view);
+  const { pressed, want } = held;
+  const short = want !== undefined && rows.length < want && more;
+  const at =
+    want === undefined
+      ? held.at
+      : ready && !(short && pressed)
+        ? cutAt(rows, want, more)
+        : undefined;
+  const settled = want === undefined || at !== undefined;
+  const drawn = useMemo(
+    () =>
+      at === null || at === undefined
+        ? rows
+        : rows.filter((entry) => comparePositions(entryPosition(entry), at) >= 0),
+    [at, rows]
+  );
+  useEffect(() => {
+    if (want === undefined) return;
+    if (at !== undefined) {
+      setCut({ at, pressed: false, view, want: undefined });
+      return;
+    }
+    if (pressed && short && !reading.busy && !reading.failed) reading.fetchNext();
+  });
+  return {
+    rows: drawn,
+    showMore: () => {
+      const wanted = drawn.length + ISSUE_THREADS_PAGE;
+      setCut({ at: held.at, pressed: true, view, want: wanted });
+      if (rows.length < wanted && more) reading.fetchNext();
+    },
+    wanting: pressed && !settled,
+  };
 }
 
 function useSteadyEntries(

@@ -199,7 +199,7 @@ test("a first page whose threads the daemon started still offers the next page, 
   expect(document.querySelector("[data-issue-threads-empty]")?.textContent).toBe(
     "No threads in what is loaded"
   );
-  expect(screen.getByRole("button", { name: "Show more threads" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show more (10 left)" })).toBeTruthy();
   expect(screen.queryByText("No threads on this issue yet.")).toBeNull();
 });
 
@@ -872,9 +872,89 @@ test("a page of older threads keeps every entry already drawn as the same object
     });
   });
 
+  expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4"]);
+  act(() => list.current.more?.());
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
   expect(list.current.rows[0]).toBe(drawn[0]);
   expect(list.current.rows[1]).toBe(drawn[1]);
+});
+
+test("the list draws 20 threads and says how many are left, reads no older page before a press, a new thread at the top moves no drawn row out, and a press draws the next threads below the drawn ones", async () => {
+  const older = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: Array.from({ length: 10 }, (_, index) => commentThread(`old-${index}`, 30 - index)),
+  });
+  try {
+    const first = Array.from({ length: 25 }, (_, index) => commentThread(`c-${index}`, 59 - index));
+    const client = seededClient({ comments: first, more: true });
+    const list = hookOf("all", client);
+    expect(list.current.rows.map(entryRecord)).toEqual(
+      Array.from({ length: 20 }, (_, index) => `c-${index}`)
+    );
+    expect(list.current.left).toBe(15);
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page([commentThread("live", 60), ...first], true)
+      );
+    });
+    const drawn = list.current.rows;
+    expect(drawn.map(entryRecord)).toEqual([
+      "live",
+      ...Array.from({ length: 20 }, (_, index) => `c-${index}`),
+    ]);
+    expect(list.current.left).toBe(15);
+    expect(older).not.toHaveBeenCalled();
+
+    await act(async () => list.current.more?.());
+    await waitFor(() => expect(list.current.rows).toHaveLength(36));
+    expect(older).toHaveBeenCalledTimes(1);
+    expect(list.current.rows.slice(0, 21)).toEqual([...drawn]);
+    for (const [index, entry] of drawn.entries()) expect(list.current.rows[index]).toBe(entry);
+    expect(list.current.left).toBe(0);
+    expect(list.current.more).toBeUndefined();
+  } finally {
+    older.mockRestore();
+  }
+});
+
+test("a press whose page holds only threads the daemon started ends the list and takes the control away, though the server's count said more", async () => {
+  const daemon = (index: number) => {
+    const thread = commentThread(`daemon-${index}`, 10 - index);
+    return {
+      ...thread,
+      comment: {
+        ...thread.comment,
+        author: { id: "legion-daemon:CORE", kind: "session" as const },
+      },
+    };
+  };
+  const older = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [daemon(0), daemon(1), daemon(2)],
+  });
+  try {
+    const client = seededClient({
+      comments: Array.from({ length: 20 }, (_, index) => commentThread(`c-${index}`, 59 - index)),
+      more: true,
+    });
+    const list = hookOf("all", client);
+    expect(list.current.rows).toHaveLength(20);
+    expect(list.current.left).toBe(10);
+    expect(list.current.more).toBeFunction();
+
+    await act(async () => list.current.more?.());
+    await waitFor(() => expect(older).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect(list.current.rows).toHaveLength(20);
+    expect(list.current.left).toBe(0);
+    expect(list.current.more).toBeUndefined();
+  } finally {
+    older.mockRestore();
+  }
 });
 
 test("Retry after one failed read keeps the rows the other reads returned and the failure line until the read answers", async () => {
@@ -1010,7 +1090,7 @@ test("a refetch that pushes a thread past the loaded page at the same time as th
       )
     );
     const list = hookOf("all", client);
-    expect(list.current.rows.map(entryRecord)).toEqual(["new", "t-1", "t-9"]);
+    expect(list.current.rows.map(entryRecord)).toEqual(["new", "t-9", "t-1"]);
 
     await act(async () => {
       client.setQueryData(
@@ -1025,7 +1105,7 @@ test("a refetch that pushes a thread past the loaded page at the same time as th
     await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
     expect(next.mock.calls[0]?.[1]).toMatchObject({ before: positionOf("t-9", 3) });
     await waitFor(() =>
-      expect(list.current.rows.map(entryRecord)).toEqual(["newer", "new", "t-1", "t-9"])
+      expect(list.current.rows.map(entryRecord)).toEqual(["newer", "new", "t-9", "t-1"])
     );
   } finally {
     next.mockRestore();
@@ -1138,6 +1218,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
         </QueryClientProvider>
       </MemoryRouter>
     );
+    showMore();
     const held = () =>
       [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
         row.getAttribute("data-inbox-row")
@@ -1194,6 +1275,12 @@ function drawThreadsTab(count: number): void {
       </QueryClientProvider>
     </MemoryRouter>
   );
+  showMore();
+}
+
+function showMore(): void {
+  const more = screen.getByRole("button", { name: /^Show more \(/ });
+  act(() => more.click());
 }
 
 function heldRows(): (string | null)[] {
@@ -1313,6 +1400,7 @@ test("a scroll draws the held rows on the screen and two screens above it before
         </QueryClientProvider>
       </MemoryRouter>
     );
+    showMore();
     const held = () =>
       [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
         row.getAttribute("data-inbox-row")
