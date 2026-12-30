@@ -45,6 +45,10 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[root]+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": root, "artifactId": r.specs[root], "version": 1}, false); status != http.StatusOK {
+		t.Fatalf("register_gate of %s = %d %s, want 200", root, status, body)
+	}
 	implementerToken, err := claim.NewToken(r.project, root, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
