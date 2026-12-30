@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
@@ -88,5 +91,79 @@ func TestStoreQuestionsRefusesAQuestionWhoseCutOrWholeTextWritesAMention(t *test
 				t.Errorf("the ask's row holds %q after the refusal, want the cut %q", question, row.cut)
 			}
 		})
+	}
+}
+
+// The database StoreQuestions writes can be served by a Dispatch from before
+// search_upkeep_touch_slots, which the statement of a window calls, so it leaves the windows of the
+// whole question to that Dispatch's block-index pass.
+func TestStoreQuestionsLeavesTheWindowsToTheServer(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	documents := docs.New(docs.Deps{Store: database})
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	pass := func() {
+		t.Helper()
+		if _, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id, cut, whole = "5eed0000-0000-4000-a000-0000000000c4", "Ship it", "Ship it before the long weekend starts"
+	read := func() (owed bool, windows string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `
+			select (select windows_owed_at is not null from ask_block_state where ask_id = $1::uuid),
+			       (select coalesce(string_agg(text_snapshot, E'\n' order by id), '') from embedding_queue where id like $1::text || '#%')`,
+			id).Scan(&owed, &windows); err != nil {
+			t.Fatal(err)
+		}
+		return owed, windows
+	}
+	exec("write the ask", `
+		insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind)
+		values ($1::uuid, $2, '{"kind": "user", "id": "alice"}'::jsonb, $3, '[]'::jsonb, false, 'med', 'open', now(), 'question')`,
+		id, textversionstest.Issue, cut)
+	exec("write its event", `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ($1, 2, 'ask.opened', '{"kind": "user", "id": "alice"}'::jsonb, jsonb_build_object('id', $2::text, 'question', $3::text), false)`,
+		textversionstest.Issue, id, cut)
+	pass()
+	if owed, windows := read(); owed || !strings.Contains(windows, cut) {
+		t.Fatalf("after the create's pass the ask is owed its windows: %t, and they hold %q; want the cut %q", owed, windows, cut)
+	}
+
+	var slots string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.search_upkeep_touch_slots(int[])'::regprocedure)`).Scan(&slots); err != nil {
+		t.Fatal(err)
+	}
+	exec("make the slot function raise", `
+		create or replace function public.search_upkeep_touch_slots(p_slots int[]) returns void
+		language plpgsql as $$ begin raise exception 'this database has no window slots'; end $$`)
+	line, err := json.Marshal(storedQuestion{ID: id, Question: whole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := StoreQuestions(t.Context(), database.Pool.Config().ConnString(), bytes.NewReader(line)); stored != 1 || err != nil {
+		t.Fatalf("StoreQuestions = %d, %v; want the question stored", stored, err)
+	}
+	if owed, windows := read(); !owed || strings.Contains(windows, whole) {
+		t.Fatalf("after StoreQuestions the ask is owed its windows: %t, and they hold %q; want them owed, of the cut", owed, windows)
+	}
+
+	exec("put the slot function back", slots)
+	pass()
+	if owed, windows := read(); owed || !strings.Contains(windows, whole) {
+		t.Fatalf("after the server's pass the ask is owed its windows: %t, and they hold %q; want the whole question %q", owed, windows, whole)
 	}
 }

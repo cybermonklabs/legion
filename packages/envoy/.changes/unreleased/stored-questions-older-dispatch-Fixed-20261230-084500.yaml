@@ -1,0 +1,5 @@
+kind: Fixed
+body: The load test's seed of questions over the create's length cap (`dispatch-seed --stored-questions`, which `loadgen seed-asks` runs) works again on a database that an older Dispatch serves. It writes each whole question and its parts, and the running Dispatch writes their search windows, as it does for a new question.
+time: 2026-12-30T08:45:00Z
+custom:
+  Issue: stored-questions-older-dispatch
