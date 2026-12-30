@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -323,10 +324,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 			return 0, 0, fmt.Errorf("read the events of %s: %w", root.issue.Key, err)
 		}
 		read = max(read, header.Seq)
-		switch header.Type {
-		case "ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited", "comment.created", "comment.answered",
-			"artifact.version", "artifact.approved", "artifact.changes_requested", "artifact.digest":
-		default:
+		if !slices.Contains(reviewEventKinds, header.Type) {
 			continue
 		}
 		id := fmt.Sprintf("event:%s:%d:%d", root.issue.Key, root.issue.Generation, header.Seq)

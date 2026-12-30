@@ -2,7 +2,13 @@
 set -euo pipefail
 
 paths_only=false
-if [ "${1:-}" = --print-paths ]; then
+previous_only=false
+if [ "${1:-}" = --previous-only ]; then
+  previous_only=true
+  prefix=${2:?tag prefix}
+  [[ $# -eq 2 && $prefix =~ ^[A-Za-z0-9._-]+$ ]]
+  shift 2
+elif [ "${1:-}" = --print-paths ]; then
   paths_only=true
   shift
 else
@@ -136,6 +142,10 @@ for candidate in $versions; do
     exit 1
   fi
 done
+if $previous_only; then
+  printf '%s\n' "$previous"
+  exit 0
+fi
 if $shipped; then skip_release true; fi
 unset GH_TOKEN GITHUB_TOKEN
 

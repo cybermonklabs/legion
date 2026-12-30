@@ -66,7 +66,7 @@ go_model_test(
         "package": "./internal/dispatch/legion/fencemodel",
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     },
-    env_inherit = ["PATH"],
+    env_inherit = [],
     faults = GO_FAULTS,
     inner = "fencemodel_test",
     services = ["postgres"],
@@ -75,6 +75,7 @@ go_model_test(
         "no-sandbox",
     ],
     tools = [
+        "go_sdk",
         "jq",
         "model_tools",
     ],
