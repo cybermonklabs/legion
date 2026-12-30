@@ -115,6 +115,7 @@ func (r *observedRig) seedRecordFields(t *testing.T) {
 	} {
 		owner := observedClaim(t, owned.root, owned.root, claim.RoleArchitect, owned.state)
 		owner.GivenEntry = 3
+		owner.Handshake = supervise.EntryHandshake{Entry: 3, Generation: 1, QueuedAt: opened, ConfirmedAt: opened.Add(time.Minute)}
 		if _, err := r.claims.PutClaim(ctx, owner); err != nil {
 			t.Fatalf("write the claim %s: %v", owner.Token, err)
 		}

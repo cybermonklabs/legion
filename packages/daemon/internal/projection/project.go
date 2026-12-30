@@ -99,7 +99,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	return projected, nil
 }
 
-// ProjectIssue projects what Project projects of one issue and nothing of the project, from the rows of the issue, of its tree and of the admission.
+// ProjectIssue projects what Project projects of one issue and nothing of the project, from the rows of the issue, of its tree, of the workers of its runs and of the admission.
 func ProjectIssue(ctx context.Context, in Inputs, issue string, claimsOf IssueClaims) (api.State, error) {
 	rows, err := issueRows(ctx, in, issue, claimsOf)
 	if err != nil {

@@ -58,9 +58,8 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 }
 
 // ListedPhasesOfIssue reads of one issue what AllPhases reads of a project: Phases also reads each whole handoff report.
-func (s *Postgres) ListedPhasesOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
-	phases, err := listPhases(ctx, tx, issue, "= $1", issue)
-	return phases[issue], err
+func (s *Postgres) ListedPhasesOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string][]PhaseRow, error) {
+	return listPhases(ctx, tx, issue, "= $1", issue)
 }
 
 func listPhases(ctx context.Context, tx pgx.Tx, what, issue, arg string) (map[string][]PhaseRow, error) {

@@ -210,7 +210,7 @@ func TestTheRecordRouteAnswersWhatTheWholeStateAnswers(t *testing.T) {
 			}
 		}
 	}
-	for _, field := range []string{"architect", "assignments", "check", "claims", "designGate", "gatedSteps", "givenEntry", "goal", "heldFrom",
+	for _, field := range []string{"architect", "assignments", "check", "claims", "designGate", "entryConfirmedAt", "entryQueuedAt", "gatedSteps", "givenEntry", "goal", "heldFrom",
 		"holdReason", "memoryGroup", "ownerPlanSelected", "phaseEntry", "podHold", "productionChecks", "quietHours", "rank", "rootRank",
 		"slot", "startWaitsForPod", "tasks", "treeRuns", "waitingLine", "waitingOn", "waits", "wake", "why"} {
 		if !strings.Contains(answers.String(), `"`+field+`":`) {

@@ -462,10 +462,9 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 	return taskActs(ctx, tx, project, "i.project = $1")
 }
 
-// TaskActsOfIssue reads what each task of one issue does now, by task.
-func (s *Postgres) TaskActsOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string]RunningStep, error) {
-	acts, err := taskActs(ctx, tx, issue, "i.key = $1")
-	return acts[issue], err
+// TaskActsOfIssue reads of one issue what TaskActsOf reads of a project.
+func (s *Postgres) TaskActsOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string]map[string]RunningStep, error) {
+	return taskActs(ctx, tx, issue, "i.key = $1")
 }
 
 func taskActs(ctx context.Context, tx pgx.Tx, what, of string) (map[string]map[string]RunningStep, error) {

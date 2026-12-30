@@ -97,12 +97,8 @@ func issueRows(ctx context.Context, in Inputs, key string, claimsOf IssueClaims)
 		return stateRows{}, err
 	}
 	if !in.Paused && claim.IsTreeRoot(key, issue.Tree) {
-		goal, err := in.Store.GoalCheckOf(ctx, in.Tx, key)
-		if err != nil {
+		if rows.goals, err = in.Store.GoalChecksOfIssue(ctx, in.Tx, in.Project, key); err != nil {
 			return stateRows{}, err
-		}
-		if goal != nil {
-			rows.goals = map[string]record.GoalCheck{key: *goal}
 		}
 	}
 	tasks, err := in.Store.PlanTasksOfIssue(ctx, in.Tx, key)
@@ -110,26 +106,20 @@ func issueRows(ctx context.Context, in Inputs, key string, claimsOf IssueClaims)
 		return stateRows{}, err
 	}
 	if len(tasks) != 0 {
-		acts, err := in.Store.TaskActsOfIssue(ctx, in.Tx, key)
-		if err != nil {
+		rows.tasks = map[string][]record.PlanTask{key: tasks}
+		if rows.acts, err = in.Store.TaskActsOfIssue(ctx, in.Tx, key); err != nil {
 			return stateRows{}, err
 		}
-		rows.tasks = map[string][]record.PlanTask{key: tasks}
-		rows.acts = map[string]map[string]record.RunningStep{key: acts}
 	}
-	waiting, err := in.Store.StartsOfIssueWaitingForPod(ctx, in.Tx, in.Project, key)
-	if err != nil {
+	if rows.waitingForPod, err = in.Store.StartsOfIssueWaitingForPod(ctx, in.Tx, in.Project, key); err != nil {
 		return stateRows{}, err
 	}
-	rows.waitingForPod = map[string][]record.WaitingStart{key: waiting}
 	if rows.checks, err = in.Store.OpenProductionChecksOfIssue(ctx, in.Tx, key); err != nil {
 		return stateRows{}, err
 	}
-	phases, err := in.Store.ListedPhasesOfIssue(ctx, in.Tx, key)
-	if err != nil {
+	if rows.phases, err = in.Store.ListedPhasesOfIssue(ctx, in.Tx, key); err != nil {
 		return stateRows{}, err
 	}
-	rows.phases = map[string][]record.PhaseRow{key: phases}
 	if err := rows.readRuns(ctx, in, keys); err != nil {
 		return stateRows{}, err
 	}
