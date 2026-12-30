@@ -2219,15 +2219,20 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's
 // BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
 // release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// has no mark, and one with no step commits as it is. An ended one no longer reads its connection,
+// which another caller may hold by then.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
 	releaseConn  func()
+	ended        bool
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
+	if t.ended {
+		return t.Tx.Commit(ctx)
+	}
 	defer t.end()
 	if accesslog.ClientEnded(ctx) {
 		_ = Rollback(ctx, t.Tx)
@@ -2249,6 +2254,7 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 
 // end clears the caller's mark, when the pool tracks one.
 func (t *trackedTx) end() {
+	t.ended = true
 	if t.release != nil {
 		t.release()
 	}
