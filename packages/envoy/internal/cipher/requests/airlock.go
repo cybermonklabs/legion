@@ -65,6 +65,20 @@ func (e *EndedGrantError) Unwrap() error {
 // Error is Reason's own text, which names no grant.
 func (e *EndedGrantError) Error() string { return e.Unwrap().Error() }
 
+// ChecksPassedError is AirlockValues' failure to read the values of a grant whose release checks had
+// passed under the policy version Version: a mint, or the read of a stored value. Error, errors.Is
+// and errors.As follow Err, so a caller answers it as Err, which can be a refusal (IsRefusal).
+type ChecksPassedError struct {
+	Version string
+	Err     error
+}
+
+// Unwrap is Err.
+func (e *ChecksPassedError) Unwrap() error { return e.Err }
+
+// Error is Err's own text.
+func (e *ChecksPassedError) Error() string { return e.Err.Error() }
+
 // asEndedGrant is err, a refusal of a connection of grantID, as an EndedGrantError where err is
 // an ErrGrantNotLive, and as it is otherwise: a read that failed says nothing of whether the grant
 // ended.
@@ -1198,7 +1212,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed})
 	if err != nil {
-		return nil, "", err
+		return nil, "", &ChecksPassedError{Version: checked.set.Version, Err: err}
 	}
 	var recheck time.Time
 	if anyProjectTagged(checked.set, checked.granted) {

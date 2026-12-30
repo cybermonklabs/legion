@@ -9,23 +9,23 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -368,9 +368,13 @@
+@@ -408,9 +408,13 @@
  	if picksAccount {
  		watched.slot = ""
  	}
--	joined := s.watchCarried(connection, info, r, watched, id, message, end)
+-	joined := s.watchCarried(connection, admitted, carriedFor, &carriedCall{info: info, chosen: watched, r: r, id: id, message: message, end: end})
  	// The call leaves the watch as this function returns, before the cancel above.
 -	defer s.leaveCarried(joined)
 +	// MUTANT: only a joined connection is watched, as before every carried call was.
 +	var joined *carriedCall
 +	if message == joinMessage {
-+		joined = s.watchCarried(connection, info, r, watched, id, message, end)
++		joined = s.watchCarried(connection, admitted, carriedFor, &carriedCall{info: info, chosen: watched, r: r, id: id, message: message, end: end})
 +		defer s.leaveCarried(joined)
 +	}
  	refuseCut := func(w http.ResponseWriter, why *cutCall) {
  		if r.ProtoMajor == 1 {
  			// The cut set a read deadline in the past on this HTTP/1.1 connection
-@@ -687,9 +691,11 @@
+@@ -732,9 +736,11 @@
  	}
  
  	// The body has settled the route and the slot of the call.

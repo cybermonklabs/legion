@@ -108,6 +108,7 @@ go_test(
         "member_kind_test.go",
         "meter_repeat_test.go",
         "minted_installations_test.go",
+        "open_calls_test.go",
         "prefix_alone_test.go",
         "private_upstream_test.go",
         "profile_test.go",
@@ -126,7 +127,7 @@ go_test(
     data = [],  # keep
     embed = [":proxy"],
     services = ["postgres"],
-    shards = 3,  # keep
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",

@@ -767,7 +767,12 @@ type h2Conn struct {
 // h2 alone, the client preface and an empty SETTINGS frame.
 func h2Through(t *testing.T, r *rig) *h2Conn {
 	t.Helper()
-	answer, conn, reader := r.connectRaw(net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder))
+	return h2ThroughAs(t, r, workerPlaceholder)
+}
+
+func h2ThroughAs(t *testing.T, r *rig, password string) *h2Conn {
+	t.Helper()
+	answer, conn, reader := r.connectRaw(net.JoinHostPort(boundHost, "443"), basic(password))
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("the CONNECT is %d, want 200", answer.StatusCode)
 	}
