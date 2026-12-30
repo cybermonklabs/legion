@@ -1209,17 +1209,35 @@ func airlockEnv(t *testing.T) []string {
 	}
 }
 
+var strictProfileRefusals = []struct {
+	name, contents, refusal string
+}{
+	{
+		name:     "repeated profiles member",
+		contents: `{"generation":1,"profiles":[{"name":"EXAMPLE"}],"profiles":[]}`,
+		refusal:  `"profiles" is written more than once`,
+	},
+	{
+		name:     "declared kind collides with derived kind",
+		contents: `{"generation":1,"kinds":[{"name":"eqxample","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"EXAMPLE","proxy":{"hosts":["legacy.example.test"]}}]}`,
+		refusal:  `proxy derives kind "eqxample", which the file already declares`,
+	},
+}
+
 func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	missing := filepath.Join(t.TempDir(), "absent.json")
-	refused := func(t *testing.T, path string, want, absent []string) {
-		t.Helper()
-		out := runRefusedBroker(t, binary, append(airlockEnv(t),
+	envFor := func(t *testing.T, path string) []string {
+		return append(airlockEnv(t),
 			"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 			"BROKER_PUBLIC_URL=https://secrets.internal.example",
 			"BROKER_PROFILES_FILE="+path,
-		)...)
+		)
+	}
+	refused := func(t *testing.T, path string, want, absent []string) {
+		t.Helper()
+		out := runRefusedBroker(t, binary, envFor(t, path)...)
 		if !strings.Contains(out, "BROKER_PROFILES_FILE") {
 			t.Fatalf("broker refused, but its output does not name BROKER_PROFILES_FILE: %s", out)
 		}
@@ -1286,6 +1304,22 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) { refused(t, c.path, c.want, nil) })
+	}
+	for _, c := range strictProfileRefusals {
+		t.Run(c.name, func(t *testing.T) {
+			path := profilesFile(t, c.contents)
+			exit, out := startRefusedBroker(t, binary, envFor(t, path))
+			if exit != 1 || strings.Contains(out, "broker listening") {
+				t.Fatalf("broker startup = exit %d, want exit 1 before listening: %s", exit, out)
+			}
+			fatal := recordsWith(out, "broker: fatal", nil)
+			if len(fatal) != 1 || !strings.Contains(fmt.Sprint(fatal[0]["error"]), c.refusal) {
+				t.Fatalf("broker startup refusal does not say %q: %s", c.refusal, out)
+			}
+			if detail := fmt.Sprint(fatal[0]["error"]); !strings.Contains(detail, "BROKER_PROFILES_FILE: "+path+": ") {
+				t.Fatalf("broker startup refusal does not name the profiles file %q: %s", path, out)
+			}
+		})
 	}
 	for _, c := range ruleHostRows {
 		t.Run("a host: "+c.name, func(t *testing.T) {

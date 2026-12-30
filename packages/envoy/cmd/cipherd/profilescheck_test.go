@@ -1051,6 +1051,15 @@ func TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse(t *testing.T)
 	if strings.Contains(stdout, "judge") || strings.Contains(stdout, "guidance") {
 		t.Fatalf("the report names the old block's judge or guidance:\n%s", stdout)
 	}
+	for _, c := range strictProfileRefusals {
+		t.Run(c.name, func(t *testing.T) {
+			path := profilesFile(t, c.contents)
+			code, stdout, stderr := runCheck(t, path, "--against", old)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, path+": ") || !strings.Contains(stderr, c.refusal) {
+				t.Fatalf("proposed profiles check = exit %d, stdout %q, stderr %q; want exit 1, no report, and a refusal naming %s and %q", code, stdout, stderr, path, c.refusal)
+			}
+		})
+	}
 }
 
 func TestProfilesCheckComparesTheKindsAFileDeclares(t *testing.T) {
