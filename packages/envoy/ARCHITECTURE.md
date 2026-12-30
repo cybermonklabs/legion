@@ -274,6 +274,12 @@ The three share one module, which pins their dependency versions, and one image;
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
 
+- A settlement and `backfill-block-ids` count the items a document would hold before they write into its open room, at every size, because no reader loads a document past the items that ygo decodes in one update.
+  Where the write does not fit, or an edit lands after each of a few counts, they write nothing: a settlement stays owed, and the backfill names the document and exits 1.
+  A settlement whose repairs then do not fit, or that edits outrun in the same way, stores the block ids that it wrote into the room, because failing the room would close the document for everyone in it.
+  It also stores the author it chose for each question it would have opened, with or without new ids and in place of another author stored before, because the next settlement would credit the question to whoever edited last, or to whoever typed an earlier question under the same id.
+  The resumption of owed settlements leaves a document that had no room alone for ten minutes, because each try opens the document's room, and an edit that must rebuild the history is refused while a room is open.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
