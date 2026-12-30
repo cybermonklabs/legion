@@ -9,9 +9,9 @@ body: >-
   cancelled run, no result: the bot blames no member and pushes the same commit again, also when a
   job of the run failed or GitHub cannot list its jobs. The one exception is a cancelled run with a
   job that GitHub stopped at its time limit, which stays failed work; the bot stores the jobs that
-  the jobs read confirmed timed out with the run's end, so a later read that cannot confirm the
-  timeout, or no longer lists such a job, still reads them so, and a later jobs read that fails or a
-  listing without the run waits instead of a restart. A push holds a stored timeout or stored lost
+  the jobs read confirmed timed out with the run's end, and that stored timeout is the run's result:
+  no later jobs read restarts the run, whatever it shows for those jobs, and a later jobs read that
+  fails or a listing without the run waits. A push holds a stored timeout or stored lost
   work, never both, so a pod that read the push before another stored its timeout cannot restart
   it. Lost work that a pod of an earlier build stores after the timeout does not outrank it, and a
   run end that such a pod stored without the timeout takes the timeout beside it. The bot acts on a

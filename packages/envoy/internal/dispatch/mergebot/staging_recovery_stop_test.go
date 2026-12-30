@@ -251,20 +251,33 @@ func TestStagingPushRunKeepsATimeoutOverLostWorkStoredAfterIt(t *testing.T) {
 	}
 }
 
-// A confirmed timeout stored with a cancelled run's end is a result: a later jobs list that no
-// longer shows the timed-out job, beside a cancelled sibling, does not run the group again.
+// A confirmed timeout stored with a cancelled run's end is a result, whatever a later jobs list
+// shows beside a cancelled sibling: the timed-out job missing, an ordinary job or private-names, a
+// passing job under its name, or no verdict job. The group splits, and is not run again.
 func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 	t.Parallel()
-	r, d := pushStagingRig(t)
-	d.completed, d.conclusion = true, "cancelled"
-	r.g.jobs[100] = timedOutPushJobs()
-	storeATimeoutAndDefer(t, r)
-	r.g.jobs[100] = []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
+	ciOK := mergebot.RunJob{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}
+	sibling := mergebot.RunJob{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"}
+	for _, tc := range []struct {
+		name, timedOut string
+		later          []mergebot.RunJob
+	}{
+		{"omitted", "slow test", []mergebot.RunJob{ciOK, sibling}},
+		{"private_names", mergebot.PrivateNamesCheck, []mergebot.RunJob{ciOK, sibling}},
+		{"passing_namesake", "slow test", []mergebot.RunJob{ciOK, {Name: "slow test", Status: "completed", Conclusion: "success"}, sibling}},
+		{"no_verdict_job", "slow test", []mergebot.RunJob{sibling}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, d := pushStagingRig(t)
+			d.completed, d.conclusion = true, "cancelled"
+			r.g.jobs[100] = []mergebot.RunJob{ciOK, {Name: tc.timedOut, Status: "completed", Conclusion: "timed_out"}, sibling}
+			storeATimeoutAndDefer(t, r)
+			r.g.jobs[100] = tc.later
+			r.step(t)
+			requirePushRunUnknownSplit(t, r)
+		})
 	}
-	r.step(t)
-	requirePushRunUnknownSplit(t, r)
 }
 
 // A run's end that a pod of an earlier build stored without the run's timeout does not hide the

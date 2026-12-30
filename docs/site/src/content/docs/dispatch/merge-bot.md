@@ -593,11 +593,10 @@ failed or GitHub cannot list its jobs or their failure evidence: no member is bl
 job explains the end the work is `workflow (<conclusion>)`, such as `workflow (startup_failure)`.
 The one exception is a `cancelled` run with a job that GitHub stopped at its time limit: GitHub ends
 such a run `cancelled`, and the timeout stays failed work, as above. The bot stores the names of
-the jobs that the jobs read confirmed timed out with the run's end, and every later jobs read of
-that push reads those jobs as timed out, so a later read that cannot confirm the timeout does not
-make the run a restart, even where the verdict waits for a later step. Nor does a later jobs read
-that fails or a run listing that no longer shows the run: the bot waits for the next read. Nor does
-a later jobs list that no longer shows the timed-out job: the bot reads that job as timed out. A
+the jobs that the jobs read confirmed timed out with the run's end, and that stored timeout is the
+run's result: no later jobs read makes the run a restart, whatever it shows for those jobs, even
+where the verdict waits for a later step, and the run's cause names a stored job. A later jobs read
+that fails, or a run listing that no longer shows the run, waits for the next read. A
 push holds a stored timeout or stored lost work, never both: whichever a pod stores first, the store
 refuses the other, so a pod that read the push before another stored its timeout cannot restart
 it. During a rolling release a pod of the earlier build can still store lost work after the
