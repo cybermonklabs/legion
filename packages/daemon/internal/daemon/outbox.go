@@ -780,17 +780,70 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	if errors.As(cause, &failure) {
 		wrote = failure.wrote
 	}
-	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
-	if err != nil {
-		return func(context.Context, pgx.Tx) error { return err }, nil, false
-	}
-	follow := func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
+	notice := statusWriteRefused(row.Issue, payload, cause, wrote)
+	follow := func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }
 	told := func() {
 		r.log.Error("outbox status write refused by Dispatch; its architect is told what the issue holds now",
 			"row", row.ID, "issue", row.Issue, "status", payload.Status,
 			"status_set", wrote.status, "reason_posted", wrote.reason, "error", storetext.FarSideError(cause.Error()))
 	}
 	return follow, told, false
+}
+
+func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice record.Notice) error {
+	enqueue := func(to string, payload record.OutboxPayload) error {
+		row, err := record.NewOutboxRow(to, payload, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}
+	issue, route, err := r.readNoticeRoute(ctx, tx, key, map[string]noticeRoute{})
+	if errors.Is(err, errNoticeUnroutable) || err == nil && notice.Kind == "message-refused" && route.root.Lingers() {
+		return enqueue(key, notice)
+	}
+	if err != nil {
+		return err
+	}
+	runs := r.ownerRuns(route.coming)
+	var failed error
+	reads := func(token claim.Token) bool {
+		owner, _ := token.IssueKey()
+		run, err := r.records.RoleRun(ctx, tx, token, route.issues[owner], claim.RoleArchitect)
+		failed = cmp.Or(failed, err)
+		held := r.supervisedClaim(token)
+		stop := workflow.ActingStop(run, route.root)
+		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+			return queued.ID > max(stop, held.StoppedStartRow) && queued.Request.StartsWork()
+		}) {
+			return true
+		}
+		return stop == 0 && !held.StopHolds() && !stoppedWithTree(route.root.Lingers(), held) &&
+			(runs(token) || owner == route.root.Key && wakesRoot(route.root, held))
+	}
+	architect := func(issue string) claim.Token {
+		token, _ := claim.NewToken(route.project, issue, claim.RoleArchitect)
+		return token
+	}
+	to, payload := key, record.OutboxPayload(notice)
+	if !reads(architect(key)) {
+		above := record.OwningIssue(route.project, route.issues, issue, true, reads)
+		if above != key && reads(architect(above)) {
+			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
+			to, payload = above, notice
+		} else {
+			if notice.Kind == "close-refused" {
+				notice.Reason += " Only an architect can call close_root: for that, start one of this tree again with retry."
+			}
+			notice.Reason += fmt.Sprintf(" No architect runs to settle what this leaves undone on %s, so it is yours: settle it, or ask a person with `dispatch ask`.", key)
+			notice.Kind = record.ArchitectEscalationNotice
+			payload = record.ControllerNotice(notice)
+		}
+	}
+	if failed != nil {
+		return failed
+	}
+	return enqueue(to, payload)
 }
 
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
@@ -1308,11 +1361,8 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
-	notice, err := record.NewOutboxRow(row.Issue, record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}, r.now().UTC())
-	if err != nil {
-		return func(context.Context, pgx.Tx) error { return err }, nil
-	}
-	return func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }, func() {
+	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}
+	return func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }, func() {
 		r.log.Warn("outbox close request refused by Dispatch; its architect is told", "row", row.ID, "issue", row.Issue,
 			"error", storetext.FarSideError(cause.Error()))
 	}
@@ -2066,6 +2116,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	var withheld *bool
 	if payload.CatchUp != nil {
+		unread, err := r.endedUnread(ctx, row, payload)
+		if err != nil {
+			return err
+		}
+		if unread {
+			r.log.Info("outbox catch-up finished without publishing: Envoy reported before this send that nobody read it", "row", row.ID, "issue", row.Issue,
+				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
+			return nil
+		}
 		view, err := r.heldClaim(ctx, nil, architect)
 		if err != nil {
 			return err

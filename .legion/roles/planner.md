@@ -17,6 +17,11 @@
 
 - **Live proof:** For launch, pod or daemon run changes, give the task a full check from `scripts/e2e/`. Use the script that exercises the changed behavior.
 
+- **Reach of each task:** Before you settle the tasks, count the test targets that each task's files reach, with the query in `docs/testing/bazel-edit-impact.md`.
+  When a shared package reaches thousands, its pull request's `ci` can run out of time before any test starts.
+  Give that package a pull request of its own, so that the other tasks get a result.
+  Weigh this against the extra merge runs that `skill://legion-plan-review` counts.
+
 - **CI lanes:**
   A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
   For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
