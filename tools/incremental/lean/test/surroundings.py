@@ -798,11 +798,15 @@ CASES = {
             # now the files that `Early` had with it come back
             ("it comes again", the_file_comes(4)),
             ("the other one has another name", write("Garden/Late.lean", "def thrice : Nat := 5\n")),
+            ("the file goes, and it has that name", also(remove("shared/two"), *writes(late_and_give(6, "pure ()")))),
+            # The module that imports both has compiled already when the file comes, and well.
+            ("it comes in a build in which that module has an edit", also(write("Garden/Both.lean", BOTH + "#eval Garden.both + 1\n"), the_file_comes(7))),
+            ("nothing changes after that", nothing),
         ],
         kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Both", "Garden.Early", "Garden.Give", "Garden.Late")},
         # as in `written-beside`
         lake=False,
-        found_by=("settled",),
+        found_by=("settled", "answered"),
     ),
     "acts-once": Case(
         "compile-time code moves, removes and makes files, each once, and a file comes that nobody says into a directory that another module lists",
