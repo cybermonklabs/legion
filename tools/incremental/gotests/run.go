@@ -337,6 +337,19 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	}
 	ends := p.ends()
 	_, watched := os.LookupEnv(markVariable)
+	// For a count only: the variables that a test asked for and did not have.
+	lacks := func(whose string, looks []marks.Seen) {
+		for _, one := range looks {
+			if _, has := os.LookupEnv(one[1]); one[0] == "getenv" && !has {
+				fmt.Fprintf(os.Stderr, "ASKED-FOR %s %s\n", whose, one[1])
+			}
+		}
+	}
+	for _, test := range p.asked {
+		fmt.Fprintf(os.Stderr, "ASKED-OF %s %s\n", unitOf(test), ends[test].Word)
+		lacks("test "+unitOf(test), looked[test])
+		lacks("process "+unitOf(test), p.marks.SharedSeen)
+	}
 	var lines []ran
 	for _, test := range p.asked {
 		r := ends[test]
