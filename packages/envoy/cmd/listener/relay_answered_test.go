@@ -622,7 +622,7 @@ func TestAHeldAcknowledgementWhoseMessageExpiredLeavesItsPlace(t *testing.T) {
 	first := answerPaths[0].handOver(t, rig)
 	rig.failWrites(2)
 	rig.standIn.reply(first, bus.RelayReplyDone)
-	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, first.seq)
 	rig.expire(t, first.seq)
 	rig.fake.Advance(2 * bus.SessionConsumerAckWait)
 	second := answerPaths[0].handOver(t, rig)
