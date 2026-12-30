@@ -358,10 +358,12 @@ fn threads_one_after_the_other_have_one_reader() {
         }
     });
     let until = Instant::now() + Duration::from_secs(10);
-    while readers() > before + 16 && Instant::now() < until {
+    let mut there = readers();
+    while there > before + 16 && Instant::now() < until {
         thread::sleep(Duration::from_millis(5));
+        there = readers();
     }
-    assert!(readers() <= before + 16, "{} readers, {before} before", readers());
+    assert!(there <= before + 16, "{there} readers, {before} before");
     assert!(is_locked(&host));
 }
 

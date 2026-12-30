@@ -537,8 +537,11 @@ fn a_run_that_changes_nothing_leaves_the_last_time_alone() {
     assert!(first.is_some());
     runs_nothing(&scratch, &mut plugin);
     assert_eq!(there(), first);
+    scratch.store().write(&Rc::default(), Vec::new()).unwrap();
+    assert_eq!(there(), first);
     fs::remove_file(store.join("last-time")).unwrap();
     runs_nothing(&scratch, &mut plugin);
+    scratch.store().write(&Rc::default(), Vec::new()).unwrap();
     assert_eq!(there(), None);
     let may_write = |may: bool| {
         let dirs = fs::read_dir(&store).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_dir());
