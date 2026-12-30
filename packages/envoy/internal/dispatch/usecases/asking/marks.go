@@ -16,7 +16,7 @@ import (
 func (a *Asks) Snooze(ctx context.Context, askID string, until *time.Time, who model.Actor) (time.Time, []model.Event, error) {
 	var stored time.Time
 	var change *model.Event
-	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+	tx, err := a.Server.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx store.Tx) (err error) {
 		stored, change, err = a.SnoozeIn(ctx, tx, askID, until, who)
 		return err
 	})
