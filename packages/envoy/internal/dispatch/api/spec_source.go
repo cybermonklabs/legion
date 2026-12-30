@@ -74,7 +74,7 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -142,7 +142,7 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

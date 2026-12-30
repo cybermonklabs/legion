@@ -127,7 +127,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -208,7 +208,7 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
