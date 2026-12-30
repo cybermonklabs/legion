@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   The switch-on of the background embedding queue ends however many saves arrive while it runs.
-  It took a page of up to 500 items only when no save held any of them, so at about 12 saves a second it could try the same page for as long as the saves went on, and no new text got its vector until it ended.
+  It took a page of up to 500 items only when no save held any of them, so many saves could delay it, with no limit, and no new text got its vector until it ended.
   It now does the items that are free, keeps the held ones, and tries those again until each one is done.
 time: 2026-12-30T19:05:00Z
 custom:
