@@ -74,8 +74,8 @@ const stepWithoutNumber = math.MaxUint64
 // process waits for a lock of its own, and when another process has one, it asks again later. Then it
 // takes its place behind the writes that came before that moment. A step that needs several locks and
 // does not have them after TurnLimits.Round begins again with half as many owners, and with one owner
-// left it keeps its place. It gives its locks back whenever it has waited TurnLimits.Partial with
-// some of them.
+// left it keeps its place. It gives its locks back whenever it has waited TurnLimits.Partial, or
+// half of its Hold, with some of them.
 //
 // Each write that waits when the step gives its locks back, or begins again, and that only the step
 // holds up, goes before the step takes one of those locks again. So the step delays such a write by
@@ -107,9 +107,7 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	tx.limit = &holdLimit{end: func() { cancel(errHoldEnded) }}
-	if step.Hold == 0 {
-		step.Hold = w.limits.Hold
-	}
+	step.Hold = w.stepHold()
 	if locked && step.Hold > 0 {
 		tx.limit.start(workTime(step.Hold) - time.Since(w.firstHeld))
 	}
@@ -134,6 +132,13 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 		w.queue.noteStepDone(step)
 	}
 	return err
+}
+
+func (w *turnWriter) stepHold() time.Duration {
+	if w.step.step.Hold == 0 {
+		return w.limits.Hold
+	}
+	return w.step.step.Hold
 }
 
 func workTime(hold time.Duration) time.Duration {
@@ -306,6 +311,9 @@ func (w *turnWriter) partialLeft(locks int) (time.Duration, bool) {
 		return left, limited
 	}
 	held := w.limits.Partial
+	if hold := w.stepHold(); hold > 0 {
+		held = min(held, hold/2)
+	}
 	if !w.firstHeld.IsZero() {
 		held -= time.Since(w.firstHeld)
 	}

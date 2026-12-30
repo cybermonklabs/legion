@@ -688,6 +688,21 @@ func TestTheWorkOfAStepLeavesTimeForItsCommit(t *testing.T) {
 	}
 }
 
+func TestAStepWaitsWithSomeOfItsLocksForHalfOfItsHoldAtMost(t *testing.T) {
+	t.Parallel()
+	for hold, want := range map[time.Duration]time.Duration{
+		0: defaultTurnLimits.Hold / 2, 2 * time.Second: time.Second, time.Minute: defaultTurnLimits.Partial, -1: defaultTurnLimits.Partial,
+	} {
+		w := &turnWriter{
+			queue: &turnQueue{}, turn: &turn{known: map[turnLock]turnMode{{owner: IssueOwner("TRN-1")}: turnExclusive, {owner: IssueOwner("TRN-2")}: turnExclusive}}, limits: defaultTurnLimits,
+			step: &stepWait{step: BackgroundStep{Hold: hold}, tries: time.Now()},
+		}
+		if got, limited := w.partialLeft(2); got != want || !limited {
+			t.Errorf("a step that may hold its locks for %s waits with some of them for %s (limited: %t), want %s", hold, got, limited, want)
+		}
+	}
+}
+
 func TestAStepThatLocksNothingRunsWithoutBeingStopped(t *testing.T) {
 	t.Parallel()
 	s := newStepStore(t, "step-no-lock")
