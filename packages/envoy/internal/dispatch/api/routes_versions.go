@@ -18,7 +18,7 @@ const (
 
 func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 	row := core.RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,

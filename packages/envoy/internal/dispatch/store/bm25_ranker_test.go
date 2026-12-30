@@ -72,8 +72,10 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 			}
 			if row.ranker == RankerBuiltin {
 				commit()
-				if read, err := store.SearchRead(ctx, store.Pool); err != nil || !read.Builtin {
-					t.Errorf("once the extension came after the ranking was decided, SearchRead answered %+v, %v; want the built-in read", read, err)
+				for reader, of := range map[string]*Store{"the server": store, "requests": store.RequestStore(store.Pool)} {
+					if read, err := of.SearchRead(ctx, of.Pool); err != nil || !read.Builtin {
+						t.Errorf("once the extension came after the ranking was decided, SearchRead of the store of %s answered %+v, %v; want the built-in read", reader, read, err)
+					}
 				}
 				migrations, err := EmbeddedMigrations()
 				if err != nil {
