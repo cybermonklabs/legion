@@ -993,7 +993,8 @@ test("a comment drawn under its block in a document quotes into its thread's rep
 });
 
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
-test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
+for (let round = 0; round < 80; round += 1)
+test(`round ${round}: a message quotes on the Conversation tab, the Agents page and in the Inbox`, async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
