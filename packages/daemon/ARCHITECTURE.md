@@ -58,7 +58,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
-  These locks keep such a write apart from both.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
@@ -66,8 +65,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
   `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
-  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
-  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone, with two exceptions.
+  The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  The approving completion of a reviewer takes it once it has written the issue's row (`oweSlot` in `internal/workflow/engine_transition.go`), before the admission gives back the slot that the approval settled (`restoreSettledSlots` in `internal/admit/admit.go`).
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
@@ -475,7 +475,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
   The daemon never tries the other side after a call that failed.
   The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
-  A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
+  A sender asks it one thing about that side, `WaitsForAnswer`: whether the daemon keeps for every role message what it waits for, and alerts on it, or only for a message past its hour.
   The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
   The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
@@ -497,14 +497,29 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
-- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
+- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role, and no error of a side does either.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
-  Only the hour of a message for an agent's phase is apart from this: with the listener it ends the message whatever was answered, and with the role service only together with a refusal of the message or with a hold of the daemon's own.
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
   An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
   An answer can name the time before which it wants no other attempt.
   The row keeps that time beside what it waits for, and nothing that makes a waiting row due earlier goes below it, also after a restart (`ExpediteOutbox` in `internal/record/store_outbox_leases.go`).
+
+- A message about an agent's work, which is a hook prompt, a phase-ended message or a kept prompt to an agent of a task, waits an hour for a session (`OutboxKind.KeptForRole`).
+  The daemon tests that hour on the answer, with the listener as with the role service.
+  Past it, a refusal of the message or a hold of the daemon's own ends the message, and an answer that decides nothing never does: the time with one side would else end a message that the other side was never asked about.
+  With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
+
+  - Before a send, such a message ends only where its role's claim failed or is over, or where the work that it is about has ended (`keptRoleMessageWorkOver` in `internal/daemon/kept_role_message.go`).
+    The work has ended where the issue's own work has, as the grant of a claim tests it too (`record.WorkEnded`), where a new run or a next change of the issue started, or where the record shows that this message has nothing left to say.
+    Where the record does not show it, the daemon sends: a message too many costs less than a message lost.
+
+  - A new run is one that started after the message was queued (`run_retros.started_at`).
+    The number of the run does not say so, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had.
+    So the daemon's clock dates these rows, as it dates the runs that they are compared with.
+
+  - An attempt that got no decision can have reached its role.
+    A row keeps that until it ends (`undecided_before` in `outbox.send_fault`), since a later refusal does not say what became of an earlier attempt, and no text about its end then says that nobody received the words.
 
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.

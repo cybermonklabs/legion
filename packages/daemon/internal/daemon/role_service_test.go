@@ -168,8 +168,13 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				t.Fatalf("the row waits for %q, which does not name the listener", said)
 			}
 		})
-		for _, toService := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, no answer and then a restart with the other setting, to the role service: %t", row.name, toService), func(t *testing.T) {
+		restarts := []time.Duration{5 * time.Minute}
+		if row.kind.KeptForRole() {
+			restarts = append(restarts, 70*time.Minute)
+		}
+		for i := range 2 * len(restarts) {
+			toService, after := i%2 == 0, restarts[i/2]
+			t.Run(fmt.Sprintf("%s, no answer and %s later a restart with the other setting, to the role service: %t", row.name, after, toService), func(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
 				onListener := listener.answersAsRoleService(answeredNot)
@@ -195,7 +200,7 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				}
 				r.service.Answers(rolestandin.Example("delivered to a holder that the listener hides from the caller"))
 				onListener.holderTakes()
-				r.run(t, 5*time.Minute)
+				r.run(t, after)
 				onTheListener, onTheService := listener.publishes(), r.service.Sends()
 				if runner.release != nil {
 					if len(onTheListener)+len(onTheService) != 1 || r.waits(t) {

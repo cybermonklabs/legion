@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const keptRoleMessageHoldBound = time.Hour
@@ -46,7 +45,11 @@ func (e *keptRoleMessageUndelivered) Error() string {
 	if e.unknown {
 		outcome = " ended with no word whether it was delivered, because "
 	}
-	return e.what + outcome + e.why + ": " + e.cause.Error()
+	said := e.what + outcome + e.why + ": " + e.cause.Error()
+	if e.refusal != nil {
+		said += "; its last send was refused: " + e.refusal.Error()
+	}
+	return said
 }
 
 func (e *keptRoleMessageUndelivered) Unwrap() error { return e.cause }
@@ -104,19 +107,19 @@ func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxR
 		if err != nil || issue == nil {
 			return "", err
 		}
-		if !record.InWorkflow(*issue) {
-			return issue.Key + " left the workflow", nil
-		}
 		root, err := r.records.Issue(ctx, tx, issue.Tree)
 		if err != nil {
 			return "", err
 		}
-		if root != nil {
-			if left, err := r.leftWithItsRoot(ctx, tx, *issue, *root); err != nil {
-				return "", err
-			} else if left {
-				return fmt.Sprintf("%s left the workflow with its root %s", issue.Key, root.Key), nil
-			}
+		switch end, err := record.WorkEnded(ctx, r.records, tx, *issue, root); {
+		case err != nil:
+			return "", err
+		case end == record.WorkEndLeft:
+			return issue.Key + " left the workflow", nil
+		case end == record.WorkEndRootDone:
+			return fmt.Sprintf("the root %s of %s closed done", root.Key, issue.Key), nil
+		case end == record.WorkEndRootStopped:
+			return fmt.Sprintf("the stop of the root %s reached %s", root.Key, issue.Key), nil
 		}
 		change, err := r.records.NewestRunRetro(ctx, tx, issue.Key)
 		if err != nil {
@@ -134,33 +137,6 @@ func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxR
 		return nil, err
 	}
 	return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageWorkOver, why: why}, nil
-}
-
-func (r *outbox) leftWithItsRoot(ctx context.Context, tx pgx.Tx, issue, root record.Issue) (bool, error) {
-	if !root.Lingers() && record.InWorkflow(root) {
-		return false, nil
-	}
-	if issue.StoppedBy != "" {
-		return true, nil
-	}
-	handover, err := r.records.Handover(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	if record.HandOverStands(&issue, &root, handover) {
-		return false, nil
-	}
-	spared, err := r.records.SparedThroughLinger(ctx, tx, root)
-	if err != nil {
-		return false, err
-	}
-	if spared[issue.Key] {
-		return false, nil
-	}
-	if !root.Lingers() {
-		return true, nil
-	}
-	return r.records.Processed(ctx, tx, "outbox", workflow.LingerEventID(root.Key, root.Generation))
 }
 
 func (r *outbox) finishedStepSince(ctx context.Context, tx pgx.Tx, issue record.Issue, change *record.RunRetro, token claim.Token, since time.Time) (bool, error) {

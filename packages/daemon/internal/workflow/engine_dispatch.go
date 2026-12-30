@@ -530,7 +530,7 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	if record.HandOverStands(&issue, root, handover) {
+	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
 		return false, nil
 	}
 	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
