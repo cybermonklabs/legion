@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -594,5 +595,88 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 	handle("lost-in-progress", lost, "in_progress")
 	if after := requests(); after != before {
 		t.Fatalf("the repeat after run %d's jobs were written made requests: %v before, %v after; want none", ids[lost], before, after)
+	}
+}
+
+func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.T) {
+	t.Parallel()
+	for _, replay := range []string{"redelivery", "repair"} {
+		t.Run(replay, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			const id = 955
+			var restored atomic.Bool
+			var runReads atomic.Int32
+			fake := newFakeGitHub(t)
+			fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", id), func(w http.ResponseWriter, _ *http.Request) {
+				runReads.Add(1)
+				if !restored.Load() {
+					http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+					return
+				}
+				run := shippedRun(id)
+				run["run_attempt"] = 1
+				mustEncode(t, w, run)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, shippedRunJobs())
+			})
+			natsClient := intakeTestClient(t)
+			cache := loadedSettingsCache(t, ctx, pool)
+			client := fake.newTestClient()
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), cache, NewAttributor()))
+			awaitBoundDurable(t, natsClient)
+			guid := testID(t)
+			publish := func() {
+				t.Helper()
+				if err := natsClient.Publish(contracts.Envelope{
+					EventID: testID(t), Source: "github", SourceEventID: guid, TraceID: "test-trace",
+					Topic: contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "in_progress"),
+					Payload: replayPayload(t, map[string]string{"kind": "workflow", "repo": deliveryRepo, "path": settings.DeployWorkflowPath,
+						"action": "in_progress", "run_id": fmt.Sprint(id), "run_attempt": "1"}),
+					IssuedAt: time.Now().UnixMilli(),
+				}); err != nil {
+					t.Fatalf("publish workflow delivery %s: %v", guid, err)
+				}
+				awaitAcknowledged(t, natsClient)
+			}
+			publish()
+			if reads, owed := runReads.Load(), owedCount(t, ctx, pool); reads != 1 || owed != 1 {
+				t.Fatalf("control: refused deploy read the run %d times and left %d owed rows, want one each", reads, owed)
+			}
+			publish()
+			if reads := runReads.Load(); reads != 1 {
+				t.Fatalf("control: replay on the parked route read the run %d times total, want only the original read", reads)
+			}
+
+			if _, err := pool.Exec(ctx, `update delivery_settings set pr_checks_workflow_path = deploy_workflow_path,
+				deploy_workflow_path = '.github/workflows/new-deploy.yml' where singleton`); err != nil || !cache.reload(ctx) {
+				t.Fatalf("move the workflow from deploy to checks: %v", err)
+			}
+			restored.Store(true)
+			assertStored := func(after string) {
+				t.Helper()
+				var kind string
+				if err := pool.QueryRow(ctx, `select kind from delivery_runs where repo = $1 and run_id = $2`, deliveryRepo, id).Scan(&kind); err != nil || kind != "pr_checks" {
+					t.Errorf("after %s, run %d has kind %q, %v, want pr_checks", after, id, kind, err)
+				}
+				if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); got == "no row" {
+					t.Errorf("after %s, run %d has no stored production job", after, id)
+				}
+			}
+			if replay == "redelivery" {
+				publish()
+				assertStored("redelivery")
+			}
+			r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+			if _, err := r.replayOwedDeliveries(ctx, cache.Load(), time.Now(), true, nil); err != nil {
+				t.Fatalf("repair the owed workflow: %v", err)
+			}
+			assertStored("repair")
+			if owed := owedCount(t, ctx, pool); owed != 0 {
+				t.Errorf("after repair, %d owed rows remain, want none", owed)
+			}
+		})
 	}
 }
