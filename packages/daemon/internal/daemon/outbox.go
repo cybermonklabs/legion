@@ -181,7 +181,7 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, m
 		return notify.Published{}, err
 	}
 	if err := r.heldBack(ctx, topic, key); err != nil {
-		return notify.Published{}, err
+		return notify.Published{}, errors.Join(err, r.countAttempt(ctx, row))
 	}
 	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{Message: message, DedupeKey: key, Launch: launch}, payload, nil)
 	if err != nil {
