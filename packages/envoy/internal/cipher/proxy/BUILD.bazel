@@ -116,6 +116,7 @@ go_test(
         "refusal_record_test.go",
         "rig_test.go",
         "roster_unavailable_test.go",
+        "scope_token_dial_test.go",
         "scope_token_test.go",
         "slack_test.go",
         "trailer_test.go",
