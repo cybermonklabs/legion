@@ -298,6 +298,13 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
+// A search at a past time reads this many of the nearest texts of a kind first, and the others only
+// where too few of these stood at that time.
+const (
+	searchNearestFirstPosts  = 4 * searchWindowCandidates
+	searchNearestFirstIssues = 4 * contracts.SearchKindDepth
+)
+
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
 	project, filter := "null", ""
 	if scope == meaningOneProject {
@@ -307,13 +314,28 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 		filter = `
            where ` + windowFilter
 	}
+	first := searchNearestFirstPosts
+	if kind == "issue" {
+		first = searchNearestFirstIssues
+	}
+	count := strconv.Itoa(first)
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
+            from (
+                with first as materialized (
+                  select n.id, n.covers, n.distance
+                    from public.search_texts_nearest_first('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector, ` + count + `) n
+                )
+                select id, covers, distance from first
+                union all
+                (select n.id, n.covers, n.distance
+                   from public.search_texts_nearest_first(case when (select count(*) from first) = ` + count + ` then '` + kind + `' end, $11, ` + cut + `, ` + project + `, $9::vector, null) n
+                 offset ` + count + `)
+            ) e` + filter + `
           offset 0
         ) tested
        where tested.kept is not null
