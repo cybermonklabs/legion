@@ -17,6 +17,8 @@ import yaml
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
+# The selection step runs this script of the tested checkout.
+SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
 def load_tests(loader, tests, pattern):
@@ -1671,6 +1673,7 @@ sh_test rule //pkg/new:moved
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                 env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
                                          LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
@@ -1698,6 +1701,7 @@ sh_test rule //pkg/new:moved
         self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'skipped', 'skipped'),
