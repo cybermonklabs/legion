@@ -1724,8 +1724,10 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well. Where a call of this listener on that consumer ended since the list began, the restart
-// reads the consumer again (consumerLooks.hasCalled).
+// as well. Where a call of this listener on the session's consumer ended since the list began, the
+// relay reads the consumer once more before it starts, for the facts of its start alone: the call can
+// have made the consumer again. No answer of that read ends or delays the start by another restart,
+// which would have a message sent again that another listener's session works on.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1744,9 +1746,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
-		if m.looks.hasCalled(sessionID) {
-			listed = nil
-		}
+		called := m.looks.callEnded(sessionID)
 		run.dropList()
 		run.relock(m.clk().Now())
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
@@ -1760,7 +1760,15 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		var publish func()
 		if err == nil && kept {
-			m.looked(ctx, run, start, nil)
+			known := true
+			if called {
+				reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
+				start, known = m.delivery.consumers.OnTheConsumerNow(reading, start)
+				cancelRead()
+			}
+			if known {
+				m.looked(ctx, run, start, nil)
+			}
 			start, publish = m.restarted(run, run.listedAt, start, filter)
 		}
 		unlock()
@@ -1842,9 +1850,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayStreamReadMost))
-		start, publish = m.restarted(run, at, m.cfg.client.OnItsStream(reading, start), filter)
+		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
+		start, err = m.cfg.client.OnItsStream(reading, start)
 		cancelRead()
+		if err == nil {
+			start, publish = m.restarted(run, at, start, filter)
+		}
 	}
 	unlock()
 	switch {
@@ -1895,8 +1906,8 @@ func relayRestartCallBudget() time.Duration {
 }
 
 const (
-	relaySettleLeast    = time.Second
-	relayStreamReadMost = time.Second
+	relaySettleLeast  = time.Second
+	relayFactReadMost = time.Second
 )
 
 func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time, err error) (context.Context, context.CancelFunc) {
@@ -2021,7 +2032,7 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, start bus.Ses
 		look.start = unconfirmed.Start
 	case err != nil:
 		look.start = bus.SessionConsumerStart{}
-		look.pauses = errors.Is(err, bus.ErrSessionConsumerNotFound)
+		look.pauses = errors.Is(err, bus.ErrSessionConsumerNotFound) && !errors.Is(err, bus.ErrSessionConsumerUnsettled)
 	}
 	m.looks.look(run.sessionID, look)
 	if look.findsNothing {

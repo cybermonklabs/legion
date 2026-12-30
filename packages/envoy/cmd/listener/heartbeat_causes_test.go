@@ -806,19 +806,14 @@ func testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T, refused
 	url := testnats.URL(t)
 	stall := startSubjectStallRelay(t, url)
 	relayClock := clocktest.New(time.Now())
-	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, deliveryURL: stall.relayed}, heartbeatWireSubject)
+	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, clientURL: stall.relayed}, heartbeatWireSubject)
 	s := newCauseSession(t, "restart_start", "notifications.team.restart-start")
 	c.keep(t, s)
 	old := c.a.startSeq(t, s.id)
 	var recreated []func()
 	if refused {
-		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url), leaderlessStreamAnswer)
-		recreated = append(recreated, func() {
-			refuse()
-			retry := relayClock.Now().Add(relayRetryFirst)
-			relayClock.AwaitArmedAt(t, "the restart's retry", retry)
-			relayClock.Set(retry)
-		})
+		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url))
+		recreated = append(recreated, refuse)
 	}
 	c.recreateAtFloor(t, s, relayClock, recreated...)
 	start := c.a.startSeq(t, s.id)

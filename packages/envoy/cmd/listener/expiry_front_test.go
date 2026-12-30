@@ -610,7 +610,7 @@ func TestAHeartbeatDuringACyclesExpiryWalkIsJudgedByThatCyclesFront(t *testing.T
 			rig.attach(t, answerDone)
 			held.receive(t, 1)
 			back := expiryReturn{resume: &rig.resume}
-			rig.requireGaps(t, "before any mail left", back, false)
+			rig.requireGaps(t, "before any mail left", back, false, false)
 
 			registrations := func(path string) float64 {
 				const series = "envoy_listener_registrations_total"

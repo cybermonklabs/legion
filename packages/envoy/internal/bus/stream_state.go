@@ -149,21 +149,46 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 	}, nil
 }
 
-// OnItsStream gives a start that keeps a consumer that another process made again the facts of the
-// stream that the consumer stands on: the restart read the stream first, and it can have been replaced
-// before that process made the consumer. A stream that is newer than the consumer is not the consumer's,
-// and a read that fails tells nothing, so both leave the start as it is.
-func (c *Client) OnItsStream(ctx context.Context, start SessionConsumerStart) SessionConsumerStart {
-	if !start.MadeAgain {
-		return start
+// OnItsStream reads the stream once more for a start whose consumer the restart created, or kept and
+// found made again by another process: the restart read the stream before that, and it can have been
+// replaced meanwhile. A consumer is created by the stream's name, so it stands on the stream that is
+// there, and the start takes that stream's facts. A stream that is newer than the consumer is not the
+// consumer's, and a read that fails tells nothing, so both leave the start as it is.
+//
+// A created start is an UnconfirmedCreateError where one more restart serves the session better. Where
+// the consumer starts past the end of another stream than it names, it passes over that stream's
+// messages and has given none to anyone, and the next restart makes it again at the first of them.
+// Where the start names no stream, or the stream has no identity, nothing says whose sequences the
+// start holds.
+func (c *Client) OnItsStream(ctx context.Context, start SessionConsumerStart) (SessionConsumerStart, error) {
+	refused := func(cause error) (SessionConsumerStart, error) {
+		return SessionConsumerStart{}, &UnconfirmedCreateError{Start: start, cause: cause}
+	}
+	switch {
+	case !start.Created && !start.MadeAgain:
+		return start, nil
+	case start.Created && start.StreamID == "":
+		return refused(fmt.Errorf("%w: it names none", ErrStreamUnconfirmed))
 	}
 	state, err := c.readStreamState(ctx)
-	if err != nil || state.id == "" || state.id == start.StreamID || !state.created.Before(start.CreatedAt) {
-		return start
+	switch {
+	case err != nil:
+		return start, nil
+	case start.Created && state.id == "":
+		return refused(ErrNoStreamID)
+	case state.id == "" || state.id == start.StreamID || !state.created.Before(start.CreatedAt):
+		return start, nil
+	case start.Created && start.StartSeq > state.lastSeq+1:
+		return refused(fmt.Errorf("%w: it names %q, and the stream is %q", ErrStreamUnconfirmed, start.StreamID, state.id))
 	}
-	start.StreamID, start.FirstSeq, start.LastSeq, start.Position.StreamID = state.id, state.firstSeq, state.lastSeq, state.id
+	start.StreamID, start.FirstSeq, start.LastSeq = state.id, state.firstSeq, state.lastSeq
 	start.Gap, start.readFloor, start.LostDelivered = start.StartSeq < state.firstSeq, start.AckFloor, 0
-	return start
+	if start.Created {
+		start.PriorDelivered, start.Position = start.AckFloor, SessionPosition{}
+	} else {
+		start.Position.StreamID = state.id
+	}
+	return start, nil
 }
 
 func (c *Client) StreamID(ctx context.Context) (string, error) {

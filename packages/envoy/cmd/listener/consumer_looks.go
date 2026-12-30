@@ -572,9 +572,9 @@ func (l *consumerLooks) calls(sessionID string) {
 	l.calledLocked(sessionID)
 }
 
-func (l *consumerLooks) hasCalled(sessionID string) bool {
+func (l *consumerLooks) callEnded(sessionID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, called := l.called[sessionID]
-	return called
+	_, ended := l.called[sessionID]
+	return ended
 }

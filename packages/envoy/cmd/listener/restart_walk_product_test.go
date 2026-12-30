@@ -70,7 +70,7 @@ func (p *walkProduct) disturbs() []string {
 	switch {
 	case p.kept:
 		return []string{"the listener did not forget every session"}
-	case seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || looks.hasCalled(walkStill):
+	case seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || looks.callEnded(walkStill):
 		return []string{"another session's looks changed"}
 	}
 	return nil
@@ -157,7 +157,7 @@ func (p *walkProduct) lists() { p.release = p.relays.looks.holdCalls() }
 
 func (p *walkProduct) dropsList() { p.release() }
 
-func (p *walkProduct) listIsTrue() bool { return !p.relays.looks.hasCalled(walkSessionID) }
+func (p *walkProduct) called() bool { return p.relays.looks.callEnded(walkSessionID) }
 
 func (p *walkProduct) runs(previous *relayRun, id string) *relayRun {
 	next := &relayRun{id: id, sessionID: walkSessionID, cancel: func(error) {}}

@@ -122,8 +122,12 @@ type Selection struct {
 	State    StoreState
 	Info     *jetstream.ConsumerInfo
 	Missing  bool
-	Created  bool
-	Deleted  *Deletion
+	// Unsettled is true on a Missing selection that does not say that the logical consumer is gone:
+	// another process changed the record while the consumer that it named was read, or the record
+	// could not be read again to tell.
+	Unsettled bool
+	Created   bool
+	Deleted   *Deletion
 }
 
 func (s Selection) with(record Record, revision uint64) Selection {
@@ -240,16 +244,9 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			n.observeErr(OperationSelect, err)
 			return sel, err
 		}
-		if err := n.gone(ctx, sel, sel.Record.Current); errors.Is(err, ErrConflict) {
-			if conflicts++; conflicts > MaxConflicts {
-				return sel, err
-			}
-			continue
-		} else if err != nil {
-			return sel, err
-		}
+		told := n.gone(ctx, sel, sel.Record.Current)
 		if create == nil || current == markMissing {
-			sel.Missing = true
+			sel.Missing, sel.Unsettled = true, !told
 			return sel, nil
 		}
 		start, err := n.missingStart(ctx, sel, first, lower)
@@ -332,21 +329,18 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	return 0, fmt.Errorf("selection of %s names a missing consumer and no safe start is known: %w", sel.Logical, ErrNoSafeStart)
 }
 
-func (n *Names) gone(ctx context.Context, sel Selection, name string) error {
+func (n *Names) gone(ctx context.Context, sel Selection, name string) (told bool) {
 	now, err := n.read(ctx, sel.Logical)
 	if err != nil {
-		return err
+		return false
 	}
 	current, op := now.Record.Current, now.Record.Op
 	replaces := op != nil && op.Kind == OpReplace && op.Candidate != current
 	_, abandoned := now.Record.abandonedUntil(name)
-	if !replaces && (current == "" || current == name || op != nil && op.Kind == OpCreate) || abandoned {
+	if told = !replaces && (current == "" || current == name || op != nil && op.Kind == OpCreate) || abandoned; told {
 		n.foundNone(ctx)
 	}
-	if now.Revision != sel.Revision {
-		return fmt.Errorf("%w: %s changed while the consumer that it named was read", ErrConflict, sel.Logical)
-	}
-	return nil
+	return told
 }
 
 func (n *Names) found(ctx context.Context, info *jetstream.ConsumerInfo) {

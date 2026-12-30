@@ -698,7 +698,7 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 	url := testnats.URL(t)
 	stall := startSubjectStallRelay(t, url)
-	rig := outcomeRigOver(relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, url), stall.relayed), url, relayPauseFirst, relayPauseMax, nil))
+	rig := outcomeRigOver(relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, stall.relayed), url), url, relayPauseFirst, relayPauseMax, nil))
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(rig.met)
 	_, logged := withRelayLog(t, rig)
 	rig.relays.setOwned(true)
@@ -714,14 +714,11 @@ func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 
 	refuse := func() {}
 	if refused {
-		refuse = refuseStreamReadAfterCreate(t, stall, rig.deps.consumers.consumers, testnats.Connect(t, url), leaderlessStreamAnswer)
+		refuse = refuseStreamReadAfterCreate(t, stall, rig.deps.consumers.consumers, testnats.Connect(t, url))
 	}
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	refuse()
-	if refused {
-		awaitFrameOrRetry(t, standIn, rig.fake)
-	}
 	firstCopy := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{firstCopy}, unanswered.item)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
@@ -741,7 +738,11 @@ func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 
 var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 
-func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consumers *bus.SessionConsumers, admin *natsgo.Conn, answer []byte) func() {
+var leaderlessConsumerAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+
+var anotherStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2001-01-01T00:00:00Z","config":{"metadata":{"` + bus.StreamIDMetadataKey + `":"another-stream"}},"state":{"first_seq":1,"last_seq":1}}`)
+
+func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consumers *bus.SessionConsumers, admin *natsgo.Conn) func() {
 	t.Helper()
 	const read = "$JS.API.STREAM.INFO." + bus.Stream
 	stall.pass(`"subjects_filter"`)
@@ -753,26 +754,31 @@ func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consume
 	return func() {
 		t.Helper()
 		dropped := testwait.Next(t, "the restart to read the stream after its create", &stall.dropped, func(request droppedRequest) bool { return request.subject == read })
-		unheard, err := admin.SubscribeSync(admin.NewRespInbox())
+		answerDropped(t, admin, dropped, leaderlessStreamAnswer)
+	}
+}
+
+func answerDropped(t *testing.T, admin *natsgo.Conn, dropped droppedRequest, answer []byte) {
+	t.Helper()
+	unheard, err := admin.SubscribeSync(admin.NewRespInbox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the server to have a listener for the answer to that read", func() (int, bool) {
+		if err := errors.Join(admin.PublishRequest(dropped.reply, unheard.Subject, answer), admin.FlushWithContext(testwait.Context(t))); err != nil {
+			t.Fatalf("answer the stream read after the create: %v", err)
+		}
+		refused, _, err := unheard.Pending()
 		if err != nil {
 			t.Fatal(err)
 		}
-		testwait.Until(t, "the server to have a listener for the answer to that read", func() (int, bool) {
-			if err := errors.Join(admin.PublishRequest(dropped.reply, unheard.Subject, answer), admin.FlushWithContext(testwait.Context(t))); err != nil {
-				t.Fatalf("answer the stream read after the create: %v", err)
+		for range refused {
+			if _, err := unheard.NextMsgWithContext(testwait.Context(t)); !errors.Is(err, natsgo.ErrNoResponders) {
+				t.Fatalf("the answer's own reply is %v, want no responders", err)
 			}
-			refused, _, err := unheard.Pending()
-			if err != nil {
-				t.Fatal(err)
-			}
-			for range refused {
-				if _, err := unheard.NextMsgWithContext(testwait.Context(t)); !errors.Is(err, natsgo.ErrNoResponders) {
-					t.Fatalf("the answer's own reply is %v, want no responders", err)
-				}
-			}
-			return refused, refused == 0
-		})
-	}
+		}
+		return refused, refused == 0
+	})
 }
 
 // A later start of one of the relay's runs that kept the consumer and found nothing unconfirmed

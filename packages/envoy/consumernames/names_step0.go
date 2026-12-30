@@ -51,9 +51,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
 	}
 	if absent.begins(op.Candidate, n.cfg.Now()) && op.Kind == OpCreate {
-		if err := n.gone(ctx, sel, op.Candidate); err != nil {
-			return sel, err
-		}
+		n.gone(ctx, sel, op.Candidate)
 	}
 	if now := n.cfg.Now(); now.Sub(op.ReservedAt) < n.cfg.SettleAge && now.Sub(absent.since) < n.cfg.SettleAge {
 		return sel, errSettleLater
@@ -133,9 +131,7 @@ func (n *Names) settleDelete(ctx context.Context, sel Selection, current current
 		return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
 	}
 	if info == nil {
-		if err := n.gone(ctx, sel, op.Old); err != nil {
-			return sel, err
-		}
+		n.gone(ctx, sel, op.Old)
 	}
 	next, err := n.clearDeleted(ctx, sel)
 	if deleted {
@@ -156,9 +152,7 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 				n.found(ctx, read)
 			}
 		case errors.Is(err, ErrNotFound):
-			if err := n.gone(ctx, sel, op.Old); err != nil {
-				return sel, nil, err
-			}
+			n.gone(ctx, sel, op.Old)
 		default:
 			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}

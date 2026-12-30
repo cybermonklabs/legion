@@ -45,8 +45,6 @@ var daemonGrantCalls = []daemonGrantCall{
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "notifications.envoy.github_rate.>", "the github_rate pass's stored publish (internal/daemon's rateEvents, githubrateevents.JetStreamPublish)",
 		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
-	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
-		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "notifications.github.repository_cache", "watchRepositoryCache",
 		"internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",

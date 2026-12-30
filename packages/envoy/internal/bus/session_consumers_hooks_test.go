@@ -101,7 +101,7 @@ func TestARestartWhoseConsumerIsRemovedUnderItLosesNoMessage(t *testing.T) {
 // A session's first consumer was reserved, with its start, and is not made yet. A restart finds none, and
 // the read of the session's record after that gets no answer, so the restart fails. The filter's correction
 // after it gives the reservation up, and the consumer that is made next still begins at the saved start.
-// Control: a create that takes its start from the stream begins after the session's message.
+// Control: a create that forgets the saved start begins at the names' own, before an earlier message.
 func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -110,6 +110,7 @@ func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) 
 	store, ctx := selectionStore(t, conn), testwait.Context(t)
 	const session = "ses_open_first_create"
 	filters := []string{contracts.LegacyAgentSubject(session)}
+	publishStored(t, owner, filters[0], "before the saved start")
 	first := publishStored(t, owner, filters[0], "first")
 	op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: consumernames.FreshName(SessionConsumerNamePrefix), ReservedAt: time.Now().Add(-time.Minute)}
 	if _, err := store.Write(ctx, session, consumernames.Record{Start: first, Op: op}, 0); err != nil {
@@ -145,6 +146,75 @@ func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) 
 		t.Fatalf("Ensure = %+v, %v; want the consumer created at the saved start %d", start, err, first)
 	}
 	requireNext(t, pullSessionNamed(t, consumers, session, start.Name), first, "the message at the saved start")
+}
+
+// The named consumer is gone, and the restart reads the session's record once more to say whether the
+// session has one. That read decides nothing else: the restart answers that it found none, also where
+// another process made a consumer meanwhile and where the read gets no answer, and says in both that it
+// is not settled. Controls: a restart that fails with that read, and one that goes on with the changed
+// record and takes the other process's consumer, whose session can be working on a message.
+func TestARestartsSecondReadOfTheRecordDecidesNothingButTheCount(t *testing.T) {
+	t.Parallel()
+	const (
+		stands  = "the record stands"
+		changed = "another process makes the consumer again meanwhile"
+		unread  = "the read gets no answer"
+	)
+	for _, row := range []string{stands, changed, unread} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			proxy := testnats.StartProxy(t, uri)
+			owner, consumers, conn := namedConsumersThrough(t, uri, proxy.URL(), consumernames.ModeFresh)
+			ctx := testwait.Context(t)
+			const session = "ses_second_record_read"
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			first, err := consumers.Ensure(ctx, session, filters, 0)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			if err := owner.JS().DeleteConsumer(Stream, first.Name); err != nil {
+				t.Fatalf("delete the session's consumer: %v", err)
+			}
+			other, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+			if err != nil {
+				t.Fatalf("connect the other process: %v", err)
+			}
+			t.Cleanup(other.Close)
+			asked, cancel := context.WithCancel(ctx)
+			defer cancel()
+			consumers.SetInfoFault(func(string) error {
+				consumers.SetInfoFault(nil)
+				switch row {
+				case changed:
+					if made, err := other.Ensure(ctx, session, filters, 0); err != nil || !made.Created {
+						t.Errorf("the plant did not take: the other process's consumer = %+v, %v", made, err)
+					}
+				case unread:
+					read := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers", session)
+					t.Cleanup(read.Release)
+					go func() {
+						select {
+						case <-read.Held():
+						case <-ctx.Done():
+						}
+						cancel()
+					}()
+				}
+				return nil
+			})
+			start, err := consumers.RestartAtFloor(asked, session, filters)
+			if !errors.Is(err, ErrSessionConsumerNotFound) || errors.Is(err, ErrSessionConsumerUnsettled) != (row != stands) || start.Name != "" {
+				t.Errorf("the restart = %+v, %v; want no start and %v, not settled: %t", start, err, ErrSessionConsumerNotFound, row != stands)
+			}
+			if found := slices.ContainsFunc(start.Steps, func(step SessionConsumerStep) bool { return step.Kind == ConsumerMissing }); found != (row == stands) {
+				t.Errorf("the restart's steps %+v say that it found none: %t, want %t", start.Steps, found, row == stands)
+			}
+			if (asked.Err() != nil) != (row == unread) {
+				t.Errorf("the plant did not take: the restart's context ended: %v", asked.Err())
+			}
+		})
+	}
 }
 
 // A single server that started again answers a consumer's first update with a copy from its own start:

@@ -98,6 +98,7 @@ type foundNoneWalk struct {
 	deleted bool
 	truly   bool
 	surely  bool
+	blind   bool
 }
 
 func hashed(before uint64, text []byte) uint64 {
@@ -464,6 +465,7 @@ func (c caller) State(context.Context) (StoreState, error) { return foundNoneSta
 func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error) {
 	c.now = c.now.Add(time.Second)
 	if _, answered := c.request("read of the record", false); !answered {
+		c.blind = true
 		return Record{}, 0, errWalkFault
 	}
 	record, revision, err := c.store.Read(ctx, logical)
@@ -553,7 +555,9 @@ var foundNoneCalls = map[string]foundNoneCall{
 			case err != nil || sel.Created:
 				return true
 			case sel.Missing || sel.Record.Current == "":
-				c.says()
+				if !sel.Unsettled {
+					c.says()
+				}
 				return true
 			}
 			if _, err = n.Replace(ctx, sel, 9, c.create); !errors.Is(err, ErrConflict) {
@@ -620,7 +624,7 @@ func (s *foundNoneSearch) plays(t *testing.T, name string, call foundNoneCall, c
 				continue
 			}
 			s.never[w.seen] = s.never[w.seen] || !w.surely
-			if _, known := s.silent[w.seen]; !known && judged && !w.said && choices.made < s.changes {
+			if _, known := s.silent[w.seen]; !known && judged && !w.said && !w.blind && choices.made < s.changes {
 				s.silent[w.seen] = w.order
 			}
 		}
@@ -643,6 +647,10 @@ func (s *foundNoneSearch) faults() map[string][][]string {
 	return faults
 }
 
+// In every short order of a call and another process, the call says that it found none only where the
+// session had no consumer in an order that looks the same to it, and says so where it had none in all of
+// them. A call that cannot read the record a second time goes on and need not say it, since that read
+// serves the count alone. Controls: a call that says it on every changed record, or on none.
 func TestTheNamesSayTheyFoundNoneInEveryShortOrder(t *testing.T) {
 	t.Parallel()
 	for name, call := range foundNoneCalls {

@@ -220,20 +220,27 @@ func (w *walk) dropsList() {
 	w.p.dropsList()
 }
 
-func (w *walk) startsFirst() []string {
-	listed, at := w.listed, w.listedAt
-	trusted := w.p.listIsTrue()
+func (w *walk) startsFirst(unread bool) []string {
+	listed, at, called := w.listed, w.listedAt, w.p.called()
 	w.dropsList()
-	if trusted {
-		if a, kept := w.keepsListed(listed); kept {
-			w.live.passing = &walkPassing{a: a, at: at}
-			return w.judges(nil)
+	if a, kept := w.keepsListed(listed); kept {
+		passing := &walkPassing{a: a, at: at}
+		if called {
+			if passing.looked = unread || !w.stands(listed); !passing.looked {
+				passing.a.ends, passing.at = w.current, w.tick
+			}
 		}
+		w.live.passing = passing
+		return w.judges(nil)
 	}
 	if w.slow != nil || w.open != nil || w.current == nil && w.pending {
 		return w.judges(nil)
 	}
 	return w.calls(func() walkAnswer { return w.restarts(w.live.pass, walkRestart{}) })
+}
+
+func (w *walk) stands(listed *walkConsumer) bool {
+	return w.current != nil && w.current.name == listed.name
 }
 
 func (w *walk) passLooks(run *walkRun) []string {
@@ -510,7 +517,10 @@ func (w *walk) runEvents(add, follows func(string, func(*walk) []string), create
 			w.passEvents(add, creates)
 		}
 		if w.listed != nil {
-			follows("the relay starts first after the gain", (*walk).startsFirst)
+			follows("the relay starts first after the gain", func(w *walk) []string { return w.startsFirst(false) })
+			if w.p.called() && w.stands(w.listed) {
+				follows("the relay starts first after the gain, and cannot read the consumer", func(w *walk) []string { return w.startsFirst(true) })
+			}
 		}
 	}
 	if w.live.passing == nil && w.live.before == nil && w.live.relay.untold {

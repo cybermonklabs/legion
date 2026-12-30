@@ -91,15 +91,17 @@ const clusterNotAvailable jetstream.ErrorCode = 10008
 
 var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 
+// ErrSessionConsumerUnsettled is an ErrSessionConsumerNotFound that does not say that the session has no
+// consumer: another process changed the session's record while the consumer that it named was read, or
+// the record could not be read again to tell.
+var ErrSessionConsumerUnsettled = fmt.Errorf("%w, by a record that is not settled", ErrSessionConsumerNotFound)
+
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
 
-// UnconfirmedCreateError is the error of a restart that has a new consumer for its session and
-// either could not give it the restart's filter, where it adopted it, or did not read after the
-// create that the stream is the one the consumer's start names. A consumer is created by the
-// stream's name, so a stream made again since the restart's plan takes it, and that stream's
-// sequences name other messages. The read proves only that the stream was still the planned one
-// when it was answered. The consumer exists whatever the cause, so the caller keeps what Start
-// says of it, and pulls nothing on Start: the next restart reads the stream again.
+// UnconfirmedCreateError is the error of a restart that has a new consumer for its session and cannot
+// use its start: it adopted the consumer and could not give it the restart's filter, or OnItsStream
+// refused the start. The consumer exists whatever the cause, so the caller keeps what Start says of it,
+// and pulls nothing on Start: the next restart reads the consumer and the stream again.
 type UnconfirmedCreateError struct {
 	Start SessionConsumerStart
 	cause error
@@ -111,9 +113,9 @@ func (e *UnconfirmedCreateError) Error() string {
 
 func (e *UnconfirmedCreateError) Unwrap() error { return e.cause }
 
-// ErrStreamUnconfirmed is an UnconfirmedCreateError's cause where the stream has an identity and
-// it is not the one the start names, or the start names none, as that of a consumer whose create
-// was never answered does. A stream with no identity gives ErrNoStreamID.
+// ErrStreamUnconfirmed is an UnconfirmedCreateError's cause where the start names no stream, as that of
+// a consumer whose create was never answered does, or where the consumer starts past the end of the
+// stream that it stands on, which is not the one the start names.
 var ErrStreamUnconfirmed = errors.New("bus: a created session consumer's stream is not the one its start names")
 
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
@@ -383,7 +385,9 @@ type SessionConsumerStart struct {
 
 // GapFloor is the floor that Gap was judged from. Where a restart keeps a consumer that another process
 // made again meanwhile, it is the floor of the consumer that the restart read first, whose messages the
-// session was owed, and AckFloor is the new consumer's own. Everywhere else the two are the same.
+// session was owed, and AckFloor is the new consumer's own. Everywhere else the two are the same, also
+// once OnItsStream has moved such a start to another stream, where the first consumer's floor names
+// other messages.
 func (start SessionConsumerStart) GapFloor() uint64 {
 	if start.MadeAgain {
 		return start.readFloor
@@ -518,9 +522,10 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // again answers the first update of a consumer with a copy from its own start (nats-server's
 // consumer.initialInfo): another creation time, and the settings from before the update. So an answer
 // that lacks a setting that the update sent, or its mark in Description, names no other consumer, and
-// the answer to the update that shortens AckWait tells only whether a pull request waits. A replacement
-// starts after the floor first read, whatever floor an answer shows: an older filter from a third
-// process can have let a waiting pull request pass a message before one that it confirmed.
+// the answer to the update that shortens AckWait tells only whether a pull request waits and whether the
+// consumer is gone. A replacement starts after the floor first read, whatever floor an answer shows: an
+// older filter from a third process can have let a waiting pull request pass a message before one that
+// it confirmed.
 //
 // With fixed names, a restart that finds the consumer gone saves the start after its floor before
 // it does anything that can fail: the next restart finds no consumer to read a floor from, and
@@ -803,14 +808,26 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
-	return s.confirmCreated(ctx, start, prior)
+	return start.replacing(prior), nil
 }
 
-func (s *SessionConsumers) confirmCreated(ctx context.Context, start SessionConsumerStart, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
-	if err := s.createdOnItsStream(ctx, start); err != nil {
-		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)
+// OnTheConsumerNow reads the consumer of a start that KeepListed gave from a list, for a caller that
+// knows of a call on the session's consumer since that list. Where the consumer was made again
+// meanwhile, the start takes the facts of the new one, as a restart's does that finds another process's.
+// known is false where the read fails or finds no consumer, and the start is then the list's.
+func (s *SessionConsumers) OnTheConsumerNow(ctx context.Context, start SessionConsumerStart) (now SessionConsumerStart, known bool) {
+	info, err := s.client.consumerInfo(ctx, start.Name)
+	if err != nil {
+		return start, false
 	}
-	return start.replacing(prior), nil
+	if info.Created.Equal(start.CreatedAt) {
+		return start, true
+	}
+	start.CreatedAt, start.MadeAgain, start.Redeliver = info.Created, true, info.NumAckPending > 0
+	start.readFloor, start.LostDelivered = start.AckFloor, start.PriorDelivered
+	start.AckFloor = ackFloor(info)
+	start.StartSeq = start.AckFloor + 1
+	return start.withPrior(info), true
 }
 
 func unconfirmedCreate(start SessionConsumerStart, prior *jetstream.ConsumerInfo, cause error) error {
@@ -823,21 +840,6 @@ func (start SessionConsumerStart) replacing(prior *jetstream.ConsumerInfo) Sessi
 	}
 	start.Redeliver = prior.NumAckPending > 0
 	return start.withPrior(prior)
-}
-
-func (s *SessionConsumers) createdOnItsStream(ctx context.Context, start SessionConsumerStart) error {
-	state, err := s.streamState(ctx)
-	if err != nil {
-		return err
-	}
-	id, err := state.streamID()
-	if err != nil {
-		return err
-	}
-	if id != start.StreamID {
-		return fmt.Errorf("%w: it names %q, and the stream is %q", ErrStreamUnconfirmed, start.StreamID, id)
-	}
-	return nil
 }
 
 func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
