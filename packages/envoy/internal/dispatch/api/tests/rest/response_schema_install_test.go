@@ -5,6 +5,7 @@ package rest_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -189,7 +190,7 @@ func TestTerminalAnswerTreeIsMadeAgainWithItsCompleteResponse(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				return core.FramesWithAnswerTreeForTest(ctx, []model.GraphFrame{{Sequence: 1, Name: "text", Data: map[string]any{"text": apitest.SchemaCommentBody}}, {Sequence: 2, Name: "end", Data: map[string]any{"words": 3, "items": 0}}}), nil
+				return core.FramesWithAnswerTreeForTest(ctx, []model.GraphFrame{{Sequence: 1, Name: "text", Data: map[string]json.RawMessage{"text": apitest.MarshalRead(t, apitest.SchemaCommentBody)}}, {Sequence: 2, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage("3"), "items": json.RawMessage("0")}}}), nil
 			})
 			if attempts != moves+1 || err != nil || len(answer) != 2 {
 				t.Fatalf("attempts=%d frames=%+v error=%v, want both frames from attempt %d", attempts, answer, err, moves+1)
