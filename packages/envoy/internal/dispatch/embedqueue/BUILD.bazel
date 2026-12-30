@@ -88,7 +88,7 @@ go_test(
         "//:files_docs_all",  # keep
         "//docs/site:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//skills:markdown",  # keep
+        "//skills:tree",  # keep
     ],
     embed = [":embedqueue"],
     embedsrcs = [
