@@ -46,7 +46,7 @@ export function dispatch_comment() {
         .string()
         .describe(
           `Write the comment. ${BODY_BLOCK_RULE} The lines images appends count toward it. ` +
-            "Links to agents and roles notify them. Put a link in code formatting to cite it without notifying."
+            "Links to agents and roles in authored prose notify those targets. Links in quotes, code and footnote definitions remain citations."
         ),
       reply_to: z
         .string()
