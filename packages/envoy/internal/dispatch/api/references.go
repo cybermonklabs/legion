@@ -128,24 +128,6 @@ func (s *server) prepareReferences(
 		if err != nil {
 			return core.GraphReferencesRead{}, err
 		}
-		if node.Pin != nil && node.Pin.State == "removed" {
-			if core.ViewerHidesRows(ctx) {
-				projectStatusReference(&node, core.ProjectSeen(ctx))
-			}
-			prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
-			if err != nil {
-				return core.GraphReferencesRead{}, err
-			}
-			footnotes, err := s.ReadGraphFootnotes(ctx, node, nil, trees, &prefixes)
-			if err != nil {
-				return core.GraphReferencesRead{}, err
-			}
-			reader := s.ReadDisplayTrees(ctx, trees)
-			answer := core.GraphReferencesRead{Node: core.GraphNodeRead{GraphNode: node}, Edges: []core.GraphEdgeRead{}, UnknownKinds: unknownKinds}
-			answer.Node.Shape(reader, footnotes, prefixes)
-			reader.Resolve()
-			return answer, nil
-		}
 	} else {
 		var found bool
 		if query.Direction == "out" && ref.Kind == "artifact" {
@@ -175,7 +157,8 @@ func (s *server) prepareReferences(
 			}
 		}
 	}
-	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
+	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
+	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
 		safe, err := horizon.through(ctx, s)
 		if err != nil {
@@ -183,35 +166,37 @@ func (s *server) prepareReferences(
 		}
 		query.Through = &safe
 	}
-	edges := []refs.Edge{}
-	var listed graphEdgeList
+	listed := graphEdgeList{edges: []refs.Edge{}}
 	if readEdges {
-		read, err := s.inReferencesListRead(ctx, who, query, trees)
-		if err != nil {
+		if listed, err = s.inReferencesListRead(ctx, who, query, trees); err != nil {
 			return core.GraphReferencesRead{}, err
 		}
-		listed, edges = read, read.edges
 	}
+	read, edges, err := s.shapeGraphReads(ctx, node, listed, listed.edges, trees)
+	if err != nil {
+		return core.GraphReferencesRead{}, err
+	}
+	return core.GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, nil
+}
+
+func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (core.GraphNodeRead, []core.GraphEdgeRead, error) {
 	if core.ViewerHidesRows(ctx) {
 		projectStatusReference(&node, core.ProjectSeen(ctx))
 	}
 	prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
 	if err != nil {
-		return core.GraphReferencesRead{}, err
+		return core.GraphNodeRead{}, nil, err
 	}
-	footnotes, err := s.ReadGraphFootnotes(ctx, node, edges, trees, &prefixes)
+	footnotes, err := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
 	if err != nil {
-		return core.GraphReferencesRead{}, err
+		return core.GraphNodeRead{}, nil, err
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
-	answer := core.GraphReferencesRead{
-		Node:         core.GraphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(ctx, edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(listed, trees)),
-		UnknownKinds: unknownKinds,
-	}
-	answer.Node.Shape(reader, footnotes, prefixes)
+	edges := graphEdgeReads(ctx, list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
+	read := core.GraphNodeRead{GraphNode: node}
+	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()
-	return answer, nil
+	return read, edges, nil
 }
 
 func isGeneratedStatusReference(node *model.GraphNode) bool {
@@ -629,14 +614,10 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
-		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
-				return err
-			}
+		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {
+			return err
 		}
-		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
-		}
+		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		return err
 	})
 	return list, err
@@ -651,19 +632,9 @@ func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx
 	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
 }
 
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
-	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
-	if err != nil {
-		return err
-	}
-	for index := range edges {
-		edge := &edges[index]
-		if edge.Kind != "mentions" || edge.Node.Kind != "artifact" {
-			continue
-		}
-		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
-		}
+func (list *graphEdgeList) readExcerpts(ctx context.Context, tx pgx.Tx, who model.Actor, query refs.Query) error {
+	if query.Direction == "in" {
+		return refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges)
 	}
 	return nil
 }

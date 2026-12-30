@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -69,10 +70,11 @@ func TestIssueTreePagesRetryCompletePreparationAfterSchemaInstalls(t *testing.T)
 				t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
 					pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 					installs := &treeSchemaInstalls{start: view.start, match: view.statement, at: view.at}
-					handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: installs})
+					handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: installs})
 					issue := apitest.CreateInteractionIssue(t, handler, "TREESCHEMA", "A coherent tree", ":::requirement{#r}\nThe issue page lists every open ask.\n:::\n\n"+apitest.SchemaCommentBody+"\n"+strings.ReplaceAll(apitest.SchemaCommentBody, "#c1", "#c4"))
 					testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md", ":::plan_task{#first}\nPrepare the page.\n:::\n\n:::plan_task{#second}\nVerify the page.\n:::\n\n::::plan_role{#first-role type=\"testing\" model=\"test-model\"}\n"+strings.ReplaceAll(apitest.SchemaCommentBody, "#c1", "#c2")+"::::\n\n::::plan_role{#second-role type=\"testing\" model=\"test-model\"}\n"+strings.ReplaceAll(apitest.SchemaCommentBody, "#c1", "#c3")+"::::\n")
-					apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": apitest.SchemaCommentBody}, "alice")
+					comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": apitest.SchemaCommentBody}, "alice")
+					cvPlace(t, database, graphstore.KindComment, comment.ID, graphstore.KindIssue, issue.Key)
 					apitest.CreateAtCutIssue(t, handler, "TREESCHEMA", "A child", map[string]any{"parent": issue.Key})
 					target := "/api/v2/issues/" + issue.Key + "/tree" + view.query
 					before := apitest.SchemaPageRequest(t, handler, target)

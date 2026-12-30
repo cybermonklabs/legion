@@ -125,13 +125,12 @@ func seedSettledUnderServedSchema(t *testing.T, service *Service, id, markdown s
 	return rendered
 }
 
-// A version that a build before the deployment stored names no schema. The deployment's schema
-// serves it from its stored text. A later schema, on a room loaded under it, reads the room
-// instead and answers what the resident read answers; once a write stores a version that the
-// later schema produced, the later schema serves the stored text again.
+// A version that a build before the deployment stored names no schema. The room's own text, not
+// the schema's name, says whether that stored text stands: a later schema that writes the document
+// the same serves it, and answers what the resident read answers.
 //
 //nolint:paralleltest // it installs block schemas for the whole process.
-func TestOnlyTheDeploymentsSchemaServesALegacyVersionsStoredText(t *testing.T) {
+func TestALaterSchemaServesALegacyVersionsStoredTextAsTheRoomReads(t *testing.T) {
 	ctx := context.Background()
 	database, deployment := deploymentSchemaDatabase(t)
 	id := createDocument(t, database, "# First")
@@ -164,15 +163,15 @@ func TestOnlyTheDeploymentsSchemaServesALegacyVersionsStoredText(t *testing.T) {
 	if err := service.warmLiveDocument(ctx, id); err != nil {
 		t.Fatalf("load the room under the later schema: %v", err)
 	}
-	if stored, _, served, err := service.storedText(ctx, id); err != nil || served {
-		t.Fatalf("the later schema served the legacy version's stored text %q (%v)", stored.Text, err)
+	if stored, _, served, err := service.storedText(ctx, id); err != nil || !served || stored.Text != legacy {
+		t.Fatalf("under the later schema the stored text read %q, served %t (%v), want the legacy version %q", stored.Text, served, err, legacy)
 	}
 	resident, _, err := service.TextWithBlocks(ctx, id)
 	if err != nil {
 		t.Fatalf("the resident read under the later schema: %v", err)
 	}
 	text, _, err := service.TextWithToken(ctx, id)
-	if err != nil || text != resident {
+	if err != nil || text != resident || text != legacy {
 		t.Fatalf("the text read under the later schema answered %q (%v), the resident read %q", text, err, resident)
 	}
 

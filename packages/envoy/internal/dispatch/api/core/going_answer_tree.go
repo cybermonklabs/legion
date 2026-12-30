@@ -37,7 +37,7 @@ func (a *GoingAnswerTree) endingWithTree(ctx context.Context, event string, data
 		return nil, false, nil
 	}
 	ending := maps.Clone(data)
-	ending[goingAnswerTreeMember] = tree
+	ending[goingAnswerTreeMember] = json.RawMessage(tree)
 	return ending, true, nil
 }
 
