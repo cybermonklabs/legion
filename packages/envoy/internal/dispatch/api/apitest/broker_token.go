@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -163,7 +164,24 @@ func BrokerRequest(t *testing.T, method, path string, body any, authorization, d
 	return request
 }
 
+type stubBrokerDeadlineExceeded struct{}
+
+func (stubBrokerDeadlineExceeded) Error() string {
+	return "the test binary is out of time for broker introspection"
+}
+
+func (stubBrokerDeadlineExceeded) Timeout() bool { return true }
+
+func (stubBrokerDeadlineExceeded) Unwrap() error { return context.DeadlineExceeded }
+
 func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+	arm := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		deadline, bounded := testwait.GiveUpAt(t)
+		if !bounded {
+			return context.WithCancel(ctx)
+		}
+		return context.WithDeadlineCause(ctx, deadline, stubBrokerDeadlineExceeded{})
+	}
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL:         broker.Server.URL,
@@ -174,7 +192,7 @@ func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
-			WaitArm:           testwait.BoundArm(t),
+			WaitArm:           arm,
 			ServesDeploys:     true,
 		}
 		for _, option := range options {
