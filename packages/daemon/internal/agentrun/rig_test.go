@@ -455,23 +455,68 @@ type host struct {
 	gate     chan struct{}
 	last     chan struct{}
 	stops    chan struct{}
+	holds    chan struct{}
 }
 
 func (h *host) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
 	client, agent := net.Pipe()
-	p := &process{Conn: client, exited: make(chan struct{}), host: h}
+	p := &process{Conn: client, exited: make(chan struct{}), host: h, out: make(chan []byte, 16), closed: make(chan struct{})}
 	h.mu.Lock()
 	h.program, h.process = command, p
 	h.commands = append(h.commands, command)
 	h.mu.Unlock()
 	p.kill = func() { _ = agent.Close() }
+	p.agent = agent
 	p.last = h.last
 	go func() {
 		_ = h.agent.Serve(agent)
 		_ = agent.Close()
 		close(p.exited)
 	}()
+	go func() {
+		defer close(p.out)
+		for {
+			part := make([]byte, 4096)
+			n, err := client.Read(part)
+			if n > 0 {
+				p.out <- part[:n]
+			}
+			if err != nil {
+				break
+			}
+		}
+		if h.holds != nil {
+			<-h.holds
+		}
+	}()
 	return p, nil
+}
+
+func (p *process) Read(b []byte) (int, error) {
+	select {
+	case <-p.closed:
+		return 0, net.ErrClosed
+	default:
+	}
+	if len(p.rest) == 0 {
+		select {
+		case <-p.closed:
+			return 0, net.ErrClosed
+		case part, open := <-p.out:
+			if !open {
+				return 0, io.EOF
+			}
+			p.rest = part
+		}
+	}
+	n := copy(b, p.rest)
+	p.rest = p.rest[n:]
+	return n, nil
+}
+
+func (p *process) Close() error {
+	p.once.Do(func() { close(p.closed) })
+	return p.Conn.Close()
 }
 
 func (h *host) Run(ctx context.Context, command agentrun.Command) error {
@@ -486,6 +531,13 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
 	return h.fail
+}
+
+func (h *host) writes(lines string) {
+	h.mu.Lock()
+	agent := h.process.agent
+	h.mu.Unlock()
+	_, _ = io.WriteString(agent, lines)
 }
 
 func (h *host) die() {
@@ -508,9 +560,14 @@ func (h *host) ran(verb string) (commands []agentrun.Command) {
 type process struct {
 	net.Conn
 	host   *host
+	agent  net.Conn
 	kill   func()
 	last   chan struct{}
 	exited chan struct{}
+	out    chan []byte
+	rest   []byte
+	once   sync.Once
+	closed chan struct{}
 }
 
 func (p *process) Write(line []byte) (int, error) {

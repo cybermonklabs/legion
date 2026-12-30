@@ -25,8 +25,11 @@ const Model = "claude-scripted-1"
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 // Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
-// codex-acp 2.18.0 does.
-// The agent takes each message only when the channel that Hang gives is closed.
+// codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
+// is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
+// into the conversation.
+// The agent takes each message only when the channel that Hang gives is closed. When Gone says so,
+// the adapter lives on and Claude Code behind it has ended.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -35,7 +38,9 @@ type Agent struct {
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
 	Steering  bool
+	Steered   func(message string) (outcome string)
 	Hang      func() <-chan struct{}
+	Gone      func() bool
 
 	mu       sync.Mutex
 	requests []Request
@@ -273,7 +278,13 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.reply(id, map[string]any{"configOptions": l.options()})
 	case acp.AgentMethodSessionSetConfigOption:
-		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": l.options()})
+		if l.agent.Gone != nil && l.agent.Gone() {
+			l.refuse(id, &acp.RequestError{Code: -32603, Message: "Internal error: The Claude Agent session has ended. Please start a new session."})
+			return
+		}
+		if options := l.options(); options != nil {
+			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
 		if refuse := l.agent.Refuse; refuse != nil {
@@ -348,13 +359,26 @@ func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
 		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired})
 		return
 	}
-	l.store.write(map[string]any{
-		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
-		"message": map[string]any{"role": "user", "content": written(prompt)},
-	})
-	l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected})
+	outcome := legionacp.OutcomeInjected
+	if l.agent.Steered != nil {
+		outcome = l.agent.Steered(textOf(prompt))
+	} else {
+		l.message(prompt)
+	}
+	l.reply(id, legionacp.SteeringResult{Outcome: outcome})
 	t.steers <- textOf(prompt)
 }
+
+func (l *live) message(blocks []acp.ContentBlock) {
+	l.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+		"message": map[string]any{"role": "user", "content": written(blocks)},
+	})
+}
+
+// Write puts a message that the client put into this turn into the conversation, where Agent.Steered
+// gave its outcome.
+func (t *Turn) Write(message string) { t.live.message([]acp.ContentBlock{acp.TextBlock(message)}) }
 
 func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
 	l.mu.Lock()

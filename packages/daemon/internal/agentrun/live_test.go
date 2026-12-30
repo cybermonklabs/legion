@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -41,8 +40,8 @@ import (
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
 // most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, and of
 // a command after a person stopped the turn that started it. Such a stop also ends a subagent, and that
-// starts no turn. The subagents run with both versions of Codex's tools for them, each with a small model that
-// has that version by itself: another one does not always see the task of a subagent of the second version.
+// starts no turn. The result of a command comes from the launcher, and the one of a subagent from Codex,
+// which must run the second version of its subagents for that, also with a model that has the first by itself.
 //
 // A case says "the model did not" when the model did other things than it was asked. Such a run says
 // nothing about the launcher.
@@ -61,34 +60,16 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
 		"Add nothing to the cmd: no `&`, no nohup, no disown and no redirection. The call returns while the command still " +
 		"runs, and that is right. "}
-	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has if it takes a name, " + task}
-	secondTask := func(tool string) liveJob {
-		return liveJob{"a second task of a subagent", "Call your tool " + tool + " once, for the subagent that you started last, " + task}
-	}
-	for name, version := range map[string]struct {
-		model, config string
-		cases         []liveCase
-	}{
-		"the first version of subagents": {"gpt-5.4-nano", "", []liveCase{
-			{command, whileIdle, notices{launcher: 1}},
-			{command, inLaterTurn, notices{launcher: 1}},
-			{command, afterStop, notices{launcher: 1}},
-			{subagent, whileIdle, notices{launcher: 1, codex: 1}},
-			{subagent, inLaterTurn, notices{codex: 1}},
-			{secondTask("send_input"), inLaterTurn, notices{launcher: 1}},
-			{subagent, byStop, notices{}},
-		}},
-		"the second version of subagents": {"gpt-6-luna", "[features]\nmulti_agent_v2 = true\n", []liveCase{
-			{subagent, whileIdle, notices{launcher: 1, codex: 1}},
-			{subagent, inLaterTurn, notices{codex: 1}},
-			{secondTask("followup_task"), inLaterTurn, notices{codex: 1}},
-			{subagent, byStop, notices{}},
-		}},
+	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, " + task}
+	secondTask := liveJob{"a second task of a subagent", "Call your tool followup_task once, for the subagent that you started last, " + task}
+	for model, cases := range map[string][]liveCase{
+		"gpt-5.4-nano": {{command, whileIdle}, {command, inLaterTurn}, {command, afterStop}},
+		"gpt-6-luna":   {{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}},
+		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
 	} {
-		t.Run(name, func(t *testing.T) {
-			model := cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai") + "/" + version.model
-			r, seen := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), model, version.config)
-			for _, tc := range version.cases {
+		t.Run(model, func(t *testing.T) {
+			r, seen := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
+			for _, tc := range cases {
 				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, r, seen) })
 			}
 		})
@@ -105,17 +86,17 @@ const (
 type liveJob struct{ name, ask string }
 
 type liveCase struct {
-	job     liveJob
-	ends    string
-	notices notices
+	job  liveJob
+	ends string
 }
 
 func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	free := func() bool { return r.daemon.last().Turn == "" }
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", free)
 	before := len(r.daemon.ends())
-	command, mark := marked(30)
-	file := filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	// Nobody can know the job's output before it ends: the kernel makes it then.
+	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	command := "sleep 30; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
 		"write exactly that output into the file %s with one shell command, and then end your turn. ", command, file)
 	runs := func() bool { return seen.command(command) || tc.job.name != "a command" && seen.subagent() }
@@ -130,9 +111,9 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		r.liveTurn(t, ask+"Now end your turn at once.")
 		eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
 	}
-	turns, quiet := 1, 40*time.Second // The job would have ended by then.
+	turns, copies, quiet := 1, 0, 40*time.Second // The job would have ended by then.
 	if tc.ends != byStop {
-		turns, quiet = 2, 15*time.Second
+		turns, copies, quiet = 2, 1, 15*time.Second
 		if !runs() {
 			t.Fatal("the model did not leave the job running when its turn ended")
 		}
@@ -141,9 +122,10 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 				"call once more. As soon as the output of the job from before reaches you, write it into its file as I asked. "+
 				"End your turn when both calls have ended.")
 		}
-		eventually(t, 4*time.Minute, "the agent did not write the job's output "+mark, func() bool {
-			got, err := os.ReadFile(file)
-			return err == nil && strings.TrimSpace(string(got)) == mark
+		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
+			got, _ := os.ReadFile(file)
+			made, _ := os.ReadFile(kept)
+			return len(made) > 0 && strings.TrimSpace(string(got)) == strings.TrimSpace(string(made))
 		})
 		eventually(t, 2*time.Minute, "the turn with the result did not end", free)
 	}
@@ -156,19 +138,18 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	if len(ends) != turns {
 		t.Errorf("%d turns, want %d: the one that started the job, and one more if the job ended by itself", len(ends), turns)
 	}
-	said := messagesOf(t, r)
-	var got notices
-	for _, m := range said {
-		switch {
-		case !strings.Contains(m.text, mark):
-		case m.codex:
-			got.codex++
-		case m.role == "user":
-			got.launcher++
-		}
+	rows := rowsOf(t, r, r.opened)
+	made, err := os.ReadFile(kept)
+	if (err == nil) != (tc.ends != byStop) {
+		t.Errorf("the job ended %s, and its output: %q, %v", tc.ends, made, err)
 	}
-	if got != tc.notices {
-		t.Errorf("the model got the result by %+v, want %+v", got, tc.notices)
+	if got := given(rows, strings.TrimSpace(string(made))); len(got) != copies {
+		t.Errorf("the model got the result %d times, want %d: %+v", len(got), copies, got)
+	}
+	for _, thread := range seen.threads() {
+		if first := rowsOf(t, r, thread)[0].Payload; first.Subagents != "v2" {
+			t.Errorf("the subagent %s has the version %q of Codex's subagents, want v2", thread, first.Subagents)
+		}
 	}
 	if tc.ends == byStop {
 		if seen.subagent() {
@@ -176,56 +157,76 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		}
 		r.liveTurn(t, "Call no tool. Does the subagent that you started last still run? Answer with the word RUNS or the word ENDED only.")
 		eventually(t, time.Minute, "the turn with the question did not end", func() bool { return len(r.daemon.ends()) > before+turns })
-		said = messagesOf(t, r)[len(said):]
-		t.Logf("after the stop: %+v", said)
-		if answer := said[len(said)-1]; answer.role != "assistant" || strings.TrimSpace(answer.text) != "ENDED" {
-			t.Errorf("the model says %q of the subagent that the stop ended", answer.text)
+		answer := ""
+		for _, row := range rowsOf(t, r, r.opened)[len(rows):] {
+			t.Logf("after the stop: %s %s: %s", row.Payload.Type, row.Payload.Role, row.text())
+			if row.Payload.Role == "assistant" {
+				answer = strings.TrimSpace(row.text())
+			}
+		}
+		if answer != "ENDED" {
+			t.Errorf("the model says %q of the subagent that the stop ended", answer)
 		}
 	}
 }
 
-// notices counts the messages that gave the model a result: those of the launcher, and Codex's own.
-type notices struct{ launcher, codex int }
-
-// message is one of the conversation as Codex recorded it. Codex says that it is Codex's own about a subagent.
-type message struct {
-	role, text string
-	codex      bool
+// codexRow is a row of a conversation, as Codex keeps it.
+type codexRow struct {
+	Type    string `json:"type"`
+	Payload struct {
+		Type      string          `json:"type"`
+		Role      string          `json:"role"`
+		Call      string          `json:"call_id"`
+		Name      string          `json:"name"`
+		Input     string          `json:"input"`
+		Content   json.RawMessage `json:"content"`
+		Output    json.RawMessage `json:"output"`
+		Subagents string          `json:"multi_agent_version"`
+	} `json:"payload"`
 }
 
-func messagesOf(t *testing.T, r *rig) []message {
+func (row codexRow) text() string { return string(row.Payload.Content) + string(row.Payload.Output) }
+
+func rowsOf(t *testing.T, r *rig, thread string) []codexRow {
 	t.Helper()
-	found, err := filepath.Glob(filepath.Join(r.dir, "codex/sessions/*/*/*/rollout-*-"+r.opened+".jsonl"))
+	found, err := filepath.Glob(filepath.Join(r.dir, "codex/sessions/*/*/*/rollout-*-"+thread+".jsonl"))
 	if err != nil || len(found) != 1 {
-		t.Fatalf("Codex's file of the conversation: %v, %v", found, err)
+		t.Fatalf("Codex's file of the thread %s: %v, %v", thread, found, err)
 	}
 	raw, err := os.ReadFile(found[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var all []message
-	for row := range strings.Lines(string(raw)) {
-		var item struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Type    string `json:"type"`
-				Role    string `json:"role"`
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"payload"`
+	var rows []codexRow
+	for line := range strings.Lines(string(raw)) {
+		var row codexRow
+		if json.Unmarshal([]byte(line), &row) == nil {
+			rows = append(rows, row)
 		}
-		if json.Unmarshal([]byte(row), &item) != nil || item.Type != "response_item" || item.Payload.Content == nil {
-			continue
-		}
-		var texts []string
-		for _, block := range item.Payload.Content {
-			texts = append(texts, block.Text)
-		}
-		text := strings.Join(texts, "\n")
-		all = append(all, message{item.Payload.Role, text, item.Payload.Type == "agent_message" || strings.Contains(text, "<subagent_notification>")})
 	}
-	return all
+	return rows
+}
+
+// given are the rows that brought this output of a job to the model: a message of the launcher or of Codex,
+// and what the tools gave back with which the model can wait for a job. Other calls hold what the model
+// wrote itself.
+func given(rows []codexRow, output string) []codexRow {
+	if output == "" {
+		return nil
+	}
+	waits := make(map[string]bool)
+	var got []codexRow
+	for _, row := range rows {
+		p := row.Payload
+		for _, tool := range []string{"wait_agent", "list_agents", "write_stdin"} {
+			waits[p.Call] = waits[p.Call] || strings.Contains(p.Name+p.Input, tool)
+		}
+		if row.Type == "response_item" && strings.Contains(row.text(), output) &&
+			(p.Role == "user" || p.Type == "agent_message" || p.Call != "" && waits[p.Call]) {
+			got = append(got, row)
+		}
+	}
+	return got
 }
 
 func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {
@@ -237,14 +238,7 @@ func eventually(t *testing.T, wait time.Duration, not string, holds func() bool)
 	}
 }
 
-// marked gives a shell command that prints a mark after seconds, and that mark. The command holds
-// the mark only as a product, so the model knows it only from the output.
-func marked(seconds int) (command, mark string) {
-	a, b := 1000+rand.IntN(9000), 1000+rand.IntN(9000)
-	return fmt.Sprintf("sleep %d; echo BGW$((%d*%d))", seconds, a, b), fmt.Sprintf("BGW%d", a*b)
-}
-
-func liveCodex(t *testing.T, install, gateway, token, model, more string) (*rig, *recorder) {
+func liveCodex(t *testing.T, install, gateway, token, model string) (*rig, *recorder) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "own-turns-")
 	if err != nil {
@@ -265,7 +259,6 @@ func liveCodex(t *testing.T, install, gateway, token, model, more string) (*rig,
 		`base_url = "` + strings.TrimSuffix(gateway, "/") + `/v1"`,
 		`wire_api = "responses"`,
 		`env_key = "LEGION_TEST_MODEL_KEY"`,
-		more,
 	}, "\n")
 	files := map[string]string{"role.md": "You are the implementer.", "codex/config.toml": config}
 	for name, text := range files {
@@ -360,11 +353,15 @@ type recorder struct {
 
 func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
 	signal := p.Program.Update(update)
+	var ended []string
+	for _, job := range signal.Ended {
+		ended = append(ended, job.ID+" "+job.Name)
+	}
 	row, err := json.Marshal(struct {
 		At     time.Time       `json:"at"`
 		Params json.RawMessage `json:"params"`
-		Ended  []agentrun.Job  `json:"ended,omitempty"`
-	}{time.Now(), update.Raw, signal.Ended})
+		Ended  []string        `json:"ended,omitempty"`
+	}{time.Now(), update.Raw, ended})
 	if err == nil {
 		_, _ = p.updates.Write(append(row, '\n'))
 	}
@@ -406,6 +403,17 @@ func (p *recorder) subagent() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Contains(slices.Collect(maps.Values(p.subagents)), true)
+}
+
+// threads are the threads of Codex in which the agent's subagents ran.
+func (p *recorder) threads() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var all []string
+	for session := range p.subagents {
+		all = append(all, string(session[strings.LastIndexByte(string(session), ':')+1:]))
+	}
+	return all
 }
 
 // liveHost starts each command as a process of this machine, in a process group of its own.

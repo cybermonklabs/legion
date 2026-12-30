@@ -158,27 +158,32 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	}
 }
 
-func TestAHeldResultStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	want := func(when string, want ...string) {
+	want := func(when string, want ...Held) {
 		t.Helper()
 		if got := r.Held(); !slices.Equal(got, want) {
-			t.Errorf("%s: Held = %q, want %q", when, got, want)
+			t.Errorf("%s: Held = %+v, want %+v", when, got, want)
 		}
 	}
-	r.must(r.Hold("job:call_1"))
-	r.must(r.Hold("job:call_2"))
-	r.must(r.Hold("job:call_1"))
+	first := Held{ID: "job:call_1", Name: "command `make`"}
+	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, Quiet: true}
+	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300)}
+	r.must(r.Hold(first))
+	r.must(r.Hold(second))
+	r.must(r.Hold(third))
+	r.must(r.Hold(first))
+	third.Name = strings.Repeat("é", 200)
 	r.reopen()
-	want("after a reopen", "job:call_1", "job:call_2")
-	r.Held()[0] = "changed"
-	want("after a change of an answer", "job:call_1", "job:call_2")
-	r.must(r.Release("job:call_1"))
+	want("after a reopen", first, second, third)
+	r.Held()[0] = Held{ID: "changed"}
+	want("after a change of an answer", first, second, third)
+	r.must(r.Release("job:call_1", "job:call_3"))
 	r.reopen()
-	want("after a release", "job:call_2")
+	want("after a release", second)
 	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
-	want("after the same conversation again", "job:call_2")
+	want("after the same conversation again", second)
 	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
 	want("in a new conversation, where the job is not known")
 }

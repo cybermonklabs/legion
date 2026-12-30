@@ -3,6 +3,7 @@ package codex_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,7 +53,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CODEX_HOME=" + settings.Home, "CODEX_PATH=/opt/codex/bin/codex", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
-		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}}}`,
+		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}},"features":{"multi_agent_v2":true}}`,
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment %q lacks %s", command.Environment, want)
@@ -229,7 +230,9 @@ func TestConversationShowsAMessage(t *testing.T) {
 		"a message during a turn, in a new file": {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, agentrun.Place{Row: "msg_3", Later: 1}},
 		"the ID of its row":                      {agentrun.Sought{ID: "msg_3"}, true, agentrun.Place{Row: "msg_3", Later: 1}},
 		"a message after the launcher's note":    {agentrun.Sought{Blocks: text("Does it run?")}, true, agentrun.Place{Row: "msg_4"}},
-		"nothing to look for":                    {agentrun.Sought{}, false, none},
+		"the launcher's note itself": {agentrun.Sought{Blocks: text("The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."),
+			More: true}, true, agentrun.Place{Row: "msg_4"}},
+		"nothing to look for": {agentrun.Sought{}, false, none},
 	} {
 		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
 			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)
@@ -237,6 +240,17 @@ func TestConversationShowsAMessage(t *testing.T) {
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
+	}
+}
+
+func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	_ = program.Ask(t.Context(), agentruntest.Connect(t, agent), nil)
+	asked := agent.Requests()
+	if last := asked[len(asked)-1]; last.Method != acp.AgentMethodSessionList || string(last.Params) != fmt.Sprintf(`{"cwd":%q}`, settings.Directory) {
+		t.Fatalf("the program got %s %s, want the question for the conversations of %s", last.Method, last.Params, settings.Directory)
 	}
 }
 

@@ -57,7 +57,9 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Codex{settings: settings, roleText: string(text)}, nil
+	c := &Codex{settings: settings, roleText: string(text)}
+	c.jobs.knows = c.knows
+	return c, nil
 }
 
 // Skills names Codex's own directory of skills.
@@ -72,10 +74,15 @@ func (c *Codex) Capabilities() acp.ClientCapabilities {
 }
 
 type config struct {
-	Model    string `json:"model,omitempty"`
-	Approval string `json:"approval_policy"`
-	Sandbox  string `json:"sandbox_mode"`
-	Tools    tools  `json:"tools"`
+	Model    string   `json:"model,omitempty"`
+	Approval string   `json:"approval_policy"`
+	Sandbox  string   `json:"sandbox_mode"`
+	Tools    tools    `json:"tools"`
+	Features features `json:"features"`
+}
+
+type features struct {
+	Subagents bool `json:"multi_agent_v2"`
 }
 
 type tools struct {
@@ -87,9 +94,10 @@ type enabled struct {
 }
 
 // Command starts the adapter, which starts Codex. Codex uses each tool without a question, and the model
-// has no tool that asks a person.
+// has no tool that asks a person. Codex runs the second version of its subagents with each model: with the
+// first one, it gives the model only the first result of a subagent (jobs).
 func (c *Codex) Command() agentrun.Command {
-	settings, err := json.Marshal(config{Model: c.settings.Model, Approval: "never", Sandbox: "danger-full-access"})
+	settings, err := json.Marshal(config{Model: c.settings.Model, Approval: "never", Sandbox: "danger-full-access", Features: features{Subagents: true}})
 	if err != nil {
 		panic(err)
 	}
@@ -156,7 +164,7 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
 // Nested says whether the update is one of a subagent's own session.
-func (c *Codex) Nested(update acpclient.Update) bool { return c.jobs.nested(update) }
+func (c *Codex) Nested(update acpclient.Update) bool { return nested(update) }
 
 type turnFailure struct {
 	Message     string          `json:"message"`

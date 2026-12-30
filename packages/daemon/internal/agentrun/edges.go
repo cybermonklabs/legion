@@ -20,6 +20,8 @@ var (
 	ErrConversationGone = errors.New("the program does not hold the agent's conversation")
 	// ErrProgramEnded says that the program ended without an order.
 	ErrProgramEnded = errors.New("the agent program ended")
+	// ErrNoFurtherTurn says that the program can run no further turn.
+	ErrNoFurtherTurn = errors.New("it can run no further turn")
 	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
 	ErrWaitNotTaken = errors.New("the daemon takes no waits")
 )
@@ -161,7 +163,8 @@ type Daemon interface {
 //
 // Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
 // An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
-// not return.
+// not return. When the adapter answers that the program behind it has ended, Ask returns an
+// ErrNoFurtherTurn, and the runner ends the program.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
@@ -207,9 +210,8 @@ type Program interface {
 // after that begins a turn of the program. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
-// Ended are background jobs of the agent that ended after the turn that started them, where the program
-// starts no turn for them itself, and did not tell the model of their end. A Signal with Ended says
-// nothing else.
+// Ended are background jobs of the agent that ended, where the program starts no turn for them itself. A
+// Signal with Ended says nothing else.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -223,17 +225,28 @@ func (s Signal) says() bool {
 	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || len(s.Ended) > 0
 }
 
-// Job is the end of a background job: an ID that no other end in the conversation has, and its
-// result, which the runner gives to the model like a message. A turn that runs takes it, and else it
-// starts one.
+// Job is the end of a background job. ID is one that no other end in the conversation has, and Name says
+// which job it is, such as "command `make`". Blocks are its result, which the runner gives to the model like
+// a message: a turn that runs takes it, and else it starts one.
 //
-// A Quiet job is one that a person's stop ended. It starts no turn: the runner puts what it says before
-// the next prompt, and Shows and Place find the message of that prompt all the same.
+// Untold stands in the place of Blocks where the program itself brings the result to the model. The runner
+// calls it only while no turn runs. It gives what the model must hear all the same, and nothing when the
+// model has the result.
+//
+// A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
+// prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
+// puts before it is one text that begins with StoppedNote. When no person stopped the turn, the model
+// itself ended the job, and hears nothing.
 type Job struct {
 	ID     string
+	Name   string
 	Blocks []acp.ContentBlock
+	Untold func() []acp.ContentBlock
 	Quiet  bool
 }
+
+// StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
+const StoppedNote = "The stop ended your background "
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
 // took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this

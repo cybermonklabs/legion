@@ -438,6 +438,25 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 	}
 }
 
+func TestTheQuestionSetsTheModeThatClaudeCodeHas(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+	conn := agentruntest.Connect(t, agent)
+	session, err := claude.Open(t.Context(), conn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := agent.Requests()
+	if err := claude.Ask(t.Context(), conn, session); err != nil {
+		t.Fatal(err)
+	}
+	asked := agent.Requests()[len(opened):]
+	if last := opened[len(opened)-1]; len(asked) != 1 || asked[0].Method != acp.AgentMethodSessionSetConfigOption || string(asked[0].Params) != string(last.Params) {
+		t.Fatalf("the program got %s, want only its mode again, as at the start: %s", asked, last)
+	}
+}
+
 func TestUpdateOfASubagentIsNested(t *testing.T) {
 	t.Parallel()
 	for raw, want := range map[string]bool{
