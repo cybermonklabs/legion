@@ -38,6 +38,7 @@ import {
   longer,
   named,
   opened,
+  overtaken,
   type Pace,
   unmoved,
 } from "./session-waits";
@@ -264,6 +265,13 @@ function listAnswered(
   });
   if (isLost) owesRead(turn);
   fit(turn, "list");
+  if (result.status === "stored") update(turn, { changedTries: 0 });
+  if (result.status === "changed") {
+    const changedTries = turn.state.changedTries + 1;
+    update(turn, { changedTries });
+    const { list } = turn.state.lanes;
+    lane(turn, "list", overtaken(list, changedTries, call, turn.now, turn.random));
+  }
   if (result.status === "stored" && attempt.list.signIn && !turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });

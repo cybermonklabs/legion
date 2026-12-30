@@ -152,6 +152,9 @@ export function restLanes(turn: Turn): void {
     if (pace !== lanes[kind]) lane(turn, kind, pace);
     later(turn, pace.wait?.until);
   }
+  const isHeldBack =
+    follows.hostQuestion !== undefined || follows.news.some(({ holds }) => holds === "list");
+  if (!wants.list && !isHeldBack) update(turn, { changedTries: 0 });
   update(turn, {
     attempts: turn.state.attempts.filter(
       (attempt) => attempt.kind !== "mail" || isReadHeard(mailbox, attempt.read, turn.now)

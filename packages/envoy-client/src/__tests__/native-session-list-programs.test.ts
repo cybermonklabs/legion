@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   ack,
   gap,
@@ -6,6 +6,8 @@ import {
   known,
   list,
   page,
+  Rig,
+  reconnect,
   STORED,
   saveAll,
   serve,
@@ -184,4 +186,78 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
     expect(host.options.savedList?.topics).toEqual(["T", "U"]);
     expect(host.options.changes).toEqual([]);
   }
+});
+
+describe("rule 7: another program stores a list before each try of ours", () => {
+  let seq = 1n;
+  const changed = (rig: Rig) => {
+    seq += 1n;
+    rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: seq } });
+    saveAll(rig);
+    return rig.calls("list").length;
+  };
+  const follows = (rig: Rig, topic: string) =>
+    rig.event({ kind: "changes", changes: [{ id: topic, topic, kind: "follow" }] }).run();
+  const waits = (rig: Rig, ms: number) => {
+    const sent = rig.calls("list").length;
+    const from = rig.now;
+    expect(rig.advance(from + ms - 1).calls("list")).toHaveLength(sent);
+    expect(rig.advance(from + ms).calls("list")).toHaveLength(sent + 1);
+  };
+
+  function followed() {
+    const rig = new Rig().start().answer("mail", page());
+    ack(rig);
+    saveAll(rig);
+    return follows(rig, "T");
+  }
+
+  test("the first retry goes at once, the next ones with growing pauses, until the list is stored", () => {
+    const rig = followed();
+    expect(changed(rig)).toBe(3);
+    for (const ms of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+      changed(rig);
+      waits(rig, ms);
+    }
+    const stored = { ...list, list_seq: seq + 1n, topics: ["T"] };
+    rig.answer("list", { ...STORED, list: stored, added: ["T"] });
+    saveAll(rig);
+    const sent = follows(rig, "U").calls("list").length;
+    expect(changed(rig)).toBe(sent + 1);
+  });
+
+  test("a sign-in is spaced out as well, and a new connection lets it go at once, one time", () => {
+    const rig = new Rig().event({ kind: "up" }).run();
+    expect(changed(rig)).toBe(2);
+    changed(rig);
+    waits(rig, 5_000);
+    changed(rig);
+    const sent = rig.calls("list").length;
+    expect(reconnect(rig).calls("list")).toHaveLength(sent + 1);
+    changed(rig);
+    waits(rig, 20_000);
+  });
+
+  test("a retry that has no answer goes again after five seconds", () => {
+    const rig = followed();
+    for (const ms of [0, 5_000, 10_000]) {
+      changed(rig);
+      rig.advance(rig.now + ms);
+    }
+    waits(rig, 5_000);
+  });
+
+  test("lists that are only taken over leave no pause for a wish that comes later", () => {
+    const rig = new Rig().start().answer("mail", page());
+    ack(rig);
+    saveAll(rig);
+    for (let n = 0; n < 4; n++) {
+      const mail = { ...known(), list_seq: seq + 1n };
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      expect(changed(rig)).toBe(n + 2);
+    }
+    const sent = follows(rig, "T").calls("list").length;
+    expect(sent).toBe(6);
+    expect(changed(rig)).toBe(sent + 1);
+  });
 });

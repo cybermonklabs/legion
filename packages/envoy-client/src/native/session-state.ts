@@ -169,6 +169,8 @@ export interface Session {
   readonly changeSince: ReadonlyMap<string, number>;
   readonly watched: SessionWatch;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
+  /** @internal How many tries of the list in a row have found another program's list. */
+  readonly changedTries: number;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;

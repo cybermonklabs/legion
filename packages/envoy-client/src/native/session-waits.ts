@@ -71,6 +71,26 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { ...pace, wait: startAgain(pace.wait, now) };
 }
 
+/** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. */
+export function overtaken(
+  before: Pace,
+  nth: number,
+  call: number,
+  now: number,
+  random: () => number
+): Pace {
+  if (nth < 2 || before.blockedAt !== undefined) return before;
+  const { until } = ask(
+    call,
+    now,
+    random,
+    { since: now, missingSince: now, tries: nth - 2, until: now },
+    30_000
+  );
+  const pause = { call, since: now, missingSince: now, tries: 0, until };
+  return { ...before, wait: { ...pause, until: Math.max(until, before.closedUntil ?? now) } };
+}
+
 /** After an answer that leaves a later try of the same call open: the next silence begins now. */
 export function answered({ wait }: Pace, now: number): Pace {
   return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };

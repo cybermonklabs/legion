@@ -78,6 +78,7 @@ export function newSession(inputs: {
     changeSince: new Map(),
     watched: { mail: undefined, changes: new Map() },
     unfit: new Set(),
+    changedTries: 0,
     ready: false,
   };
 }
