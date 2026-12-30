@@ -102,7 +102,8 @@ func (s *Service) writeDocumentAskStates(
 		if err != nil || !writes.changedTree() {
 			return err
 		}
-		return writes.writeLive(doc, nil)
+		_, err = rewriteLive(doc, writes.repairLive)
+		return err
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
@@ -464,7 +465,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrDocumentTooLarge) {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}

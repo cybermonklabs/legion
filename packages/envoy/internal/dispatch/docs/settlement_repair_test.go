@@ -712,6 +712,88 @@ func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, ch
 	}
 }
 
+func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *testing.T) {
+	t.Parallel()
+	const (
+		question  = "Which region goes first?"
+		typed     = ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+		malformed = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
+	)
+	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
+	for _, test := range []struct {
+		name  string
+		edits int
+		arm   func(service *Service, edit func())
+	}{
+		{"an edit lands after each count of its repair", itemCountAttempts, func(service *Service, edit func()) {
+			counts := 0
+			service.afterSettleItemsCounted = func() {
+				if counts++; counts > 1 && counts <= 1+itemCountAttempts {
+					edit()
+				}
+			}
+		}},
+		{"an edit overtakes the settlement", 1, func(service *Service, edit func()) {
+			overtake := sync.OnceFunc(edit)
+			service.afterSettleRead = func(string) { overtake() }
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Kept.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+				broken := appendBlocks(t, malformed)(&pmdoc.Node{Type: "doc"}).Children[0]
+				broken.Children[1].Children[0].Children[0].Children = nil
+				tree.Children = append(tree.Children, broken)
+				return appendUnidentifiedBlocks(t, typed)(tree)
+			})
+			waitForLandedAppends(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
+			edits := 0
+			test.arm(service, func() {
+				edits++
+				service.addConnection(artifactID, 2, alice)
+				editAsPeer(t, service, artifactID, appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits)))
+				service.removeConnection(artifactID, 2)
+			})
+
+			settleCurrentGeneration(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			if edits != test.edits {
+				t.Fatalf("alice edited %d times during the settlement, want %d", edits, test.edits)
+			}
+			if err := service.roomFailure(artifactID); err != nil {
+				t.Fatalf("the settlement failed the room: %v", err)
+			}
+			if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != 0 {
+				t.Errorf("the stored document holds %d blocks without an id, want none", repairs)
+			}
+			if asked, now := asksOn(t, service, artifactID), latestVersionNumber(t, service, artifactID); asked != 0 || now != versions {
+				t.Errorf("the settlement opened %d asks and left the document at version %d, want no ask and version %d", asked, now, versions)
+			}
+			if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || !owed {
+				t.Errorf("the document owes a settlement: %t (%v), want true", owed, err)
+			}
+
+			settleCurrentGeneration(t, service, artifactID)
+			if author := askAuthorByQuestion(t, service, artifactID, question); author != bob {
+				t.Errorf("the question's author is %+v, want bob, who typed it, and not alice, who edited after", author)
+			}
+			if now := latestVersionNumber(t, service, artifactID); now != versions+1 {
+				t.Errorf("the next settlement left the document at version %d, want %d", now, versions+1)
+			}
+			for block, author := range recordedAskAuthors(t, service.store, artifactID) {
+				if block != "malformed" {
+					t.Errorf("the settled block %s still has the recorded author %+v", block, author)
+				}
+			}
+		})
+	}
+}
+
 func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	parsed, err := pmdoc.Parse(markdown)

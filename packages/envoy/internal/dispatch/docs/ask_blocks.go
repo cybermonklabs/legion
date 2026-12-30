@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -301,11 +300,6 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 	}
 	return changed
-}
-
-func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, r.repairLive)
-	return err
 }
 
 func (r *settlementReconciliation) nameVersion(

@@ -248,7 +248,7 @@ func recordAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[s
 	return plan.send(ctx, tx)
 }
 
-func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor) error {
+func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor, fallback *model.Actor) error {
 	renames := make([]stampedAsk, 0, len(stamped))
 	for _, ask := range stamped {
 		if ask.copied || !storableAskBlockID(ask.previous) || !storableAskBlockID(ask.minted) {
@@ -271,6 +271,16 @@ func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stampe
 				authors = make(map[string]model.Actor, len(renames))
 			}
 			authors[ask.minted] = author
+		}
+	}
+	if fallback != nil && len(stamped) > 0 {
+		if authors == nil {
+			authors = make(map[string]model.Actor, len(stamped))
+		}
+		for _, ask := range stamped {
+			if _, held := authors[ask.minted]; !held {
+				authors[ask.minted] = *fallback
+			}
 		}
 	}
 	return recordAskAuthors(ctx, tx, room, authors)

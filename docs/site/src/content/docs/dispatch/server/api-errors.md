@@ -36,6 +36,7 @@ If the refusal instead says the head moved, read again first because another reb
 While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
 
 When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs.
+A document at its item limit gets no IDs until an edit shortens it, so shorten it first.
 
 ## Closing issues with merged work
 

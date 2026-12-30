@@ -4,6 +4,8 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +28,9 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 	)
 	filler := sync.OnceValue(func() []byte {
 		writer := crdt.New(crdt.WithClientID(9))
-		writer.Transact(func(transaction *crdt.Transaction) { fillItems(transaction, "shared", maxUpdateItems-itemsPerCase) })
+		writer.Transact(func(transaction *crdt.Transaction) {
+			FillItemsForTest(transaction, "shared", maxUpdateItems-itemsPerCase)
+		})
 		return crdt.EncodeStateAsUpdateV1(writer, nil)
 	})
 	for _, test := range []struct {
@@ -37,12 +41,13 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 		lateEdits    int
 		settlesAfter int
 		roomAfter    int
+		withoutIDs   int
 	}{
-		{name: "the block ids do not fit", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 1, roomAfter: 1},
-		{name: "an edit takes the room the block ids were counted into", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 3, lateEdits: 1, roomAfter: 2},
-		{name: "an edit lands after each count of one settlement", stored: kept + ask, typed: "Typed one.\n", room: 64, lateEdits: itemCountAttempts, settlesAfter: 3, roomAfter: 62 - itemCountAttempts},
+		{name: "the block ids do not fit", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 1, roomAfter: 1, withoutIDs: 3},
+		{name: "an edit takes the room the block ids were counted into", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 3, lateEdits: 1, roomAfter: 2, withoutIDs: 3},
+		{name: "an edit lands after each count of one settlement", stored: kept + ask, typed: "Typed one.\n", room: 64, lateEdits: itemCountAttempts, settlesAfter: 2, roomAfter: 62 - itemCountAttempts},
 		{name: "the block id fits and the repair does not", stored: kept + ask, typed: "Typed one.\n", room: 1, roomAfter: 0},
-		{name: "the block id and the repair fit", stored: kept + ask, typed: "Typed one.\n", room: 64, settlesAfter: 2, roomAfter: 62},
+		{name: "the block id and the repair fit", stored: kept + ask, typed: "Typed one.\n", room: 64, settlesAfter: 1, roomAfter: 62},
 		{name: "far below the limit", stored: kept + ask, typed: "Typed one.\n", settlesAfter: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -50,7 +55,8 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 			database := storetest.Open(t)
 			versioned := NewPgVersioned(database)
 			document := createDocument(t, database, test.stored)
-			service := newTestServiceOnTo(t, database, nil)
+			logs, logger := testLogger(slog.LevelWarn)
+			service := newTestServiceOnTo(t, database, logger)
 			service.settle = time.Hour
 			seedServiceText(t, service, document, test.stored)
 			if err := service.Evict(ctx, document); err != nil {
@@ -60,7 +66,7 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 			if test.room > 0 {
 				top := itemsPerCase - test.room - loadDocument(t, versioned, document).Doc.StructCount()
 				if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-					fillItems(transaction, "own", top)
+					FillItemsForTest(transaction, "own", top)
 					return nil
 				}); err != nil {
 					t.Fatal(err)
@@ -73,7 +79,7 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 			service.afterSettleItemsCounted = func() {
 				if edits < test.lateEdits {
 					edits++
-					service.srv.GetDoc(document).Transact(func(transaction *crdt.Transaction) { fillItems(transaction, "late"+strconv.Itoa(edits), 1) })
+					service.srv.GetDoc(document).Transact(func(transaction *crdt.Transaction) { FillItemsForTest(transaction, "late"+strconv.Itoa(edits), 1) })
 				}
 			}
 
@@ -107,8 +113,28 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 			if text := docMarkdown(loaded.Doc); !strings.HasSuffix(text, test.typed) {
 				t.Errorf("the document reads %q, want the typed %q at its end", text, test.typed)
 			}
+			if tree, err := treeOf(loaded.Doc); err != nil || pmdoc.BlockIDRepairCount(tree) != test.withoutIDs {
+				t.Errorf("the document holds %d blocks without an id (%v), want %d", pmdoc.BlockIDRepairCount(tree), err, test.withoutIDs)
+			}
 			if test.settlesAfter > 0 || test.lateEdits > 0 {
 				return
+			}
+
+			settled := 0
+			service.afterSettleWarm = func(string) { settled++ }
+			logged := strings.Count(logs.String(), document)
+			if err := service.SettleIssueDocuments(ctx, "DOC-1"); err != nil {
+				t.Errorf("settle the issue's documents: %v, want the full document left owed", err)
+			}
+			service.afterSettleWarm = nil
+			if said := strings.Count(logs.String(), document) - logged; settled != 1 || said != 1 {
+				t.Errorf("settling the issue's documents tried the full document %d times and warned %d times, want 1 and 1", settled, said)
+			}
+			if report := service.backfillBlockIDs(ctx, document); report.Stamped != 0 || errors.Is(report.Err, ErrDocumentTooLarge) != (test.withoutIDs > 0) {
+				t.Errorf("the backfill reports %d ids and %v, want none, and the document too large while %d blocks have no id", report.Stamped, report.Err, test.withoutIDs)
+			}
+			if err := service.Evict(ctx, document); err != nil {
+				t.Fatal(err)
 			}
 
 			edit, err := joinedApplyOps(service, document, []model.EditOp{{Op: "replace", Find: "Kept paragraph.", With: "Shorter."}}, model.Actor{Kind: "user", ID: "alice"}, nil)
@@ -125,13 +151,6 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 }
 
 const itemsPerCase = 1024
-
-func fillItems(transaction *crdt.Transaction, name string, items int) {
-	filler := transaction.GetMap("item-limit-filler")
-	for entry := range items {
-		filler.Set(transaction, name+strconv.Itoa(entry), true)
-	}
-}
 
 func typeUnsettledBlocks(t *testing.T, database *store.Store, document, markdown string) {
 	t.Helper()

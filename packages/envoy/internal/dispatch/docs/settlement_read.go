@@ -91,7 +91,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
-	st.credit = credit
+	st.credit, st.typist = credit, credit.actor
 
 	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
 	if s.afterSettleRead != nil {

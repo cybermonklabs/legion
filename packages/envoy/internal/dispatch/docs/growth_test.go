@@ -208,3 +208,42 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 		t.Errorf("the ask of resolved = %s %+v, want resolved with the reason Waived.", held.State, held.Resolution)
 	}
 }
+
+func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		cancelAfter int
+		counts      int
+		want        error
+	}{
+		{"once an edit landed after each of its counts", 0, itemCountAttempts, errEditsOutranItemCount},
+		{"once its context ended", 1, 1, context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			doc := crdt.New()
+			counts := 0
+			service := &Service{afterSettleItemsCounted: func() {
+				if counts++; counts == test.cancelAfter {
+					cancel()
+				}
+				doc.Transact(func(transaction *crdt.Transaction) { FillItemsForTest(transaction, fmt.Sprint("edit", counts), 1) })
+			}}
+
+			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction) error {
+				FillItemsForTest(transaction, "write", 1)
+				return nil
+			}, nil)
+
+			if !errors.Is(err, test.want) || errors.Is(err, ErrDocumentTooLarge) || counts != test.counts {
+				t.Errorf("the write ended with %v after %d counts, want %v after %d", err, counts, test.want, test.counts)
+			}
+			if items := doc.StructCount(); items != counts {
+				t.Errorf("the document holds %d items, want the %d edits and not the write", items, counts)
+			}
+		})
+	}
+}

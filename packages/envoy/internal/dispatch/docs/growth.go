@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -226,21 +227,17 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-func nearItemLimit(doc *crdt.Doc) bool {
-	return doc.StructCount()+doc.PendingStats().Items > maxUpdateItems/2
-}
-
 const itemCountAttempts = 3
 
 var errEditsOutranItemCount = errors.New("an edit landed after each count of the document's items, before the server's own write")
 
-func (s *Service) transactWithinItemLimit(doc *crdt.Doc, write func(*crdt.Transaction) error, origin any) error {
-	if !nearItemLimit(doc) {
-		return doc.TransactE(write, origin)
-	}
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, write func(*crdt.Transaction) error, origin any) error {
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
 	for range itemCountAttempts {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("count the document's items before the server's own write: %w", err)
+		}
 		log.Drain()
 		items := 0
 		if _, err := doc.Speculate(doc.ClientID(), nil, write, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {

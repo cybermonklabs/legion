@@ -4,7 +4,6 @@ package plain_test
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,10 +58,7 @@ func TestAnIssueClosesBesideADocumentAtTheItemLimit(t *testing.T) {
 	full := docs.MaxUpdateItems() - 1
 	fill := full - items("before it is filled")
 	if err := docs.AppendStoredChangeForTest(t.Context(), database, notes, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-		filler := transaction.GetMap("decode-cap-filler")
-		for entry := range fill {
-			filler.Set(transaction, strconv.Itoa(entry), true)
-		}
+		docs.FillItemsForTest(transaction, "stored", fill)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
