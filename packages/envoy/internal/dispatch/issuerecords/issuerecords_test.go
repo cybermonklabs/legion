@@ -328,7 +328,7 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		7:  `{"child_key":"MORE-1","from":"todo","to":"done"}`,
 		8:  `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
 		9:  `{"id":"plan","version":{"number":2,"authors":[{"kind":"session","id":"legion-daemon:SHUT"},{"kind":"user","id":"alice"}]}}`,
-		10: `{"check":"c-serves","outcome":"pass","issue":"SHUT-1"}`,
+		10: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
 	}
 	types := map[int]string{3: "issue.closed", 4: "issue.updated", 5: "issue.updated", 6: "child.status", 7: "child.status", 8: "comment.created", 9: "artifact.version", 10: "result.recorded"}
 	hidden := maps.Clone(stored)
@@ -337,7 +337,7 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	delete(hidden, 6)
 	hidden[8] = `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`
 	hidden[9] = `{"id":"plan","version":{"number":2,"authors":[{"kind":"user","id":"alice"}]}}`
-	hidden[10] = `{"check":"c-serves","outcome":"pass"}`
+	hidden[10] = `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`
 	seed(t, database, `insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`)
 	for seq, payload := range stored {
 		seed(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
