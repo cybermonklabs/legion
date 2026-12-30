@@ -28,12 +28,13 @@ const OwnerPlacesIssueRanks OwnerRule = "place issue ranks in the global order"
 // revision and appends its event; the write's answer names no hidden project.
 const OwnerMaintainsRankOrders OwnerRule = "maintain the rank order of every project a write moves"
 
-// OwnerReadsRankOrders answers the committed delivery-rank order of a project its caller sees. An issue of a hidden
-// project that waits for one of its issues moves that order; the answer names the project's own issues alone.
-const OwnerReadsRankOrders OwnerRule = "read the rank order of a visible project"
-
 // OwnerComputesAdmittedDeliveryRank preserves the existing decision for one admitted listed project and its existing ranking inputs.
 const OwnerComputesAdmittedDeliveryRank OwnerRule = "compute an admitted project's delivery rank"
+
+// OwnerReadsProjectRankOrder orders the issues of one project that the route has admitted by the rank of every issue
+// that they block, one hidden from the caller too, as the project's events publish that order. It names no other
+// project's issue.
+const OwnerReadsProjectRankOrder OwnerRule = "read an admitted project's committed delivery-rank order"
 
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance OwnerRule = "read inherited values of a visible issue"

@@ -393,9 +393,14 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	})
 
 	t.Run("the request roles", func(t *testing.T) {
-		require.Equal(t, "dispatch_app|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_app'`))
-		require.Equal(t, "dispatch_row_limited|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_row_limited'`))
-		require.Equal(t, "t|f|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_app', 'SET'), pg_has_role('`+login.username+`', 'dispatch_app', 'USAGE'), rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
+		for role, inherits := range map[string]string{"dispatch_app": "f", "dispatch_open": "f", "dispatch_row_limited": "t"} {
+			require.Equal(t, role+"|f|f|f|f|f|"+inherits, r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls, rolinherit FROM pg_roles WHERE rolname = '`+role+`'`))
+		}
+		for _, role := range []string{"dispatch_app", "dispatch_open"} {
+			require.Equal(t, "t|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', '`+role+`', 'SET'), pg_has_role('`+login.username+`', '`+role+`', 'USAGE')`), role)
+		}
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT pg_has_role('dispatch_open', 'dispatch_app', 'MEMBER')`))
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
 		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
 		require.NotZero(t, code)
 		require.Contains(t, out, "permission denied to create role")
@@ -426,25 +431,29 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.ErrorIs(t, request.QueryRow(t.Context(), `select 1`).Scan(new(int)), store.ErrNoViewer)
 	})
 
-	t.Run("an unsafe existing request role", func(t *testing.T) {
-		r.sql(t, "postgres", `ALTER ROLE dispatch_app CREATEROLE`)
-		defer r.sql(t, "postgres", `ALTER ROLE dispatch_app NOCREATEROLE`)
-		code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
-		require.NotZero(t, code)
-		require.Contains(t, out, "The role dispatch_app holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
-		require.Equal(t, "t", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = 'dispatch_app'`))
-		require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
-	})
+	for _, role := range []string{"dispatch_app", "dispatch_open"} {
+		for attribute, held := range map[string]string{"CREATEROLE": "rolcreaterole", "LOGIN": "rolcanlogin"} {
+			t.Run("an existing "+role+" with "+attribute, func(t *testing.T) {
+				r.sql(t, "postgres", `ALTER ROLE `+role+` `+attribute)
+				defer r.sql(t, "postgres", `ALTER ROLE `+role+` NO`+attribute)
+				code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+				require.NotZero(t, code)
+				require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+				require.Equal(t, "t", r.sql(t, "postgres", `SELECT `+held+` FROM pg_roles WHERE rolname = '`+role+`'`))
+				require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+			})
+		}
 
-	t.Run("an unsafe request role membership", func(t *testing.T) {
-		r.sql(t, "postgres", `CREATE ROLE unsafe_parent CREATEROLE; GRANT unsafe_parent TO dispatch_app WITH INHERIT FALSE, SET TRUE`)
-		defer r.sql(t, "postgres", `REVOKE unsafe_parent FROM dispatch_app; DROP ROLE unsafe_parent`)
-		code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
-		require.NotZero(t, code)
-		require.Contains(t, out, "The role dispatch_app holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
-		require.Equal(t, "t", r.sql(t, "postgres", `SELECT pg_has_role('dispatch_app', 'unsafe_parent', 'MEMBER')`))
-		require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
-	})
+		t.Run("an unsafe membership of "+role, func(t *testing.T) {
+			r.sql(t, "postgres", `CREATE ROLE unsafe_parent CREATEROLE; GRANT unsafe_parent TO `+role+` WITH INHERIT FALSE, SET TRUE`)
+			defer r.sql(t, "postgres", `REVOKE unsafe_parent FROM `+role+`; DROP ROLE unsafe_parent`)
+			code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+			require.NotZero(t, code)
+			require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+			require.Equal(t, "t", r.sql(t, "postgres", `SELECT pg_has_role('`+role+`', 'unsafe_parent', 'MEMBER')`))
+			require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+		})
+	}
 
 	t.Run("the state a failed first run left", func(t *testing.T) {
 		r.sql(t, "postgres", "SET ROLE "+masterRole+"; CREATE ROLE half_done LOGIN PASSWORD 'old'")
@@ -888,6 +897,7 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
 		d.asService(t, `SET ROLE dispatch_app; SELECT 1`)
+		d.asService(t, `SET ROLE dispatch_open; SELECT 1`)
 	})
 }
 

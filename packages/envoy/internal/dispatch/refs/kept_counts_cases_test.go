@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -474,8 +474,7 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 		{"backlink_mark_ask_blocks replaced by one that lets a misnamed part through", func(w *keptWorld) {
 			misnamed := `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				values ($1::uuid, 'bz', 'ask/' || $2 || '#bz', 9, 'paragraph', 's', 'e', 1, now())`
-			var pgErr *pgconn.PgError
-			if _, err := w.pools[0].Exec(w.ctx, misnamed, w.ids.other, w.ids.ask); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			if _, err := w.pools[0].Exec(w.ctx, misnamed, w.ids.other, w.ids.ask); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 				w.t.Fatalf("a part row whose node id names another ask was not refused by backlink_mark_ask_blocks: %v", err)
 			}
 			definition := w.functionDefinition("backlink_mark_ask_blocks()")
@@ -547,7 +546,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		t.Fatalf("the second worker's unit: worked %v, %v", worked, err)
 	}
 	if err := w.workers[0].count(w.ctx, tx, []string{ask}); !keptRetryable(err) {
-		t.Fatalf("the older snapshot's count of the ask answered %v, want a refusal of its commit (40001)", err)
+		t.Fatalf("the older snapshot's count of the ask answered %v, want a refusal of its commit (%s)", err, pgerrcode.SerializationFailure)
 	}
 	_ = tx.Rollback(w.ctx)
 	w.requireAsLive("after the older snapshot's count was refused")

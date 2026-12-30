@@ -4,15 +4,14 @@ package plain_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -185,8 +184,8 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 				t.Fatalf("the advice opened the savepoints %q, want its own and then the read's", opened)
 			}
 			_, err = store.ConnForTest(write).Exec(ctx, "release savepoint "+opened[0])
-			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
-				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", opened[0], err)
+			if !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
+				t.Fatalf("release savepoint %s after the advice: %v, want %s: the advice left its savepoint open", opened[0], err, pgerrcode.InvalidSavepointSpecification)
 			}
 		})
 	}

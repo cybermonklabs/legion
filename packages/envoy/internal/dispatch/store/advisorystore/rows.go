@@ -1,6 +1,8 @@
 // Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
 package advisorystore
 
+import "github.com/jackc/pgerrcode"
+
 // Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
 // not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.
 type Mode uint8
@@ -224,6 +226,8 @@ const (
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
 	processRegistrySQL       = `select pg_advisory_xact_lock($1)`
 	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
+	buildAnnounceSession     = `select pg_try_advisory_lock($1)`
+	buildAnnounceUnlock      = `select pg_advisory_unlock($1)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
@@ -498,10 +502,11 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
 	BuildAnnounce = Row{
-		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction | Session, Extent: Deployment,
 		Guards:     "Insertion and publication of build announcements.",
 		Why:        "Several processes can see the fleet agree on a build at once; only one inserts the announcement and only one publishes it.",
-		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}},
+		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}, {Tried, Session, buildAnnounceSession}}, unlockSQL: buildAnnounceUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Session, "1baa9b820e920b4a1055433da5def41c98ac07cb"}},
 	}
 	// The store's runner sends Migration's try in exec mode: pgx sends the key as text with no type,
 	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
@@ -758,13 +763,13 @@ var (
 	BacklinkCountsExpansion = Row{
 		Name: "backlink-counts-expansion", Key: pair(hashName("backlink_counts"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The kept backlink counts' expansion: a unit of the worker turns the oldest pending rows (backlink_pending) into marks of the asks they reach, and deletes them.",
-		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (40001), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
+		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (" + pgerrcode.SerializationFailure + "), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsExpansionTry}},
 	}
 	BacklinkCountsAsk = Row{
 		Name: "backlink-counts-ask", Key: pair(hashName("backlink_counts"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (40001).",
+		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (" + pgerrcode.SerializationFailure + ").",
 		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},

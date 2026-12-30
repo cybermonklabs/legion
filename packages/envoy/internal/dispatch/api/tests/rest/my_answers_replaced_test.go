@@ -145,7 +145,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}
 	for index, id := range tokens {
-		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, []string{id})
+		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, login, []string{id})
 		if err != nil {
 			t.Fatalf("%s: read the scopes of token %s: %v", query, id, err)
 		}

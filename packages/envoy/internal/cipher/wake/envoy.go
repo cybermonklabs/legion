@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -22,10 +23,17 @@ type Envoy struct {
 	HTTP    *http.Client
 }
 
-// NewHTTPClient returns the client that sends a wake to the listener. It closes an idle connection
+// NewEnvoy returns the Envoy for the listener at url. It reads the broker's account token from tokenFile,
+// the file that setting names, for each wake: a repeat after a 401 must not present the token that the
+// listener refused.
+func NewEnvoy(url, setting, tokenFile string) *Envoy {
+	return &Envoy{URL: url, Account: &ciphertoken.AccountToken{Setting: setting, Path: tokenFile}, HTTP: newHTTPClient()}
+}
+
+// newHTTPClient returns the client that sends a wake to the listener. It closes an idle connection
 // after listenerconn.ClientIdleLimit, before the listener does, since a wake whose send fails waits for
 // its repeat.
-func NewHTTPClient() *http.Client {
+func newHTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
 	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
@@ -71,7 +79,7 @@ func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err er
 	}
 	defer resp.Body.Close()
 	switch code := resp.StatusCode; {
-	case code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusForbidden && code != http.StatusTooManyRequests:
+	case code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusForbidden && !listenerwire.Outage(code):
 		return "", refusedError{fmt.Errorf("the listener answered status %d", code)}
 	case code < 200 || code >= 300:
 		return "", fmt.Errorf("the listener answered status %d", code)
@@ -79,6 +87,9 @@ func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err er
 	var sent listenerwire.SendResponse
 	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {
 		return "", fmt.Errorf("read the listener's answer: %w", err)
+	}
+	if sent.EventID == "" {
+		return "", errors.New("the listener's answer names no event it stored")
 	}
 	return sent.EventID, nil
 }

@@ -72,8 +72,17 @@ func listedTokens(t *testing.T, handler http.Handler, prefix, login string) []ap
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
+	return tokenRowsOf(t, prefix, response)
+}
+
+func tokenRowsOf(t *testing.T, prefix string, response *httptest.ResponseRecorder) []apitest.AgentTokenRow {
+	t.Helper()
 	if prefix == "/api/v2" {
-		return apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response).Items
+		listed := apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response)
+		if listed.Total != len(listed.Items) {
+			t.Errorf("a list of %d tokens gives the total %d", len(listed.Items), listed.Total)
+		}
+		return listed.Items
 	}
 	return apitest.DecodeBody[[]apitest.AgentTokenRow](t, response)
 }
