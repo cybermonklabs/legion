@@ -393,6 +393,7 @@ export function carriesTaskNotification(text: string): boolean {
 }
 
 const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
+const NO_TEAMMATE_NAME = "(sender not recorded)"
 
 function teammateEvent(
   attachment: Record<string, unknown>,
@@ -403,17 +404,27 @@ function teammateEvent(
     const text = message?.["text"]
     if (typeof text !== "string" || text === "") return []
     const from = message?.["from"]
-    return [{ from: typeof from === "string" && TEAMMATE_NAME.test(from) ? from : "", text }]
+    return [
+      {
+        from: typeof from === "string" && TEAMMATE_NAME.test(from) ? from : NO_TEAMMATE_NAME,
+        text,
+      },
+    ]
   })
   if (messages.length === 0) return undefined
-  const senders = [...new Set(messages.map(({ from }) => from).filter((from) => from !== ""))]
+  const senders = [...new Set(messages.map(({ from }) => from))].sort(
+    (left, right) => Number(left === NO_TEAMMATE_NAME) - Number(right === NO_TEAMMATE_NAME),
+  )
   const words = messages
-    .map(({ from, text }) => (senders.length > 1 && from !== "" ? `${from}: ${text}` : text))
+    .map(({ from, text }) => (senders.length > 1 ? `${from}: ${text}` : text))
     .join("\n\n")
   return {
     ...base,
     content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
-    origin: `Claude Code teammate${senders.length === 0 ? "" : ` ${senders.join(", ")}`}`,
+    origin:
+      senders.length === 1 && senders[0] === NO_TEAMMATE_NAME
+        ? "Claude Code teammate"
+        : `Claude Code teammate ${senders.join(", ")}`,
   }
 }
 

@@ -510,12 +510,41 @@ test("a teammate mailbox of several senders names each, and each message keeps i
     SESSION,
   )
   expect(row?.event).toEqual({
-    content: "researcher: The survey is done.\n\ntester: The tests pass.\n\nUnnamed words.",
+    content:
+      "researcher: The survey is done.\n\ntester: The tests pass.\n\n(sender not recorded): Unnamed words.",
     id: "mailbox",
-    origin: "Claude Code teammate researcher, tester",
+    origin: "Claude Code teammate researcher, tester, (sender not recorded)",
     role: "event",
     timestamp: AT,
   })
+})
+
+test("a teammate mailbox puts no message without a usable sender under the one teammate it names", () => {
+  const drawn = (...messages: readonly Record<string, unknown>[]) => {
+    const row = claudeTimelineRow(
+      native("mailbox", null, {
+        attachment: { messages, type: "teammate_mailbox" },
+        type: "attachment",
+      }),
+      SESSION,
+    )
+    return [row?.event?.origin, row?.event?.content]
+  }
+  const known = { from: "researcher", text: "The survey is done." }
+  for (const from of [undefined, 7, "", "not a name\nat all", "(sender not recorded)"]) {
+    expect(drawn(known, { from, text: "Unnamed words." })).toEqual([
+      "Claude Code teammate researcher, (sender not recorded)",
+      "researcher: The survey is done.\n\n(sender not recorded): Unnamed words.",
+    ])
+    expect(drawn({ from, text: "Unnamed words." })).toEqual([
+      "Claude Code teammate",
+      "Unnamed words.",
+    ])
+  }
+  expect(drawn(known, { ...known, text: "It is long." })).toEqual([
+    "Claude Code teammate researcher",
+    "The survey is done.\n\nIt is long.",
+  ])
 })
 
 for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as const) {
