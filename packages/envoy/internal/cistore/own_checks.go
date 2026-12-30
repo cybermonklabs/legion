@@ -91,6 +91,12 @@ func ownChecks(windowApp, botApp string, verifyApps []string, marksWindowAndBot 
 	}
 }
 
+// ownCheckName says whether name is the name of a check that Dispatch posts itself, whatever App a
+// store names for it.
+func ownCheckName(name string) bool {
+	return slices.ContainsFunc(ownChecks("", "", nil, false), func(rule ownCheck) bool { return slices.Contains(rule.names, name) })
+}
+
 func someApp(app string) []string {
 	if app == "" {
 		return nil

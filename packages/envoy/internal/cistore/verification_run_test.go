@@ -265,7 +265,7 @@ func TestAMarkedVerificationRunLeavesTheSnapshotAlone(t *testing.T) {
 		t.Fatalf("Dispatch's answer to the claim's request %d published %d settlements, want 1", h.request, h.pub.count())
 	}
 	sum := h.settlement(t)
-	if !slices.Equal(sum.Failed.Checks, []string{"merge-window"}) || slices.Contains(sum.FailingChecks, verificationName) {
+	if !slices.Equal(sum.Failed.Checks, []string{"merge-window"}) || slices.ContainsFunc(sum.FailingChecks, func(check FailingCheck) bool { return check.Name == verificationName }) {
 		t.Fatalf("the settlement fails %+v with failing checks %v; want only the window's failed run, not Dispatch verification", sum.Failed, sum.FailingChecks)
 	}
 	if !slices.Contains(sum.CheckRuns, CheckRunRef{Name: verificationName, ID: 4, Conclusion: "failure", AppID: 5341240}) {

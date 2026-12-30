@@ -31,7 +31,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
@@ -2046,7 +2045,13 @@ func (s *Store) reconcileAppRuns(st *State, name string, before Check) bool {
 	if !found {
 		return st.reconcileLegacyApps(name, before)
 	}
-	ownApp := func(app string) bool { return slices.Contains(rule.apps, app) }
+	return st.reconcileOwnAppRuns(name, before, rule.apps)
+}
+
+// reconcileOwnAppRuns keeps the runs by App of name, a check that Dispatch posts itself: it keeps
+// no run of apps, of the newest run's App or of the newest run's id, and no marked run.
+func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string) bool {
+	ownApp := func(app string) bool { return slices.Contains(apps, app) }
 	primary := st.Checks[name]
 	runs := st.ChecksByApp[name]
 	changed := false
@@ -2495,7 +2500,11 @@ func MergeStates(states ...State) State {
 		}
 	}
 	for name := range merged.Runs {
-		merged.reconcileCIAppRuns(name, Check{}, "")
+		if ownCheckName(name) {
+			merged.reconcileOwnAppRuns(name, Check{}, nil)
+		} else {
+			merged.reconcileLegacyApps(name, Check{})
+		}
 	}
 	for name, check := range merged.Checks {
 		if !contracts.NamesCIOK(name) {
