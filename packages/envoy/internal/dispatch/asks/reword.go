@@ -45,7 +45,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	if err != nil {
 		return Ask{}, nil, fmt.Errorf("encode an ask's options: %w", err)
 	}
-	previous := model.NewAskEditPrevious(current.ask)
+	previous := current.ask.Previous()
 	next := current
 	next.ask.QuestionRef = wording.QuestionRef
 	next.ask.Question, next.ask.Options = wording.Question, wording.Options
@@ -81,7 +81,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 			return Ask{}, nil, err
 		}
 	}
-	payload := model.NewAskEditEventPayload(ask, previous, who, changes, current.scope)
+	payload := model.NewAskEditEventPayload(ask.Wire(), previous, who, changes, current.scope)
 	if wording.Rewrite != nil {
 		payload.Rewrite, payload.Quiet = wording.Rewrite, true
 	}

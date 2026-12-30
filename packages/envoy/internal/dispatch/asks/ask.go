@@ -3,6 +3,7 @@ package asks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,8 +16,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Ask is a stored ask, with the documents that scanPlaced reads beside it.
-type Ask = model.Ask
+// Ask is a stored ask, with what this package reads beside its row. It has the fields of model.Ask in
+// the same order, so that Wire can convert it, and no JSON names, so that it refuses to be encoded or
+// decoded. Its AnchorPosition stays empty: the route that reads one ask sets it on the wire form.
+type Ask struct {
+	ID              string
+	IssueKey        *string
+	ArtifactID      *string
+	BlockID         *string
+	BlockArtifactID *string
+	AnchorArtifact  *model.AskAnchorArtifact
+	BlockArtifact   *model.AskBlockArtifact
+	Author          model.Actor
+	Kind            string
+	Question        string
+	QuestionRef     *model.AskQuestionRef
+	Options         []model.AskOption
+	Multiple        bool
+	Urgency         string
+	Anchor          *model.Anchor
+	model.AnchorPosition
+	State             string
+	Answer            *model.AskAnswer
+	Resolution        *model.AskResolution
+	OpenedEventID     *int64
+	CreatedAt         time.Time
+	ReferencedByCount *int
+	Revision          int
+	EditedAt          *string
+	Approval          *model.AskApproval
+	ApprovalArtifact  *model.AskAnchorArtifact
+	AskedOf           *string
+	AskedOfBy         *string
+	AskedOfAt         *time.Time
+	WaitingOn         string
+	WaitingOnPerson   string
+	Scope             model.TextScope
+	Rewrite           *model.TextRewrite
+}
+
+// Wire is the ask as answers and stored events carry it.
+func (a Ask) Wire() model.Ask { return model.Ask(a) }
+
+var errNoJSONForm = errors.New("asks.Ask has no JSON form: use Wire")
+
+// MarshalJSON refuses an ask that is not in its wire form.
+func (Ask) MarshalJSON() ([]byte, error) { return nil, errNoJSONForm }
+
+// UnmarshalJSON refuses an ask that is not in its wire form.
+func (*Ask) UnmarshalJSON([]byte) error { return errNoJSONForm }
+
+// Previous is what the ask asks as it stands, as the record of an edit keeps it.
+func (a Ask) Previous() model.AskEditPrevious {
+	return model.AskEditPrevious{Question: a.Question, Options: a.Options, Multiple: a.Multiple, Urgency: a.Urgency}
+}
 
 // IDOf returns the id of an ask that a request names, spelled as every other place spells it, or
 // false for a text that is no id. PostgreSQL finds a row by an id in capitals too, but the graph and
