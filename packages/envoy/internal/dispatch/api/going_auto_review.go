@@ -50,9 +50,10 @@ var goingAutoReviewClasses = map[goingtools.WriteClass]bool{
 // autoReviewOptIn is the one place the gate learns whether a row's write may run in Auto-review:
 // "" when it may go on to the judgment, else the reason it waits for the person. Today it reads the
 // row's operation binding: an operation marked AlwaysAsks, a write that carries text and a write
-// class outside field, link, claim and plain create wait. A route's own declaration of whether it
-// may run in Auto-review replaces this function; nothing else in the gate reads the bindings.
-func autoReviewOptIn(row goingplan.Row) string {
+// class outside field, link, claim and plain create wait, so a row of any other class, such as a
+// route call, waits. A route's own declaration of whether it may run in Auto-review replaces this
+// method's body; nothing else in the gate reads the bindings.
+func (s *server) autoReviewOptIn(row goingplan.Row) string {
 	tool, _ := goingtools.Lookup(row.Tool)
 	return autoReviewBindingOptIn(tool, row)
 }
@@ -479,7 +480,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 	reviews := make([]goingplan.RowReview, len(plan.Rows))
 	var candidates []int
 	for i, row := range plan.Rows {
-		if reason := autoReviewOptIn(row); reason != "" {
+		if reason := a.s.autoReviewOptIn(row); reason != "" {
 			reviews[i] = reviewWaits(reason)
 			continue
 		}

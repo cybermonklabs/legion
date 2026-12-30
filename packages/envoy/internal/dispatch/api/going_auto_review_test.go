@@ -361,8 +361,9 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 
 // TestAutoReviewWaitsForEveryOperationThatAlwaysAsks: an operation marked AlwaysAsks, a document
 // edit, a class that writes text, a create with text and a class no rule names always wait; a
-// field change and a plain create go on to the judgment. autoReviewOptIn, the one function the gate
-// reads, gives a row the answer of its operation's binding.
+// field change and a plain create go on to the judgment. autoReviewOptIn, the one method the gate
+// reads, gives a row the answer of its operation's binding, and a row of a class no binding has,
+// such as a route call, waits.
 func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 	t.Parallel()
 	field := goingplan.Row{Class: goingtools.Field, Arguments: json.RawMessage(`{"issue":"FERRY-1","title":"x"}`)}
@@ -384,14 +385,18 @@ func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
+	s := &server{}
 	for name, want := range map[string]string{"dispatch_issue_update": "", "dispatch_suggest": reviewAlwaysWaits, "dispatch_doc_edit": reviewAlwaysWaits} {
 		tool, found := goingtools.Lookup(name)
 		if !found {
 			t.Fatalf("no operation %s", name)
 		}
-		if got := autoReviewOptIn(goingplan.Row{Tool: name, Class: tool.Class, Arguments: field.Arguments}); got != want {
+		if got := s.autoReviewOptIn(goingplan.Row{Tool: name, Class: tool.Class, Arguments: field.Arguments}); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
+	}
+	if got := s.autoReviewOptIn(goingplan.Row{Tool: "dispatch", Class: "call", Arguments: json.RawMessage(`{"method":"PATCH","path":"/api/v2/issues/FERRY-1"}`)}); got != reviewAlwaysWaits {
+		t.Errorf("a route call: %q, want %q", got, reviewAlwaysWaits)
 	}
 }
 
