@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -64,6 +65,79 @@ func answerUntilQuiet(conn net.Conn, keepAlive, slowRead time.Duration) {
 		time.Sleep(slowRead)
 		fmt.Fprint(conn, "\n")
 		_ = request.Body.Close()
+	}
+}
+
+// A statement can be an INSERT, so a failed one goes to ClickHouse once, and its caller decides about
+// another try. The statement before it leaves a connection that a client could keep, since Go sends a
+// request again by itself only on a kept one. Controls: a client that asks again after an error fails
+// here, and so does one that keeps its connections and marks its statements as safe to repeat.
+func TestAFailedStatementIsSentOnce(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]struct {
+		answer   func(net.Conn)
+		patience time.Duration
+		after    time.Duration
+	}{
+		"the connection ends before the answer": {answer: func(conn net.Conn) { _ = conn.Close() }},
+		"the connection ends inside the answer": {answer: func(conn net.Conn) {
+			fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n1")
+			_ = conn.Close()
+		}},
+		"no answer within the client's limit": {answer: func(net.Conn) {}, after: 6 * time.Minute},
+		"the caller gives up":                 {answer: func(net.Conn) {}, patience: time.Second, after: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const insert = "INSERT INTO facts VALUES (1)"
+				var sent atomic.Int32
+				client := NewClient("http://store.example.invalid:8123", Login{User: "job"})
+				transport := client.http.Transport.(*http.Transport)
+				transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+					near, far := net.Pipe()
+					go func() {
+						requests := bufio.NewReader(far)
+						for {
+							request, err := http.ReadRequest(requests)
+							if err != nil {
+								return
+							}
+							if statement, err := io.ReadAll(request.Body); err == nil && string(statement) == insert {
+								sent.Add(1)
+								broken.answer(far)
+								continue
+							}
+							fmt.Fprint(far, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n1\n")
+						}
+					}()
+					return near, nil
+				}
+				defer transport.CloseIdleConnections()
+				ask := func() {
+					t.Helper()
+					if answer, err := client.Query(t.Context(), "SELECT 1"); err != nil || answer != "1\n" {
+						t.Fatalf("a sound statement = %q, %v", answer, err)
+					}
+				}
+				ask()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if broken.patience > 0 {
+					time.AfterFunc(broken.patience, cancel)
+				}
+				asked := time.Now()
+				err := client.Exec(ctx, insert)
+				if waited := time.Since(asked); err == nil || waited != broken.after {
+					t.Fatalf("the broken statement ended after %s with %v, want an error after %s", waited, err, broken.after)
+				}
+				synctest.Wait()
+				if got := sent.Load(); got != 1 {
+					t.Fatalf("ClickHouse read the statement %d times, want once", got)
+				}
+				ask()
+			})
+		})
 	}
 }
 
