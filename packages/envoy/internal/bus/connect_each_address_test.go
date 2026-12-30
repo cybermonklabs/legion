@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -165,4 +167,57 @@ func TestConnectionChangesLeaveTheBussOwnCallbacks(t *testing.T) {
 	options.ReconnectedCB(nil)
 	require.Equal(t, []string{"up", "connected", "down: " + nats.ErrStaleConnection.Error(), "disconnected",
 		"down: " + nats.ErrAuthorization.Error(), "retry failed", "up", "reconnected"}, called)
+}
+
+func TestAConnectWithNoFirstRoundLeavesEachTryToTheBackground(t *testing.T) {
+	t.Parallel()
+	_, accepting := testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
+	for _, kinds := range [][]string{nil, {"ends"}} {
+		prepare := func(t *testing.T) (urls []string, redial func(), options []DialOption, logged *logtest.Buffer) {
+			t.Helper()
+			held := make(chan struct{})
+			redial = sync.OnceFunc(func() { close(held) })
+			t.Cleanup(redial)
+			urls, _ = fakeServers(t, kinds...)
+			logged = &logtest.Buffer{}
+			return append(urls, accepting), redial, []DialOption{
+				WithConnectInBackground(), WithFirstRound(false), WithCredential(nats.UserInfo("service", "service"), nil),
+				WithLogger(slog.New(slog.NewTextHandler(logged, nil))),
+				WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }),
+			}, logged
+		}
+		name := strings.Join(append(slices.Clone(kinds), "accepts"), ",")
+		t.Run("Dial/"+name, func(t *testing.T) {
+			t.Parallel()
+			urls, redial, options, _ := prepare(t)
+			changes := make(chan error, 1000)
+			conn, err := Dial("service", urls, func(string) (string, bool) { return "", false },
+				append(options, WithConnectionChanges(func(_ bool, err error) { changes <- err }))...)
+			require.NoError(t, err)
+			t.Cleanup(conn.Close)
+			require.False(t, conn.IsConnected(), "the connect tried a server before it returned")
+			redial()
+			for range kinds {
+				err := testwait.Receive(t, "the error of the server that ends each connection", changes)
+				require.Error(t, err)
+				require.NotErrorIs(t, err, errNotDialled)
+			}
+			require.NoError(t, testwait.Receive(t, "the connection", changes))
+		})
+		t.Run("Connect/"+name, func(t *testing.T) {
+			t.Parallel()
+			urls, redial, options, logged := prepare(t)
+			connectOptions := []ConnectOption{WithName("service"), WithEnvironment(func(string) (string, bool) { return "", false })}
+			for _, option := range options {
+				connectOptions = append(connectOptions, option)
+			}
+			client, err := Connect(urls, connectOptions...)
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
+			require.False(t, client.Conn.IsConnected(), "the connect tried a server before it returned")
+			redial()
+			logtest.AwaitLogged(t, logged, "the connection", "envoy nats connected")
+			require.Equal(t, len(kinds), strings.Count(logged.String(), "envoy nats reconnect attempt failed"), "the lines:\n%s", logged)
+		})
+	}
 }

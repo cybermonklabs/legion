@@ -75,7 +75,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			if err != nil {
 				return nil, err
 			}
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, append(options, bus.WithFirstRound(state.natsClient.Connected()))...)
 		}
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
@@ -126,7 +126,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				if err != nil {
 					return nil, err
 				}
-				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name))...)
+				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name), bus.WithFirstRound(state.natsClient.Connected()))...)
 			}
 			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)

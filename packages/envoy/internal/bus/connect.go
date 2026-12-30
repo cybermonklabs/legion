@@ -305,6 +305,7 @@ type connectCallbacks struct {
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
 	eachAddress  bool
+	noFirstRound bool
 	notConnected func(error)
 }
 
@@ -458,11 +459,20 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 		if callbacks.eachAddress {
 			next.IgnoreDiscoveredServers = true
-			if len(next.Servers) > 1 {
-				named := natsurl.Named(urls)
-				next.Servers = slices.Concat(named[1:], named[:1])
-				dial = skipDials(dial, len(urls)-1)
+		}
+		switch {
+		case callbacks.noFirstRound:
+			dial = skipDials(dial, len(next.Servers))
+			failed := next.ReconnectErrCB
+			next.ReconnectErrCB = func(nc *nats.Conn, err error) {
+				if !errors.Is(err, errNotDialled) {
+					failed(nc, err)
+				}
 			}
+		case callbacks.eachAddress && len(next.Servers) > 1:
+			named := natsurl.Named(urls)
+			next.Servers = slices.Concat(named[1:], named[:1])
+			dial = skipDials(dial, len(urls)-1)
 		}
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt
