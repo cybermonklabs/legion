@@ -35,7 +35,7 @@ const firstEditPastVersionSQL = `
 
 const pastEveryEdit = `9223372036854775807`
 
-type newestVersion struct {
+type versionWithEnd struct {
 	number   int
 	stored   string
 	stamp    *int
@@ -57,14 +57,14 @@ var newestVersionRead = `
 	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
 	order by v.number desc limit 1`
 
-func readNewestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (newest newestVersion, end int64, err error) {
+func readNewestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (newest versionWithEnd, end int64, err error) {
 	err = tx.QueryRow(ctx, newestVersionRead, artifactID).
 		Scan(&newest.number, &newest.stored, &newest.stamp, &newest.declared, &newest.indexed, &end)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return newestVersion{}, 0, nil
+		return versionWithEnd{}, 0, nil
 	}
 	if err != nil {
-		return newestVersion{}, 0, fmt.Errorf("read the newest version of %s and its end: %w", artifactID, err)
+		return versionWithEnd{}, 0, fmt.Errorf("read the newest version of %s and its end: %w", artifactID, err)
 	}
 	return newest, end, nil
 }
@@ -88,7 +88,7 @@ func refusesStoredEdits(err error) bool {
 }
 
 func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (versionDocument, bool, error) {
-	var newest newestVersion
+	var newest versionWithEnd
 	loaded, err := s.persistence.pgVersioned().loadDocumentThrough(ctx, artifactID, func(ctx context.Context, tx pgx.Tx) (end int64, err error) {
 		newest, end, err = readNewestVersion(ctx, tx, artifactID)
 		return end, err
@@ -115,7 +115,7 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 	return newest.documentOf(storable)
 }
 
-func (v newestVersion) documentOf(tree *pmdoc.Node) (versionDocument, bool, error) {
+func (v versionWithEnd) documentOf(tree *pmdoc.Node) (versionDocument, bool, error) {
 	markdown, blocks, err := documentMarkdownWithOffsets(tree)
 	if err != nil || !holdsRendering(v.stored, v.stamp, v.declared, markdown) {
 		return versionDocument{}, false, err
