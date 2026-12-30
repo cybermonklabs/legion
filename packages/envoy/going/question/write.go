@@ -349,6 +349,9 @@ func (a *answer) check(text string) string {
 			return fmt.Sprintf("it writes the number %d, which is in no fact, no item and not in the question.", number)
 		}
 	}
+	if len(a.blocks) > 0 && strings.Contains(strings.ToLower(text), "one sentence") {
+		return "it tells how the answer is written: write the answer alone."
+	}
 	if len(a.blocks) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer under the " + blockWords(a.blocks[0].Kind) + " Dispatch drew from what it read: answer from the rows in it."
 	}

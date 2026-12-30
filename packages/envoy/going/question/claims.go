@@ -14,7 +14,8 @@ import (
 
 const (
 	claimAsk      = "numbers"
-	claimWrong    = 0.1
+	claimOther    = "other"
+	claimSure     = 0.75
 	claimsAsked   = 32
 	passagesHeld  = 12
 	passageChars  = 600
@@ -38,11 +39,17 @@ type source struct {
 	sentences []string
 }
 
+var claimJudgments = map[string]string{
+	"same":     "each number is for the same thing in `held` as in `says`",
+	claimOther: "`held` gives a number of `says` for something else, or gives another number for the same thing",
+	"unclear":  "`held` does not show what a number of `says` counts or measures",
+}
+
 // unsupported says which sentence of the answer gives a number that the items give for something
 // else. The number itself is in some item, which check has made sure of; only the decision model
 // can tell what the number counts there. It judges each claim alone, since claims in one call
-// change each other's judgment, and only a sure no refuses one: a true claim that puts several
-// items together scores as low as 0.14.
+// change each other's judgment. Only a sure judgment refuses one: true sentences that also give
+// facts the passages leave out were judged to be for something else with up to 0.72.
 func (a *answer) unsupported(ctx context.Context, text string) (string, error) {
 	claims := a.claims(text)
 	for _, said := range claims[:min(len(claims), claimsAsked)] {
@@ -50,11 +57,16 @@ func (a *answer) unsupported(ctx context.Context, text string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		found, err := a.run.Decide(ctx, state, map[string]agentloop.Question{claimAsk: noul("Does `held` of claim 0 in `claims` say what `says` of that claim says, so that each number in `says` counts or measures the same thing as in `held`? Answer no when `held` gives the number for something else, or gives another number for that thing.")})
+		questions := map[string]agentloop.Question{claimAsk: choice(claimJudgments,
+			"What does `held` of claim 0 in `claims` give the numbers of `says` for? Judge the numbers alone, and not the other facts of `says`.")}
+		found, err := a.run.Decide(ctx, state, questions)
 		if err != nil {
 			return "", err
 		}
-		if found[claimAsk].Noul <= claimWrong {
+		if missed := misanswered(questions, found); missed != "" {
+			return "", fmt.Errorf("question: the decision model answered no %s", missed)
+		}
+		if judged := found[claimAsk]; judged.Choice == claimOther && judged.Confidence >= claimSure {
 			return fmt.Sprintf("it says %q, and no fact and no item gives that number for that. Write what they say, or leave it out.", said.Says), nil
 		}
 	}

@@ -72,15 +72,41 @@ func TestARowOfABlockIsToldApartFromTheRowsBesideIt(t *testing.T) {
 }
 
 func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
-	for noul, refused := range map[float64]bool{0.02: true, 0.07: true, 0.14: false, 0.45: false, 0.9: false} {
-		run := berthRun("[FERRY-7](1) has 3 sailings a day.")
+	for _, c := range []struct {
+		choice  string
+		sure    float64
+		refused bool
+	}{{claimOther, 0.96, true}, {claimOther, 0.75, true}, {claimOther, 0.72, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
+		run := &fakeRun{picks: map[string]string{claimAsk: c.choice}, sure: c.sure}
 		a := newAnswer(run, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
 		a.facts = []string{"FERRY-7 has 3 sailings a day."}
-		run.nouls = map[string]float64{claimAsk: noul}
 		refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day.")
-		if err != nil || (refusal != "") != refused {
-			t.Errorf("a claim judged %.2f gives the refusal %q, %v; want one: %v", noul, refusal, err, refused)
+		if err != nil || (refusal != "") != c.refused {
+			t.Errorf("a claim judged %s, %.2f sure, gives the refusal %q, %v; want one: %v", c.choice, c.sure, refusal, err, c.refused)
 		}
+	}
+}
+
+func TestAClaimThatTheModelDidNotJudgeIsNotTakenAsTrue(t *testing.T) {
+	a := newAnswer(&fakeRun{picks: map[string]string{claimAsk: "no such choice"}}, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+	a.facts = []string{"FERRY-7 has 3 sailings a day."}
+	if refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day."); err == nil {
+		t.Errorf("a judgment outside the choices is taken as one: the refusal is %q", refusal)
+	}
+}
+
+func TestAnAnswerUnderATableThatTellsHowItIsWrittenIsRefused(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "sub-issues by status", Now: noon})
+	const leaked = "A table is shown, so: one sentence describing it.\n\nThe table breaks the sub-issues down by status."
+	if refusal := a.check(leaked); refusal != "" {
+		t.Errorf("with no table shown the answer is refused: %q", refusal)
+	}
+	a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Sub-issues by status", Rows: []map[string]any{{"status": "todo", "issues": 8}}}}
+	if refusal := a.check(leaked); !strings.Contains(refusal, "how the answer is written") {
+		t.Errorf("an answer that tells how it is written is accepted: %q", refusal)
+	}
+	if refusal := a.check("The table breaks the sub-issues down by status."); refusal != "" {
+		t.Errorf("the answer alone is refused: %q", refusal)
 	}
 }
 

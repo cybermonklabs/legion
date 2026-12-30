@@ -65,7 +65,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 		for id, question := range asked.Questions {
 			answer := agentloop.Decision{Type: question.Type, Confidence: 1}
 			if question.Type == "noul" {
-				if slices.Contains(script.yes, id) || id == "numbers" {
+				if slices.Contains(script.yes, id) {
 					answer.Noul = 1
 				}
 				answers[id] = answer
@@ -76,7 +76,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 				t.Errorf("read the options of %s: %v", id, err)
 			}
 			answer.Choice = script.picks[id]
-			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open"} {
+			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open", "same"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
 				}

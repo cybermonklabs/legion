@@ -34,6 +34,7 @@ type fakeRun struct {
 	nouls    map[string]float64
 	picks    map[string]string
 	denied   string
+	sure     float64
 	asked    map[string]agentloop.Question
 	faults   []error
 	steps    map[int]string
@@ -74,8 +75,19 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 	}
 	for id, question := range questions {
 		answer := agentloop.Decision{Type: question.Type}
-		if question.Type == "noul" && (r.yes[id] || id == claimAsk && !r.denies(state)) {
+		if question.Type == "noul" && r.yes[id] {
 			answer.Noul = 1
+		}
+		if id == claimAsk {
+			answer.Choice, answer.Confidence = "same", 1
+			if r.denies(state) {
+				answer.Choice = claimOther
+			}
+			if picked := r.picks[id]; picked != "" {
+				answer.Choice, answer.Confidence = picked, r.sure
+			}
+			answers[id] = answer
+			continue
 		}
 		if noul, held := r.nouls[id]; held && question.Type == "noul" {
 			answer.Noul = noul
