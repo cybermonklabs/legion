@@ -91,7 +91,7 @@ func within(ctx context.Context, open func() (*conn, error)) (io.ReadWriteCloser
 				_ = late.viewer.Close()
 			}
 		}()
-		return nil, fmt.Errorf("acprelay: no connection to the agent in time: %w", ctx.Err())
+		return nil, fmt.Errorf("acprelay: the dial ended without an answer: %w", context.Cause(ctx))
 	}
 }
 

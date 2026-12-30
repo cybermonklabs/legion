@@ -29,6 +29,10 @@ type Dialer struct {
 	mu     sync.Mutex
 	links  []*link
 	closed bool
+	// life ends with Close, and with it each dial. closing are the connections that Close closes.
+	life    context.Context
+	end     context.CancelCauseFunc
+	closing sync.WaitGroup
 }
 
 // link is one connection to NATS. Its nc and err are there once ready is closed.
@@ -47,6 +51,9 @@ func (d *Dialer) Dial(ctx context.Context, session string) (io.ReadWriteCloser, 
 	if err != nil {
 		return nil, err
 	}
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	defer context.AfterFunc(d.life, func() { stop(context.Cause(d.life)) })()
 	return within(ctx, func() (*conn, error) {
 		back := context.AfterFunc(ctx, func() { d.count(l, 0, 1) })
 		viewer, err := l.dial(ctx, session)
@@ -65,22 +72,24 @@ func (d *Dialer) Dial(ctx context.Context, session string) (io.ReadWriteCloser, 
 	})
 }
 
-// Close ends every viewer. It returns when each connection is closed, and none waits for another.
+// Close ends every viewer and every dial. It returns when each connection is closed, and none waits for
+// another.
 func (d *Dialer) Close() {
 	d.mu.Lock()
-	links := d.links
-	d.links, d.closed = nil, true
-	d.mu.Unlock()
-	var all sync.WaitGroup
-	for _, l := range links {
-		all.Go(func() {
+	for _, l := range d.links {
+		d.closing.Go(func() {
 			<-l.ready
 			if l.err == nil {
 				l.nc.Close()
 			}
 		})
 	}
-	all.Wait()
+	if d.life != nil {
+		d.end(nats.ErrConnectionClosed)
+	}
+	d.links, d.closed = nil, true
+	d.mu.Unlock()
+	d.closing.Wait()
 }
 
 // take gives a viewer its place on a connection.
@@ -89,6 +98,9 @@ func (d *Dialer) take() (*link, error) {
 	defer d.mu.Unlock()
 	if d.closed {
 		return nil, nats.ErrConnectionClosed
+	}
+	if d.life == nil {
+		d.life, d.end = context.WithCancelCause(context.Background())
 	}
 	for _, l := range d.links {
 		if l.viewers < viewersEach && l.held <= 0 {

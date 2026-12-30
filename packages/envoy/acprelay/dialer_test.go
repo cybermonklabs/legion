@@ -164,33 +164,45 @@ func TestTheEndOfADialerDoesNotWaitForAConnectionThatComes(t *testing.T) {
 		}
 		return nats.Connect(url)
 	}}
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
+	dials := make(chan error, viewersEach)
 	for range viewersEach {
-		go func() { _, _ = d.Dial(ctx, session+"-0") }()
+		go func() {
+			_, err := d.Dial(t.Context(), session+"-0")
+			dials <- err
+		}()
 	}
 	<-asked
 	require.Eventually(t, func() bool { return d.of(0).viewers == viewersEach }, 10*time.Second, time.Millisecond)
 	viewer, err := d.Dial(t.Context(), session+"-0")
 	require.NoError(t, err)
 
-	closed := make(chan struct{})
-	go func() {
-		d.Close()
-		close(closed)
-	}()
-	ended := make(chan error, 1)
+	closed := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			d.Close()
+			closed <- struct{}{}
+		}()
+	}
 	go func() {
 		_, err := io.ReadAll(viewer)
-		ended <- err
+		dials <- err
 	}()
+	for range viewersEach + 1 {
+		select {
+		case err := <-dials:
+			require.Error(t, err)
+		case <-time.After(5 * time.Second):
+			close(may)
+			t.Fatal("a viewer or a dial waits for the connection that comes")
+		}
+	}
 	select {
-	case err := <-ended:
-		require.Error(t, err)
-	case <-time.After(5 * time.Second):
-		t.Error("the viewer waits for the connection that comes")
+	case <-closed:
+		t.Error("the end of the dialer is told before its connections are closed")
+	case <-time.After(50 * time.Millisecond):
 	}
 	close(may)
+	<-closed
 	<-closed
 }
 
