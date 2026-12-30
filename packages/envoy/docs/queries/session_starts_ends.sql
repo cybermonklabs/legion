@@ -5,6 +5,10 @@
 -- lines whose own timestamps lie in the window: their number.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
+-- The ends are a lower bound, so starts less ends is not the number of live sessions. A session
+-- whose registration lapsed has an end line only where a later delete of its consumer lands, and
+-- the line has the time of that delete. A session that registers again first, or whose consumer the
+-- server removes first, has no end line.
 
 SET TimeZone = 'UTC';
 

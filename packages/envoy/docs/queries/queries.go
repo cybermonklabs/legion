@@ -14,6 +14,9 @@
 //	  -cmd "SET VARIABLE window_start = TIMESTAMPTZ '2026-12-23T00:00:00Z'; SET VARIABLE window_end = TIMESTAMPTZ '2026-12-24T00:00:00Z'; SET VARIABLE entries = ['copy/*.json'];" \
 //	  -f webhooks.sql
 //
+// The measurement runs each file unchanged, with the DuckDB release that bazel/tools/pins.yaml
+// pins. The tests run that release and fail without it.
+//
 // Each input is JSON lines, one object a line. The read_json calls of a file name the top-level keys
 // that it reads, with their types; the file reads no other top-level key, and its text shows which
 // keys it takes out of jsonPayload and response. A time is an RFC 3339 string, read to the
@@ -52,6 +55,44 @@
 // 5 minutes before it. timestamp is the time that the program wrote in the line, and the window is
 // applied to it; receiveTimestamp, the time that Logging received it, is not read. severity is the
 // entry's, and jsonPayload holds the line's own keys.
+//
+// The programs write their lines and records to standard error. A program's marks and the
+// listener's process records each come every 60 seconds, so the 5 minutes on each side hold some of
+// both: an entry kept after the day bounds the tail of a lifetime that still runs, and one kept
+// before the day shows a loss at its start. The log store keeps an entry for 30 days, so the copy
+// is made within that time. Where the day of empty_instance.sql is not the measured day, it has a
+// copy of its own.
+//
+// # Census records
+//
+// The listener writes a record for each registration that its route's handler answers, for each
+// relay socket that opens or closes, every 60 seconds while its process runs, and at its stop. msg
+// is "envoy census record". Every record has kind; record_seq, its number in its lifetime, which
+// counts from 1 over every kind; replica, lifetime_id and lifetime_start, as a line has them; and
+// ts, its time, which no file reads. The other keys follow the kind:
+//   - registration: committed, false where the handler panicked before any status; status, only
+//     where committed; refusal_code and refusal_fields, only where a refusal names them; and body,
+//     decoded or undecoded. Only a decoded body gives session_id, plugin and plugin_version, each
+//     cut to 256 bytes; topics, the number of topics that the request names; resume, whether it
+//     carries a resume point; and client_instance_id_empty, whether its trimmed client instance id
+//     is empty.
+//   - relay_socket_opened: session_id and pairing, the socket's number in its lifetime.
+//   - relay_socket_closed: the same two, and ended_by: listener, with the code and reason of its
+//     close frame, or client_or_connection.
+//   - process: none.
+//   - stopping: shutdown_completed, whether every request had returned that was not hijacked;
+//     serves_relay_sockets; and relay_sockets_open, their number, only where it serves them.
+//
+// No record joins a connection to a registration: session_id names only the session, and pairing
+// joins only the two records of one socket in one lifetime.
+//
+// # Volume
+//
+// At the rates of December 2026, a day has about 6 to 7 million lines and 1.9 million registration
+// records, about 8 GiB, which costs about $4. The lines of the durable dispatch-ci come on top:
+// about 2 million, 2 GiB and $1. The GKE logging agent keeps up with 100 KiB a second on each node.
+// At ten times the load, the listeners of one node can pass that, and the agent can then drop
+// lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their limits.
 //
 // # stream: the read of the day's part of the stream
 //
@@ -136,6 +177,45 @@
 //
 // The flags only remove days. A head that registers just after midnight can flag the day before, and
 // a retired head or its delete marker can flag later ones.
+//
+// # Numbers that no file here reads
+//
+// The deliveries to ClickHouse are read from its table events.bus, one query for each subject,
+// since a query with no subject in its filter can pass the reader's limits:
+//
+//	SELECT DISTINCT MD5(body) FROM events.bus
+//	WHERE stream = 'ENVOY_NOTIFICATIONS' AND subject = {subject:String}
+//	  AND written_at >= {from:DateTime64(3, 'UTC')} AND written_at < {to:DateTime64(3, 'UTC')}
+//
+// The table holds no stream sequence and keeps a redelivered message as a second row. So a pair of
+// subject and body counts once in the day, and two messages with the same subject and body count
+// once. The subjects are those of the stream read that match the filters of
+// clickhouse-notifications.
+//
+// A subject with more than 50 MB or 25,000 messages is read in slices of written_at, and a body
+// that repeats across slices counts once. A query that fails a limit is halved, down to one minute.
+// A minute that still fails takes count() of its rows. Where that fails too, the minute takes the
+// subject's messages in the stream read above the durable's acknowledgement floor one read before
+// the last read before the minute, and up to its delivered sequence one read after the first read
+// after the minute. The report flags each minute read in one of these two ways, and the day's count
+// is then an upper bound.
+//
+// Two limits of this count. A pair whose earlier copy was written before the day can be missed: a
+// message that the durable's floor had passed by then is neither in the list of subjects nor in a
+// minute taken from the stream read. And the count holds only where the clocks of the reads and of
+// ClickHouse differ by less than one read, and where the durable's floor does not fall, as it can
+// after the stream loses data.
+//
+// Three numbers come from the servers' metrics and stream information:
+//   - Messages stored each minute: at each minute's end, max by (stream_name)(nats_stream_last_seq)
+//     for ENVOY_NOTIFICATIONS, less the highest value of every earlier minute, and never below 0.
+//     It is never a rate of one series and never a sum across copies, since each copy of the stream
+//     has a series of its own. A minute with no fresh sample is unread, and the next read minute's
+//     rise covers both. The first minute takes the minute before the window as its baseline. A
+//     stream made again or restored is missed, and so is a purge past its end.
+//   - Connections an hour: the rise of each server's nats_varz_total_connections. A reconnect is a
+//     new connection there, so the number holds both.
+//   - Writes to each key-value bucket: the rise of the last sequence of the bucket's stream.
 package queries
 
 import "embed"

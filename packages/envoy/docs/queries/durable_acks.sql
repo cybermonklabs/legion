@@ -13,6 +13,10 @@
 -- window before.
 -- A durable that writes no line, ClickHouse's reader's among them, has no row here: its count is
 -- its own record's, ClickHouse's for clickhouse-notifications.
+-- A durable that no running program reads has no row either.
+-- An `ack` does not say that the program applied the message: a program also acknowledges a message
+-- that it does not handle and, on some durables, one that it cannot decode. A GitHub job message
+-- counts on both `delivery-events` and `delivery-jobs`.
 
 SET TimeZone = 'UTC';
 
