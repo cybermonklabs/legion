@@ -152,8 +152,7 @@ var ListenerLogSignals = []LogSignal{
 			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
 			"the alarm clears after one five-minute period even if it is still missing. " +
 			"Run `envoy-infra buckets create --nats <hub> --bucket <bucket>` as a listener's NATS user " +
-			"(NATS_NKEY_SEED_FILE) or a user granted the bucket's create, " +
-			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
+			"(NATS_NKEY_SEED_FILE) or a user granted the bucket's create. Read %s for the bucket.",
 	},
 	{
 		alarm:  "interest-row-held",
