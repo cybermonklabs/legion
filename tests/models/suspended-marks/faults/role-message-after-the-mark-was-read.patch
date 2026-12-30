@@ -2,7 +2,7 @@ The role service reads the mark before it writes a message, and compares nothing
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
 @@ -423,7 +423,7 @@
-     tell({ ...x, seqs: x.seqs.set("roles", rev), roles: x.roles.set(op.s,
+     tell({ ...x, seqs: x.seqs.set("roles", rev), oldRoles: x.oldRoles.setBy(op.s, old => old.union(Set(x.roles.get(op.s)))), roles: x.roles.set(op.s,
        { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: 0, stores: 0, rev: rev }) }, op.s, "roles")
    }
 -  pure def compareRoles(x: World): World = lookAt(x, "R", x.scope)

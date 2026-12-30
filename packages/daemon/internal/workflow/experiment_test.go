@@ -117,7 +117,7 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 		Generation: 4, Status: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Planning)
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-reopened", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "a child", Parent: "LEGION-208", Rank: "V"}, declared, admissionStub{}); err != nil {
+		Title: "a child", Parent: "LEGION-208", Rank: "V", StatusChanged: true, PersonActor: "smoke"}, declared, admissionStub{}); err != nil {
 		t.Fatalf("reopen the recorded child: %v", err)
 	}
 

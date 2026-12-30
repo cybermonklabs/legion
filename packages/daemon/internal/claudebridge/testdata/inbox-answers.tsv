@@ -1,0 +1,177 @@
+plugin	where the first copy is	what comes	how the turn ends	its answer	the first copy's answer	the Stop's answer	Claude Code
+the new plugin	it was never at this bridge	nothing more	-	-	-	-	-
+the new plugin	it was never at this bridge	a later copy	-	-	-	-	gets an input
+the new plugin	it was never at this bridge	a later copy, and then a Stop	the turn of its own ends, interrupted	not_known	-	stopped [] []	-
+the new plugin	it was never at this bridge	a line with the same input	-	-	-	-	gets an input
+the new plugin	it was never at this bridge	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	it waits at the bridge	nothing more	-	-	-	-	-
+the new plugin	it waits at the bridge	a later copy	-	-	repeat_pending	-	-
+the new plugin	it waits at the bridge	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	repeat_pending	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	it waits at the bridge	a later copy, and then a Stop	the turn of its own ends	-	repeat_pending	nothing	gets an input
+the new plugin	it waits at the bridge	a later copy, and then a Stop	the three seconds of the Stop pass	-	repeat_pending	not_taken	-
+the new plugin	it waits at the bridge	a Stop	the turn of its own ends, interrupted	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	it waits at the bridge	a Stop	the turn of its own ends	-	-	nothing	gets an input
+the new plugin	it waits at the bridge	a Stop	the three seconds of the Stop pass	-	-	not_taken	-
+the new plugin	it waits at the bridge	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	it waits at the bridge	a Retry, with an input of its own	-	-	-	-	-
+the new plugin	Claude Code got it, and has said nothing	nothing more	-	-	-	-	gets an input
+the new plugin	Claude Code got it, and has said nothing	a later copy	-	-	repeat_pending	-	-
+the new plugin	Claude Code got it, and has said nothing	a later copy, and then a Stop	Claude Code queues message 1; Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	withdrawn	repeat_pending	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code got it, and has said nothing	a later copy, and then a Stop	the three seconds of the Stop pass	-	repeat_pending	not_taken	-
+the new plugin	Claude Code got it, and has said nothing	a Stop	Claude Code queues message 1; Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code got it, and has said nothing	a Stop	the three seconds of the Stop pass	-	-	not_taken	-
+the new plugin	Claude Code got it, and has said nothing	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code got it, and has said nothing	a Retry, with an input of its own	-	-	-	-	-
+the new plugin	Claude Code queued it	nothing more	-	-	-	-	gets an input
+the new plugin	Claude Code queued it	a later copy	-	-	repeat_pending	-	-
+the new plugin	Claude Code queued it	a later copy, and then a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	withdrawn	repeat_pending	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code queued it	a later copy, and then a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	not_known	repeat_pending	stopped [] []	-
+the new plugin	Claude Code queued it	a later copy, and then a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	not_known	repeat_pending	stopped [] []	-
+the new plugin	Claude Code queued it	a later copy, and then a Stop	Claude Code starts message 1; message 1 goes into the conversation, and Claude Code echoes it; the result says that message 1 ran	taken	repeat_pending	nothing	-
+the new plugin	Claude Code queued it	a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code queued it	a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	-	not_known	stopped [] []	-
+the new plugin	Claude Code queued it	a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	-	not_known	stopped [] []	-
+the new plugin	Claude Code queued it	a Stop	Claude Code starts message 1; message 1 goes into the conversation, and Claude Code echoes it; the result says that message 1 ran	-	taken	nothing	-
+the new plugin	Claude Code queued it	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code queued it	a Retry, with an input of its own	-	-	-	-	-
+the new plugin	Claude Code echoed it, and has not started it	nothing more	-	-	-	-	gets an input
+the new plugin	Claude Code echoed it, and has not started it	a later copy	-	-	repeat_pending	-	-
+the new plugin	Claude Code echoed it, and has not started it	a later copy, and then a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	withdrawn	repeat_pending	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code echoed it, and has not started it	a later copy, and then a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	not_known	repeat_pending	stopped [] []	-
+the new plugin	Claude Code echoed it, and has not started it	a later copy, and then a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	not_known	repeat_pending	stopped [] []	-
+the new plugin	Claude Code echoed it, and has not started it	a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code echoed it, and has not started it	a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	-	not_known	stopped [] []	-
+the new plugin	Claude Code echoed it, and has not started it	a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	-	not_known	stopped [] []	-
+the new plugin	Claude Code echoed it, and has not started it	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code echoed it, and has not started it	a Retry, with an input of its own	-	-	-	-	-
+the new plugin	Claude Code started it	nothing more	-	-	-	-	gets an input
+the new plugin	Claude Code started it	a later copy	-	-	repeat_pending	-	-
+the new plugin	Claude Code started it	a later copy, and then a Stop	the interrupted result names message 1 with no turn	not_known	repeat_pending	stopped [] []	-
+the new plugin	Claude Code started it	a later copy, and then a Stop	the interrupted result of message 1's turn names nobody	not_known	repeat_pending	stopped [] []	-
+the new plugin	Claude Code started it	a later copy, and then a Stop	the result of message 1's turn names nobody	not_known	repeat_pending	nothing	-
+the new plugin	Claude Code started it	a later copy, and then a Stop	message 1 goes into the conversation, and Claude Code echoes it; the interrupted result says that message 1 ran	taken	repeat_pending	stopped [] []	-
+the new plugin	Claude Code started it	a later copy, and then a Stop	the three seconds of the Stop pass; the interrupted result names message 1 with no turn	not_known	repeat_pending	not_taken	-
+the new plugin	Claude Code started it	a Stop	the interrupted result names message 1 with no turn	-	not_known	stopped [] []	-
+the new plugin	Claude Code started it	a Stop	the interrupted result of message 1's turn names nobody	-	not_known	stopped [] []	-
+the new plugin	Claude Code started it	a Stop	the result of message 1's turn names nobody	-	not_known	nothing	-
+the new plugin	Claude Code started it	a Stop	message 1 goes into the conversation, and Claude Code echoes it; the interrupted result says that message 1 ran	-	taken	stopped [] []	-
+the new plugin	Claude Code started it	a Stop	the three seconds of the Stop pass; the interrupted result names message 1 with no turn	-	not_known	not_taken	-
+the new plugin	Claude Code started it	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code started it	a Retry, with an input of its own	-	-	-	-	-
+the new plugin	it is in the conversation	nothing more	-	-	taken	-	gets an input
+the new plugin	it is in the conversation	a later copy	-	repeat_pending	-	-	-
+the new plugin	it is in the conversation	a later copy, and then a Stop	the interrupted result says that message 1 ran	repeat_pending	-	stopped [] []	-
+the new plugin	it is in the conversation	a later copy, and then a Stop	the result says that message 1 ran	repeat_pending	-	nothing	-
+the new plugin	it is in the conversation	a Stop	the interrupted result says that message 1 ran	-	-	stopped [] []	-
+the new plugin	it is in the conversation	a Stop	the result says that message 1 ran	-	-	nothing	-
+the new plugin	it is in the conversation	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	it is in the conversation	a Retry, with an input of its own	-	-	-	-	-
+the new plugin	it ran	nothing more	-	-	taken	-	gets an input
+the new plugin	it ran	a later copy	-	repeat_pending	-	-	-
+the new plugin	it ran	a later copy, and then a Stop	the turn of its own ends, interrupted	repeat_pending	-	stopped [] []	-
+the new plugin	it ran	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	it ran	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	its step ended without a word about it	nothing more	-	-	-	-	gets an input
+the new plugin	its step ended without a word about it	a later copy	-	-	repeat_pending	-	-
+the new plugin	its step ended without a word about it	a later copy, and then a Stop	the turn of its own ends, interrupted	not_known	repeat_pending	stopped [] []	-
+the new plugin	its step ended without a word about it	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	its step ended without a word about it	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	Claude Code cancelled it	nothing more	-	-	not taken	-	gets an input
+the new plugin	Claude Code cancelled it	a later copy	-	-	-	-	gets an input
+the new plugin	Claude Code cancelled it	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	Claude Code cancelled it	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code cancelled it	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	Claude Code cancelled it at a Stop	nothing more	-	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	gets an input
+the new plugin	Claude Code cancelled it at a Stop	a later copy	-	withdrawn	-	-	-
+the new plugin	Claude Code cancelled it at a Stop	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [] []	-
+the new plugin	Claude Code cancelled it at a Stop	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code cancelled it at a Stop	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	Claude Code echoed it, and cancelled it at a Stop	nothing more	-	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	gets an input
+the new plugin	Claude Code echoed it, and cancelled it at a Stop	a later copy	-	withdrawn	-	-	-
+the new plugin	Claude Code echoed it, and cancelled it at a Stop	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [] []	-
+the new plugin	Claude Code echoed it, and cancelled it at a Stop	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	Claude Code echoed it, and cancelled it at a Stop	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	a Stop left it unsaid	nothing more	-	-	not_known	stopped [] []	gets an input
+the new plugin	a Stop left it unsaid	a later copy	-	not_known	-	-	-
+the new plugin	a Stop left it unsaid	a later copy, and then a Stop	the turn of its own ends, interrupted	not_known	-	stopped [] []	-
+the new plugin	a Stop left it unsaid	a line with the same input	-	repeat_pending	-	-	-
+the new plugin	a Stop left it unsaid	a Retry, with an input of its own	-	-	-	-	gets an input
+the new plugin	a Stop took it out of the bridge's queue	nothing more	-	-	withdrawn	stopped [dispatch-0] [00000000-0000-4000-8000-000000000001]	-
+the new plugin	a Stop took it out of the bridge's queue	a later copy	-	withdrawn	-	-	-
+the new plugin	a Stop took it out of the bridge's queue	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [] []	-
+the new plugin	a Stop took it out of the bridge's queue	a line with the same input	-	-	-	-	gets an input
+the new plugin	a Stop took it out of the bridge's queue	a Retry, with an input of its own	-	-	-	-	gets an input
+today's plugin	it was never at this bridge	nothing more	-	-	-	-	-
+today's plugin	it was never at this bridge	a later copy	-	-	-	-	gets an input
+today's plugin	it was never at this bridge	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	it waits at the bridge	nothing more	-	-	-	-	-
+today's plugin	it waits at the bridge	a later copy	-	-	-	-	-
+today's plugin	it waits at the bridge	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	it waits at the bridge	a later copy, and then a Stop	the turn of its own ends	-	-	nothing	gets an input
+today's plugin	it waits at the bridge	a later copy, and then a Stop	the three seconds of the Stop pass	-	-	not_taken	-
+today's plugin	it waits at the bridge	a Stop	the turn of its own ends, interrupted	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	it waits at the bridge	a Stop	the turn of its own ends	-	-	nothing	gets an input
+today's plugin	it waits at the bridge	a Stop	the three seconds of the Stop pass	-	-	not_taken	-
+today's plugin	Claude Code got it, and has said nothing	nothing more	-	-	-	-	gets an input
+today's plugin	Claude Code got it, and has said nothing	a later copy	-	-	-	-	-
+today's plugin	Claude Code got it, and has said nothing	a later copy, and then a Stop	Claude Code queues message 1; Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code got it, and has said nothing	a later copy, and then a Stop	the three seconds of the Stop pass	-	-	not_taken	-
+today's plugin	Claude Code got it, and has said nothing	a Stop	Claude Code queues message 1; Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	Claude Code got it, and has said nothing	a Stop	the three seconds of the Stop pass	-	-	not_taken	-
+today's plugin	Claude Code queued it	nothing more	-	-	-	-	gets an input
+today's plugin	Claude Code queued it	a later copy	-	-	-	-	-
+today's plugin	Claude Code queued it	a later copy, and then a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code queued it	a later copy, and then a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code queued it	a later copy, and then a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code queued it	a later copy, and then a Stop	Claude Code starts message 1; message 1 goes into the conversation, and Claude Code echoes it; the result says that message 1 ran	withdrawn	taken	stopped [dispatch-0]	-
+today's plugin	Claude Code queued it	a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	Claude Code queued it	a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	Claude Code queued it	a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	Claude Code queued it	a Stop	Claude Code starts message 1; message 1 goes into the conversation, and Claude Code echoes it; the result says that message 1 ran	-	taken	nothing	-
+today's plugin	Claude Code echoed it, and has not started it	nothing more	-	-	taken	-	gets an input
+today's plugin	Claude Code echoed it, and has not started it	a later copy	-	-	-	-	-
+today's plugin	Claude Code echoed it, and has not started it	a later copy, and then a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	Claude Code echoed it, and has not started it	a later copy, and then a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	Claude Code echoed it, and has not started it	a later copy, and then a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	Claude Code echoed it, and has not started it	a Stop	Claude Code cancels message 1 before it starts it; the result names message 1 with no turn	-	-	stopped []	-
+today's plugin	Claude Code echoed it, and has not started it	a Stop	the interrupted result names message 1 with no turn, before any word that it is cancelled	-	-	stopped []	-
+today's plugin	Claude Code echoed it, and has not started it	a Stop	Claude Code starts message 1; the interrupted result names message 1 with no turn	-	-	stopped []	-
+today's plugin	Claude Code started it	nothing more	-	-	-	-	gets an input
+today's plugin	Claude Code started it	a later copy	-	-	-	-	-
+today's plugin	Claude Code started it	a later copy, and then a Stop	the interrupted result names message 1 with no turn	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code started it	a later copy, and then a Stop	the interrupted result of message 1's turn names nobody	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code started it	a later copy, and then a Stop	the result of message 1's turn names nobody	withdrawn	withdrawn	stopped [dispatch-0 dispatch-0]	-
+today's plugin	Claude Code started it	a later copy, and then a Stop	message 1 goes into the conversation, and Claude Code echoes it; the interrupted result says that message 1 ran	withdrawn	taken	stopped [dispatch-0]	-
+today's plugin	Claude Code started it	a later copy, and then a Stop	the three seconds of the Stop pass; the interrupted result names message 1 with no turn	-	not taken	not_taken	gets an input
+today's plugin	Claude Code started it	a Stop	the interrupted result names message 1 with no turn	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	Claude Code started it	a Stop	the interrupted result of message 1's turn names nobody	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	Claude Code started it	a Stop	the result of message 1's turn names nobody	-	not taken	nothing	-
+today's plugin	Claude Code started it	a Stop	message 1 goes into the conversation, and Claude Code echoes it; the interrupted result says that message 1 ran	-	taken	stopped []	-
+today's plugin	Claude Code started it	a Stop	the three seconds of the Stop pass; the interrupted result names message 1 with no turn	-	not taken	not_taken	-
+today's plugin	it is in the conversation	nothing more	-	-	taken	-	gets an input
+today's plugin	it is in the conversation	a later copy	-	-	-	-	-
+today's plugin	it is in the conversation	a later copy, and then a Stop	the interrupted result says that message 1 ran	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	it is in the conversation	a later copy, and then a Stop	the result says that message 1 ran	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	it is in the conversation	a Stop	the interrupted result says that message 1 ran	-	-	stopped []	-
+today's plugin	it is in the conversation	a Stop	the result says that message 1 ran	-	-	nothing	-
+today's plugin	it ran	nothing more	-	-	taken	-	gets an input
+today's plugin	it ran	a later copy	-	-	-	-	gets an input
+today's plugin	it ran	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	its step ended without a word about it	nothing more	-	-	not taken	-	gets an input
+today's plugin	its step ended without a word about it	a later copy	-	-	-	-	gets an input
+today's plugin	its step ended without a word about it	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	Claude Code cancelled it	nothing more	-	-	not taken	-	gets an input
+today's plugin	Claude Code cancelled it	a later copy	-	-	-	-	gets an input
+today's plugin	Claude Code cancelled it	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	Claude Code cancelled it at a Stop	nothing more	-	-	withdrawn	stopped [dispatch-0]	gets an input
+today's plugin	Claude Code cancelled it at a Stop	a later copy	-	-	-	-	gets an input
+today's plugin	Claude Code cancelled it at a Stop	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	Claude Code echoed it, and cancelled it at a Stop	nothing more	-	-	taken	stopped []	gets an input
+today's plugin	Claude Code echoed it, and cancelled it at a Stop	a later copy	-	-	-	-	gets an input
+today's plugin	Claude Code echoed it, and cancelled it at a Stop	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	a Stop left it unsaid	nothing more	-	-	withdrawn	stopped [dispatch-0]	gets an input
+today's plugin	a Stop left it unsaid	a later copy	-	-	-	-	gets an input
+today's plugin	a Stop left it unsaid	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-
+today's plugin	a Stop took it out of the bridge's queue	nothing more	-	-	withdrawn	stopped [dispatch-0]	-
+today's plugin	a Stop took it out of the bridge's queue	a later copy	-	-	-	-	gets an input
+today's plugin	a Stop took it out of the bridge's queue	a later copy, and then a Stop	the turn of its own ends, interrupted	withdrawn	-	stopped [dispatch-0]	-

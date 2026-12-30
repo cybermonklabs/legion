@@ -1056,7 +1056,7 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 type taskStreamGaps struct {
@@ -1120,11 +1120,10 @@ func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last u
 	if state.NumDeleted == 0 {
 		return false, nil
 	}
-	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
+	state, err = readDeletedSequences(ctx, stream)
 	if err != nil {
 		return false, err
 	}
-	state = info.State
 	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
 		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
 }
@@ -1238,5 +1237,5 @@ func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }

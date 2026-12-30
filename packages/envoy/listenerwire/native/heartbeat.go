@@ -71,8 +71,12 @@ type readServiceRecordWire struct {
 	Previous string `json:"previous,omitempty"`
 }
 
-func (r *recordReader) heartbeatID() string {
-	return r.matching("request_id", isRandomID, "32 lowercase hexadecimal characters")
+func (r *recordReader) requestID() string {
+	id := r.matching("request_id", isRandomID, "32 lowercase hexadecimal characters")
+	if r.failed() != nil {
+		return ""
+	}
+	return id
 }
 
 // DecodeHeartbeatRequest reads a heartbeat on the subject of the session sid. It ignores a field that
@@ -81,7 +85,7 @@ func (r *recordReader) heartbeatID() string {
 // wrong request names it.
 func DecodeHeartbeatRequest(raw []byte, sid string) (HeartbeatRequest, error) {
 	r := readRecord("heartbeat request", raw, 0)
-	request := HeartbeatRequest{RequestID: r.heartbeatID()}
+	request := HeartbeatRequest{RequestID: r.requestID()}
 	if err := r.failed(); err != nil {
 		return HeartbeatRequest{}, err
 	}
@@ -127,7 +131,7 @@ func EncodeHeartbeatRequest(request HeartbeatRequest) ([]byte, error) {
 // DecodeHeartbeatAnswer reads the answer to a heartbeat and ignores a field that it does not know.
 func DecodeHeartbeatAnswer(raw []byte) (HeartbeatAnswer, error) {
 	r := readRecord("heartbeat answer", raw, 0)
-	answer := HeartbeatAnswer{RequestID: r.heartbeatID()}
+	answer := HeartbeatAnswer{RequestID: r.requestID()}
 	if r.form("an answer", "result", "refusal") == "refusal" {
 		refusal := r.object("refusal", r.fields["refusal"])
 		answer.Refusal = &HeartbeatRefusal{Code: HeartbeatRefusalCode(refusal.matching("code", heartbeatRefusalCodePattern.MatchString, "one lowercase word of at most 64 bytes"))}

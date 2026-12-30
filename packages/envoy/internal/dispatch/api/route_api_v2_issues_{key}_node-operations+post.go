@@ -4,14 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
 			"create {kind: requirement|check, text, under, serves, fields}, text {node, text}, set {node, fields and/or serves}, " +
@@ -40,19 +41,19 @@ var _ = declareRow(func(s *server) routeRow {
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op. No event is appended and no delivery is sent.",
-		Handler:  s.writeNodeOperations,
-		Resource: "node-operations", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: nodeOperationsInput{}},
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).writeNodeOperations,
+		Resource: "node-operations", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: nodeOperationsWritten{},
-			Refusals: []routeAnswer{
-				{Status: http.StatusConflict, Body: nodeChangedBody{}},
-				{Status: http.StatusConflict, Body: requirementHasChecksBody{}},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
+				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeSourceIneligible, Code: apicode.NodeNeedsSource},
 			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
@@ -85,71 +86,45 @@ type nodeOperationsWritten struct {
 	Nodes []nodeOperationWritten `json:"nodes" nullable:"false"`
 }
 
-type nodeChangedBody struct {
-	Code            string `json:"code"`
-	Error           string `json:"error"`
-	Node            string `json:"node"`
-	CurrentRevision string `json:"current_revision"`
-}
-
-type requirementHasChecksBody struct {
-	Code   string   `json:"code"`
-	Error  string   `json:"error"`
-	Checks []string `json:"checks" nullable:"false"`
-}
-
-func writeNodeRefusal(w http.ResponseWriter, r *http.Request, refusal *conversationnodes.Refusal) {
-	switch refusal.Code {
-	case apicode.NodeChanged:
-		code, status := refusalPair(r, refusal.Code)
-		WriteJSON(w, status, nodeChangedBody{Code: code, Error: refusal.Detail, Node: refusal.Node, CurrentRevision: refusal.CurrentRevision})
-	case apicode.RequirementHasChecks:
-		code, status := refusalPair(r, refusal.Code)
-		WriteJSON(w, status, requirementHasChecksBody{Code: code, Error: refusal.Detail, Checks: refusal.Checks})
-	default:
-		writeError(w, r, refusal.Code, refusal.Detail)
-	}
-}
-
 func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	input := v2Body[nodeOperationsInput](r)
-	proving, _, ok := s.admittedCaller(w, r)
+	input := core.V2Body[nodeOperationsInput](r)
+	proving, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var writer model.Actor
 	if proving.Credential.Holds(model.ScopePerson) {
-		writer, ok = s.actingPerson(w, r)
+		writer, ok = s.ActingPerson(w, r)
 	} else {
-		writer, ok = s.requireActor(w, r, input.Actor)
+		writer, ok = s.RequireActor(w, r, input.Actor)
 	}
 	if !ok {
 		return
 	}
 	writer.Credential = proving.Credential
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	written, err := conversationnodes.Apply(ctx, tx, writer, key, input.Ops)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := nodeOperationsWritten{Nodes: make([]nodeOperationWritten, len(written))}
 	for index, node := range written {
 		answer.Nodes[index] = nodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }

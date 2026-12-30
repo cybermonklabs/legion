@@ -67,6 +67,32 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 	return applyFactsRaw(t, pool, engine)
 }
 
+type custodyResume struct{ records record.Store }
+
+type custodyStopNotice struct{ records record.Store }
+
+func (custody custodyStopNotice) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	stop, ok := fact.(intake.StopReached)
+	if !ok || stop.Seq <= 0 {
+		return intake.Result{}, nil
+	}
+	_, err := custody.records.HoldStopSeq(ctx, tx, stop.Issue, stop.By, stop.Seq)
+	return intake.Result{}, err
+}
+
+func (custody custodyResume) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok || move.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	issue, err := custody.records.Issue(ctx, tx, move.Key)
+	if err != nil || issue == nil || !authorizedStoppedTodo(*issue, move) || !issue.TodoClearsHold(move.Seq) {
+		return intake.Result{}, err
+	}
+	_, err = custody.records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
+}
+
 func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
 	documents := map[string]plan.Plan{}
 	return func(id string, fact intake.Fact) intake.Result {
@@ -77,7 +103,8 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
-		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, historicalPlanWriter{engine}, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact,
+			custodyResume{engine.store}, historicalPlanWriter{engine}, admissionStub{}, custodyStopNotice{engine.store})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
