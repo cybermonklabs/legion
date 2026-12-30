@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type repo struct {
@@ -2018,7 +2020,7 @@ func assertImplicitMergeConflicts(t *testing.T, r *repo, base, head string) {
 	cmd := exec.Command("git", "merge-tree", "--write-tree", "-z", "--name-only", "--", base, head)
 	cmd.Dir, cmd.Env = r.dir, r.env
 	out, err := cmd.Output()
-	if !exitOne(err) {
+	if !conflicts.ExitedOne(err) {
 		t.Fatalf("git merge-tree without an explicit base returned %v, %q; want a conflict", err, out)
 	}
 	merge, err := parseMergeTree(out, true)

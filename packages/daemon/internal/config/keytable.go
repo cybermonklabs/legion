@@ -346,6 +346,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        readCodexIssues,
 		},
 		{
+			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
+			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, `worker_backends` must name `claude` for each role listed, and the deployment must run under Kubernetes. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
+		},
+		{
 			Name: "role_config_files", Default: "no role-specific overlays are configured", RequiredBy: "no",
 			Description: "Oh My Pi settings overlays one role names and no other — a model fallback chain for the roles whose output a machine checks, say: each key a role, each value absolute paths that role's `PI_CONFIG_FILES` names after the overlays every role names, so each outranks those.",
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
@@ -357,7 +362,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "capabilities", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
-			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot, `legion state` and the controller's tick then show in the gap's place.",
+			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot and `legion state` then show in the gap's place.",
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
@@ -934,7 +939,7 @@ var nestedKeys = []memberGroup{
 		{Name: "wait_seconds", Default: "`5`", RequiredBy: "no",
 			Description: "The longest the guard waits, from 1 to 60 seconds, after the kills of a reading for the killed processes to exit; from their exit, or from the end of the wait where one has not exited, the guard ends the next process at a reading still at the mark where the reading has fallen since the kills or a process it may end has grown since them, and it stops for that rise once the wait has passed with neither."},
 		{Name: "interval_milliseconds", Default: "`100`", RequiredBy: "no",
-			Description: "How often, from 50 to 5000 milliseconds, the guard reads the pod's anonymous memory and the container's limit."},
+			Description: "How often, from 50 to 5000 milliseconds, the guard reads the pod's anonymous memory and the container's limit; far below `act_percent` it waits longer between two reads, up to 1 second."},
 	}},
 	{Path: kubernetesKey + ".memory_guard.controller_pod", Members: []member{
 		{Name: "enabled", Default: "`true`", RequiredBy: "no",
@@ -946,7 +951,7 @@ var nestedKeys = []memberGroup{
 		{Name: "wait_seconds", Default: "`1`", RequiredBy: "no",
 			Description: "The longest the controller's pod's guard waits, from 1 to 60 seconds, after the kills of a reading for the killed processes to exit; from their exit, or from the end of the wait where one has not exited, the guard ends the next process at a reading still at the mark where the reading has fallen since the kills or a process it may end has grown since them, and it stops for that rise once the wait has passed with neither."},
 		{Name: "interval_milliseconds", Default: "`100`", RequiredBy: "no",
-			Description: "How often, from 50 to 5000 milliseconds, the controller's pod's guard reads the pod's anonymous memory and the container's limit."},
+			Description: "How often, from 50 to 5000 milliseconds, the controller's pod's guard reads the pod's anonymous memory and the container's limit; far below `act_percent` it waits longer between two reads, up to 1 second."},
 	}},
 	{Path: answersKey, Members: []member{
 		{Name: "routes_file", Default: "none: a block that names a provider and no routes file is refused", RequiredBy: "when `providers` names a provider",

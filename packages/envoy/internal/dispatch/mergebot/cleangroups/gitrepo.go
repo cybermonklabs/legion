@@ -1,20 +1,18 @@
 package cleangroups
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type Repository struct {
@@ -42,8 +40,6 @@ var gitEnvironment = []string{
 	"GIT_COMMITTER_NAME=merge groups", "GIT_COMMITTER_EMAIL=merge-groups@example.com",
 	"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
 }
-
-const gitWaitDelay = 10 * time.Second
 
 func OpenRepository(ctx context.Context, dir string) (*Repository, error) {
 	abs, err := filepath.Abs(dir)
@@ -79,7 +75,7 @@ func (r *Repository) Close() error {
 func (r *Repository) copyPromisors(ctx context.Context) error {
 	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--includes", "--null", "--get-regexp",
 		`^(extensions\.partialclone|core\.repositoryformatversion|remote\..*\.(url|promisor|partialclonefilter))$`)
-	if exitOne(err) {
+	if conflicts.ExitedOne(err) {
 		return nil
 	}
 	if err != nil {
@@ -180,7 +176,7 @@ func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (
 		args = append(args, "--merge-base="+base)
 	}
 	out, err := r.run(ctx, nil, append(args, "--", ours, theirs)...)
-	conflicted := exitOne(err)
+	conflicted := conflicts.ExitedOne(err)
 	if err != nil && !conflicted {
 		return Merge{}, err
 	}
@@ -244,7 +240,7 @@ func (r *Repository) Files(ctx context.Context, treeish, dir string) ([]string, 
 
 func (r *Repository) ForkPoints(ctx context.Context, main, head string) ([]string, error) {
 	out, err := r.run(ctx, nil, "merge-base", "--all", "--", main, head)
-	if exitOne(err) && len(out) == 0 {
+	if conflicts.ExitedOne(err) && len(out) == 0 {
 		return nil, nil
 	}
 	if err != nil {
@@ -266,7 +262,7 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 	if err == nil {
 		return true, nil
 	}
-	if exitOne(err) {
+	if conflicts.ExitedOne(err) {
 		return false, nil
 	}
 	return false, err
@@ -314,7 +310,7 @@ func (r *Repository) sameEntry(ctx context.Context, a, b, path string) (bool, er
 	if err == nil {
 		return true, nil
 	}
-	if exitOne(err) {
+	if conflicts.ExitedOne(err) {
 		return false, nil
 	}
 	return false, err
@@ -381,45 +377,5 @@ func (r *Repository) run(ctx context.Context, stdin []byte, args ...string) ([]b
 }
 
 func runGit(ctx context.Context, dir string, env []string, stdin []byte, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitConfig), args...)...)
-	cmd.Dir = dir
-	cmd.Env = env
-	cmd.WaitDelay = gitWaitDelay
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return stdout.Bytes(), ctx.Err()
-		}
-		return stdout.Bytes(), &gitError{args: args, cause: err, message: strings.TrimSpace(stderr.String())}
-	}
-	return stdout.Bytes(), nil
-}
-
-type gitError struct {
-	args    []string
-	cause   error
-	message string
-}
-
-func (e *gitError) Error() string {
-	subcommand := ""
-	if len(e.args) > 0 {
-		subcommand = e.args[0] + " "
-	}
-	if e.message == "" {
-		return "git " + subcommand + e.cause.Error()
-	}
-	return "git " + subcommand + e.message
-}
-
-func (e *gitError) Unwrap() error { return e.cause }
-
-func exitOne(err error) bool {
-	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == 1
+	return conflicts.GitCommand{Dir: dir, Env: env, Config: gitConfig, Stdin: stdin}.Run(ctx, args...)
 }
