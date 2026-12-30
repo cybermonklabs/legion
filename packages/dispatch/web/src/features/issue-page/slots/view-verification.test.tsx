@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { useKeymapScope } from "../../shell/keymap";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { blockNodeId } from "../statement-rules";
@@ -98,6 +100,11 @@ function answerVerificationReads(
 const ISSUE_ROW = "[data-verification-body] [data-verification-issue]";
 const STATEMENT_ROW = `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(SPEC_SLUG, STATEMENT))}`;
 
+function IssueScope(): ReactNode {
+  useKeymapScope("issue");
+  return null;
+}
+
 test("an address naming a statement on the Verification view lands the focus on that statement's row once the reads have settled", async () => {
   answerVerificationReads();
   const address = `#b-${STATEMENT}`;
@@ -150,6 +157,7 @@ test("a row the reader moved to by key before the reads settled keeps the tab st
   answerVerificationReads([STATEMENT, second]);
   const messagesOut = Promise.withResolvers<[]>();
   spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  render(<IssueScope />);
   const view = drawStage(`#b-${second}`, { issue: verifiedIssue(), preset: "verification" });
   await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
   await user.keyboard("{ArrowDown}");
