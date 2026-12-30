@@ -71,10 +71,13 @@ type Loop struct {
 	// first look at both answers is kept. The numbers of marks are those of the store sightedIn.
 	sighted   map[native.MarkKeyName]sighting
 	sightedIn string
-	order     uint64
-	// unheard holds each answer that a look or the owner's reader has found and that nobody could judge, until a later try of
-	// it has succeeded. The reader brings each once, and a pass goes through no agent at rest.
-	unheard map[native.MarkKeyName]*unsaved
+	// lastAnswer is the last answer to a mark that this process has found at each key in the last two passes, whatever its number is. An
+	// answer that comes after a loss can have a lower one, and must not keep the older number for longer.
+	lastAnswer map[native.MarkKeyName]seen
+	order      uint64
+	// unheard holds, for each key, each answer that a look or the owner's reader has found and that nobody could judge, one for each
+	// mark, until a later try of it has succeeded. The reader brings each once, and a pass goes through no agent at rest.
+	unheard map[native.MarkKeyName][]*unsaved
 	// ended holds, for each session, each end by somebody else that this process has read, in that order, until the record is known to
 	// have it. The key can hold another value before that, which says nothing about the end.
 	ended map[string][]*unsaved
@@ -128,13 +131,9 @@ func (n *note) about(markID, store string) *marks.Found {
 	return &n.found
 }
 
-// sighting is the newest number of one key. answer is the last answer to a mark that was found there, whatever its number, and
-// order the place of that.
 type sighting struct {
 	revision uint64
 	at       time.Time
-	answer   marks.Found
-	order    uint64
 }
 
 type write struct {
@@ -160,7 +159,7 @@ func New(keys Keys, records Records, options Options) *Loop {
 		options.Stalled = func(string, *markstore.Behind) {}
 	}
 	l := &Loop{keys: keys, records: bounded{records}, options: options, mayRestart: true, next: map[string]string{}, turns: map[string]chan struct{}{},
-		first: map[native.MarkKeyName]note{}, sighted: map[native.MarkKeyName]sighting{}, unheard: map[native.MarkKeyName]*unsaved{}, ended: map[string][]*unsaved{}, refused: map[string]note{}, written: map[string]write{}}
+		first: map[native.MarkKeyName]note{}, sighted: map[native.MarkKeyName]sighting{}, lastAnswer: map[native.MarkKeyName]seen{}, unheard: map[native.MarkKeyName][]*unsaved{}, ended: map[string][]*unsaved{}, refused: map[string]note{}, written: map[string]write{}}
 	return l
 }
 
@@ -324,6 +323,7 @@ func (l *Loop) pass(ctx context.Context) error {
 		return first.left != nil && time.Since(first.at) >= 2*l.options.PassEvery
 	})
 	maps.DeleteFunc(l.sighted, func(_ native.MarkKeyName, last sighting) bool { return time.Since(last.at) >= 2*l.options.PassEvery })
+	maps.DeleteFunc(l.lastAnswer, func(_ native.MarkKeyName, last seen) bool { return time.Since(last.began) >= 2*l.options.PassEvery })
 	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
 	l.mu.Unlock()
 	failures := []error{err}
@@ -356,9 +356,11 @@ func (l *Loop) hearsAgain(ctx context.Context, began time.Time) error {
 			due[session] = nil
 		}
 	}
-	for key, answer := range l.unheard {
-		if answer.tried.Before(began) {
-			due[key.Session] = append(due[key.Session], answer)
+	for key, answers := range l.unheard {
+		for _, answer := range answers {
+			if answer.tried.Before(began) {
+				due[key.Session] = append(due[key.Session], answer)
+			}
 		}
 	}
 	l.mu.Unlock()
@@ -380,7 +382,9 @@ func (l *Loop) hearsAgain(ctx context.Context, began time.Time) error {
 	})
 }
 
-// isUnheard keeps look, an answer that this process has just tried. A value that is no answer to a mark takes the place of none that is.
+// isUnheard keeps look, an answer that this process has just tried, beside those to other marks. A server can be behind: so one that
+// says that nothing waits never takes the place of one to the same mark that says more, and a value that is no answer to a mark is
+// kept only where nothing else is.
 func (l *Loop) isUnheard(look seen) {
 	if look.Key.Kind == native.MarkKindMark {
 		return
@@ -388,21 +392,42 @@ func (l *Loop) isUnheard(look seen) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := native.MarkKeyName{Kind: look.Key.Kind, Session: look.Key.Session}
-	_, isAnswer := marks.AnsweredMark(key.Kind, look.Data)
-	switch last := l.unheard[key]; {
-	case isAnswer, last == nil && look.Data != nil:
-		l.unheard[key] = &unsaved{look, time.Now()}
-	case last != nil:
+	kept := l.unheard[key]
+	for _, last := range kept {
 		last.tried = time.Now()
 	}
+	id, isAnswer := marks.AnsweredMark(key.Kind, look.Data)
+	if look.Data == nil || !isAnswer && len(kept) > 0 {
+		return
+	}
+	at := slices.IndexFunc(kept, func(last *unsaved) bool {
+		of, _ := marks.AnsweredMark(key.Kind, last.Data)
+		return of == id
+	})
+	switch {
+	case at < 0:
+		l.unheard[key] = append(kept, &unsaved{look, time.Now()})
+	case !isNone(look.Look) || isNone(kept[at].Look):
+		kept[at] = &unsaved{look, time.Now()}
+	}
+}
+
+// isNone reports whether look has found an answer by which nothing waits.
+func isNone(look markstore.Look) bool {
+	answer, err := marks.DecodeAnswer(look.Key.Kind, look.Data)
+	return err == nil && answer.State == native.AnswerStateNone
 }
 
 // tries notes that answer was tried, and forgets it where that has succeeded. One that has come since stays.
 func (l *Loop) tries(answer *unsaved, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	answer.tried = time.Now()
-	if key := (native.MarkKeyName{Kind: answer.Key.Kind, Session: answer.Key.Session}); err == nil && l.unheard[key] == answer {
+	if answer.tried = time.Now(); err != nil {
+		return
+	}
+	key := native.MarkKeyName{Kind: answer.Key.Kind, Session: answer.Key.Session}
+	left := slices.DeleteFunc(slices.Clone(l.unheard[key]), func(kept *unsaved) bool { return kept == answer })
+	if l.unheard[key] = left; len(left) == 0 {
 		delete(l.unheard, key)
 	}
 }
@@ -607,8 +632,10 @@ const standstillWaits = 3
 // standstill counts the waits that brought nothing although values were left. waits are those in a row at one place of the reader: last is
 // the number at which it stood, and created when it was made. A reader that goes on begins a new count, also below where it stood, as
 // one that was set back does. furthest is the highest number at which it has stood, and stood are all its waits there: what it brings
-// again before that number, once somebody has set it back, takes none of them away. isTold stays until it has nothing left to bring.
+// again before that number, once somebody has set it back or made it again, takes none of them away. They are waits in store, and the
+// numbers of another store begin a new count. isTold stays until it has nothing left to bring.
 type standstill struct {
+	store    string
 	last     uint64
 	created  time.Time
 	waits    int
@@ -628,6 +655,12 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 		if behind.Delivered != still.last || !behind.Created.Equal(still.created) {
 			still.last, still.created = behind.Delivered, behind.Created
 			l.goesOn(kind, still)
+		}
+		if behind.Store != "" {
+			if still.store != "" && still.store != behind.Store {
+				still.furthest, still.stood = 0, 0
+			}
+			still.store = behind.Store
 		}
 		still.waits++
 		if behind.Delivered > still.furthest {
@@ -874,14 +907,12 @@ func (l *Loop) sees(look markstore.Look) {
 	defer l.mu.Unlock()
 	key := native.MarkKeyName{Kind: look.Key.Kind, Session: look.Key.Session}
 	l.order++
-	last := l.sighted[key]
-	if look.Revision >= last.revision {
-		last.revision, last.at = look.Revision, time.Now()
+	if look.Revision >= l.sighted[key].revision {
+		l.sighted[key] = sighting{look.Revision, time.Now()}
 	}
 	if _, isAnswer := marks.AnsweredMark(key.Kind, look.Data); isAnswer && key.Kind != native.MarkKindMark {
-		last.answer, last.at, last.order = look.Found, time.Now(), l.order
+		l.lastAnswer[key] = seen{look, time.Now(), l.order}
 	}
-	l.sighted[key] = last
 	l.keepsEnd(look)
 }
 
@@ -896,11 +927,11 @@ func (l *Loop) isCurrent(look seen, left marks.Left, isWhole bool) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	is := func(kind string, found marks.Found, mayMiss bool) bool {
-		last := l.sighted[native.MarkKeyName{Kind: kind, Session: look.Key.Session}]
-		if last.order > look.order && !(last.answer.Revision == found.Revision && bytes.Equal(last.answer.Data, found.Data)) {
+		key := native.MarkKeyName{Kind: kind, Session: look.Key.Session}
+		if last := l.lastAnswer[key]; last.order > look.order && !(last.Revision == found.Revision && bytes.Equal(last.Data, found.Data)) {
 			return false
 		}
-		return found.Revision == 0 && mayMiss || found.Revision >= last.revision
+		return found.Revision == 0 && mayMiss || found.Revision >= l.sighted[key].revision
 	}
 	return is(native.MarkKindMark, look.Found, true) && is(native.MarkKindMail, left.Mail, !isWhole) && is(native.MarkKindRoles, left.Roles, !isWhole)
 }

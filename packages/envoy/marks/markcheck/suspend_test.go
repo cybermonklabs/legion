@@ -107,13 +107,16 @@ func TestSuspend3AFormerOwnersAnswerLandsBeforeTheNewOwners(t *testing.T) {
 	c.runs("a1")
 }
 
+// The owner ends the mark only after the refusal. Once it has, the new answer goes, and the store takes the old one.
 func TestSuspend3AFormerOwnersAnswerIsRefusedAfterTheNewOwners(t *testing.T) {
 	t.Parallel()
 	c := beginTakeover(t)
+	_, release := c.hold("owner-1 sets the mark of a1")
 	c.newAnswers()
 	c.says("a1", native.AnswerStateWaits)
 	c.formerAnswers()
 	c.isRefused(c.former)
+	release()
 	c.runs("a1")
 	require.Zero(t, c.owner.book.see("a1").frozen)
 }

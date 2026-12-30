@@ -506,11 +506,16 @@ func (r *rig) mark() native.Mark {
 
 func (r *rig) answers(kind string, answer native.Answer) {
 	r.Helper()
+	r.puts(keyOf(kind, session), r.answer(kind, answer))
+	synctest.Wait()
+}
+
+func (r *rig) answer(kind string, answer native.Answer) []byte {
+	r.Helper()
 	if kind == native.MarkKindMail && answer.State == native.AnswerStateNone {
 		answer.UpTo = &native.MailCopy{Copy: 7, Stores: older}
 	}
-	r.puts(keyOf(kind, session), r.encoded(answer))
-	synctest.Wait()
+	return r.encoded(answer)
 }
 
 func (r *rig) puts(key native.MarkKeyName, data []byte) {

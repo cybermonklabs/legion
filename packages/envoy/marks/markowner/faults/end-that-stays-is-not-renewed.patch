@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -925,7 +925,7 @@
+@@ -923,7 +923,7 @@
  }
  
  // goesSoon reports whether an end of the owner's has less than half of its time left.

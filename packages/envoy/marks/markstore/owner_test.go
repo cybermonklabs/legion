@@ -363,7 +363,7 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	var behind *markstore.Behind
 	require.ErrorAs(t, err, &behind)
 	require.WithinDuration(t, time.Now(), behind.Created, time.Minute)
-	require.Equal(t, markstore.Behind{Owner: owner, Stream: stream, Reader: topology.OwnerReaderName(owner), Pending: 1, Created: behind.Created}, *behind)
+	require.Equal(t, markstore.Behind{Owner: owner, Stream: stream, Reader: topology.OwnerReaderName(owner), Store: "identity-a", Pending: 1, Created: behind.Created}, *behind)
 
 	side := r.open(t)
 	require.NoError(t, r.js.DeleteStream(stream))

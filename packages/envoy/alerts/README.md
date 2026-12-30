@@ -65,7 +65,7 @@ No rule fires on a mark's age alone, since a long suspend is normal.
 
 An owner is a runtime that suspends agents, such as a Legion daemon.
 Its mark on a session says that the session's agent is suspended.
-The page of [`envoy-infra fanout marks`](../infra/docs/fanout-marks.md) has both commands below in full.
+`envoy-infra fanout marks end --help` and `envoy-infra fanout marks complete --help` say all that the two commands below do.
 
 ### envoy_marks_copy_unhandled_hour
 

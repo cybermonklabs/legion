@@ -2757,6 +2757,26 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 			require.Empty(r, r.stalled, name)
 		})
 	}
+	from := func(store string, made int64, numbers ...uint64) (waits []*markstore.Behind) {
+		for _, number := range numbers {
+			waits = append(waits, &markstore.Behind{Store: store, Pending: 3, Delivered: number, Created: time.Unix(made, 0)})
+		}
+		return waits
+	}
+	for name, row := range map[string]struct {
+		waits []*markstore.Behind
+		told  []uint64
+	}{
+		"it was made again in the same store":        {slices.Concat(from("one", 1, 9, 9), from("one", 2, 2, 9)), []uint64{9, caughtUp}},
+		"it was made again, and names no store":      {slices.Concat(from("one", 1, 9, 9), from("", 2, 2, 9)), []uint64{9, caughtUp}},
+		"its store was made again":                   {slices.Concat(from("one", 1, 9, 9), from("two", 2, 2, 9, 12)), nil},
+		"it stands still in a store that is new too": {slices.Concat(from("one", 1, 9, 9), from("two", 2, 5, 5), from("two", 3, 2, 5)), []uint64{5, caughtUp}},
+	} {
+		begins(t, func(r *rig) { r.behind = row.waits }, func(r *rig) {
+			r.after(5 * time.Minute)
+			require.Equal(r, row.told, r.stalled, name)
+		})
+	}
 	var advances []*markstore.Behind
 	for number := range uint64(200) {
 		advances = append(advances, at(number+1))

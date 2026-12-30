@@ -96,7 +96,8 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 // Once the agent runs, MarkID is the mark whose end the owner owes or has written. OpenID without an OpenStore is then the
 // other mark of the suspend, to which an answer can be left (Over, Owes): nobody writes that one again.
 //
-// What somebody else has ended: MarkEndedAs is the reason of that end, and the owner writes no mark again for this suspend.
+// What somebody else has ended: MarkEndedAs is the reason of that end, and the owner writes no mark again for this suspend. An
+// operator's stays until he is answered, whatever end is found after it: the owner owes him one with a reason of its own.
 // OperatorEndedAt is the time of the last end by an operator that the owner has answered. It stays over each later suspend.
 //
 // What the owner owes stays until its own proof is there, through every other change, a restart and a deletion among them:
@@ -160,10 +161,17 @@ func (a Agent) isOwedEnd() bool { return a.isMarkOwed() || len(a.OwedEnds) > 0 |
 
 func (a Agent) isMarkOwed() bool { return cmp.Or(a.MarkID, a.OpenID) != "" && !a.IsMarkOver }
 
+// isOperatorOwed reports whether the store has taken no end with a reason of the owner's own since an operator has ended a mark.
+func (a Agent) isOperatorOwed() bool { return a.MarkEndedAs == native.MarkEndOperator && !a.IsMarkOver }
+
 // withoutMark leaves out what the record holds of the last suspend and its mark, and keeps what is owed for others.
 func (a Agent) withoutMark() Agent {
-	return Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
+	without := Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
 		OwedEnds: a.OwedEnds, FoundID: a.FoundID, FoundNumber: a.FoundNumber, ReportID: a.ReportID, IsDeleted: a.IsDeleted}
+	if a.isOperatorOwed() {
+		without.MarkEndedAs = a.MarkEndedAs
+	}
+	return without
 }
 
 // Owes is the record of an agent that runs once an answer to the mark with id is left. The owner owes that end from then on.
@@ -263,13 +271,14 @@ func (f Found) isByAnother(end native.Mark) bool {
 }
 
 // Notes is the agent once the owner has found an end by somebody else under the key of its mark, whatever stands there by now. It is
-// started where that is the end of the present suspend. isNew is not set where found holds no such end, or one that the record has.
+// started where that is the end of the present suspend, also where the owner has written that end again and the record does not know it.
+// isNew is not set where found holds no such end, or one that the record has.
 func (a Agent) Notes(found Found, id string) (noted Agent, isNew bool) {
 	end, err := native.DecodeMark(found.Data)
-	if err != nil || !a.IsUnanswered(end) && !a.isNews(found, end) {
+	isOver := err == nil && a.State != AgentRunning && a.isEndedBy(end) && (a.MarkEndedAs == "" || a.IsUnanswered(end))
+	if err != nil || !isOver && !a.IsUnanswered(end) && !a.isNews(found, end) {
 		return a, false
 	}
-	isOver := a.State != AgentRunning && a.isEndedBy(end)
 	if noted = a.Ended(end, id); isOver {
 		noted = noted.Start()
 	}
@@ -334,7 +343,9 @@ func (a Agent) Ended(end native.Mark, id string) Agent {
 			}
 			return a.Hears()
 		}
-		a.MarkEndedAs = end.Reason
+		if !a.isOperatorOwed() {
+			a.MarkEndedAs = end.Reason
+		}
 	}
 	a.MarkID, a.OpenID, a.OpenStore = a.endOver(end, id), other, ""
 	a.IsMarkOver = false
@@ -445,7 +456,7 @@ func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
 		id = mark.ID
 	}
 	goes := Ending{EndGoes, id, reason}
-	isUnanswered := a.isMarkOwed() && a.MarkEndedAs == native.MarkEndOperator && !isOwnReason(mark.Reason)
+	isUnanswered := a.isOperatorOwed() && !isOwnReason(mark.Reason)
 	isSame := mark.State == native.MarkStateEnded && mark.ID == id && mark.Reason != native.MarkEndOperator && !a.owesEndOf(id) && !isUnanswered
 	if isKnown && (found.isByAnother(mark) || isSame) {
 		return Ending{EndGoes, mark.ID, mark.Reason}
@@ -496,7 +507,7 @@ func (a Agent) reasonOf(id string) string {
 // that one can still wait for its end.
 func (a Agent) Over(id, reason string) Agent {
 	own := cmp.Or(a.MarkID, a.OpenID)
-	isDebtAlone := a.MarkEndedAs == native.MarkEndOperator && !isOwnReason(reason)
+	isDebtAlone := a.isOperatorOwed() && !isOwnReason(reason)
 	if id != native.UndecodableMarkID && (own == "" || own == id) && !isDebtAlone {
 		if id == a.OpenID {
 			a.OpenID = ""

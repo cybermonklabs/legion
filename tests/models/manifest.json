@@ -2382,7 +2382,7 @@
         {
           "name": "bothWriteOneRepair",
           "kind": "witness",
-          "depths": ["ci"]
+          "depths": ["deep"]
         },
         {
           "name": "endAboutToBeLostUnsaved",
@@ -2815,8 +2815,7 @@
               "name": "checks",
               "part": "witness",
               "members": [
-                "givenUpBeforeItsMark",
-                "bothWriteOneRepair"
+                "givenUpBeforeItsMark"
               ]
             },
             {

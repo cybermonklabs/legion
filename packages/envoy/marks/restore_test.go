@@ -306,8 +306,9 @@ func (st *stage) others(s scene) (turns []turn) {
 		return &turns[len(turns)-1]
 	}
 	if s.isResting {
-		saves := add("that none is left is saved", func(to *scene) { to.record, to.isResting = is.Rest(), false })
-		if (s.mail != "" || s.roles != "") && !s.isBrought {
+		rests := is.Rest()
+		saves := add("that none is left is saved", func(to *scene) { to.record, to.isResting = rests, false })
+		if rests.IsAtRest() && (s.mail != "" || s.roles != "") && !s.isBrought {
 			saves.wrong = "the record comes to rest beside an answer that nobody brings any more"
 		}
 	}

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -819,7 +819,7 @@
+@@ -820,7 +820,7 @@
  
  // JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role
  // service's for native.MarkKindRoles. before is what it found in the look for which it was told ActLookAgain, else nil.
@@ -9,7 +9,7 @@
  	answer, err := DecodeAnswer(kind, found.Data)
  	if err == nil && a.State != AgentRunning && a.OpenID != "" && answer.ID == a.OpenID {
  		return ActMarked
-@@ -847,8 +847,8 @@
+@@ -848,8 +848,8 @@
  		switch {
  		case found.equal(kept):
  			return ActNone

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -79,6 +80,9 @@ type sleeper struct {
 	// isGone says that the servers have lost this mark, alone or with its store, and that its owner has not written it
 	// again since. The agent goes on sleeping. wasAnswered says that the mark had its answer then.
 	isGone, wasAnswered bool
+	// isDisputed says that nobody can tell whether the slice was allowed to remove that answer. Whether the mark is owed one is then left
+	// open, and nothing else.
+	isDisputed bool
 	// by is the owner of the slice that wrote the stored answer.
 	by *turn
 }
@@ -124,8 +128,9 @@ type world struct {
 	fails           string
 	turn            *turn
 	history, broken []string
-	// unqualified says why the check knows nothing of the order from some moment on. Such an order is neither clean nor broken.
-	unqualified string
+	// undecided is what nobody can judge: a write of the slice that its reads neither allow nor forbid, and the duty that it leaves open.
+	// Every other check goes on, also of that session. An order with one of these is not clean, and broken only by something else.
+	undecided []string
 }
 
 // turn is one owner of the slice, and what it remembers. A former one no longer reads the log.
@@ -156,12 +161,13 @@ func (w *world) says(format string, args ...any) {
 }
 
 func (w *world) breaks(format string, args ...any) {
-	if w.unqualified != "" {
-		w.says("set apart: "+format, args...)
-		return
-	}
 	w.broken = append(w.broken, fmt.Sprintf(format, args...))
 	w.says("BROKEN: "+format, args...)
+}
+
+func (w *world) leavesOpen(format string, args ...any) {
+	w.undecided = append(w.undecided, fmt.Sprintf(format, args...))
+	w.says("UNDECIDED: "+format, args...)
 }
 
 func (w *world) isDown(call string) error {
@@ -354,7 +360,7 @@ func (w *world) End(ctx context.Context, at markstore.Reading, reason string, wh
 			w.breaks("the mark of %s, set at %d, is ended, and no end follows its list", at.Session, s.setAt)
 		}
 		if stands := s.mark; stands.State == native.MarkStateStands && stands.ID == s.held.mark.ID && stands.ID != mark.ID {
-			s.wasAnswered, s.isGone, s.isLost = w.isAnswered(at.Session), true, true
+			s.wasAnswered, s.isDisputed, s.isGone, s.isLost = w.isAnswered(at.Session), false, true, true
 			w.says("the servers have given the number of %s to %s too", mark.ID, stands.ID)
 		}
 		number = w.end(at.Session, mark.ID, reason, when)
@@ -630,11 +636,12 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 		if at.Kind == native.MarkKindMail {
 			s.by = t
 			if isAllowed, _ := by.leaves.allows(removed.ID); data == nil && isAllowed {
-				s.wasAnswered = false
+				s.wasAnswered, s.isDisputed = false, false
 			}
 			isTooSoon, isUnsure := by.replacesTooSoon(displaced, data)
 			if isUnsure {
-				t.unqualified = "the reads of the end of the log at one moment disagree"
+				s.isDisputed = s.isDisputed || data == nil
+				t.leavesOpen("the answer of %s to %s goes for %q, and the reads of the end of the log at one moment disagree", at.Session, removed.ID, data)
 			}
 			if isTooSoon {
 				t.breaks("the answer of %s to %s goes for %q, and the slice has read no end of that mark or of its list", at.Session, removed.ID, data)
@@ -899,7 +906,7 @@ func (w *world) losesMark(session string) {
 	if s.held.number == 0 {
 		return
 	}
-	s.wasAnswered = w.isAnswered(session)
+	s.wasAnswered, s.isDisputed = w.isAnswered(session), false
 	if s.held.number == w.entries {
 		w.entries--
 	}
@@ -955,7 +962,8 @@ func (w *world) losesMarks() {
 	w.markStore, w.entries, w.highest = fmt.Sprintf("marks-%d", w.ids+1), 0, 0
 	for _, session := range w.names {
 		s := w.sleepers[session]
-		s.wasAnswered = w.isAnswered(session) || s.isGone && s.wasAnswered
+		isAnswered := w.isAnswered(session)
+		s.wasAnswered, s.isDisputed = isAnswered || s.isGone && s.wasAnswered, s.isDisputed && s.isGone && !isAnswered
 		s.held, s.before, s.isGone, s.isUnreadable = held{}, held{}, true, false
 	}
 	w.says("the store of marks is lost, and starts as %s", w.markStore)
@@ -1033,7 +1041,7 @@ func (w *world) losesAnswer(session string) {
 		w.bucket[at] = value
 		delete(w.before, at)
 		s := w.sleepers[session]
-		s.isLost, s.wasAnswered = true, false
+		s.isLost, s.wasAnswered, s.isDisputed = true, false, false
 		w.says("the servers lose the last answer of %s and bring back %s", session, value.Data)
 	}
 }
@@ -1152,7 +1160,9 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 	if w.sleeps(session) && (waits && (!isRecordDown || w.turn.newest[session] > answer.UpTo.Copy) || !isOwn || answer.UpTo.Stores != w.stores.Digest() || s.isUnreadable && !w.isSilent && within == untilReadAnew) {
 		fails("its agent sleeps on")
 	}
-	if s.isGone && s.wasAnswered && !s.isLost && !isAnswered && !hasEnded {
+	if isMissing := s.isGone && s.wasAnswered && !s.isLost && !isAnswered && !hasEnded; isMissing && s.isDisputed {
+		w.leavesOpen("%s calm: %s may be owed the answer that is gone", within, session)
+	} else if isMissing {
 		fails("its answer is gone, and its mark may stand")
 	}
 	if w.isSilent || s.isUnreadable {
@@ -1289,14 +1299,20 @@ func (w *world) changesUnheard() {
 
 func TestRandomOrders(t *testing.T) {
 	t.Parallel()
+	var broken, undecided atomic.Int64
+	t.Cleanup(func() {
+		t.Logf("%d orders from %d on: %d broken, and %d not broken with a write that nobody can judge", *worlds, *fromWorld, broken.Load(), undecided.Load())
+	})
 	for seed := *fromWorld; seed < *fromWorld+*worlds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				if w := lives(t, uint64(seed)); len(w.broken) > 0 {
+					broken.Add(1)
 					t.Errorf("%s\n%s", strings.Join(w.broken, "\n"), strings.Join(w.history[max(0, len(w.history)-120):], "\n"))
-				} else if w.unqualified != "" {
-					t.Skip("set apart, neither clean nor broken: " + w.unqualified)
+				} else if len(w.undecided) > 0 {
+					undecided.Add(1)
+					t.Skip("neither clean nor broken: " + strings.Join(w.undecided, "; "))
 				}
 			})
 		})
@@ -1375,23 +1391,51 @@ func TestTheCheckFindsARemovalAfterTheLogOfItsListIsLost(t *testing.T) {
 }
 
 // Two reads of the end of the log began at the moment in which the slice had the end of the list, and nobody knows which one is its own.
-// They name different logs. So the check says nothing of the removal, and does not take it for proven.
-func TestTheCheckSetsAWriteApartWhereReadsDisagree(t *testing.T) {
-	const id = "cccccccccccccccccccccccccccccccc"
-	synctest.Test(t, func(t *testing.T) {
-		w, at := checked(id)
-		answer, err := native.EncodeAnswer(native.Answer{ID: id, State: native.AnswerStateWaits, Since: time.Now()})
+// They name different logs. So the check leaves the write open, and with it whether the mark is still owed an answer. It judges
+// everything else, of this session and of the other one.
+func TestTheCheckLeavesOnlyAWriteOpenWhoseReadsDisagree(t *testing.T) {
+	const id, next = "cccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddd"
+	encoded := func(answer native.Answer) []byte {
+		data, err := native.EncodeAnswer(answer)
 		require.NoError(t, err)
-		w.bucket[mailOf("ses_a")], w.revision, w.isCalm = markstore.Value{Data: answer, Revision: 1}, 1, true
-		w.takesLong(func(time.Duration, time.Duration) bool { return true })
-		at.leaves["ses_a"] = &listEnd{ids: []string{id}, log: "log-0", reads: &logReads{logs: []string{"log-1", "log-0"}}}
-		mail, err := native.MailKey(owner, "ses_a")
-		require.NoError(t, err)
-		require.NoError(t, at.Write(t.Context(), mail, nil, 1))
-		require.NotEmpty(t, w.unqualified)
-		require.Empty(t, w.broken)
-		require.True(t, w.sleepers["ses_a"].wasAnswered)
-	})
+		return data
+	}
+	for name, row := range map[string]struct {
+		data              []byte
+		after             func(*world)
+		undecided, broken int
+	}{
+		"a removal": {undecided: 1},
+		"a removal, and the mark may be owed an answer": {after: func(w *world) { w.check(untilReadAnew, "ses_a", w.sleepers["ses_a"]) }, undecided: 2},
+		"a removal, and then one of the other session's answer that nothing allows": {after: func(w *world) {
+			b := w.sleepers["ses_b"]
+			b.isGone, b.wasAnswered, b.mark = true, true, native.Mark{State: native.MarkStateStands, ID: next}
+			w.check(untilReadAnew, "ses_b", b)
+		}, undecided: 1, broken: 1},
+		"nothing waits in its place, and a copy from before the mark does": {
+			data:      encoded(native.Answer{ID: next, State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: 1, Stores: strings.Repeat("a", 32)}}),
+			undecided: 1, broken: 1,
+		},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			w, at := checked(id)
+			w.bucket[mailOf("ses_a")], w.revision, w.isCalm = markstore.Value{Data: encoded(native.Answer{ID: id, State: native.AnswerStateWaits, Since: time.Now()}), Revision: 1}, 1, true
+			w.takesLong(func(time.Duration, time.Duration) bool { return true })
+			w.log = []entry{{kind: mailEntry, session: "ses_a", copy: 1}}
+			a := w.sleepers["ses_a"]
+			a.mark, a.isGone, a.setAt, a.setIn = native.Mark{State: native.MarkStateStands, ID: next}, true, 1, w.stores.Log
+			at.leaves["ses_a"] = &listEnd{ids: []string{id}, log: "log-0", reads: &logReads{logs: []string{"log-1", "log-0"}}}
+			mail, err := native.MailKey(owner, "ses_a")
+			require.NoError(t, err)
+			require.NoError(t, at.Write(t.Context(), mail, row.data, 1))
+			if row.after != nil {
+				row.after(w)
+			}
+			require.Len(t, w.undecided, row.undecided, name)
+			require.Len(t, w.broken, row.broken, name)
+			require.True(t, a.wasAnswered, name)
+		})
+	}
 }
 
 // A write is on its way on a number that the key no longer has. The servers bring that number back, with the answer to another mark.

@@ -737,10 +737,31 @@ func TestAnEndOfFanoutAnswersNoOperator(t *testing.T) {
 	require.Empty(t, record.OwedEnds)
 }
 
+func TestAnOperatorIsAnsweredAlsoWhereAnEndOfFanoutIsFoundAfterHis(t *testing.T) {
+	t.Parallel()
+	operators := native.Mark{ID: own, State: native.MarkStateEnded, Reason: native.MarkEndOperator, At: noon}
+	record := reports(marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here, SuspendedAt: noon, ReportID: "a question"}.Ended(operators, ""))
+	moved := endedAs(t, native.MarkEndMoved, own)
+	record, isNew := record.Notes(moved, "")
+	require.True(t, isNew)
+	found := moved
+	for _, reason := range []string{native.MarkEndMoved, native.MarkEndResumed} {
+		require.False(t, record.IsOver() || record.IsAtRest(), "before the end as %s", reason)
+		require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: own, Reason: reason}, record.OwnEnd(found, nil, nil))
+		record = record.Over(own, reason)
+		found = endedAs(t, reason, own)
+		found.Expires = true
+	}
+	require.True(t, record.IsOver())
+	require.Empty(t, record.OwedEnds)
+}
+
 func TestAnEndThatIsReadIsNoted(t *testing.T) {
 	t.Parallel()
 	moved := func(id string) marks.Found { return endedAs(t, native.MarkEndMoved, id) }
 	owes := func(id string) []marks.OwedEnd { return []marks.OwedEnd{{ID: id, As: native.MarkEndMoved}} }
+	writtenAgain := moved(own)
+	writtenAgain.Expires = true
 	for name, row := range map[string]struct {
 		record marks.Agent
 		found  marks.Found
@@ -751,6 +772,8 @@ func TestAnEndThatIsReadIsNoted(t *testing.T) {
 		"it is that of an earlier mark, and the agent rests": {marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here}, moved(older), marks.AgentSuspended, owes(older)},
 		"it is that of an earlier mark of a suspend that has its own": {
 			marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here}, moved(older), marks.AgentSuspending, owes(older)},
+		"it ends the present suspend, and the owner has written it again": {
+			marks.Agent{State: marks.AgentSuspending, OpenID: own, OpenStore: here}, writtenAgain, marks.AgentRunning, owes(own)},
 		"that suspend has yet to get its mark": {marks.Agent{State: marks.AgentSuspending}, moved(older), marks.AgentRunning, owes(older)},
 	} {
 		noted, isNew := row.record.Notes(row.found, own)
@@ -762,8 +785,6 @@ func TestAnEndThatIsReadIsNoted(t *testing.T) {
 	}
 	_, isNew := marks.Agent{}.Notes(markOf(t, native.MarkStateStands, own), own)
 	require.False(t, isNew, "a mark that stands")
-	written := moved(own)
-	written.Expires = true
-	_, isNew = marks.Agent{}.Notes(written, own)
+	_, isNew = marks.Agent{}.Notes(writtenAgain, own)
 	require.False(t, isNew, "the owner has written that end")
 }

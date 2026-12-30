@@ -29,12 +29,19 @@ const readerBatch = 256
 // behind it that the owner does not expect stays unseen, and keeps the roles of an agent that has crashed.
 //
 // It says nothing about any key. Delivered is the number in Stream of the last value that the reader has brought, 0 for
-// none since it was set back. A reader that was made again has another Created. infra/docs/fanout-marks.md says how an
-// operator gets from here to the cause.
+// none since it was set back. A reader that was made again has another Created. Store is the identity of the store that the reader
+// is in, as Owner.Store has it. It is empty for the readers of the answers, which name none.
+//
+// An operator of NATS finds the server that leads the reader with "nats consumer info <Stream> <Reader>", and lets another one lead it
+// with "nats consumer cluster step-down <Stream> <Reader>". Where the reader then brings the rest, the first server has a damaged copy
+// of the stream, to repair before it leads again. Where it does not, a request to $JS.API.STREAM.MSG.GET.<Stream> with
+// {"seq":<Delivered+1>,"next_by_subj":"$KV.<bucket>.<the reader's keys>"} asks the leader of the stream for the next value. If it finds
+// none, it cannot open the block either, and fan-out's log names each mark that it cannot read. "envoy-infra fanout marks end" ends one
+// whose agent is gone.
 type Behind struct {
-	Owner, Stream, Reader string
-	Pending, Delivered    uint64
-	Created               time.Time
+	Owner, Stream, Reader, Store string
+	Pending, Delivered           uint64
+	Created                      time.Time
 }
 
 func (b *Behind) Error() string {
@@ -234,7 +241,7 @@ func (o *Owner) behind(ctx context.Context, op string, over *client, bucket stri
 	if now.NumPending == 0 {
 		return nil
 	}
-	return &Behind{Owner: o.name, Stream: now.Stream, Reader: now.Name, Pending: now.NumPending,
+	return &Behind{Owner: o.name, Stream: now.Stream, Reader: now.Name, Store: now.Config.Metadata[bus.StreamIDMetadataKey], Pending: now.NumPending,
 		Delivered: now.Delivered.Stream, Created: now.Created}
 }
 

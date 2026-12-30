@@ -111,6 +111,15 @@ module suspended_marks_owner_test {
     .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(endHolds and w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
 
+  // The store is lost, and both processes are about to write the same mark again. One of them finds the key taken.
+  run bothWriteOneRepairTest = from(asleep).then(loses("marks")).then(learns("P")).then(learns("Q"))
+    .then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(do(forward(ownerLook(w, "Q", "mark"), "Q", 1)))
+    .expect(w.records.get("a").open > 0 and Set("P", "Q").forall(p => w.ops.get(p).at == 2 and w.ops.get(p).verdict == "mark"))
+    .then(do(through(w, "Q"))).then(do(through(w, "P")))
+    .expect(kept(w, "a") and w.records.get("a").st == "starting" and w.records.get("a").id == w.marks.get("a").id)
+    .then(rests)
+    .expect(w.broken == Set())
+
   // Q finds nothing at a server that is behind and is about to write a second mark. The operator ends the one in force.
   run endOfTheMarkInForceBesideAnOpenOneTest = from(asleep).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1)))
     .expect(names(w.records.get("a"), w.marks.get("a").id))

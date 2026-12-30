@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -845,7 +845,7 @@
+@@ -846,7 +846,7 @@
  	case AgentSuspended:
  		isOlder := found.Data == nil || found.Revision < kept.Revision
  		switch {

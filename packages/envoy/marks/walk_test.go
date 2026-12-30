@@ -36,9 +36,11 @@ type truth struct {
 	isMarkSeen, isOpenFirst, isUnheard bool
 	// isEndTaken says that the store has taken the owner's own end of the record's mark since it was owed last.
 	isEndTaken bool
-	// isRefused says that the store has refused a mark for good, and endedAs what an end by somebody else said of this suspend.
-	isRefused bool
-	endedAs   string
+	// isRefused says that the store has refused a mark for good, and isEnded that somebody else has ended this suspend: an
+	// operator ends whatever suspend there is until he is answered.
+	isRefused, isEnded bool
+	// isOperatorOwed says that an operator has ended a mark, and the store has taken no end with a reason of the owner's own since.
+	isOperatorOwed bool
 	// answered is the time of the last end by an operator that the owner has answered.
 	answered time.Time
 }
@@ -54,7 +56,7 @@ type place struct {
 func (p place) key() string {
 	is, now := p.record, p.truth
 	key := make([]byte, 0, 64)
-	for _, word := range []string{is.MarkID, is.MarkStore, is.OpenID, is.OpenStore, is.UnmarkedIn, is.MarkEndedAs, is.FoundID, is.ReportID, now.endedAs, p.sleptOn} {
+	for _, word := range []string{is.MarkID, is.MarkStore, is.OpenID, is.OpenStore, is.UnmarkedIn, is.MarkEndedAs, is.FoundID, is.ReportID, p.sleptOn} {
 		key = append(key, word[:min(len(word), 2)]...)
 		key = append(key, '/')
 	}
@@ -66,7 +68,7 @@ func (p place) key() string {
 	}
 	key = append(key, byte('0'+int(is.State)))
 	for _, is := range []bool{is.Mail.Data != nil, is.Roles.Data != nil, is.IsMarkOver, is.MayHaveAnswers, is.RestID != "", is.IsDeleted, now.isAsleep, now.canStand,
-		now.canBeAnswered, now.isMarkSeen, now.isOpenFirst, now.isUnheard, now.isEndTaken, now.isRefused} {
+		now.canBeAnswered, now.isMarkSeen, now.isOpenFirst, now.isUnheard, now.isEndTaken, now.isRefused, now.isEnded, now.isOperatorOwed} {
 		if is {
 			key = append(key, '1')
 		} else {
@@ -234,13 +236,18 @@ func another(is marks.Agent) string {
 }
 
 // owing are the states like p in which the owner also owes an end by somebody else: of the record's own mark, of another one, or of
-// one that nobody can name. It has none where the record of p was tried before.
+// one that nobody can name. The end of its own mark gives a suspend up, and each other one does where the suspend has no mark yet. It
+// has none where the record of p was tried before.
 func (w *walk) owing(p place, isChecked bool) (all []place) {
 	if _, isTried := w.tried.LoadOrStore(place{record: p.record, sleptOn: p.sleptOn}.key(), true); isTried || !isChecked {
 		return nil
 	}
-	for _, id := range []string{cmp.Or(p.record.MarkID, p.record.OpenID), another(p.record), native.UndecodableMarkID} {
-		if owes := p; id != "" && p.record.State != marks.AgentSuspending {
+	its, isSuspending := cmp.Or(p.record.MarkID, p.record.OpenID), p.record.State == marks.AgentSuspending
+	if isSuspending && its == "" {
+		return nil
+	}
+	for _, id := range []string{its, another(p.record), native.UndecodableMarkID} {
+		if owes := p; id != "" && !(isSuspending && id == its) {
 			owes.record.OwedEnds = []marks.OwedEnd{{ID: id, As: native.MarkEndSession}}
 			all = append(all, owes)
 		}
@@ -322,7 +329,7 @@ func (w *walk) moves(is marks.Agent) (moves []move) {
 	{
 		add("the program suspends", is.Suspend(), func(t *truth) {
 			if is.IsAtRest() && !is.IsDeleted {
-				t.endedAs = ""
+				t.isEnded = false
 			}
 		}).needs = isFit(is)
 	}
@@ -349,7 +356,8 @@ func (w *walk) moves(is marks.Agent) (moves []move) {
 		add(fmt.Sprintf("the record comes back as it was once, asleep %t", isAsleep), is, func(t *truth) {
 			*t = truth{isAsleep: isAsleep, canStand: is.FoundID != "" || cmp.Or(is.MarkID, is.OpenID) != "" && !is.IsMarkOver, canBeAnswered: is.MayHaveAnswers, isMarkSeen: is.MarkStore == here,
 				isOpenFirst: is.State == marks.AgentSuspending && is.OpenID != "", isUnheard: is.State == marks.AgentRunning && is.ReportID != "",
-				isEndTaken: is.IsMarkOver, isRefused: is.UnmarkedIn == here, endedAs: is.MarkEndedAs, answered: is.OperatorEndedAt}
+				isEndTaken: is.IsMarkOver, isRefused: is.UnmarkedIn == here, isEnded: is.MarkEndedAs != "",
+				isOperatorOwed: is.MarkEndedAs == native.MarkEndOperator && !is.IsMarkOver, answered: is.OperatorEndedAt}
 		})
 	}
 	lefts := sync.OnceValue(func() []marks.Left { return w.lefts(is) })
@@ -410,7 +418,7 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 			if isLost := isByAnother(at) && !slices.Contains(is.OwedEnds, marks.OwedEnd{ID: at.mark.ID, As: at.mark.Reason}); isLost {
 				return "a mark takes the place of an end by somebody else that the record does not owe"
 			}
-			if t.endedAs != "" {
+			if t.isEnded {
 				return "a mark goes up although somebody has ended this suspend"
 			}
 			return ""
@@ -441,7 +449,7 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 		for _, ending := range endings(is, at, lefts) {
 			if ending.Step == marks.EndOwes {
 				owes := is.Owes(ending.ID, true)
-				add(": an answer waits for the end that is there", owes, always(drops(is, owes)), func(t *truth) { t.canBeAnswered, t.isEndTaken, t.endedAs = true, false, "" })
+				add(": an answer waits for the end that is there", owes, always(drops(is, owes)), func(t *truth) { t.canBeAnswered, t.isEndTaken, t.isEnded = true, false, t.isOperatorOwed })
 			}
 			if ending.Step != marks.EndGoes {
 				continue
@@ -449,15 +457,17 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 			id := cmp.Or(ending.ID, another(is))
 			over := is.Over(id, ending.Reason)
 			lost := marks.Agent{OwedEnds: slices.DeleteFunc(slices.Clone(is.OwedEnds), func(owed marks.OwedEnd) bool { return owed == marks.OwedEnd{ID: id, As: ending.Reason} })}
-			unanswered := ""
-			if is.MarkEndedAs == native.MarkEndOperator && !is.IsMarkOver && over.IsMarkOver && ending.Reason == native.MarkEndSession {
-				unanswered = "an end with the reason of somebody else counts as the answer to an operator"
-			}
 			wrong := func(t truth) string {
-				return cmp.Or(endsTooSoon(is)(t), drops(lost, over), spoils(at, ending), unanswered)
+				return cmp.Or(endsTooSoon(is)(t), drops(lost, over), spoils(at, ending))
 			}
-			add(": taken", over, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || over.IsMarkOver })
-			add(": taken, and not noted", is, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || id == is.MarkID })
+			takes := func(isMarkOver bool) func(*truth) {
+				return func(t *truth) {
+					t.canStand, t.isEndTaken = false, t.isEndTaken || isMarkOver
+					t.isOperatorOwed = t.isOperatorOwed && ending.Reason == native.MarkEndSession
+				}
+			}
+			add(": taken", over, wrong, takes(over.IsMarkOver))
+			add(": taken, and not noted", is, wrong, takes(id == is.MarkID))
 		}
 	case marks.ActAdopt:
 		adopts, wrong := is.Adopts(at.found), ""
@@ -484,16 +494,22 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 	return moves
 }
 
-// notes is the record that takes an end by somebody else. The loop takes each one that it has read, whatever its key holds by then.
+// notes is the record that takes an end by somebody else. The loop takes each one that it has read, whatever its key holds by then. The
+// record of an agent that is away goes on without the mark before the one that has ended, as it does once that one stands: the agent
+// reports back before the owner ends any mark that the record does not name.
 func notes(is marks.Agent, at look, noted marks.Agent) move {
-	return move{name: at.name + ": noted", to: noted, needs: isFit(is), wrong: always(drops(is, noted)), does: func(t *truth) {
+	wrong := drops(is, noted)
+	if is.State != marks.AgentRunning {
+		wrong = drops(marks.Agent{OwedEnds: is.OwedEnds}, noted)
+	}
+	return move{name: at.name + ": noted", to: noted, needs: isFit(is), wrong: always(wrong), does: func(t *truth) {
 		t.canBeAnswered, t.isEndTaken = true, t.isEndTaken && noted.IsMarkOver
 		isOfSuspend := is.HasMark(at.mark.ID) || is.State == marks.AgentRunning && cmp.Or(is.MarkID, is.OpenID) == ""
 		if at.mark.Reason != native.MarkEndOperator && !isOfSuspend {
 			return
 		}
-		if t.endedAs = at.mark.Reason; at.mark.Reason == native.MarkEndOperator {
-			t.answered = at.mark.At
+		if t.isEnded = true; at.mark.Reason == native.MarkEndOperator {
+			t.isOperatorOwed, t.answered = true, at.mark.At
 		}
 	}}
 }
@@ -606,7 +622,7 @@ func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 				t.canBeAnswered = false
 			}
 			if next.MarkID != is.MarkID || next.IsAtRest() {
-				t.endedAs = ""
+				t.isEnded = false
 			}
 			if isStranger {
 				t.canStand, t.isUnheard = true, true
@@ -656,9 +672,11 @@ func (p place) breaks() string {
 		return "the only mark of a suspend is left to be sent again"
 	case is.IsMarkOver && !now.isEndTaken:
 		return "the end of the record's mark counts as taken, and the store has taken none"
-	case isAsleep && now.endedAs != "" && is.MarkEndedAs != now.endedAs:
+	case now.isOperatorOwed && (is.IsOver() || is.IsAtRest()):
+		return "an operator has ended a mark, and the owner owes him no end of its own"
+	case isAsleep && now.isEnded && is.MarkEndedAs == "":
 		return "the record has lost that somebody has ended this suspend"
-	case isAsleep && is.AllowsComplete(here) && now.endedAs == "" && !now.isRefused && !now.isMarkSeen:
+	case isAsleep && is.AllowsComplete(here) && !now.isEnded && !now.isRefused && !now.isMarkSeen:
 		return "complete may name a store in which nobody has seen the mark of an agent that sleeps"
 	default:
 		return ""
