@@ -31,8 +31,21 @@ func testCatalogue(t *testing.T) Catalogue {
 		Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}", Group: "artifacts",
 		Query: []Parameter{{Name: "include"}}, QueryDefaults: map[string]string{"include": "text"},
 	}
-	catalogue, err := New([]Operation{patch, state, resolve, read}, nil, map[string]json.RawMessage{
-		"Label": json.RawMessage(`{"type":"string","minLength":1}`),
+	comment := Operation{
+		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
+		Group: "comments", Body: json.RawMessage(`{"$ref":"#/components/schemas/Comment"}`), BodyRequired: true,
+	}
+	mark := Operation{
+		Name: "POST /api/v2/marks", Method: http.MethodPost, Pattern: "/api/v2/marks", Group: "marks",
+		Body: json.RawMessage(`{"oneOf":[{"allOf":[{"$ref":"#/components/schemas/IssueMark"},` +
+			`{"type":"object","required":["kind"],"properties":{"kind":{"const":"issue"}}}]}]}`),
+		BodyRequired: true,
+	}
+	catalogue, err := New([]Operation{patch, state, resolve, read, comment, mark}, nil, map[string]json.RawMessage{
+		"Label":   json.RawMessage(`{"type":"string","minLength":1}`),
+		"Comment": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"meta":{"type":"object"}}}`),
+		"IssueMark": json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"},` +
+			`"note":{"type":["object","null"],"properties":{"text":{"type":"string"}}}}}`),
 	})
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
@@ -69,6 +82,12 @@ func TestACallIsCheckedAgainstTheSchemaItsRouteDeclares(t *testing.T) {
 		{"an arm with its null", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"answered","expected_edited_at":null}}`, ""},
 		{"an arm whose schema leaves out the member it picks", `{"method":"PUT","path":"/api/v2/comments/C1/state","body":{"state":"resolved","note":"done"}}`, ""},
 		{"an arm with a member its schema refuses", `{"method":"PUT","path":"/api/v2/comments/C1/state","body":{"state":"resolved","owner":"x"}}`, "body.owner is no member this route takes"},
+		{"an open body with its own member", `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"Late."}}`, ""},
+		{"an open body with a member it does not name", `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"words":"Late."}}`, "body.words is no member this route takes"},
+		{"a free-form member", `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"Late.","meta":{"any":1}}}`, ""},
+		{"members from each part of a composed body", `{"method":"POST","path":"/api/v2/marks","body":{"kind":"issue","key":"DEMO-1","note":{"text":"x"}}}`, ""},
+		{"a member no part of a composed body names", `{"method":"POST","path":"/api/v2/marks","body":{"kind":"issue","key":"DEMO-1","colour":"red"}}`, "body.colour is no member this route takes"},
+		{"a nested member its schema does not name", `{"method":"POST","path":"/api/v2/marks","body":{"kind":"issue","note":{"size":3}}}`, "body.note.size is no member this route takes"},
 		{"a read with a body", `{"method":"GET","path":"/api/v2/artifacts/X","body":{"a":1}}`, "is a read and takes no body"},
 		{"a query key the route does not declare", `{"method":"GET","path":"/api/v2/artifacts/X","query":{"limit":"3"}}`, "takes no query key"},
 	} {

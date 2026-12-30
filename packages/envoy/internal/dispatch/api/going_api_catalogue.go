@@ -54,11 +54,17 @@ func buildGoingAPI(served []apiRoute) (goingapi.Catalogue, error) {
 }
 
 func goingAPIDefinitions(spec *openapi31.Spec) (map[string]json.RawMessage, error) {
-	if spec.Components == nil {
-		return map[string]json.RawMessage{}, nil
+	var schemas map[string]map[string]any
+	if spec.Components != nil {
+		schemas = spec.Components.Schemas
+	} else if components, held := spec.MapOfAnything["components"].(map[string]any); held {
+		schemas, _ = components["schemas"].(map[string]map[string]any)
 	}
-	definitions := make(map[string]json.RawMessage, len(spec.Components.Schemas))
-	for name, schema := range spec.Components.Schemas {
+	if len(schemas) == 0 {
+		return nil, fmt.Errorf("the /api/v2 document holds no component schema, so no body that names one could be checked")
+	}
+	definitions := make(map[string]json.RawMessage, len(schemas))
+	for name, schema := range schemas {
 		raw, err := json.Marshal(schema)
 		if err != nil {
 			return nil, fmt.Errorf("the schema %s the catalogue names: %w", name, err)

@@ -111,6 +111,9 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 	if why := c.check(schema, body, "body", 0); why != "" {
 		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
 	}
+	if why := c.undeclared([]map[string]any{schema}, body, "body", 0); why != "" {
+		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
+	}
 	for _, member := range operation.Needs {
 		if _, named := call.Body[member]; !named {
 			return Operation{}, nil, fmt.Errorf("%s: body.%s is required", operation.Name, member)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -103,7 +104,6 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		Items []changeIssue `json:"items"`
 		Total int           `json:"total"`
 	}
-	listed := true
 	pageAt := func(ctx context.Context, offset int) (page, error) {
 		var got page
 		asked := url.Values{"offset": {strconv.Itoa(offset)}}
@@ -114,18 +114,15 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		if filter.Project != "" {
 			path = "/api/v2/projects/" + url.PathEscape(filter.Project) + "/issues"
 		}
-		found, err := w.read(ctx, path, asked, &got)
-		if offset == 0 {
-			listed = found
+		listed, err := w.read(ctx, path, asked, &got)
+		if err == nil && !listed {
+			err = goingAgentRefusal(agentwire.CodeCallFailed, "read %s: no such list", path)
 		}
 		return got, err
 	}
 	first, err := pageAt(ctx, 0)
 	if err != nil {
 		return nil, 0, err
-	}
-	if filter.Project == "" && !listed {
-		return w.issuesOfEachProject(ctx, filter)
 	}
 	pages := make([]page, 1+max(0, min(first.Total, changeIssuesMax)-1)/changePageLimit)
 	pages[0] = first
@@ -268,39 +265,16 @@ func (w *changeWork) seenProjects(ctx context.Context) ([]struct{ Key, Name stri
 	if err != nil {
 		return nil, err
 	}
-	var projects []struct{ Key, Name string }
-	for _, key := range viewer.Sees[:min(len(viewer.Sees), changePageLimit)] {
-		var project struct{ Key, Name string }
-		found, err := w.read(ctx, "/api/v2/projects/"+url.PathEscape(key), nil, &project)
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			projects = append(projects, project)
-		}
-	}
-	return projects, nil
-}
-
-func (w *changeWork) issuesOfEachProject(ctx context.Context, filter changeplan.Filter) ([]changeplan.Issue, int, error) {
-	projects, err := w.seenProjects(ctx)
+	rows, err := w.a.s.deps.Store.Pool.Query(ctx, `select key, name from projects where key = any($1::text[]) order by key limit $2`,
+		viewer.Sees, changePageLimit)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	var issues []changeplan.Issue
-	total := 0
-	for _, project := range projects {
-		filter.Project = project.Key
-		found, count, err := w.Issues(ctx, filter)
-		if err != nil {
-			return nil, 0, err
-		}
-		issues, total = append(issues, found...), total+count
-		if len(issues) >= changeIssuesMax {
-			break
-		}
-	}
-	return issues, total, nil
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{ Key, Name string }, error) {
+		var project struct{ Key, Name string }
+		err := row.Scan(&project.Key, &project.Name)
+		return project, err
+	})
 }
 
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {

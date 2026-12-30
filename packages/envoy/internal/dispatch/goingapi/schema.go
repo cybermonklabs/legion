@@ -300,3 +300,98 @@ func sortedKeys(object map[string]any) []string {
 	slices.Sort(keys)
 	return keys
 }
+
+func (c Catalogue) undeclared(schemas []map[string]any, value any, where string, depth int) string {
+	if depth > schemaDepth {
+		return ""
+	}
+	var leaves []map[string]any
+	for _, schema := range schemas {
+		leaves = c.leaves(schema, leaves, depth)
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		members, open := map[string][]map[string]any{}, false
+		for _, leaf := range leaves {
+			properties, _ := leaf["properties"].(map[string]any)
+			for name, member := range properties {
+				if sub, isSchema := member.(map[string]any); isSchema {
+					members[name] = append(members[name], sub)
+				}
+			}
+			open = open || leavesExtras(leaf)
+		}
+		for _, name := range sortedKeys(typed) {
+			options, declared := members[name]
+			switch {
+			case declared:
+				if why := c.undeclared(options, typed[name], where+"."+name, depth+1); why != "" {
+					return why
+				}
+			case !open:
+				return fmt.Sprintf("%s.%s is no member this route takes", where, name)
+			}
+		}
+	case []any:
+		var items []map[string]any
+		for _, leaf := range leaves {
+			if item, held := leaf["items"].(map[string]any); held {
+				items = append(items, item)
+			}
+		}
+		if len(items) == 0 {
+			return ""
+		}
+		for at, item := range typed {
+			if why := c.undeclared(items, item, fmt.Sprintf("%s[%d]", where, at), depth+1); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
+
+func (c Catalogue) leaves(schema map[string]any, into []map[string]any, depth int) []map[string]any {
+	if depth > schemaDepth {
+		return append(into, map[string]any{})
+	}
+	composed := false
+	if ref, named := schema["$ref"].(string); named {
+		composed = true
+		found, held := c.definition(ref)
+		if !held {
+			found = map[string]any{}
+		}
+		into = c.leaves(found, into, depth+1)
+	}
+	for _, key := range []string{"allOf", "oneOf", "anyOf"} {
+		parts, held := schema[key].([]any)
+		if !held {
+			continue
+		}
+		composed = true
+		for _, part := range parts {
+			if sub, isSchema := part.(map[string]any); isSchema {
+				into = c.leaves(sub, into, depth+1)
+			}
+		}
+	}
+	if _, members := schema["properties"]; members || !composed {
+		into = append(into, schema)
+	}
+	return into
+}
+
+func leavesExtras(schema map[string]any) bool {
+	switch more := schema["additionalProperties"].(type) {
+	case bool:
+		return more
+	case map[string]any:
+		return true
+	}
+	if _, members := schema["properties"]; members {
+		return false
+	}
+	types := schemaTypes(schema["type"])
+	return len(types) == 0 || slices.Contains(types, "object")
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -170,5 +171,31 @@ func TestTheGoingCatalogueSaysWhichOperationsReplayUnderAKey(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Log("UNKNOWN: the served table offers no write that keeps no request key, so that case was not read")
+	}
+}
+
+func TestTheGoingCatalogueChecksABodyAgainstTheSchemaItsRouteNames(t *testing.T) {
+	t.Parallel()
+	catalogue, err := buildGoingAPI(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, tc := range []struct{ call, refused string }{
+		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"body":"The ferry is late."}}`, ""},
+		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"words":"The ferry is late."}}`, "body.words is no member this route takes"},
+	} {
+		call, err := goingapi.ParseCall(json.RawMessage(tc.call))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = catalogue.Resolve(call)
+		switch {
+		case tc.refused == "" && err != nil:
+			names := slices.Collect(maps.Keys(catalogue.Definitions()))
+			slices.Sort(names)
+			t.Errorf("%s was refused: %v; the catalogue holds %d schemas, first %q", tc.call, err, len(names), names[:min(len(names), 5)])
+		case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+			t.Errorf("%s was answered %v, want a refusal naming %q", tc.call, err, tc.refused)
+		}
 	}
 }
