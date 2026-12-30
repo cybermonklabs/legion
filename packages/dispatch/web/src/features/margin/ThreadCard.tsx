@@ -754,14 +754,46 @@ export function ThreadCard({
                     reply.reply_block == null
                       ? undefined
                       : passageItem(reply.reply_block, threadItems);
-                  const body = (
-                    <CommentBody
-                      artifactSlug={artifactSlug}
-                      comment={reply}
-                      owner={owner}
-                      showOrphan={false}
-                      showReference={showReference}
-                    />
+                  const row = (
+                    <>
+                      {reply.reply_block == null ? null : (
+                        <ReplyQuote
+                          author={quoted?.author}
+                          block={reply.reply_block}
+                          className="mb-2"
+                          deleted={postDeletion(quoted)}
+                          edited={quoted?.edited_at}
+                          excerpt=""
+                          source={textSourceOf(
+                            "comment",
+                            quoted?.id,
+                            quoted?.issue_key,
+                            quoted?.question_document
+                          )}
+                        />
+                      )}
+                      <CommentBody
+                        artifactSlug={artifactSlug}
+                        comment={reply}
+                        owner={owner}
+                        showOrphan={false}
+                        showReference={showReference}
+                      />
+                      {postDeletion(reply) === null ? null : (
+                        <DeletedCommentEdit commentId={reply.id} />
+                      )}
+                      {renderDeliveries?.(reply)}
+                      <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
+                        {editButton(reply)}
+                        {replyToReply === undefined || postDeletion(reply) !== null ? null : (
+                          <ReplyButton
+                            comment={reply.id}
+                            disabled={replyToReply.disabled}
+                            onClick={() => replyToReply.press(reply)}
+                          />
+                        )}
+                      </div>
+                    </>
                   );
                   return (
                     <li
@@ -775,54 +807,18 @@ export function ThreadCard({
                     >
                       {editing(reply) ? (
                         renderEditor(reply)
+                      ) : replyToReply === undefined ? (
+                        row
                       ) : (
-                        <>
-                          {reply.reply_block == null ? null : (
-                            <ReplyQuote
-                              author={quoted?.author}
-                              block={reply.reply_block}
-                              className="mb-2"
-                              deleted={postDeletion(quoted)}
-                              edited={quoted?.edited_at}
-                              excerpt=""
-                              source={textSourceOf(
-                                "comment",
-                                quoted?.id,
-                                quoted?.issue_key,
-                                quoted?.question_document
-                              )}
-                            />
-                          )}
-                          {replyToReply === undefined ? (
-                            body
-                          ) : (
-                            <QuotableText
-                              onQuote={
-                                replyToReply.disabled || postDeletion(reply) !== null
-                                  ? undefined
-                                  : (blocks) => replyToReply.quote(reply, blocks)
-                              }
-                            >
-                              {body}
-                            </QuotableText>
-                          )}
-                          {postDeletion(reply) === null ? null : (
-                            <DeletedCommentEdit commentId={reply.id} />
-                          )}
-                          {renderDeliveries?.(reply)}
-                        </>
-                      )}
-                      {editing(reply) ? null : (
-                        <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                          {editButton(reply)}
-                          {replyToReply === undefined || postDeletion(reply) !== null ? null : (
-                            <ReplyButton
-                              comment={reply.id}
-                              disabled={replyToReply.disabled}
-                              onClick={() => replyToReply.press(reply)}
-                            />
-                          )}
-                        </div>
+                        <QuotableText
+                          onQuote={
+                            replyToReply.disabled || postDeletion(reply) !== null
+                              ? undefined
+                              : (blocks) => replyToReply.quote(reply, blocks)
+                          }
+                        >
+                          {row}
+                        </QuotableText>
                       )}
                     </li>
                   );

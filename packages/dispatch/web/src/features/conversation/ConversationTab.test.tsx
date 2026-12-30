@@ -2993,12 +2993,13 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
 );
 
 test.each([
-  ["comment-c", false],
-  ["comment-a", false],
-  ["comment-c", true],
+  ["comment-c", false, false],
+  ["comment-a", false, false],
+  ["comment-c", true, false],
+  ["comment-c", true, true],
 ] as const)(
-  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s",
-  async (postId, kept) => {
+  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s and a refused quote of the first post %s",
+  async (postId, kept, quoted) => {
     const user = userEvent.setup();
     const queryClient = newQueryClient();
     const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
@@ -3038,7 +3039,12 @@ test.each([
         }),
       ],
     });
-    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    const view = render(
+      <>
+        {tab({ "CORE-1": issueState() }, true, queryClient)}
+        <QuoteSelectionControls />
+      </>
+    );
     try {
       await screen.findByText("Run the checks.");
       await user.click(screen.getByRole("button", { name: "Expand thread" }));
@@ -3047,6 +3053,21 @@ test.each([
       const opener = dialog.querySelector<HTMLButtonElement>(`[data-comment-reply="${postId}"]`);
       if (opener === null) throw new Error(`expected ${postId}'s Reply button`);
       await user.click(opener);
+      if (quoted) {
+        act(() => opener.focus());
+        const range = document.createRange();
+        range.selectNodeContents(within(dialog).getByText("Run the checks."));
+        act(() => {
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        await user.keyboard("q");
+        expect(
+          within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }).value
+        ).toBe("A reply kept for the first reply");
+      }
       const field = await closeThreadComposer(user, dialog, kept ? "Discard draft" : null);
       await waitFor(() => expect(field.isConnected).toBe(false));
       await afterFrameAndTasks();
@@ -3056,6 +3077,7 @@ test.each([
       stub.restore();
       createComment.mockRestore();
       restoreViewport();
+      window.getSelection()?.removeAllRanges();
     }
   }
 );

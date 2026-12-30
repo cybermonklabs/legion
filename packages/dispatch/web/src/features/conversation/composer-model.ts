@@ -55,6 +55,8 @@ export interface ReplyTarget {
   readonly to?: string;
 }
 
+export type BeginReply = (target: ReplyTarget, start: "press" | "quote") => boolean;
+
 export type ReplyParent = DeletablePost & { readonly edited_at?: string | null };
 
 type ReadPost = ReplyParent & { readonly id: string };
