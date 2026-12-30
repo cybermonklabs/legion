@@ -746,16 +746,16 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 }
 
 type closeDeployRead struct {
-	before   []displaymodel.Deploy
+	before   []model.Deploy
 	programs []string
 	implicit bool
 }
 
-func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
+func (read closeDeployRead) selectPrograms(rows []model.Deploy) []model.Deploy {
 	if read.implicit {
 		return rows
 	}
-	return slices.DeleteFunc(rows, func(deploy displaymodel.Deploy) bool {
+	return slices.DeleteFunc(rows, func(deploy model.Deploy) bool {
 		return !slices.Contains(read.programs, deploy.Program)
 	})
 }
@@ -841,7 +841,7 @@ func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 		if err != nil {
 			return nil, err
 		}
-		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
+		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b model.Deploy) bool {
 			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
 		}) {
 			return nil, ErrStaleCloseChecks

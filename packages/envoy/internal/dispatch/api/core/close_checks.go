@@ -373,7 +373,7 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q Queryer, re
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
+		if !slices.EqualFunc(before.deploys, current, func(a, b model.Deploy) bool { return a.ID == b.ID }) {
 			return ErrStaleCloseChecks
 		}
 	}
