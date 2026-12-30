@@ -7,6 +7,7 @@ import {
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  targetsKeepOff,
 } from "./rows";
 
 const ROWS = [...CONTROL_ROWS, "labels"] as const;
@@ -260,27 +261,13 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
-  test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
+  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
     page,
   }) => {
-    await open(page, 390);
-    await page.addStyleTag({ content: "button { min-width: 44px; min-height: 44px; }" });
-    const plain = await page.getByRole("button", { name: "Merge" }).boundingBox();
-    expect(plain?.height, "the floor on a plain button").toBe(44);
-    for (const [role, name, size] of [
-      ["checkbox", "Notify", { height: 16, width: 16 }],
-      ["radio", "Low", { height: 16, width: 16 }],
-      ["switch", "Live", { height: 20, width: 32 }],
-    ] as const) {
-      const mark = page.getByRole(role, { exact: true, name });
-      expect(await mark.boundingBox(), `${role}: its size`).toMatchObject(size);
-      const target = await mark.evaluate((button) => {
-        const label = button.closest("label") as HTMLElement;
-        const { minHeight } = getComputedStyle(label, "::before");
-        return Math.max(label.getBoundingClientRect().height, Number.parseFloat(minHeight) || 0);
-      });
-      expect(target, `${role}: px of its label's target`).toBeGreaterThanOrEqual(44);
-    }
+    await open(page, 1280);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    expect(await targetsKeepOff(page)).toEqual([]);
   });
 
   test("a text button keeps a 44 px target", async ({ page }) => {
@@ -392,6 +379,33 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await page.keyboard.press("ArrowRight");
   await expect(high).toHaveAttribute("aria-checked", "true");
   await expect(high).toBeFocused();
+});
+
+test("a tick leaves the checkbox of a table row where it stands, with the tick in its middle", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+  const place = () =>
+    box.evaluate((node) => {
+      const row = node.closest("tr")?.getBoundingClientRect();
+      const { height, top } = node.getBoundingClientRect();
+      return { height, inRow: top - (row?.top ?? Number.NaN), rowHeight: row?.height };
+    });
+  const empty = await place();
+  await box.click();
+  await expect(box).toBeChecked();
+  expect(await place()).toEqual(empty);
+  const offCentre = await box.evaluate((node) => {
+    const tick = node.querySelector("svg")?.getBoundingClientRect();
+    const own = node.getBoundingClientRect();
+    if (tick === undefined) return null;
+    return [
+      tick.left + tick.width / 2 - (own.left + own.width / 2),
+      tick.top + tick.height / 2 - (own.top + own.height / 2),
+    ].map((off) => Math.abs(off) < 0.01);
+  });
+  expect(offCentre).toEqual([true, true]);
 });
 
 async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
