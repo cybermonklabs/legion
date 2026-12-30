@@ -1229,15 +1229,15 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 // lists while the session's interest row is missing (dropRefusedStored), so the relay of every
 // listener withholds a project that token does not name from the moment its session cache holds
 // the write (cmd/listener's privateWithholds). It answers the projects it wrote and true, and false
-// where it wrote nothing. It never adds a project, and it writes no other field but one: the
-// broker-token mark, the machine, the delivery, the registration time and the admission token stand
-// as read, so the session's state and the listener that relays it read as before. Where none of
-// the entry's projects is among projects, it also writes the credential as one nothing recorded
-// (CredentialAt 0): an entry recorded as a token of no project is shown to every token, which
-// neither the token that wrote it nor the refused one may be, while a scope nothing recorded is
-// held as a private project's the reader's token does not name, and its frames of a private
-// project are given back, not dropped, until a registration, or a role claim that lands with a
-// broker token, records a scope.
+// where it wrote nothing. It never adds a project, and it narrows the receiving credential's
+// projects with the entry's (Receiving). The broker-token mark, the machine, the delivery, the
+// registration time and the admission token stand as read, so the session's state and the listener
+// that relays it read as before. Where none of the entry's projects is among projects, it writes
+// the credential as one nothing recorded (CredentialAt 0, no Receiving): an entry recorded as a
+// token of no project is shown to every token, which neither the token that wrote it nor the
+// refused one may be, while a scope nothing recorded is held as a private project's the reader's
+// token does not name, and its frames of a private project are given back, not dropped, until a
+// registration, or a role claim that lands with a broker token, records a scope.
 //
 // It is fenced to the credential its first read finds: it writes at that read's revision
 // (rewriteStoredEntry), and a write that loses reads the entry again and narrows it only while the
