@@ -239,8 +239,12 @@ func runReplicaOn(t *testing.T, url string, c *clocktest.Fake) *replica {
 
 func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *replica {
 	t.Helper()
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, token), ended: make(chan error, 1)}
-	settings := catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}
+	return runReplicaSet(t, c, catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: tokenFile(t, token)})
+}
+
+func runReplicaSet(t *testing.T, c *clocktest.Fake, settings catchup.Values) *replica {
+	t.Helper()
+	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
 	r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end
