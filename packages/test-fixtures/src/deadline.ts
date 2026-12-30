@@ -254,6 +254,10 @@ const endFromText = new Map([
     ", counted from the oldest process of the test that could be read, not from Bazel's start, so it can come after the TERM",
   ],
   ["now", ", counted from when it was set, not from Bazel's start, so it can come after the TERM"],
+  [
+    "action",
+    ", at LEGION_ACTION_DEADLINE_MS, which test-path.sh counts from Bazel's start, about 1 s before its TERM",
+  ],
 ]);
 
 export interface BudgetLeft {

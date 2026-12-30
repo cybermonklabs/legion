@@ -7,7 +7,7 @@ import (
 )
 
 type SearchAsk struct {
-	State      string                 `json:"state" enum:"open,answered,resolved"`
+	State      string                 `json:"state" closedset:"ask_state,v1"`
 	Answer     *AskAnswerWithTree     `json:"answer,omitempty"`
 	Resolution *AskResolutionWithTree `json:"resolution,omitempty"`
 }

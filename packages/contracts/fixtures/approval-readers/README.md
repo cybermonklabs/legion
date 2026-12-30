@@ -5,13 +5,13 @@ approval and its `artifact.approved` payload, and what the daemon's client sent 
 read of a document and decoded from its answer. A test writes each file; none is written by hand.
 
 `TestTheApprovalReaderFixturesAreThisBuildsAnswers`
-(`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go`) writes the eight route
-files. It drives the real routes over a real Postgres, and without `-update` it requires each file
-to be this build's answer byte for byte. Run it from `packages/envoy`, with the test database in
-`DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
+(`packages/envoy/internal/dispatch/api/tests/documents/approval_reader_fixtures_test.go`) writes
+the eight route files. It drives the real routes over a real Postgres, and without `-update` it
+requires each file to be this build's answer byte for byte. Run it from `packages/envoy`, with the
+test database in `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api -update
+go test -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`
@@ -58,8 +58,8 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 The capture replaces each value that two runs of the same writes answer apart with a value of its
 own kind. `readerNormalizer` and the patterns above it in
-`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go` state which values and what
-replaces each.
+`packages/envoy/internal/dispatch/api/tests/documents/approval_reader_fixtures_test.go` state which
+values and what replaces each.
 
 `events.json` holds selected events from the logs. An event id elsewhere, such as the
 `opened_event_id` of the open approval request in `write-answers.json`, can name an event the file
@@ -73,8 +73,7 @@ bearer, its daemon contract and the client's unstamped `User-Agent` among the he
 
 ## Who replays them
 
-The readers with a replay test below replay these files, each test over the files it names; the
-approval reader inventory's other entries replay none of them.
+Each test below replays the files it names.
 
 - `packages/contracts/src/approval-readers.test.ts`: the contract parsers over `v1-artifact.json`,
   `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.

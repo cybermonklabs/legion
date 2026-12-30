@@ -44,6 +44,9 @@ export HOME="$work/home" TMPDIR="$work/tmp" GOROOT="${go%/bin/go}"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
 export GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE=
 export GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 """
 
 ZIG_ENVIRONMENT = """

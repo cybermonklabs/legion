@@ -34,7 +34,11 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		case reflect.Bool:
 			field.SetBool(true)
 		case reflect.Pointer:
-			field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
+			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
+				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
+			} else {
+				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
+			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
 		}
@@ -419,7 +423,7 @@ func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 		t.Fatalf("a registration of this build left credential_at %d beside updated_at %d, want it recorded", registered.CredentialAt, registered.UpdatedAt)
 	}
 	now.Advance(time.Second)
-	if err := r.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
+	if _, err := r.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew %s: %v", sessionID, err)
 	}
 	if renewed := read("after the edge's renewal"); !renewed.CredentialRecorded() || renewed.UpdatedAt == registered.UpdatedAt {

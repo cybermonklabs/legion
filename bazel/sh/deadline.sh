@@ -70,7 +70,17 @@ fi
 if [[ $from == wrapper || $from == own ]] && ((seconds <= lead || ${TEST_TIMEOUT:-seconds} <= lead)); then
   from=short
 fi
-export TEST_TIMEOUT=$budget
+stamp=${LEGION_ACTION_DEADLINE_MS:-}
+if [ -n "$stamp" ]; then
+  if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
+    echo "deadline.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
+    exit 2
+  fi
+  # test-path.sh counts the stamp from the start of Bazel's runner, about 1 s before its TERM.
+  ((stamp / 1000 >= end)) || { end=$((stamp / 1000)); from=action; }
+fi
+left=$((end - now))
+export TEST_TIMEOUT=$((left > 1 ? left : 1))
 export LEGION_DEADLINE_FROM=$from
 export LEGION_DEADLINE_END=$end
 export LEGION_DEADLINE_BUDGET=$budget

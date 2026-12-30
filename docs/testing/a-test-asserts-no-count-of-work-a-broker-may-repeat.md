@@ -55,6 +55,22 @@ Two kinds of row keep an exact count.
   The carve-out would end only where that behaviour can be seen through an effect that does not itself move with delivery timing.
   There is no such effect today, those two lines included.
 
+- `TestTheListenerAnswersTheRepeatOfAnAnsweredMessage` (`packages/envoy/cmd/listener/relay_answered_test.go`) is of the second kind: its claim is that the listener answers the one repeat of a message with one acknowledgement.
+  It sets the consumer's acknowledgement window to 5 s.
+  The whole test took 5.39 s on a build machine with 8 processors, beside the other tests of its rule, so all that is not the one window took about 0.4 s.
+
+- `TestAMessageOnAProjectAgentSubjectIsHandedOver` (`packages/envoy/cmd/listener/project_agent_subject_test.go`) is of the first kind: its two rows that hand mail to a connected session count one receipt of each message.
+  The window is `bus.SessionConsumerAckWait`, 60 s.
+  The relay's own wait for a receipt, 3 s, never ends there, because that wait reads a clock that the test never moves.
+  In five runs on a build machine with 16 processors, each of the two rows took 0.50 s or less, with its server's start and every acknowledgement in it.
+
+- The three tests of `packages/daemon/internal/intake/event_lines_test.go` that compare the intake's answer lines are of the first kind:
+  `TestTheIntakeWritesOneLineForEachAnswerItSends`, `TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne` and `TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer`.
+  Each answer writes one line, so a message that the broker repeats would write one more.
+  They set `spec.AckWait` to `testwait.Remaining(t)`: 5 minutes, or what is left of the test binary's deadline less `testwait.Margin()` where that is sooner.
+  Each second delivery that they count follows a nak that the intake sent.
+  In five runs of the three on a pod with 2 processors that built Go beside them, the slowest took 20.8 s and most took less than 3 s, far below the window.
+
 A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
 A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.
 

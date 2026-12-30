@@ -40,6 +40,7 @@ var (
 )
 
 var allowed = []string{
+	"cmd/migration-rollback-check: applyReplayMigrations uses pg.Open",
 	"internal/agentsession/sessionlog: Open uses pg.Open",
 	"internal/daemon: run uses TakeEpoch",
 	"internal/daemon: run uses store.OpenGated",

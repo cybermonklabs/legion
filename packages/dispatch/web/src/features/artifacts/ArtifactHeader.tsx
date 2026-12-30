@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
@@ -111,8 +111,7 @@ export function ArtifactHeader({
       <Button
         onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
         pending={toolbar.isNamingVersion}
-        refused={isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined}
-        title={isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined}
+        {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
         variant="secondary-compact"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}

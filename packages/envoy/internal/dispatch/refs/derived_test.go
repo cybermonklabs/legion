@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -31,7 +32,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 		t.Fatalf("index the document's references: %v", err)
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins(server))
-	blocks := []model.ArtifactBlock{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(markdown)}}
+	blocks := []pmdoc.BlockOffset{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(markdown)}}
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, 1, time.Now(), markdown, blocks, located, nil, text.NewOrigins(server), TypedFacts{}); err != nil {
 		t.Fatalf("index the document's blocks: %v", err)
 	}
