@@ -7721,6 +7721,7 @@
       ],
       "shape": "clustered-hub",
       "state": {
+        "accounts": "none",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",
@@ -9431,6 +9432,7 @@
       ],
       "shape": "clustered-hub-with-tailnet",
       "state": {
+        "accounts": "none",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",
@@ -11806,6 +11808,7 @@
       ],
       "shape": "clustered-hub-with-tailnet-identity",
       "state": {
+        "accounts": "none",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",

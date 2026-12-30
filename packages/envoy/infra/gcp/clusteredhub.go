@@ -11,6 +11,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -202,6 +203,7 @@ type ClusteredNatsHub struct {
 	StatefulSetName pulumi.StringOutput    `pulumi:"statefulSetName"`
 	TailnetNatsUrl  pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
 	TailnetEnvoyUrl pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
+	Accounts        pulumi.StringOutput    `pulumi:"accounts"`
 }
 
 type clusteredHubSettings struct {
@@ -698,6 +700,11 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
 
+	accounts, err := accountgate.AccountsOf([]byte(s.authConf))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
+	}
+
 	comp := &ClusteredNatsHub{}
 	if err := ctx.RegisterComponentResource(clusteredHubType, name, comp, opts...); err != nil {
 		return nil, err
@@ -705,6 +712,7 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.ServiceUrl = pulumi.String(s.serviceURL).ToStringOutput()
 	comp.PodSelector = pulumi.ToStringMap(clusteredHubSelector(s.name)).ToStringMapOutput()
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
+	comp.Accounts = pulumi.String(accounts).ToStringOutput()
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

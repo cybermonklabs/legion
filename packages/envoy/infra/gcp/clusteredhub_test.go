@@ -94,6 +94,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 				"statefulSetName": awaitAny(t, h.StatefulSetName),
 				"tailnetNatsUrl":  awaitAny(t, h.TailnetNatsUrl),
 				"tailnetEnvoyUrl": awaitAny(t, h.TailnetEnvoyUrl),
+				"accounts":        awaitAny(t, h.Accounts),
 			}
 		})
 		require.NoError(t, err)
@@ -110,6 +111,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 			"statefulSetName": "envoy-nats",
 			"tailnetNatsUrl":  (*string)(nil),
 			"tailnetEnvoyUrl": (*string)(nil),
+			"accounts":        "none",
 		}
 		if tailnet {
 			want["tailnetNatsUrl"] = pulumi.StringRef("nats://envoy-hub.example-tailnet.ts.net:4222")

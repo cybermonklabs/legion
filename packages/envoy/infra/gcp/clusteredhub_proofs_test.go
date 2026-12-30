@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/natslayout"
@@ -82,5 +84,31 @@ func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *te
 				require.ErrorContains(t, hook.Callback(&pulumi.ResourceHookArgs{}), natsproof.ProofsConfigMap)
 			})
 		})
+	}
+}
+
+// The hub says itself which accounts its file declares: none where the file names none, with a login level
+// or without one, and else the digest that AccountGate asks each server for.
+func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
+	t.Parallel()
+	for name, level := range loginLevelNames() {
+		for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold} {
+			t.Run(fmt.Sprintf("level=%s/step=%s", name, step), func(t *testing.T) {
+				t.Parallel()
+				args := accountLayoutArgs()
+				args.AccountLayout, args.LoginLevel = string(step), level
+				resolved, err := gcp.ResolveClusteredNatsHub(args)
+				require.NoError(t, err)
+				want := accountgate.NoAccounts
+				if step != natslayout.StepNone {
+					want, err = natslayout.DeclaredGraphDigestOf([]byte(resolved.AuthConf))
+					require.NoError(t, err)
+				}
+				_, err = runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
+					require.Equal(t, want, awaitAny(t, h.Accounts))
+				})
+				require.NoError(t, err)
+			})
+		}
 	}
 }

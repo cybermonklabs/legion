@@ -65,6 +65,7 @@ func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet boo
 	want := map[string]string{
 		"serviceUrl":      "nats://example-nats.envoy.svc.cluster.local:4222",
 		"statefulSetName": "envoy-nats",
+		"accounts":        "none",
 	}
 	if tailnet {
 		want["tailnetNatsUrl"] = "nats://envoy-hub.example-tailnet.ts.net:4222"
