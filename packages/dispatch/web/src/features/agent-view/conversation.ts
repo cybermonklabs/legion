@@ -13,6 +13,7 @@ import type {
 import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
   type AgentStreamImage,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
@@ -23,6 +24,7 @@ import {
   isAgentStreamPiCardId,
   readAgentStreamBackgroundJob,
   readAgentStreamDeliveredMessage,
+  readAgentStreamEventKind,
   readAgentStreamImages,
   readAgentStreamImagesOmitted,
   splitAgentStreamPiCardText,
@@ -597,6 +599,7 @@ export interface AgentEventData {
   readonly code: boolean;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: boolean;
+  readonly kind?: AgentStreamEventKind;
 }
 
 function fencedCardWords(text: string): string | undefined {
@@ -663,7 +666,9 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
           source,
         };
       } else {
-        data = { body, code: false, source };
+        const kind = readAgentStreamEventKind(message.eventKind);
+        data =
+          kind === undefined ? { body, code: false, source } : { body, code: false, kind, source };
       }
     }
   }
