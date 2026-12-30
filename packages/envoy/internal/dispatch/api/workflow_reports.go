@@ -204,7 +204,8 @@ type runReportPullRead struct {
 	// conflict is whether GitHub's answers for the repository and the pull named different repositories.
 	conflict bool
 	// missing is whether GitHub answered that the pull request does not exist.
-	missing bool
+	missing      bool
+	redirectedTo int64
 }
 
 func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
@@ -230,9 +231,11 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 			return
 		}
 		answer, err := client.Repository(ctx, token, owner, repo)
-		// A launch records the repository its placement names now. A later report may follow GitHub's
-		// redirect, which names the same repository after a rename or a transfer.
-		if err != nil || answer.ID <= 0 || read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+		if err != nil || answer.ID <= 0 {
+			return
+		}
+		if read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+			read.redirectedTo = answer.ID
 			return
 		}
 		read.id.RepositoryID = answer.ID
@@ -569,8 +572,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if err := run.BindLaunch(ctx, write.tx, launch); err != nil {
-		var duplicate *pgconn.PgError
-		if errors.As(err, &duplicate) && duplicate.Code == pgerrcode.UniqueViolation {
+		if store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 			return nil, core.Errorf(apicode.RunReportConflict, "the launch binding is already registered")
 		}
 		return nil, err
