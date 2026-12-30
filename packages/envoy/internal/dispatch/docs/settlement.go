@@ -251,10 +251,16 @@ func (st *settlement) abandon(err error) settleOutcome {
 }
 
 func (st *settlement) refuseWrite(err error) settleOutcome {
-	if len(st.slots) > 0 || !errors.Is(err, ErrDocumentTooLarge) {
+	switch {
+	case len(st.slots) > 0:
+		return st.abandon(err)
+	case errors.Is(err, ErrDocumentTooLarge):
+		st.service.log().Warn("dispatch: leave a document at its item limit as it is; it still owes its settlement", "room", st.room, "error", err)
+	case errors.Is(err, errEditsOutranItemCount):
+		st.service.log().Info("dispatch: leave a large document to the settlement its latest edit armed", "room", st.room, "error", err)
+	default:
 		return st.abandon(err)
 	}
-	st.service.log().Warn("dispatch: leave a document at its item limit as it is; it still owes its settlement", "room", st.room, "error", err)
 	return settleOutcome{err: err}
 }
 

@@ -34,12 +34,13 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 		stored       string
 		typed        string
 		room         int
-		editedAfter  bool
+		lateEdits    int
 		settlesAfter int
 		roomAfter    int
 	}{
 		{name: "the block ids do not fit", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 1, roomAfter: 1},
-		{name: "an edit takes the room the block ids were counted into", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 3, editedAfter: true, roomAfter: 2},
+		{name: "an edit takes the room the block ids were counted into", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 3, lateEdits: 1, roomAfter: 2},
+		{name: "an edit lands after each count of one settlement", stored: kept + ask, typed: "Typed one.\n", room: 64, lateEdits: itemCountAttempts, settlesAfter: 3, roomAfter: 62 - itemCountAttempts},
 		{name: "the block id fits and the repair does not", stored: kept + ask, typed: "Typed one.\n", room: 1, roomAfter: 0},
 		{name: "the block id and the repair fit", stored: kept + ask, typed: "Typed one.\n", room: 64, settlesAfter: 2, roomAfter: 62},
 		{name: "far below the limit", stored: kept + ask, typed: "Typed one.\n", settlesAfter: 1},
@@ -68,10 +69,12 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if test.editedAfter {
-				service.afterSettleItemsCounted = sync.OnceFunc(func() {
-					service.srv.GetDoc(document).Transact(func(transaction *crdt.Transaction) { fillItems(transaction, "late", 1) })
-				})
+			edits := 0
+			service.afterSettleItemsCounted = func() {
+				if edits < test.lateEdits {
+					edits++
+					service.srv.GetDoc(document).Transact(func(transaction *crdt.Transaction) { fillItems(transaction, "late"+strconv.Itoa(edits), 1) })
+				}
 			}
 
 			owes := func(want bool, when string) {
@@ -80,16 +83,19 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 					t.Errorf("%s the document owes a settlement: %t (%v), want %t", when, owed, err, want)
 				}
 			}
-			for settlement := 1; settlement <= 2; settlement++ {
+			for settlement := 1; settlement <= max(2, test.settlesAfter); settlement++ {
 				settleNow(service, document)
 				owes(test.settlesAfter == 0 || settlement < test.settlesAfter, "after settlement "+strconv.Itoa(settlement))
-			}
-			state := service.room(document)
-			state.mu.Lock()
-			failures := state.settleFailures
-			state.mu.Unlock()
-			if failures != 0 {
-				t.Errorf("the settlements counted %d failures, which arm a retry, want none", failures)
+				state := service.room(document)
+				state.mu.Lock()
+				failures, armed := state.settleFailures, service.isSettleTimerArmed(state.settle)
+				state.mu.Unlock()
+				if failures != 0 {
+					t.Errorf("settlement %d counted %d failures, which arm a retry, want none", settlement, failures)
+				}
+				if settlement == 1 && test.lateEdits > 0 && !armed {
+					t.Error("the edits that outran settlement 1 armed no later one")
+				}
 			}
 			if err := service.Evict(ctx, document); err != nil {
 				t.Fatal(err)
@@ -101,7 +107,7 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 			if text := docMarkdown(loaded.Doc); !strings.HasSuffix(text, test.typed) {
 				t.Errorf("the document reads %q, want the typed %q at its end", text, test.typed)
 			}
-			if test.settlesAfter > 0 || test.editedAfter {
+			if test.settlesAfter > 0 || test.lateEdits > 0 {
 				return
 			}
 
