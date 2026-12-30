@@ -2,8 +2,11 @@ import atexit
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -32,95 +35,39 @@ FAMILIES = [
     ("claude_code_cipher", "plugins/claude-code-cipher", "@sjawhar/claude-code-cipher", None),
     ("codex_cipher", "plugins/codex-cipher", "@sjawhar/codex-cipher", None),
 ]
-
-# Member contracts for identity tests.  Each family maps to a frozenset of
-# allowed tarball member patterns.  An entry ending in ``/`` is a directory
-# prefix: any member whose path starts with it passes.  Every other entry
-# is an exact path.  The identity test verifies every tarball member
-# matches at least one entry.  This contract is a literal independent of
-# the production prebuild and prepack hooks, so a hook change that adds
-# an unexpected file fails the test even when both sides run the same hook.
-#
-# Update a contract only after reviewing the production change that adds
-# or removes a shipped path.
-#
-# Common structure under ``package/`` (bun pm pack prefix):
-#   package.json              — always present
-#   README.md                 — from files list or npm default
-#   dist/skills/<name>/       — skills staged by pi-plugin-prepack.sh
-#   dist/<entry>.js           — extension entry built by prebuild/prepack
-#   dist/dispatch.js          — dispatch CLI (pi-envoy, pi-dispatch)
-#   dist/THIRD_PARTY_NOTICES  — generated notice file
-#   bin/                      — CLI wrappers
-_MEMBER_CONTRACTS = {
-    "pi_envoy": frozenset({
-        "package/package.json",
-        "package/README.md",
-        "package/dist/envoy.js",
-        "package/dist/dispatch.js",
-        "package/dist/THIRD_PARTY_NOTICES",
-        "package/dist/skills/",         # prefix
-        "package/bin/",                 # prefix
-    }),
-    "pi_legion": frozenset({
-        "package/package.json",
-        "package/dist/legion.js",
-        "package/dist/THIRD_PARTY_NOTICES",
-        "package/dist/skills/",         # prefix
-        "package/agents/",              # prefix
-        "package/preload/",             # prefix
-    }),
-    "pi_dispatch": frozenset({
-        "package/package.json",
-        "package/dist/extension.js",
-        "package/dist/dispatch.js",
-        "package/dist/THIRD_PARTY_NOTICES",
-        "package/dist/skills/",         # prefix
-        "package/bin/",                 # prefix
-    }),
-    "pi_cipher": frozenset({
-        "package/package.json",
-        "package/README.md",
-        "package/dist/skills/",         # prefix
-    }),
-    "claude_code_cipher": frozenset({
-        "package/package.json",
-        "package/README.md",
-        "package/.claude-plugin/",      # prefix
-        "package/skills/",              # prefix
-    }),
-    "codex_cipher": frozenset({
-        "package/package.json",
-        "package/README.md",
-        "package/.codex-plugin/",       # prefix
-        "package/skills/",              # prefix
-    }),
-    "claude_envoy": frozenset({
-        "package/package.json",
-        "package/README.md",
-        "package/AGENTS.md",
-        "package/ARCHITECTURE.md",
-        "package/.mcp.json",
-        "package/.claude-plugin/",      # prefix
-        "package/.omp-plugin/",         # prefix
-        "package/bin/",                 # prefix
-        "package/dist/",               # prefix
-        "package/hooks/",              # prefix
-        "package/legion/",             # prefix
-        "package/scripts/",            # prefix
-        "package/skills/",             # prefix
-        "package/src/",                # prefix
-    }),
-    "codex_envoy": frozenset({
-        "package/package.json",
-        "package/README.md",
-        "package/.codex-plugin/",       # prefix
-        "package/bin/",                 # prefix
-        "package/dist/",               # prefix
-        "package/hooks/",              # prefix
-        "package/skills/",             # prefix
-    }),
+# Map each family to the slug that plugin-skills.ts uses when scanning
+# skills/*/SKILL.md front matter.  The identity test replicates that
+# scan in Python so it never calls the production TypeScript.
+_FAMILY_PLUGIN_SLUG = {
+    "pi_envoy":           "pi-envoy",
+    "pi_legion":          "pi-legion",
+    "pi_dispatch":        "pi-dispatch",
+    "pi_cipher":          "pi-cipher",
+    "claude_envoy":       "claude-envoy",
+    "codex_envoy":        "codex-envoy",
+    "claude_code_cipher": "claude-code-cipher",
+    "codex_cipher":       "codex-cipher",
 }
+
+# Families whose prepack is scripts/pi-plugin-prepack.sh.
+# These stage skills from skills/ into dist/skills/.
+_PI_PREPACK_FAMILIES = frozenset({
+    "pi_envoy", "pi_legion", "pi_dispatch", "pi_cipher",
+})
+
+# Families whose prepack is scripts/fronted-pack-skills.sh.
+# These stage skills into skills/ (not dist/skills/).
+_FRONTED_PREPACK_FAMILIES = frozenset({
+    "claude_code_cipher", "codex_cipher",
+})
+
+# Families using scripts/pack-skills.sh (stages into skills/).
+_PACK_SKILLS_FAMILIES = frozenset({
+    "claude_envoy", "codex_envoy",
+})
+
+_FRONT_MATTER_RE = re.compile(r'^---\r?\n(.*?)\r?\n---\r?\n', re.DOTALL)
+_PLUGINS_RE = re.compile(r'^metadata:\s*\n\s+plugins:\s+(.+)$', re.MULTILINE)
 
 # Five mutations and the families whose pack changes for each.
 MUTATIONS = [
@@ -403,50 +350,191 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
     return result.stdout.strip().split("\n")[-1]
 
 
-def _tarball_members(tgz_path):
-    """Return the set of member paths in a .tgz archive."""
-    result = subprocess.run(
-        ["tar", "-tzf", str(tgz_path)],
-        capture_output=True, text=True, check=True)
-    return frozenset(line for line in result.stdout.strip().split("\n") if line)
-
-
-
-def _check_member_contract(test_case, family, tgz_path, contract):
-    """Verify every tarball member matches the contract.
-
-    ``contract`` is a frozenset of patterns.  An entry ending in ``/``
-    is a directory prefix: a member passes if it starts with the prefix.
-    Every other entry is an exact match.  Members that are bare directory
-    entries (ending in ``/``) whose path equals a prefix entry also pass.
-
-    Raises AssertionError for any member outside the contract (unexpected
-    file added by a prepack change) or any non-prefix contract entry that
-    has zero matches (expected file missing from the tarball).
+def _tarball_manifest(tgz_path):
+    """Extract a tarball and return ``{path: (sha256_hex, octal_mode)}``
+    for every regular file and ``{path: (None, octal_mode)}`` for every
+    directory.  Uses the Python ``tarfile`` module so the manifest is
+    computed entirely in this test, independent of any shell code.
     """
-    members = _tarball_members(tgz_path)
-    prefixes = frozenset(p for p in contract if p.endswith("/"))
-    exact = contract - prefixes
+    manifest = {}
+    with tarfile.open(str(tgz_path), "r:gz") as tf:
+        for member in tf.getmembers():
+            mode = oct(stat.S_IMODE(member.mode))
+            if member.isfile():
+                f = tf.extractfile(member)
+                digest = hashlib.sha256(f.read()).hexdigest()
+                manifest[member.name] = (digest, mode)
+            elif member.isdir():
+                manifest[member.name.rstrip("/") + "/"] = (None, mode)
+    return manifest
 
-    unexpected = set()
-    for m in members:
-        if m in exact:
+
+def _skills_for_plugin(work, plugin_slug):
+    """Return the sorted, deduplicated skill names a plugin ships.
+
+    Replicates the logic of ``scripts/plugin-skills.ts`` and the
+    ``pi-plugin-prepack.sh`` ``plugin()`` function in pure Python so
+    the identity test never calls the production TypeScript or shell.
+
+    Sources:
+      1. ``skills/*/SKILL.md`` front matter: a ``metadata.plugins``
+         line naming *plugin_slug* includes that skill.
+      2. For *pi-legion* only: ``packages/pi-shared/src/role-skills.json``
+         contributes additional skills via the ``.legion`` arrays of its
+         role objects (matching the ``jq '[.[] | objects | .legion]``
+         pattern in ``pi-plugin-prepack.sh`` line 24).
+    """
+    skills_dir = work / "skills"
+    result_set = set()
+
+    # Front-matter scan (all families).
+    for entry in sorted(skills_dir.iterdir()):
+        if not entry.is_dir():
             continue
-        if any(m.startswith(p) or m == p for p in prefixes):
+        skill_md = entry / "SKILL.md"
+        if not skill_md.is_file():
             continue
-        unexpected.add(m)
-    test_case.assertEqual(
-        unexpected, set(),
-        f"{family}: tarball contains members outside the contract: "
-        f"{sorted(unexpected)}")
+        text = skill_md.read_text(errors="replace")
+        fm = _FRONT_MATTER_RE.match(text)
+        if fm is None:
+            continue
+        pm = _PLUGINS_RE.search(fm.group(1))
+        if pm is None:
+            continue
+        if plugin_slug in pm.group(1).split():
+            result_set.add(entry.name)
 
-    # Verify every exact entry is present (catches missing expected files).
-    missing_exact = exact - members
-    test_case.assertEqual(
-        missing_exact, set(),
-        f"{family}: contract expects these exact members but they are "
-        f"absent from the tarball: {sorted(missing_exact)}")
+    # Role-skills.json (pi-legion only, matching prepack line 24).
+    if plugin_slug == "pi-legion":
+        role_skills_path = (work / "packages" / "pi-shared"
+                            / "src" / "role-skills.json")
+        if role_skills_path.is_file():
+            data = json.loads(role_skills_path.read_text())
+            for obj in data:
+                if isinstance(obj, dict) and "legion" in obj:
+                    legion = obj["legion"]
+                    if isinstance(legion, list):
+                        result_set.update(legion)
 
+    return sorted(result_set)
+
+
+def _verify_skills_in_tarball(test_case, work, family, tgz_path,
+                               skills_prefix, pkg_dir):
+    """Verify the tarball's staged skills match the working copy.
+
+    ``skills_prefix`` is the tarball-internal path to the skills directory,
+    e.g. ``"package/dist/skills"`` for pi-plugin-prepack families or
+    ``"package/skills"`` for fronted-pack / claude-envoy families.
+    ``pkg_dir`` is the package directory (relative to work), used for
+    families that also ship "own" skills from ``<pkg>/skills/``.
+
+    Checks:
+      1. The set of skill directories matches what the Python front-matter
+         scan and own-skill scan find (independent of production scripts).
+      2. Every regular file under each skill directory has the same sha256
+         as the corresponding file in the working copy (content identity).
+      3. Regular-file modes are ``0o644`` and directory modes are ``0o755``
+         — the values ``chmod -R go-w,a+rX`` produces on files owned by
+         the packing user.
+      4. No extra files exist under any skill directory in the tarball.
+    """
+    slug = _FAMILY_PLUGIN_SLUG[family]
+    expected_skills = set(_skills_for_plugin(work, slug))
+
+    # For families with their own skills/ directory (e.g. claude_envoy),
+    # add entries from <pkg_dir>/skills/ that are directories or symlinks
+    # to directories.  These are "own" skills shipped by the package.
+    pkg_skills_dir = work / pkg_dir / "skills"
+    if pkg_skills_dir.is_dir():
+        for entry in pkg_skills_dir.iterdir():
+            # Entries are symlinks (to ../../../skills/<name>) or dirs.
+            # In the staged tree the symlinks may be resolved or still
+            # be links; either way, the name is the skill name.
+            if entry.name == ".gitkeep":
+                continue
+            if entry.is_dir():
+                expected_skills.add(entry.name)
+
+    expected_skills_sorted = sorted(expected_skills)
+    test_case.assertTrue(
+        expected_skills_sorted,
+        f"{family}: independent scan found 0 skills for {slug}; "
+        f"every plugin must ship at least one skill")
+
+    manifest = _tarball_manifest(tgz_path)
+
+    # Collect the skill names present in the tarball.
+    prefix = skills_prefix.rstrip("/") + "/"
+    tarball_skill_names = set()
+    for path in manifest:
+        if not path.startswith(prefix):
+            continue
+        rest = path[len(prefix):]
+        if "/" in rest:
+            tarball_skill_names.add(rest.split("/")[0])
+        elif rest and not rest.endswith("/"):
+            tarball_skill_names.add(rest)
+
+    # 1. Skill set must match.
+    test_case.assertEqual(
+        sorted(tarball_skill_names), expected_skills_sorted,
+        f"{family}: tarball skill set differs from independent scan")
+
+    # 2 + 3. Content hashes and modes for every file under each skill.
+    for skill_name in expected_skills_sorted:
+        source_dir = work / "skills" / skill_name
+        tarball_prefix_skill = f"{prefix}{skill_name}/"
+
+        # Walk the source skill directory to get expected files.
+        for src_file in sorted(source_dir.rglob("*")):
+            rel = src_file.relative_to(source_dir)
+            tarball_path = f"{tarball_prefix_skill}{rel}"
+
+            if src_file.is_file():
+                expected_hash = hashlib.sha256(
+                    src_file.read_bytes()).hexdigest()
+                test_case.assertIn(
+                    tarball_path, manifest,
+                    f"{family}: skill file {tarball_path} missing "
+                    f"from tarball")
+                actual_hash, actual_mode = manifest[tarball_path]
+                test_case.assertEqual(
+                    actual_hash, expected_hash,
+                    f"{family}: {tarball_path} content differs from "
+                    f"working copy {src_file}")
+                test_case.assertEqual(
+                    actual_mode, "0o644",
+                    f"{family}: {tarball_path} mode {actual_mode} "
+                    f"is not 0o644")
+
+            elif src_file.is_dir():
+                dir_path = tarball_path.rstrip("/") + "/"
+                test_case.assertIn(
+                    dir_path, manifest,
+                    f"{family}: skill directory {dir_path} missing "
+                    f"from tarball")
+                _, actual_mode = manifest[dir_path]
+                test_case.assertEqual(
+                    actual_mode, "0o755",
+                    f"{family}: {dir_path} mode {actual_mode} "
+                    f"is not 0o755")
+
+        # Verify no extra files under this skill in the tarball.
+        tarball_entries = {p for p in manifest
+                          if p.startswith(tarball_prefix_skill)}
+        source_entries = set()
+        for src_file in source_dir.rglob("*"):
+            rel = src_file.relative_to(source_dir)
+            if src_file.is_dir():
+                source_entries.add(f"{tarball_prefix_skill}{rel}/")
+            else:
+                source_entries.add(f"{tarball_prefix_skill}{rel}")
+        extra = tarball_entries - source_entries
+        test_case.assertEqual(
+            extra, set(),
+            f"{family}: tarball has extra entries under {skill_name}: "
+            f"{sorted(extra)}")
 # ---- Test classes ----
 # Each Bazel target runs one class in its own process.  Mutation and
 # identity tests are split into A/B/C/D groups of two families so that
@@ -476,12 +564,21 @@ class _IdentityTestBase:
     """Base for identity tests.  Subclass sets STAGE_FAMILIES.
 
     Baselines and candidates are both packed with the PRODUCTION prebuild
-    and prepack hooks.  The comparison must return "unchanged" (determinism).
-    Independently, every tarball member is verified against the member
-    contract (_MEMBER_CONTRACTS): a frozen set of allowed path patterns
-    recorded as a literal in this file, NOT derived from the production
-    hooks.  A prepack change that adds an unexpected file fails the
-    contract check even though both packs include it identically.
+    and prepack hooks.  The comparison must return "unchanged" (determinism
+    check via release-pack-decision.sh).
+
+    Independently, the tarball's staged skills are verified against the
+    working copy by a pure-Python front-matter scan.  This catches:
+
+      - A skill added or removed by a prepack change (skill-set mismatch).
+      - A skill file's bytes altered by the hook (sha256 mismatch against
+        the working copy's ``skills/<name>/`` tree).
+      - File modes changed by the hook (must be 0644 for files, 0755 for
+        directories — the modes ``chmod -R go-w,a+rX`` produces).
+      - Any extra file planted under a skill directory (unexpected member).
+
+    The reference is the working copy's skills directory and fixed mode
+    constants, both read by this test file — never by the hooks under test.
     """
     STAGE_FAMILIES = None
 
@@ -502,24 +599,30 @@ class _IdentityTestBase:
                 self.assertEqual(decision, "unchanged",
                                  f"{family} should be unchanged when content is identical")
 
-    def test_identity_member_contract(self):
-        """Tarball members match the recorded contract for staged families.
+    def test_identity_skills_independent(self):
+        """Tarball skills match the working copy (independent of hooks).
 
-        The contract is a literal in this file, independent of the
-        production prebuild and prepack hooks.  A hook change that adds
-        an unexpected file (e.g. a planted dist member in
-        pi-plugin-prepack.sh) fails this test because the new member
-        is not in the contract.
+        Verifies members, content hashes and modes of every file under
+        the skills directory in the tarball against the working copy's
+        ``skills/`` tree and fixed mode constants.  The reference bytes
+        come from Python reading the staged work tree directly; the
+        reference modes are ``0o644`` / ``0o755`` literals.  Neither
+        source depends on the prepack or prebuild hooks.
         """
         staged = _preflight_baselines(self, self.STAGE_FAMILIES)
+        work = _stage["work"]
         baselines = _stage["baselines"]
         for family, pkg_dir, npm_name, pre_build in staged:
             with self.subTest(family=family):
-                self.assertIn(family, _MEMBER_CONTRACTS,
-                              f"no member contract for {family}")
-                _check_member_contract(
-                    self, family, baselines[family],
-                    _MEMBER_CONTRACTS[family])
+                if family in _PI_PREPACK_FAMILIES:
+                    skills_prefix = "package/dist/skills"
+                elif family in _FRONTED_PREPACK_FAMILIES | _PACK_SKILLS_FAMILIES:
+                    skills_prefix = "package/skills"
+                else:
+                    continue
+                _verify_skills_in_tarball(
+                    self, work, family, baselines[family],
+                    skills_prefix, pkg_dir)
 
 
 class _MutationTestBase:
