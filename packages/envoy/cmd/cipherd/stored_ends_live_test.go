@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -30,6 +32,9 @@ const (
 	unendedPod       = "0f7c1c0e-1111-4222-8333-444455558888"
 	unendedRegistrar = "0f7c1c0e-1111-4222-8333-444455559999"
 	unendedSession   = "ses_unended"
+	endedOperatorPod = "0f7c1c0e-1111-4222-8333-44445555aaaa"
+	endedMoverPod    = "0f7c1c0e-1111-4222-8333-44445555bbbb"
+	lateEndedPod     = "0f7c1c0e-1111-4222-8333-44445555cccc"
 
 	storedEndsServices = "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " jsread/-/*=" + podAccount
 )
@@ -234,6 +239,7 @@ func TestStoredEndsAcrossCopiesAndRestores(t *testing.T) {
 		s.requireEachCopyDecides(t, loginURL)
 	})
 	t.Run("a-restart-without-the-logins-database", restartWithoutTheLoginsDatabase)
+	t.Run("ends-of-the-login-alone-and-a-restored-broker", endsOfTheLoginAloneAndARestoredBroker)
 }
 
 func (s *endsStand) requireEachCopyDecides(t *testing.T, loginURL string) {
@@ -286,4 +292,116 @@ func restartWithoutTheLoginsDatabase(t *testing.T) {
 	if _, path, problem := session.token(t, s.brokers[0]); path != "" || problem != "try_again" {
 		t.Errorf("a token names the path %q and the problem %q without the login's database, want none and try_again", path, problem)
 	}
+}
+
+func (s *endsStand) reconcile(t *testing.T, databaseURL, when, want string) {
+	t.Helper()
+	ran := runAtStart(t, "broker "+reconcileServiceEndsCommand, s.binary, slices.Concat(productionEnv(t, s.env), s.env, []string{"BROKER_DATABASE_URL=" + databaseURL}), reconcileServiceEndsCommand)
+	if ran.exit != 0 || ran.stdout != want {
+		t.Fatalf("%s the command exited %d and printed %q (%s), want 0 and %q", when, ran.exit, ran.stdout, ran.stderr, want)
+	}
+}
+
+func (s *endsStand) requireAtThePaths(t *testing.T, when string) {
+	t.Helper()
+	for _, caller := range []struct {
+		name, account, pod string
+		refused            bool
+	}{
+		{"the operator from its ended pod", pathOperator, endedOperatorPod, true}, {"the operator from another pod", pathOperator, unendedPod, false},
+		{"the mover from its ended pod", pathMover, endedMoverPod, true}, {"the mover from another pod", pathMover, unendedPod, false},
+	} {
+		status, answer := newPlainBroker(s.brokers[0].Addr).callAs(t, http.MethodGet, "/v1/nats/sessions/"+unendedSession+"/path",
+			mintPodToken(t, s.cluster, s.key, caller.account, pathHubAudience, caller.pod), "", "")
+		if ended := status == http.StatusForbidden && answer["error"] == "service_ended"; ended != caller.refused || !ended && status != http.StatusOK {
+			t.Errorf("%s: a read of a path by %s = %d %v, want it refused as ended: %t", when, caller.name, status, answer, caller.refused)
+		}
+	}
+}
+
+func endsOfTheLoginAloneAndARestoredBroker(t *testing.T) {
+	t.Parallel()
+	s, loginURL := newEndsStand(t), storetest.DatabaseURL(t)
+	s.env = append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL, "BROKER_SERVICES="+registrarService+"="+podAccount)
+	settings := append(s.cuts(t), storedEndsServices+" connection-cut/-/*="+cutBroker+" session-move/-/*="+pathMover)
+	s.start(t, settings)
+	callers := s.tradeBeforeTheEnds(t, s.brokers[0])
+	pods := podBroker{t: t, base: "http://" + s.brokers[0].Addr, issuer: s.cluster, key: s.key, audience: enrolmentAudience}
+	daemon := pods.logIn(registrarService, registrarAccount)
+	dormant, live, other := pods.enroll(daemon, endedPod, podAccount, "ses_dormant"), pods.enroll(daemon, endedPod+"-", podAccount, "ses_live"), pods.enroll(daemon, unendedPod, podAccount, "ses_other")
+	own := connectTo(t, s.databaseURL)
+	change := func(db *pgx.Conn, sql string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(testwait.Context(t), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(own, `update enrollments set revoked_at = now(), dormant_since = now(), carry_principal = coalesce(carry_principal, 'example') where id = $1`, dormant.enrollmentID)
+	change(own, `update enrollments set runtime_id = $2 where id = $1`, live.enrollmentID, endedPod)
+	change(own, `update launcher_credentials set pod_uid = $2 where id = $1`, daemon.credentialID, endedRegistrar)
+	if err := own.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stopBroker(t, s.brokers[0])
+	s.brokers = nil
+	from, err := url.Parse(s.databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupURL := testdb.DatabaseOn(t, os.Getenv(storetest.DatabaseURLEnv), strings.TrimPrefix(from.Path, "/"), "broker_test", "search_path="+from.Query().Get("search_path"))
+	s.start(t, settings)
+
+	login := connectTo(t, loginURL)
+	own = connectTo(t, s.databaseURL)
+	first := s.cutoff.Add(10 * time.Minute)
+	atLogin := func(kind, record string, at time.Time) {
+		t.Helper()
+		storeEndIn(t, login, loginEnds, serviceends.End{Kind: kind, Record: record, At: at, Reason: "a release before this one stored it", By: pathOperator})
+	}
+	for _, pod := range []string{endedPod, endedRegistrar, endedOperatorPod, endedMoverPod} {
+		atLogin("pod", pod, first)
+	}
+	atLogin("service", poolFleetAccount, s.cutoff.Add(-20*time.Second))
+	s.requireDecides(t, "before the first copy", s.brokers[0], callers, false)
+	s.requireAtThePaths(t, "before the first copy")
+
+	s.reconcile(t, s.databaseURL, "at the first copy", endsChanged(0, 5, 2, 2))
+	s.requireDecides(t, "after the first copy", s.brokers[0], callers, true)
+	s.requireAtThePaths(t, "after the first copy")
+
+	atLogin("pod", lateEndedPod, first.Add(time.Minute))
+	atLogin("service", poolFleetAccount, s.cutoff.Add(-10*time.Second))
+	s.reconcile(t, s.databaseURL, "at the last copy", endsChanged(0, 2, 0, 0))
+	want := endsIn(t, login, loginEnds)
+	if stored := endsIn(t, own, brokerEnds); len(want) != 6 || !maps.Equal(stored, want) {
+		t.Errorf("after the last copy the broker's database has the ends %v, want the six of the login's %v", stored, want)
+	}
+
+	s.reconcile(t, backupURL, "on the restored database", endsChanged(0, 6, 2, 2))
+	restored := connectTo(t, backupURL)
+	if stored := endsIn(t, restored, brokerEnds); !maps.Equal(stored, want) {
+		t.Errorf("the restored database has the ends %v, want %v", stored, want)
+	}
+	requireEnded := func(when string) {
+		t.Helper()
+		rows, err := restored.Query(testwait.Context(t), `select id::text from enrollments where revoked_at is null or dormant_since is not null`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if going, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(going, []string{other.enrollmentID}) {
+			t.Errorf("%s the enrollments %v go on (%v), want that of the pod that has not ended alone: %s", when, going, err, other.enrollmentID)
+		}
+		if logins := countRows(t, restored, `select count(*) from launcher_credentials where id = $1 and revoked_at is null and expires_at > now()`, daemon.credentialID); logins != 0 {
+			t.Errorf("%s %d machine logins of the ended pod are live, want none", when, logins)
+		}
+	}
+	requireEnded("after the restore")
+	change(restored, `update enrollments set revoked_at = null where id = $1`, live.enrollmentID)
+	change(restored, `update launcher_credentials set expires_at = now() + interval '1 hour' where id = $1`, daemon.credentialID)
+	s.reconcile(t, backupURL, "with rights beside an end that both databases have", endsChanged(0, 0, 1, 1))
+	requireEnded("after the second run on the restored database")
+
+	s.databaseURL, s.env = backupURL, append(s.env, "BROKER_DATABASE_URL="+backupURL)
+	s.start(t, settings)
+	s.requireDecides(t, "on the restored database", s.brokers[0], callers, true)
 }

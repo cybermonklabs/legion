@@ -1,0 +1,14 @@
+# service-end-reconcile-stops-at-a-failure: one end that cannot be stored keeps the ends after it from both databases.
+# package: ./cmd/cipherd/
+# must fail: TestAnEndThatCannotBeStoredLeavesTheOthersStoredAndTheCommandUnfinished
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -97,7 +97,7 @@
+ 	for _, end := range mergeEnds(atLogin, atBroker) {
+ 		met, err := r.endAtBroker(ctx, end)
+ 		if err != nil {
+-			failed = append(failed, fmt.Errorf("the broker's database: the end of the %s %s: %w", end.Kind, end.Record, err))
++			return changed, append(failed, fmt.Errorf("the broker's database: the end of the %s %s: %w", end.Kind, end.Record, err)), nil
+ 		} else {
+ 			changed.logins += met.NewLogins
+ 			changed.enrollments += met.NewEnrollments

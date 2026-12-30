@@ -1617,36 +1617,35 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := retireTx(ctx, tx, id, actor); err != nil {
+	if _, err := retireTx(ctx, tx, id, actor); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func retireTx(ctx context.Context, tx pgx.Tx, id, actor string) error {
+func retireTx(ctx context.Context, tx pgx.Tx, id, actor string) (wasLive bool, err error) {
 	var host string
 	var service *string
-	var live bool
-	err := tx.QueryRow(ctx, `select host, service, revoked_at is null and expires_at > now() from launcher_credentials
-		where id = $1 for no key update`, id).Scan(&host, &service, &live)
+	err = tx.QueryRow(ctx, `select host, service, revoked_at is null and expires_at > now() from launcher_credentials
+		where id = $1 for no key update`, id).Scan(&host, &service, &wasLive)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNoCredential
+		return false, ErrNoCredential
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
-		return err
+		return false, err
 	}
-	if !live {
-		return nil
+	if !wasLive {
+		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
-		return err
+		return false, err
 	}
 	_, err = tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
 		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'host',$3::text,'service',$4::text)))`, actor, id, host, service)
-	return err
+	return err == nil, err
 }
 
 const ReuseActor = "broker:refresh-token-reuse"
