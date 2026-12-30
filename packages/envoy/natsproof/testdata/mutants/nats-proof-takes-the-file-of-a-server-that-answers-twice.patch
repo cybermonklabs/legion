@@ -1,0 +1,14 @@
+# nats-proof-takes-the-file-of-a-server-that-answers-twice: a server is named for the file that one of two servers of its name gave.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_twice
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -148,8 +148,6 @@
+ 			continue
+ 		case server.Before.ID == "" || server.After.ID == "":
+ 			missing(name, "gave no id")
+-			continue
+-		case twice[name]:
+ 			continue
+ 		}
+ 		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]

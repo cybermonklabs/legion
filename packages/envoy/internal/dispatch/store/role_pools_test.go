@@ -97,11 +97,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 81, 3},
 		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 135, 45},
+		{roles.Of(roles.Worker), 139, 49},
 		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 140, 48},
-		{roles.Of(roles.Rooms, roles.Worker), 135, 45},
-		{roles.All, 140, 48},
+		{roles.Of(roles.API, roles.Worker), 144, 52},
+		{roles.Of(roles.Rooms, roles.Worker), 139, 49},
+		{roles.All, 144, 52},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -217,6 +217,52 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 				t.Errorf("MaxConns = %d, want %d", got, *size)
 			}
 		})
+	}
+}
+
+func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
+	t.Parallel()
+	dsn := testDatabaseURL(t)
+	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
+	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
+		for _, tc := range []struct {
+			name  string
+			sizes PoolSizes
+			want  int32
+		}{
+			{"default", PoolSizes{}, 51},
+			{"smallest", PoolSizes{Shared: new(2)}, 2},
+		} {
+			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
+				pool := openRolePoolStore(t, dsn, WithRoles(set), WithPoolSizes(tc.sizes)).Pool
+				stats := pool.Stats()
+				if len(stats) != 1 || stats[0].Name != "requests" || stats[0].Stat.MaxConns() != tc.want {
+					t.Errorf("Stats = %+v, want the pool %q alone, of %d connections", stats, "requests", tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		set                     roles.Set
+		shared, request, system int
+	}{
+		{roles.All, 51, 38, 13},
+		{roles.Of(roles.API, roles.Rooms), 51, 38, 13},
+		{roles.Of(roles.Rooms), 51, 38, 13},
+		{roles.Of(roles.API, roles.Worker), 102, 76, 26},
+		{roles.All, 4, 2, 2},
+		{roles.All, 16, 12, 4},
+		{roles.Of(roles.Worker), 51, 2, 49},
+		{roles.Of(roles.Worker), 4, 2, 2},
+	} {
+		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
+			t.Errorf("%s with a shared pool of %d: %d for requests and %d for the server's own work, want %d and %d",
+				tc.set, tc.shared, request, system, tc.request, tc.system)
+		}
 	}
 }
 
