@@ -79,6 +79,7 @@ type AppContext struct {
 	now                            func() time.Time
 	cspReports, cspReportsRefused  *metrics.Counter
 	conversationFrame              string
+	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
 }
@@ -142,6 +143,7 @@ type AppContextOptions struct {
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
+	ConversationTreeOff      bool
 	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
@@ -278,32 +280,33 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
-		SigningKey:        opts.SigningKey,
-		WebDistDir:        opts.WebDistDir,
-		AssetStore:        opts.AssetStore,
-		Sessions:          opts.Sessions,
-		People:            opts.People,
-		Identity:          opts.Identity,
-		Store:             opts.Store,
-		SignIn:            opts.SignIn,
-		SignInRule:        opts.SignInRule,
-		GitHubLink:        opts.GitHubLink,
-		gitHubFacts:       opts.GitHubFacts,
-		principals:        principals,
-		InsecureCookie:    opts.InsecureCookie,
-		devSignInHost:     devSignInHost,
-		devSignInOrigin:   devSignInOrigin,
-		hosts:             hosts,
-		trustedProxies:    opts.TrustedProxyRanges,
-		apiDeps:           apiDeps,
-		eventHead:         eventHead,
-		lifetime:          opts.Lifetime,
-		apiV1End:          opts.APIV1End,
-		cspReports:        cspReports,
-		cspReportsRefused: cspReportsRefused,
-		conversationFrame: conversationFrame,
-		rumScript:         rumScript,
-		rumIntakeURL:      rumIntakeURL,
+		SigningKey:          opts.SigningKey,
+		WebDistDir:          opts.WebDistDir,
+		AssetStore:          opts.AssetStore,
+		Sessions:            opts.Sessions,
+		People:              opts.People,
+		Identity:            opts.Identity,
+		Store:               opts.Store,
+		SignIn:              opts.SignIn,
+		SignInRule:          opts.SignInRule,
+		GitHubLink:          opts.GitHubLink,
+		gitHubFacts:         opts.GitHubFacts,
+		principals:          principals,
+		InsecureCookie:      opts.InsecureCookie,
+		devSignInHost:       devSignInHost,
+		devSignInOrigin:     devSignInOrigin,
+		hosts:               hosts,
+		trustedProxies:      opts.TrustedProxyRanges,
+		apiDeps:             apiDeps,
+		eventHead:           eventHead,
+		lifetime:            opts.Lifetime,
+		apiV1End:            opts.APIV1End,
+		cspReports:          cspReports,
+		cspReportsRefused:   cspReportsRefused,
+		conversationFrame:   conversationFrame,
+		conversationTreeOff: opts.ConversationTreeOff,
+		rumScript:           rumScript,
+		rumIntakeURL:        rumIntakeURL,
 	}, nil
 }
 
@@ -612,12 +615,13 @@ type okAnswer struct {
 }
 
 type whoamiAnswer struct {
-	EventHead    string   `json:"event_head"`
-	Former       bool     `json:"former,omitempty"`
-	Kind         string   `json:"kind"`
-	Login        string   `json:"login"`
-	Origins      []string `json:"origins,omitempty"`
-	PrincipalKey string   `json:"principal_key,omitempty"`
+	ConversationTreeOff bool     `json:"conversation_tree_off,omitempty"`
+	EventHead           string   `json:"event_head"`
+	Former              bool     `json:"former,omitempty"`
+	Kind                string   `json:"kind"`
+	Login               string   `json:"login"`
+	Origins             []string `json:"origins,omitempty"`
+	PrincipalKey        string   `json:"principal_key,omitempty"`
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
@@ -630,7 +634,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer := whoamiAnswer{ConversationTreeOff: r.ctx.conversationTreeOff, Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {

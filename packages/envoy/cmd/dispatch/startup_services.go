@@ -288,6 +288,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.InvocationsDeclared = boot.InvocationsDeclared
+	built.ConversationTreeOff = boot.ConversationTreeOff
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects

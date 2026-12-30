@@ -18,17 +18,15 @@ import {
   railHoverBg,
   railHoverText,
   railMutedText,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railSecondaryText,
 } from "../../theme/shell-classes";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
-import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
+import { unreadRepliesLabel } from "../agents/unread";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import {
@@ -37,7 +35,6 @@ import {
   parseIssuePath,
   parseProjectPath,
   routeIsInbox,
-  unknownToShell,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
@@ -191,7 +188,6 @@ export function Sidebar({
       ? undefined
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
   const agentState = useQuery(userAgentStateQuery()).data;
-  const unreadReplies = totalUnreadReplies(agentState);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
@@ -202,10 +198,8 @@ export function Sidebar({
     () => views.opened(user.login).length > 0
   );
   const currentLiveView = workspace?.activeSession;
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const currentIssue = unknownToShell(location.pathname, location.search, newPage)
-    ? undefined
-    : parseIssuePath(location.pathname)?.key;
+  const here = useThreadsHere(location.pathname, location.search);
+  const currentIssue = here.unknownToShell ? undefined : parseIssuePath(location.pathname)?.key;
   const currentProject = parseProjectPath(location.pathname)?.project;
 
   const hideControl =
@@ -279,14 +273,6 @@ export function Sidebar({
               to="/agents"
             >
               <span>Agents</span>
-              {unreadReplies === 0 ? null : (
-                <span
-                  // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-                  className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                >
-                  {unreadRepliesLabel(unreadReplies)}
-                </span>
-              )}
             </Link>
             {}
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
