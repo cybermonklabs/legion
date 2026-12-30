@@ -171,7 +171,7 @@ func censusRunPod(name, labelUID, jobName, ownerUID string) corev1.Pod {
 func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	t.Run("clones template and cleans owned UID", func(t *testing.T) {
 		w := newStartWorld(t)
-		w.req.HoldID = "own"
+		holdOwnRow(t, w)
 		var created batchv1.Job
 		var deleted metav1.DeleteOptions
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
@@ -206,7 +206,9 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = row.hold
+			if row.hold != "" {
+				holdOwnRow(t, w)
+			}
 			var created batchv1.Job
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") {
@@ -649,7 +651,7 @@ func TestStartFirstDeleteBoundNamesTheObservedJob(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("first delete blocked=%t", blocked), func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			const observed = "nats-census-29000000"
 			w.fixture.AddJob(batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 				Name: observed, UID: "foreign-uid", Labels: map[string]string{"app": "nats-census"},
@@ -853,19 +855,26 @@ func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
 		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
 		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
 	} {
-		for _, phase := range []string{"no hold id", "prepare", "held", "released"} {
+		for _, phase := range []string{"no hold id", "no hold id and an identity to drop", "prepare", "held", "released"} {
 			t.Run(build.name+", "+phase, func(t *testing.T) {
 				w := newStartWorld(t)
-				if phase != "no hold id" {
+				outside := strings.HasPrefix(phase, "no hold id")
+				if !outside {
 					holdOwnRowIn(t, w, phase)
+				} else if phase != "no hold id" {
+					w.req.DropKinds, w.req.DropUsers = []string{"operator"}, []string{"example-dropped"}
 				}
 				w.fixture.SetLog(framed(replaced(t, fixtureBody(t), build.from, build.to)))
 				result := w.run(t)
 				w.requireNoJobLeft(t)
-				if phase == "no hold id" {
+				if outside {
 					require.NotNil(t, result.Reading, "%+v", result.NoReading)
 					after := result.Reading.Servers[0].VarzAfter
 					require.Equal(t, []string{build.version, build.commit}, []string{after.Version, after.GitCommit})
+					return
+				}
+				if phase == "released" {
+					noReading(t, result, ReasonHoldInactive)
 					return
 				}
 				noReading(t, result, ReasonServerBuild)
@@ -937,8 +946,14 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"a pod counted again after the Job", "start-two-servers.txt", nil, true, stoppedOne, stoppingOne, ReasonServerMissing, "the hub StatefulSet declares 2 servers and still counts 3 pods"},
 		{"a change the controller had not observed before the Job", "start-two-servers.txt", nil, true, unobserved, stoppedOne, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
 		{"a change during the Job the controller has not observed", "start-two-servers.txt", nil, true, stoppedOne, unobserved, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
-		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
-		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
+		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet changed during the census"},
+		{"another change of the StatefulSet during the Job", "start-two-servers.txt", nil, true, settled(2, 2), hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 2}, ReasonServerMissing, "the hub StatefulSet changed during the census"},
+		{"a census of a hub of that name in another namespace", "start-two-servers.txt", []string{"hub=hub/hub", "hub=other/hub"}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, "the census read the hub other/hub, and not hub/hub: another hub's census runs in the census namespace"},
+		{"a census of another hub in that namespace", "start-two-servers.txt", []string{"hub=hub/hub", "hub=hub/other"}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, "the census read the hub hub/other, and not hub/hub: another hub's census runs in the census namespace"},
+		{"a census that names no hub", "start-two-servers.txt", []string{" hub=hub/hub", ""}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
+		{"a census without the line that names its hub", "start-two-servers.txt", []string{"reading start=", "note start="}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
+		{"a census that names its hub twice", "start-two-servers.txt", []string{"census-json-v1 ", "reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 "}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
+		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet changed during the census"},
 		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), true, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
 		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
