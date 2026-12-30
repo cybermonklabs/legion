@@ -243,6 +243,16 @@ type rankSources struct {
 }
 
 func newWindow(s Snapshot) *window {
+	if s.Bot != nil {
+		takes := make(map[int]BotTake, len(s.Bot.Takes))
+		for n, take := range s.Bot.Takes {
+			take.Take = take.Take || take.Unread == ""
+			takes[n] = take
+		}
+		bot := *s.Bot
+		bot.Takes = takes
+		s.Bot = &bot
+	}
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
