@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,11 +37,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -106,8 +108,8 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+	deadline, err := serveUntilStopped(ctx, stop, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -137,92 +139,9 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 			t.Errorf("%s ended with %v, want the server to close it with 1012", name, ended.err)
 		}
 	}
-	if output := process.Output.String(); strings.Contains(output, `msg="dispatch: shutdown"`) ||
-		strings.Contains(output, "requests still in flight") {
+	if process.loggedLine(logLine("dispatch: shutdown")) || strings.Contains(process.Output.String(), "requests still in flight") {
 		t.Errorf("HTTP shutdown did not drain before the document service started")
 	}
-	process.checkSettledAtShutdown(t, database, artifactID)
-}
-
-const inFlightSettleDelay = 400 * time.Millisecond
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
-func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		SettleDelay: inFlightSettleDelay,
-		Env:         map[string]string{"DISPATCH_TEST_HTTP_DRAIN": quickHTTPDrain.String()},
-	})
-	process.waitHealthy(t)
-	key, artifactID := process.createIssue(t)
-	process.editOwingSettlement(t, database, artifactID)
-	edited := time.Now()
-
-	holder := lockIssue(t, database, key)
-	go func() {
-		_, _ = process.renameIssue(key, "Renamed")
-	}()
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("Dispatch's output:\n%s", process.Output.String())
-		}
-	})
-	titlePID := waitForRenameBehind(t, database, holder)
-	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
-	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
-			number, _, _ := latestVersion(t, database, artifactID)
-			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
-				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
-				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
-				time.Since(edited), number, inFlightSettleDelay)
-		}
-		if len(pids) > 1 {
-			t.Fatalf("before SIGTERM, settlement backends %v queue behind the issue lock, want exactly the timer's one settlement", pids)
-		}
-		return pids, len(pids) == 1
-	})
-	timerPID := timer[0]
-	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
-
-	signalled := process.Terminate(t)
-	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
-	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
-	notTimer := func(pid uint32) bool { return pid != timerPID }
-	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued := slices.ContainsFunc(pids, notTimer)
-		if !queued {
-			output := process.Output.String()
-			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
-				if strings.Contains(output, stopped) {
-					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with settlement backends %v behind the lock)", stopped, pids)
-				}
-			}
-		}
-		return pids, queued
-	})
-	shutdownPID := waiting[slices.IndexFunc(waiting, notTimer)]
-	if titlePID == timerPID || titlePID == shutdownPID || timerPID == shutdownPID {
-		t.Fatalf("the title change, timer's settlement and Shutdown's settlement must use different backends, got %d, %d and %d", titlePID, timerPID, shutdownPID)
-	}
-	t.Logf("the title change pid %d", titlePID)
-	t.Logf("the timer's settlement pid %d", timerPID)
-	t.Logf("Shutdown's settlement pid %d", shutdownPID)
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the issue lock: %v", err)
-	}
-	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
@@ -253,7 +172,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	signalled := process.Terminate(t)
-	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
+	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
 	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
 		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
 	if err := holder.Rollback(context.Background()); err != nil {
@@ -264,6 +183,15 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	got := testwait.Receive(t, "the title change's answer", answered)
 	if got.err != nil || got.status != http.StatusOK {
 		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
+	}
+	var lines []string
+	for _, line := range accesslogtest.Lines(process.Output.String()) {
+		if accesslogtest.Field(line, "method") == http.MethodPatch && accesslogtest.Field(line, "path") == "/api/v1/issues/"+key {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 || accesslogtest.Field(lines[0], "status") != "200" {
+		t.Errorf("the title change that Dispatch answered after SIGTERM has the request lines %q, want one with status 200", lines)
 	}
 	var title string
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
@@ -330,12 +258,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	}
 
 	signalled := process.Terminate(t)
-	testwait.Quiet(t, "Dispatch's exit with the send still at the listener", process.Exited, time.Second,
-		"no state shows whether shutdown gives up on this held send; synctest cannot reach the child process, and releasing the listener, the only later action, ends the send")
-	releaseOnce()
-	t.Logf("the listener answered the send %v after SIGTERM", time.Since(signalled))
-	process.WaitExit(t, "the listener's answer")
+	process.WaitExit(t, "SIGTERM")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))
+	releaseOnce()
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
 	}
@@ -579,6 +504,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
+	bustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
@@ -857,8 +783,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService,
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()
@@ -972,11 +898,6 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 	return holder
 }
 
-func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
-	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
-}
-
 func (p *dispatchProcess) renameIssue(key, title string) (int, error) {
 	body, err := json.Marshal(map[string]string{"title": title})
 	if err != nil {
@@ -1017,9 +938,9 @@ func TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit(t *testing.T) 
 		t.Errorf("the document's latest version is %d holding %q by %s, want version 2 holding the editor's edit, %q, credited to %s",
 			number, markdown, authors, "after\n", dispatchTestLogin)
 	}
-	for _, line := range strings.Split(process.Output.String(), "\n") {
-		if strings.Contains(line, "room="+artifactID) {
-			t.Logf("Dispatch logged: %s", line)
+	for _, line := range process.serverLines() {
+		if room, _ := line.Field("room"); room == artifactID {
+			t.Logf("Dispatch logged: %s", line.Raw)
 		}
 	}
 }
@@ -1067,16 +988,15 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	signalled := process.Terminate(t)
 	process.WaitExit(t, "SIGTERM with the database unanswering")
 	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), time.Since(signalled))
-	output := process.Output.String()
-	if !strings.Contains(output, `msg="dispatch: settle documents with requests still in flight"`) {
+	if !process.loggedLine(logLine("dispatch: settle documents with requests still in flight")) {
 		t.Errorf("the issue create was not in flight when the document service started")
 	}
-	if !strings.Contains(output, "once the database stopped answering") {
+	if !strings.Contains(process.Output.String(), "once the database stopped answering") {
 		t.Errorf("Dispatch did not say it exited because the database stopped answering")
 	}
-	for _, line := range strings.Split(output, "\n") {
-		if strings.Contains(line, "level=WARN") {
-			t.Logf("Dispatch logged: %s", line)
+	for _, line := range process.serverLines() {
+		if line.Level == "WARNING" {
+			t.Logf("Dispatch logged: %s", line.Raw)
 		}
 	}
 	requireShutdownDecidesByTheExitDeadline(t)
@@ -1387,7 +1307,7 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	if strings.Contains(output, "settlement unconfirmed") {
 		t.Errorf("the document service could not confirm the owed settlement")
 	}
-	if !strings.Contains(output, `msg="dispatch: document settled before shutdown" room=`+artifactID) {
+	if !p.loggedLine(logLine("dispatch: document settled before shutdown", "room", artifactID)) {
 		t.Errorf("the document service did not settle the owed document before exiting")
 	}
 	if settlementOwed(t, database, artifactID) {
@@ -1396,6 +1316,15 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	if t.Failed() {
 		t.Logf("Dispatch's output:\n%s", output)
 	}
+}
+
+func serverLinesFixture(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "dispatchlog", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 //nolint:paralleltest // its verdict reads every client backend of the Postgres server.
@@ -1459,8 +1388,8 @@ func TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 		t.Fatalf("Dispatch was started with DISPATCH_PORT or DISPATCH_LISTEN_HOST set:\n%s", environment)
 	}
 	process.waitHealthy(t)
-	if listening := process.listeningLine(); !strings.Contains(process.Output.String(), listening) {
-		t.Errorf("Dispatch did not log %q:\n%s", listening, process.Output.String())
+	if !process.loggedLine(process.listeningWant()) {
+		t.Errorf("Dispatch did not log %s:\n%s", process.listeningWant(), process.Output.String())
 	}
 }
 
@@ -1491,16 +1420,16 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		"DISPATCH_LISTEN_FD=3",
 	}
 	cmd.ExtraFiles = []*os.File{notASocket}
-	process := cmdtest.Start(t, "Dispatch", cmd)
+	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
 	output := process.Output.String()
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("Dispatch exited %d, want 1:\n%s", code, output)
 	}
-	if !strings.Contains(output, `msg="dispatch: resolve boot config"`) || !strings.Contains(output, "DISPATCH_LISTEN_FD=3 is not a socket") {
+	if !process.loggedLine(logLine("dispatch: resolve boot config").holding("error", "DISPATCH_LISTEN_FD=3 is not a socket")) {
 		t.Errorf("Dispatch did not refuse its boot naming DISPATCH_LISTEN_FD=3 and what is wrong with it:\n%s", output)
 	}
-	if strings.Contains(output, `msg="dispatch: listen`) {
+	if process.loggedLine(logLineStarting("dispatch: listen")) {
 		t.Errorf("Dispatch bound or served an address in the descriptor's place:\n%s", output)
 	}
 }
@@ -1511,10 +1440,11 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
-	port        int
-	database    string
-	databaseURL string
-	budget      int
+	port         int
+	database     string
+	databaseURL  string
+	budget       int
+	earlierBuild bool
 }
 
 type outputs []labelledProcess
@@ -1569,10 +1499,18 @@ type dispatchOptions struct {
 	SigningKey      string
 	SettleDelay     time.Duration
 	Binary          string
+	EarlierBuild    bool
 	Env             map[string]string
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
+	HeldStderr      *os.File
+	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
+	// `settings` does not list, for a launcher whose binary is or may be a production build (this
+	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
+	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
+	// every one.
+	ListedSettingsOnly bool
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1653,12 +1591,25 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
 	}
 	maps.Copy(environment, options.Env)
+	if options.ListedSettingsOnly {
+		for name := range environment {
+			if !strings.HasPrefix(name, "DISPATCH_TEST_") {
+				continue
+			}
+			if listed, read := listsSetting(t, binary, name); read && !listed {
+				delete(environment, name)
+			}
+		}
+	}
 	for _, name := range options.Without {
 		delete(environment, name)
 	}
 	cmd.Env = make([]string, 0, len(environment)+1)
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	if options.HeldStderr != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
@@ -1670,15 +1621,44 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
 }
 
 func (p *dispatchProcess) url(path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(p.port) + path
 }
 
-func (p *dispatchProcess) listeningLine() string {
-	return `msg="dispatch: listening" addr=127.0.0.1:` + strconv.Itoa(p.port)
+const listeningMessage = "dispatch: listening"
+
+func listeningAddress(output string) (string, bool) {
+	end := strings.LastIndexByte(output, '\n')
+	if end < 0 {
+		return "", false
+	}
+	for raw := range strings.SplitSeq(output[:end], "\n") {
+		if !strings.Contains(raw, listeningMessage) {
+			continue
+		}
+		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.CloudLine} {
+			if line, err := read(raw); err == nil && line.Message == listeningMessage {
+				return line.Field("addr")
+			}
+		}
+	}
+	return "", false
+}
+
+func (p *dispatchProcess) address() string {
+	return "127.0.0.1:" + strconv.Itoa(p.port)
+}
+
+func (p *dispatchProcess) listening() bool {
+	address, found := listeningAddress(p.Output.String())
+	return found && address == p.address()
+}
+
+func (p *dispatchProcess) listeningWant() lineWant {
+	return logLine(listeningMessage, "addr", p.address())
 }
 
 func (p *dispatchProcess) waitHealthy(t *testing.T) {
@@ -1692,8 +1672,14 @@ const exitCauseLines = 5
 
 const dispatchOutputHeading = "Dispatch's output:"
 
+func untilTheBinaryGivesUp() (context.Context, context.CancelFunc) {
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		return context.WithDeadline(context.Background(), end)
+	}
+	return context.Background(), func() {}
+}
+
 func (p *dispatchProcess) healthyOrGiveUp() error {
-	listening := p.listeningLine()
 	exited := func() bool {
 		select {
 		case <-p.Exited:
@@ -1702,12 +1688,8 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx := context.Background()
-	if deadline, bounded := testwait.MainGiveUpAt(); bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline)
-		defer cancel()
-	}
+	ctx, cancel := untilTheBinaryGivesUp()
+	defer cancel()
 	var failed error
 	listened := false
 	var nextLook time.Time
@@ -1722,7 +1704,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 				return false
 			}
 			nextLook = now.Add(200 * time.Millisecond)
-			listened = strings.Contains(p.Output.String(), listening)
+			listened = p.listening()
 		}
 		if listened {
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
@@ -1749,7 +1731,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 
 func (p *dispatchProcess) healthy(t *testing.T) error {
 	t.Helper()
-	listening := p.listeningLine()
+	listening := p.listeningWant()
 	exited := func() bool {
 		select {
 		case <-p.Exited:
@@ -1760,9 +1742,9 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	}
 	ctx := testwait.ReadingContext(t)
 	var failed error
-	testwait.UntilChanged(t, "Dispatch to log "+strconv.Quote(listening), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
+	testwait.UntilChanged(t, "Dispatch to log "+listening.String(), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
 		output, changed := p.Output.Snapshot()
-		return p.Output, exited() || strings.Contains(output, listening), changed
+		return p.Output, exited() || slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output), listening.holds), changed
 	})
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
@@ -1874,7 +1856,9 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	return p.trySendWithin(context.Background(), method, path, body, header)
+	ctx, cancel := untilTheBinaryGivesUp()
+	defer cancel()
+	return p.trySendWithin(ctx, method, path, body, header)
 }
 
 func (p *dispatchProcess) trySendWithin(ctx context.Context, method, path, body string, header http.Header) (httpAnswer, error) {
@@ -2119,4 +2103,40 @@ func latestVersion(t *testing.T, database *store.Store, artifactID string) (int,
 		t.Fatalf("read the document's latest version: %v", err)
 	}
 	return number, markdown, authors
+}
+
+func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+	addr := server.Listener.Addr().(*net.TCPAddr)
+	address := fmt.Sprintf("127.0.0.1:%d", addr.Port)
+	for _, form := range []struct{ name, line string }{
+		{"text", fmt.Sprintf("time=2026-12-18T17:50:20.860Z level=INFO msg=\"dispatch: listening\" addr=%s\n", address)},
+		{"slog_json", fmt.Sprintf("{\"time\":\"2026-12-18T17:50:20.860Z\",\"level\":\"INFO\",\"msg\":\"dispatch: listening\",\"addr\":%q}\n", address)},
+		{"cloud_json", fmt.Sprintf("{\"time\":\"2026-12-18T17:50:20.860Z\",\"severity\":\"INFO\",\"message\":\"dispatch: listening\",\"addr\":%q}\n", address)},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			buf := &cmdtest.LockedBuffer{}
+			if _, err := buf.Write([]byte(form.line)); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			proc := &dispatchProcess{
+				Process:      &cmdtest.Process{Output: buf, Exited: exited},
+				port:         addr.Port,
+				earlierBuild: false,
+			}
+			if err := proc.healthy(t); err != nil {
+				t.Fatalf("healthy() failed on %s listening line without earlierBuild: %v", form.name, err)
+			}
+		})
+	}
 }

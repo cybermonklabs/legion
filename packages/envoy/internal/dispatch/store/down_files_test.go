@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -68,7 +69,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
@@ -194,6 +195,19 @@ func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *template
 }
 
 func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return applyOutsideTheRunner(store, ctx, migrations, migration, false)
+}
+
+// applyRecheckingForTemplate applies migration as applyForTemplate does, after the ledger check the
+// runner makes at each step (applyMigrationOnce): pgmigrate.RecheckRecorded, in the transaction
+// that runs the file, refuses a recorded row this build's files do not accept and skips a file
+// whose version is recorded. So a file that writes a wrong row of the version table is refused at
+// the next file, as the runner refuses it, even when a later file would put the row right.
+func applyRecheckingForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return applyOutsideTheRunner(store, ctx, migrations, migration, true)
+}
+
+func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, recheck bool) error {
 	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
 		return store.applyMigration(ctx, migrations, migration)
 	}
@@ -202,7 +216,17 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 		return err
 	}
 	defer conn.Release()
+	var fixes []pgmigrate.Fix
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if recheck {
+			applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+			if err != nil {
+				return fmt.Errorf("check migration: %w", err)
+			}
+			if fixes = recorded; applied {
+				return nil
+			}
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
 		}
@@ -210,6 +234,7 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	}); err != nil {
 		return err
 	}
+	pgmigrate.LogFixes(versionTable, fixes)
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 

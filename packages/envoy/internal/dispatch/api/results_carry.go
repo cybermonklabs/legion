@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,17 +22,8 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
-type carryCheckResultInput struct {
-	Actor       *model.Actor `json:"actor"`
-	Check       string       `json:"check" required:"true"`
-	Commit      string       `json:"commit" required:"true"`
-	CarriedFrom string       `json:"carried_from" required:"true" description:"An earlier head of the same pull request where the pass still stands."`
-	Reason      string       `json:"reason" required:"true" description:"One nonblank line explaining why the pass still holds."`
-	Screenshots []string     `json:"screenshots"`
-}
-
 func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if write, ok := s.readResultCarry(w, r); ok {
@@ -43,7 +32,7 @@ func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if write, ok := s.readResultCarry(w, r); ok {
@@ -51,36 +40,19 @@ func (s *server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) readResultCarry(w http.ResponseWriter, r *http.Request) (resultWrite, bool) {
-	input := v2Body[carryCheckResultInput](r)
-	write, err := input.resultWrite(v2BodyBytes(r))
+func (s *server) readResultCarry(w http.ResponseWriter, r *http.Request) (core.ResultWrite, bool) {
+	input := core.V2Body[core.CarryCheckResultInput](r)
+	write, err := input.ResultWrite(core.V2BodyBytes(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return resultWrite{}, false
+		s.WriteHandlerError(w, r, err)
+		return core.ResultWrite{}, false
 	}
 	return write, true
 }
 
-func (input carryCheckResultInput) resultWrite(raw []byte) (resultWrite, error) {
-	if unknown := undeclaredMembers(&input, raw); len(unknown) > 0 {
-		return resultWrite{}, errorf(apicode.ResultInput, "the carry does not take: %s", strings.Join(unknown, ", "))
-	}
-	if !commitid.Valid(input.CarriedFrom) || input.CarriedFrom == input.Commit {
-		return resultWrite{}, errorf(apicode.ResultInput, "carried_from must differ from commit and must be a full commit: "+commitid.Words)
-	}
-	if strings.TrimSpace(input.Reason) == "" || strings.ContainsAny(input.Reason, "\r\n\u0085\u2028\u2029") || utf8.RuneCountInString(input.Reason) > contracts.ResultCarryReasonMax {
-		return resultWrite{}, errorf(apicode.ResultInput, "reason must be one nonblank line of at most %d characters", contracts.ResultCarryReasonMax)
-	}
-	return resultWrite{
-		checkResultInput: checkResultInput{Actor: input.Actor, Check: input.Check, Commit: input.Commit, Verdict: "pass", Screenshots: input.Screenshots},
-		CarriedFrom:      &input.CarriedFrom,
-		Reason:           input.Reason,
-	}, nil
-}
-
 func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(documentRefusals([]apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, resultInputInvalidRefusal,
+	return append(core.DocumentRefusals([]apicode.Refusal{
+		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
@@ -92,20 +64,20 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
+func (s *server) prepareResultCarry(ctx context.Context, q core.Queryer, check resolvedCheck, input *core.ResultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
-		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
+		return nil, core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
 	if check.Attributes.Subject == "production" || check.Attributes.Subject == "graph" {
-		return nil, errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
+		return nil, core.Errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
 	}
 	from := *input.CarriedFrom
-	repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
+	repo, err := s.Deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
 	if err != nil {
 		return nil, err
 	}
 	if repo == "" {
-		return nil, errorf(apicode.CarrySourceNotInPullRequest,
+		return nil, core.Errorf(apicode.CarrySourceNotInPullRequest,
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)
 	}
 
@@ -113,18 +85,16 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
-		from check_results
+	rows, err := q.Query(ctx, core.CheckResultSelect+`
 		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
 		  and not exists (select from check_result_retractions where result_id = check_results.id)
-		order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from)
+		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
 	if err != nil {
 		return nil, err
 	}
 	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
 	for rows.Next() {
-		result, err := scanCheckResult(rows)
+		result, err := core.ScanCheckResult(rows)
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -136,13 +106,13 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var words checkWordsMemo
-	if err := words.annotate(ctx, q, &atSource); err != nil {
+	var words core.CheckWordsMemo
+	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := subjectState(atSource, model.CheckBasis{Commit: from}, repo, false, passAndFailCommits(atSource), nil)
+	state := core.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(atSource), nil)
 	if state.Answer != model.PassStandsYes {
-		return nil, errorf(apicode.CarrySourceHasNoPass,
+		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
 	}
 	var source *displaymodel.CheckResult
@@ -163,7 +133,7 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(repo, deref(ownRepo)) {
+	if !strings.EqualFold(repo, core.Deref(ownRepo)) {
 		return &repo, nil
 	}
 	return nil, nil

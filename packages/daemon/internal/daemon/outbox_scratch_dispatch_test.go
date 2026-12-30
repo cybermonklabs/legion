@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -14,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +37,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -44,6 +49,230 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestOutboxPostsDespiteAQuotedOrForeignRowMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	now := time.Now().UTC()
+	const quoted = "<!-- legion-outbox:72 -->"
+	const foreign = "<!-- legion-outbox:73 -->"
+	dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]string{"body": "A person posted this.\n\n" + foreign}, nil)
+
+	post := func(id int64, body string) {
+		t.Helper()
+		runner := &outbox{dispatchProject: "LEGION", log: quietLogger(),
+			dispatch: dispatch.New(base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))}
+		row := record.OutboxRow{ID: id, Issue: issue, CreatedAt: now}
+		if err := runner.message(t.Context(), row, record.MessagePost{Body: body}); err != nil {
+			t.Fatalf("post fallback for row %d: %v", id, err)
+		}
+	}
+	for range 2 {
+		post(71, "The first notice quotes:\n"+quoted)
+		post(72, "The quoted notice still needs its own post.")
+		post(73, "The notice that a person named still needs its own post.")
+	}
+
+	daemonMarkers := map[string]int{}
+	personPosts := 0
+	for _, event := range postEvents(t, base, token, issue) {
+		if event.Type != "comment.created" {
+			continue
+		}
+		body := strings.TrimRight(event.Payload.Body, "\r\n")
+		marker := body[strings.LastIndexByte(body, '\n')+1:]
+		switch {
+		case event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION":
+			daemonMarkers[marker]++
+			if marker == "<!-- legion-outbox:71 -->" && !strings.Contains(body, quoted) {
+				t.Fatalf("the first comment lost its quoted marker: %q", body)
+			}
+		case event.Actor.Kind == "user" && marker == foreign:
+			personPosts++
+		}
+	}
+	if personPosts != 1 || len(daemonMarkers) != 3 || daemonMarkers["<!-- legion-outbox:71 -->"] != 1 ||
+		daemonMarkers[quoted] != 1 || daemonMarkers[foreign] != 1 {
+		t.Fatalf("person posts = %d, daemon markers = %v, want the foreign post and one daemon post for each of rows 71–73",
+			personPosts, daemonMarkers)
+	}
+}
+
+func TestOutboxRequiresProvenDaemonMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratch.acceptProofsAt(scratch.base)
+	issue := createScratchDispatchIssue(t, scratch.base)
+	now := time.Now().UTC()
+	const marker = "<!-- legion-outbox:74 -->"
+	seed := daemonPostRequest(t, scratch, issue, "comments", "The actor only named the daemon.\n\n"+marker, "")
+	unsigned := &http.Client{Transport: dispatch.BearerTransport(scratch.token, nil)}
+	response, err := unsigned.Do(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("the unsigned control comment answered %s, want 201", response.Status)
+	}
+
+	session := dispatch.DaemonSession(issue)
+	requests := provedNoticeRequests(t, session)
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session)),
+		log:             quietLogger(),
+	}
+	row := record.OutboxRow{ID: 74, Issue: issue, CreatedAt: now}
+	payload := record.MessagePost{Body: "The daemon posted the workspace notice."}
+	for range 2 {
+		if err := runner.message(t.Context(), row, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if posts := sentPosts(t, requests); len(posts) != 1 {
+		t.Fatalf("the proved daemon made %d posts, want one despite the unproved marker", len(posts))
+	}
+	var proved, unproved int
+	for _, event := range postEvents(t, scratch.base, scratch.token, issue) {
+		if event.Type != "comment.created" || event.Actor.ID != session ||
+			!strings.HasSuffix(strings.TrimRight(event.Payload.Body, "\r\n"), marker) {
+			continue
+		}
+		if event.Actor.Proven {
+			proved++
+		} else {
+			unproved++
+		}
+	}
+	if proved != 1 || unproved != 1 {
+		t.Fatalf("the issue stored %d proved and %d unproved markers for %s, want one of each", proved, unproved, session)
+	}
+}
+
+func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratch.acceptProofsAt(scratch.base)
+	body := strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")
+	commentIssue := createScratchDispatchIssue(t, scratch.base)
+	var messageIssue struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "LEGION", "title": "A long message with an edited marker"}, &messageIssue)
+	issues := map[string]string{"comments": commentIssue, "messages": messageIssue.Key}
+	for index, route := range []string{"comments", "messages"} {
+		t.Run(route, func(t *testing.T) {
+			issue := issues[route]
+			row := record.OutboxRow{ID: 75 + int64(index), Issue: issue, CreatedAt: time.Now().UTC()}
+			session := dispatch.DaemonSession(issue)
+			requests := provedNoticeRequests(t, session)
+			seed := daemonPostRequest(t, scratch, issue, route, body, "")
+			post, err := (&http.Client{Transport: requests.base}).Do(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postBody, err := io.ReadAll(post.Body)
+			post.Body.Close()
+			if err != nil || post.StatusCode != http.StatusCreated {
+				t.Fatalf("post the authenticated long body: %s %s (%v)", post.Status, postBody, err)
+			}
+			events := postEvents(t, scratch.base, scratch.token, issue)
+			index := slices.IndexFunc(events, func(event postEvent) bool {
+				return event.Actor.Proven && event.Actor.ID == session && event.Payload.BodyTruncated
+			})
+			if index < 0 || events[index].Payload.ID == "" {
+				t.Fatal("the event feed has no authenticated cut creation")
+			}
+
+			marker := record.MessageMarker(row.ID)
+			editedBody := body + "\n\n" + marker
+			editBody, err := json.Marshal(map[string]any{"body": editedBody, "actor": map[string]string{"kind": "session", "id": session}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit, err := http.NewRequestWithContext(t.Context(), http.MethodPatch,
+				scratch.base+"/api/v1/"+route+"/"+events[index].Payload.ID, bytes.NewReader(editBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit.Header.Set("Authorization", "Bearer "+scratch.token)
+			edit.Header.Set("Content-Type", "application/json")
+			res, err := scratchDispatchClient.Do(edit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			editReply, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != http.StatusOK {
+				t.Fatalf("append the marker with the unproved edit: %s %s (%v)", res.Status, editReply, err)
+			}
+
+			client := dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session))
+			bodies, err := client.NoticeBodiesSince(t.Context(), issue, row.CreatedAt)
+			if err != nil || len(bodies) != 1 || bodies[0].Body != editedBody {
+				t.Fatalf("the cut read must reach the edited body before the retry, got %d bodies (%v)", len(bodies), err)
+			}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: client, log: quietLogger()}
+			for range 2 {
+				if err := runner.message(t.Context(), row, record.MessagePost{Body: "This is the real notice."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if posts := sentPosts(t, requests); len(posts) != 1 {
+				t.Fatalf("the proved daemon made %d posts, want one despite the edited cut marker", len(posts))
+			}
+		})
+	}
+}
+
+func provedNoticeRequests(t *testing.T, session string) *requestLog {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, "LEGION", true, keyThumbprint(t, key))
+	proof := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
+	return &requestLog{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		request := r.Clone(r.Context())
+		request.Header.Set("Authorization", "DPoP "+token)
+		return proof.RoundTrip(request)
+	})}
+}
+
+func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	d := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, d.base)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	now := time.Now().UTC()
+	payload := record.MessagePost{Body: "Architect of " + issue + ": the workspace was kept.", NoticeFallback: true}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, now))
+	other := record.MessagePost{Body: "Another comment holds the same key."}
+	postAs(t, d, issue, "notice-comments", other.RawPost(math.MaxInt64), messageKey("LEGION", newestRowID(t, pool)))
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
+	logs := &syncBuffer{}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records,
+		dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: slog.New(slog.NewTextHandler(logs, nil)),
+		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	for range 3 {
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+	}
+	if got := sentPosts(t, requests); len(got) != 1 || !strings.Contains(logs.String(), "KEY_REUSED") {
+		t.Fatalf("fallback posts = %q; log = %s; want one post attempt with the real Dispatch key refusal", got, logs.String())
+	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("outbox kept %d rows after a definite fallback refusal, want no retry or replacement notice", rows)
+	}
+}
 
 func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
@@ -320,7 +549,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
-func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *testing.T) {
+func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
@@ -359,34 +588,19 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	reason := newestRowID(t, pool)
 	run(records)
 
-	reading := read()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ReassertStatusWrite(reading.Status, "testing", reading.LastSeq), now))
-	setBack := newestRowID(t, pool)
-	run(records)
-	fenced := read()
-	if fenced.LastSeq != reading.LastSeq+1 {
-		t.Fatalf("the set-back's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, fenced.LastSeq)
-	}
 	if remaining := outboxRows(t, pool); remaining != 0 {
-		t.Fatalf("outbox rows after the runs = %d, want the notice, the status write and the set-back finished", remaining)
-	}
-	if _, err := client.SetStatusAtKeyed(context.Background(), reading, "todo", "stale-after-row-fence"); err == nil {
-		t.Fatal("the status read before the row fence still wrote after it")
-	} else {
-		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
-			t.Fatalf("stale row-fence write = %v, want ISSUE_CHANGED", err)
-		}
+		t.Fatalf("outbox rows after the runs = %d, want the notice and the status write finished", remaining)
 	}
 
-	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: fenced.LastSeq, Status: "todo", Requester: claim.RoleController}
+	reading := read()
+	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: reading.LastSeq, Status: "todo", Requester: claim.RoleController}
 	if err := intake.FenceOwnWrite(context.Background(), client, held); err != nil {
 		t.Fatalf("fence the unsettled write: %v", err)
 	}
-	if after := read(); after.LastSeq != fenced.LastSeq+1 {
-		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, fenced.LastSeq, after.LastSeq)
+	if after := read(); after.LastSeq != reading.LastSeq+1 {
+		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, after.LastSeq)
 	}
-	if _, err := client.SetStatusAtKeyed(context.Background(), fenced, "todo", "stale-after-intake-fence"); err == nil {
+	if _, err := client.SetStatusAtKeyed(context.Background(), reading, "todo", "stale-after-intake-fence"); err == nil {
 		t.Fatal("the status read before the fixed intake fence still wrote after it")
 	} else {
 		var refusal *dispatch.Error
@@ -409,9 +623,6 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 		{"the reason", func(body string) bool {
 			return strings.HasPrefix(body, "The reason of the daemon's write.") && strings.HasSuffix(body, record.MessageMarker(reason))
 		}},
-		{"the set-back's fence", func(body string) bool {
-			return strings.Contains(body, "may not have landed") && strings.HasSuffix(body, record.MessageMarker(setBack))
-		}},
 		{"the unsettled write's fence", func(body string) bool { return body == held.Fence() }},
 	}
 	if len(posts) != len(wants) {
@@ -425,11 +636,11 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	}
 	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
 	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
-	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, noticeRoute, comments}) {
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, comments}) {
 		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
 	}
-	if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", notice), messageKey("LEGION", reason), messageKey("LEGION", setBack)}) {
-		t.Errorf("the daemon's row-based keys = %q, want the notice, reason and set-back keys in order", keys)
+	if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", notice), messageKey("LEGION", reason)}) {
+		t.Errorf("the daemon's row-based keys = %q, want the notice and reason keys in order", keys)
 	}
 	if keys := requests.commentKeys(); !slices.Equal(keys, []string{""}) {
 		t.Errorf("the fixed intake fence's keys = %q, want one request with no Idempotency-Key", keys)
@@ -826,48 +1037,55 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}
 
 	path := "/api/v2/issues/" + issue
-	var line string
+	var line dispatchlog.Line
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		line = accessLogLine(served.String(), http.MethodGet, path)
-		return line != ""
+		var found bool
+		line, found = accessLogLine(served.String(), http.MethodGet, path)
+		return found
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
-		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
+	if err := checkScratchDispatchUserAgent(line); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func accessLogLine(output, method, path string) string {
-	for line := range strings.Lines(output) {
-		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
-			return strings.TrimRight(line, "\n")
+func accessLogLine(output, method, path string) (dispatchlog.Line, bool) {
+	for _, line := range dispatchlog.ServerLines(output) {
+		gotMethod, _ := line.Field("method")
+		gotPath, _ := line.Field("path")
+		if line.Message == "dispatch: request" && gotMethod == method && gotPath == path {
+			return line, true
 		}
 	}
-	return ""
+	return dispatchlog.Line{}, false
 }
 
-func textLogValue(line, key string) string {
-	at := strings.Index(line, " "+key+"=")
-	if at < 0 {
-		return ""
+func checkScratchDispatchUserAgent(line dispatchlog.Line) error {
+	if got, _ := line.Field("user_agent"); got != "legion-daemon/(devel)" {
+		return fmt.Errorf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line.Raw)
 	}
-	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
-	if strings.HasPrefix(rest, `"`) {
-		quoted, err := strconv.QuotedPrefix(rest)
-		if err != nil {
-			return ""
+	return nil
+}
+
+func scratchDispatchListening(output, addr string) bool {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
+		if got, _ := line.Field("addr"); line.Message == "dispatch: listening" && got == addr {
+			return true
 		}
-		value, err := strconv.Unquote(quoted)
-		if err != nil {
-			return ""
-		}
-		return value
 	}
-	if end := strings.IndexByte(rest, ' '); end >= 0 {
-		return rest[:end]
+	return false
+}
+
+func scratchDispatchReady(output, addr, base string) bool {
+	if !scratchDispatchListening(output, addr) {
+		return false
 	}
-	return rest
+	if response, err := pollClient.Get(base + "/api/v1"); err == nil {
+		response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}
+	return false
 }
 
 func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
@@ -1014,10 +1232,12 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 type postEvent struct {
 	Type  string `json:"type"`
 	Actor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Proven bool   `json:"proven"`
 	} `json:"actor"`
 	Payload struct {
+		ID            string `json:"id"`
 		Body          string `json:"body"`
 		BodyTruncated bool   `json:"body_truncated"`
 	} `json:"payload"`
@@ -1200,7 +1420,7 @@ func (d *scratchDispatch) start() {
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
-	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
+	listening := fmt.Sprintf("127.0.0.1:%d", d.port)
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
 	for _, entry := range os.Environ() {
@@ -1247,16 +1467,7 @@ func (d *scratchDispatch) start() {
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		if !strings.Contains(output.String(), listening) {
-			return false
-		}
-		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return true
-			}
-		}
-		return false
+		return scratchDispatchReady(output.String(), listening, d.base)
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}

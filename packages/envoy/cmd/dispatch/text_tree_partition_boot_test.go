@@ -66,14 +66,25 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := testwait.Context(t)
-	database := storetest.OpenFrom(t, "Dispatch serving schema without deferred indexes", func(url string) error {
+	deferred := []int{20261221100612, 20261221120305, 20261221211037, 20261222175303, 20261222175305, 20261222175310}
+	database := storetest.OpenFrom(t, "Dispatch serving schema of a database that applied each file, without deferred indexes", func(url string) error {
 		db, err := store.Open(ctx, url)
 		if err != nil {
 			return err
 		}
 		storetest.WithBuildDeadline(db)
 		defer db.Pool.Close()
-		if err := db.MigrateForServing(ctx); err != nil {
+		set, err := store.EmbeddedMigrations()
+		if err != nil {
+			return err
+		}
+		var versions []int
+		for _, migration := range set {
+			if migration.Baseline == nil && !slices.Contains(deferred, migration.Version) {
+				versions = append(versions, migration.Version)
+			}
+		}
+		if _, err := db.MigrateVersions(ctx, nil, versions); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)
@@ -514,7 +525,7 @@ func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T)
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the step-on process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 {
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 {
 		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
 	if strings.Contains(process.Output.String(), gateOpenedLine) {
@@ -568,10 +579,16 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 || strings.Contains(refused[0], store.TextTreesRecoveryCommand) {
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 || strings.Contains(refused[0].Raw, store.TextTreesRecoveryCommand) {
 		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
 	}
-	if printed := process.logLines(store.TextTreesRecoveryCommand); len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
+	var printed []string
+	for line := range strings.Lines(process.Output.String()) {
+		if strings.Contains(line, store.TextTreesRecoveryCommand) {
+			printed = append(printed, line)
+		}
+	}
+	if len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
 		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
 	}
 	var kind string

@@ -1,6 +1,6 @@
 -- Webhook deliveries by route, event and hook, with their body sizes and check observations.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each program, route, event, action, hook, result and observation of the
 -- `envoy.webhook` lines whose own timestamps lie in the window: the deliveries and the sum of their
 -- body bytes. A reading takes the rows of the program that serves the public route, never the

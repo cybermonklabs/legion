@@ -26,6 +26,7 @@ import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
+  DELIVERY_ACCEPT_WINDOW_MS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -41,6 +42,8 @@ import {
   DISPATCH_EVENT_TYPES,
   DISPATCH_EXPLICIT_ONLY_SCOPES,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_INVOCATION_DIGEST_HEADER,
+  DISPATCH_INVOCATION_ID_HEADER,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
@@ -160,6 +163,7 @@ import {
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
+  WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "../src/dispatch-api-limits";
 import {
   COMMIT_ID_PATTERN,
@@ -272,16 +276,20 @@ import {
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+import { renderEnvoyNativeRoleQuestionGo } from "./gen-go-envoy-native-role-question";
 import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-service";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
+import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderLegionWakeReportGo } from "./gen-go-legion-wake-report";
 import { renderDispatchTools } from "./gen-go-tools";
 import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -492,6 +500,14 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
+// accept of it as fresh, as a Postgres interval. A later accept is refused (409 ACCEPT_STALE) for a
+// connected-only message or a session switch, and otherwise unless the session proves it was
+// handed the message within the last minute. Generated from DELIVERY_ACCEPT_WINDOW_MS in
+// packages/contracts, which the agent live view also reads: in the page that sent a person's Send,
+// it decides how long the Send waits below the session's streamed rows while no row carries it.
+const DeliveryAcceptWindowInterval = "${DELIVERY_ACCEPT_WINDOW_MS} milliseconds"
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -1025,8 +1041,8 @@ const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
 // CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
 // hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
 // SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
-// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
-// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; ValidCommitID holds every
+// Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
 const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 
@@ -1202,6 +1218,9 @@ const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPL
 const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
 const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
 
+const DispatchInvocationIDHeader = ${JSON.stringify(DISPATCH_INVOCATION_ID_HEADER)}
+const DispatchInvocationDigestHeader = ${JSON.stringify(DISPATCH_INVOCATION_DIGEST_HEADER)}
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.
@@ -1250,9 +1269,8 @@ const IdempotencyLease = ${IDEMPOTENCY_LEASE_MS} * time.Millisecond
 const IdempotencyRunLimit = ${IDEMPOTENCY_RUN_LIMIT_MS} * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
+// that answers as_of can refuse with this code a filter parameter that it cannot evaluate at that
+// time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
 // packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = ${JSON.stringify(DISPATCH_AS_OF_NOT_SERVED)}
 
@@ -1916,11 +1934,15 @@ function renderHistoricalTreeShapes() {
     });
     return `\t${JSON.stringify(shape)}: {members: map[string]historicalTreeMember{\n${members.join("\n")}\n\t}},`;
   });
-  return `// Code generated by scripts/gen-go.ts from src/dispatch-api-history-absent.ts. DO NOT EDIT.
+  return `//go:build testhooks
 
-package api
+// Code generated by scripts/gen-go.ts from src/dispatch-api-history-absent.ts. DO NOT EDIT.
 
-import "github.com/sjawhar/envoy/internal/contracts"
+package apitest
+
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // historicalTreeShapes is every object of the issue tree answered at a stored version
 // (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
@@ -2234,6 +2256,19 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/webcaps/generated.go"),
+    rendered: `// Code generated by packages/contracts/scripts/gen-go.ts from src/dispatch-api-limits.ts. DO NOT EDIT.
+
+package webcaps
+
+// UnsubscribeRequest names a page that shows an unsubscribe as requested until the session's own
+// program reports it. A page that names its build and not this one would say "unsubscribed" for a
+// request, so its press is refused.
+const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
+`,
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go"),
     rendered: renderListenerwireEnvelope(envelope),
     language: "go",
@@ -2291,7 +2326,7 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   {
     path: resolve(
       import.meta.dir,
-      "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+      "../../envoy/internal/dispatch/api/apitest/issue_tree_history_fields_generated.go"
     ),
     rendered: renderHistoricalTreeShapes(),
     language: "go",
@@ -2317,6 +2352,11 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
+    rendered: renderLegionWakeReportGo(),
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
     rendered: renderEnvoyNativeSubjectsGo(),
     language: "go",
@@ -2324,6 +2364,11 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
     rendered: renderEnvoyNativeRecordsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/heartbeat_generated.go"),
+    rendered: renderEnvoyNativeHeartbeatGo(),
     language: "go",
   },
   {
@@ -2349,6 +2394,16 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_service_generated.go"),
     rendered: renderEnvoyNativeRoleServiceGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_mail_generated.go"),
+    rendered: renderEnvoyNativeSessionMailGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/rolecaller/question_generated.go"),
+    rendered: renderEnvoyNativeRoleQuestionGo(),
     language: "go",
   },
   {

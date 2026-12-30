@@ -169,6 +169,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 
 			r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 			r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+			holdWorkerLaunches(t, r.ctx, r.pool, nil)
 			r.run(ofKind(record.OutboxKindDesignChanges))
 			var news supervise.Delivery
 			if tc.took {

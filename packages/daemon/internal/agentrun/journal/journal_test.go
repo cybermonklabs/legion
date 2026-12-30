@@ -1,0 +1,1026 @@
+package journal
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/launcherwire"
+)
+
+var start = time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+
+func launch(number uint64) Launch {
+	return Launch{Issue: "TEST-1", Task: "implement", Attempt: "attempt-1", Number: number, BindingID: fmt.Sprintf("binding-%d", number)}
+}
+
+type rig struct {
+	*Journal
+	t   *testing.T
+	dir string
+	at  time.Time
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{t: t, dir: t.TempDir(), at: start}
+	r.reopen()
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	return r
+}
+
+func (r *rig) must(err error) {
+	r.t.Helper()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) reopen() {
+	r.t.Helper()
+	if r.Journal != nil {
+		r.must(r.Close())
+	}
+	opened, err := Open(r.dir, func() time.Time { return r.at })
+	r.must(err)
+	opened.disk.sync = noSync
+	r.Journal = opened
+}
+
+func (r *rig) begin(message string) string {
+	r.t.Helper()
+	turn, err := r.BeginTurn(KindWork, message)
+	r.must(err)
+	return turn.ID
+}
+
+func (r *rig) busy(message string) {
+	r.t.Helper()
+	_, err := r.Busy(message)
+	r.must(err)
+}
+
+func (r *rig) end(turn string, reason launcherwire.EndReason, keys ...string) End {
+	r.t.Helper()
+	end, err := r.EndTurn(turn, Ending{Reason: reason}, keys)
+	r.must(err)
+	return end
+}
+
+func (r *rig) fail(turn string, nextTry time.Time) End {
+	r.t.Helper()
+	end, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, NextTry: nextTry}, nil)
+	r.must(err)
+	return end
+}
+
+func (r *rig) wantMessage(when, message string, want Message) {
+	r.t.Helper()
+	stateOf := func(j *Journal) Message {
+		got := j.Message(message)
+		got.Window = Window{}
+		return got
+	}
+	if got := stateOf(r.Journal); got != want {
+		r.t.Errorf("%s: %s is %+v, want %+v", when, message, got, want)
+	}
+	reopened, err := Open(copyOf(r.t, r.dir), func() time.Time { return r.at })
+	r.must(err)
+	if got := stateOf(reopened); got != want {
+		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
+	}
+	r.must(reopened.Close())
+}
+
+func (r *rig) wantSaved(when string, end End, want ...string) {
+	r.t.Helper()
+	if !slices.Equal(end.Saved, want) {
+		r.t.Errorf("%s: the end has the keys %q, want %q", when, end.Saved, want)
+	}
+}
+
+func turnsOf(ends []End) []string {
+	var turns []string
+	for _, end := range ends {
+		turns = append(turns, end.Turn)
+	}
+	return turns
+}
+
+func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.NewRun("run-1"))
+	r.must(r.SetLaunch(launch(3)))
+	begun, err := r.BeginTurn(KindWork, "message-1")
+	r.must(err)
+	r.busy("message-2")
+	r.reopen()
+
+	if got, known := r.Conversation(); !known || got != (Conversation{ID: "conversation-1", Directory: "/work"}) {
+		t.Errorf("Conversation = %+v, %v", got, known)
+	}
+	if got, has := r.Launch(); !has || got != launch(3) {
+		t.Errorf("Launch = %+v, %v", got, has)
+	}
+	want := Turn{ID: begun.ID, Conversation: "conversation-1", Run: "run-1", Started: start, Kind: KindWork,
+		Message: "message-1", Busy: []string{"message-2"}}
+	if got, open := r.OpenTurn(); !open || !reflect.DeepEqual(got, want) {
+		t.Errorf("OpenTurn = %+v, %v, want %+v", got, open, want)
+	}
+
+	r.at = start.Add(time.Minute)
+	retryable := true
+	ending := Ending{Reason: launcherwire.EndReasonFailed, Model: "model-1", CostUSD: 0.25,
+		Error: TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)}}
+	_, err = r.EndTurn(begun.ID, ending, []string{"report-1"})
+	r.must(err)
+	r.must(r.ClearLaunch())
+	r.reopen()
+
+	if _, open := r.OpenTurn(); open {
+		t.Error("the turn is open after its end")
+	}
+	if _, has := r.Launch(); has {
+		t.Error("the agent has a launch after ClearLaunch")
+	}
+	wantEnd := End{Turn: begun.ID, Number: 1, Conversation: "conversation-1", Run: "run-1", Ending: ending, At: r.at,
+		Launch: launch(3), Saved: []string{"report-1"}}
+	if got, known := r.LastEnd(); !known || !reflect.DeepEqual(got, wantEnd) {
+		t.Errorf("LastEnd = %+v, %v, want %+v", got, known, wantEnd)
+	}
+}
+
+func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	before := r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	turn := r.begin("")
+	r.busy("message-1")
+	open, _ := r.OpenTurn()
+	open.Busy[0] = "changed"
+	if got, _ := r.OpenTurn(); !slices.Equal(got.Busy, []string{"message-1"}) {
+		t.Errorf("the open turn has busy %q", got.Busy)
+	}
+	retryable := true
+	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable}}, []string{"report-1"})
+	r.must(err)
+	r.reopen()
+	newest, known := r.LastEnd()
+	later, after := r.EndsAfter(before.Turn)
+	if !known || !after || len(later) != 1 {
+		t.Fatalf("LastEnd = %+v, %v, and EndsAfter = %q, %v, want the failed end from both", newest, known, turnsOf(later), after)
+	}
+	for _, end := range append(later, last, newest, r.Unconfirmed()[1]) {
+		end.Saved[0] = "changed"
+		*end.Error.Retryable = false
+	}
+	if end := r.Unconfirmed()[1]; !slices.Equal(end.Saved, []string{"report-1"}) || !*end.Error.Retryable {
+		t.Errorf("the end has saved %q and retryable %v", end.Saved, *end.Error.Retryable)
+	}
+}
+
+func TestOneOfManyTurnsStarts(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	const requests = 8
+	errs := make([]error, requests)
+	var asked sync.WaitGroup
+	for i := range requests {
+		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i)) })
+	}
+	asked.Wait()
+	started := 0
+	for i, err := range errs {
+		message := r.Message(fmt.Sprintf("message-%d", i))
+		switch {
+		case err == nil:
+			started++
+			if open, _ := r.OpenTurn(); message.State != MessageOwed || message.Turn != open.ID {
+				t.Errorf("the message of the turn is %+v, and the open turn is %s", message, open.ID)
+			}
+		case !errors.Is(err, ErrTurnOpen):
+			t.Errorf("BeginTurn = %v, want ErrTurnOpen", err)
+		case message != (Message{}):
+			t.Errorf("the message of a refused turn is %+v", message)
+		}
+	}
+	if started != 1 {
+		t.Errorf("%d turns started, want 1", started)
+	}
+}
+
+func TestATurnNeedsAConversation(t *testing.T) {
+	t.Parallel()
+	r := &rig{t: t, dir: t.TempDir(), at: start}
+	r.reopen()
+	if _, err := r.BeginTurn(KindWork, "message-1"); !errors.Is(err, ErrNoConversation) {
+		t.Errorf("BeginTurn = %v, want ErrNoConversation", err)
+	}
+}
+
+func TestOnlyTheOpenTurnChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ended := r.begin("")
+	r.end(ended, launcherwire.EndReasonCompleted)
+	for name, change := range map[string]func() error{
+		"Stop": func() error { return r.Stop(ended) },
+		"EndTurn": func() error {
+			_, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}, nil)
+			return err
+		},
+		"Busy": func() error { _, err := r.Busy("message-1"); return err },
+	} {
+		if err := change(); !errors.Is(err, ErrNotOpen) {
+			t.Errorf("%s with no open turn = %v, want ErrNotOpen", name, err)
+		}
+	}
+	running := r.begin("")
+	if err := r.Stop(ended); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("Stop of an earlier turn = %v, want ErrNotOpen", err)
+	}
+	if _, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}, nil); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("EndTurn of an earlier turn = %v, want ErrNotOpen", err)
+	}
+	if open, _ := r.OpenTurn(); open.ID != running || open.Stopped {
+		t.Errorf("the open turn is %+v", open)
+	}
+	r.wantMessage("after a refused busy", "message-1", Message{})
+}
+
+func TestAMessageStaysStoppedAfterASecondStop(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.begin("message-1")
+	r.busy("message-2")
+	r.must(r.Stop(first))
+	r.wantMessage("after the first stop", "message-1", Message{State: MessageStopped, Turn: first})
+	r.wantMessage("after the first stop", "message-2", Message{State: MessageStopped})
+	r.end(first, launcherwire.EndReasonStopped)
+	r.wantMessage("after the end of the first turn", "message-2", Message{State: MessageStopped})
+
+	second := r.begin("message-3")
+	r.wantMessage("in the second turn", "message-1", Message{State: MessageOwed, Turn: first})
+	r.wantMessage("in the second turn", "message-2", Message{State: MessageOwed})
+	r.must(r.Stop(second))
+	r.wantMessage("after the second stop", "message-1", Message{State: MessageStopped, Turn: first})
+	r.wantMessage("after the second stop", "message-2", Message{State: MessageStopped})
+	r.end(second, launcherwire.EndReasonStopped)
+
+	third := r.begin("message-2")
+	r.wantMessage("in its own turn", "message-2", Message{State: MessageOwed, Turn: third})
+	r.must(r.Shown(third, "message-2"))
+	r.wantMessage("shown in its own turn", "message-2", Message{State: MessageStarted, Turn: third, Proof: launcherwire.ProofTurn})
+}
+
+func TestAStoppedMessageIsOwedAfterATurnThatNobodyStopped(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.begin("")
+	r.busy("message-1")
+	r.must(r.Stop(first))
+	r.end(first, launcherwire.EndReasonStopped)
+	r.end(r.begin("message-2"), launcherwire.EndReasonCompleted)
+	r.wantMessage("after a later turn", "message-1", Message{State: MessageOwed})
+}
+
+func TestAStopTouchesNoLaterMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("message-1")
+	r.must(r.Stop(turn))
+	r.busy("message-2")
+	r.wantMessage("after the stop", "message-2", Message{State: MessageOwed})
+	r.must(r.Stop(turn))
+	r.wantMessage("after the same stop again", "message-2", Message{State: MessageOwed})
+	r.end(turn, launcherwire.EndReasonStopped)
+	r.wantMessage("after the end", "message-2", Message{State: MessageOwed})
+}
+
+func TestAStopLeavesTheMessageOfAnInterruptedTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	interrupted := r.begin("message-1")
+	r.end(interrupted, launcherwire.EndReasonInterrupted)
+	r.must(r.Stop(r.begin("message-2")))
+	r.wantMessage("after the stop of another turn", "message-1", Message{State: MessageOwed, Turn: interrupted})
+}
+
+func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
+	t.Parallel()
+	waits := map[string]func(r *rig){
+		"the launcher answered busy for it": func(r *rig) {
+			turn := r.begin("message-2")
+			r.busy("message-1")
+			r.end(turn, launcherwire.EndReasonCompleted)
+		},
+		"an earlier stop held it back": func(r *rig) {
+			turn := r.begin("message-1")
+			r.must(r.Stop(turn))
+			r.end(turn, launcherwire.EndReasonStopped)
+		},
+	}
+	for why, wait := range waits {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			wait(r)
+			own := r.begin("message-1")
+			r.end(own, launcherwire.EndReasonInterrupted)
+			r.wantMessage("after its own turn was interrupted", "message-1", Message{State: MessageOwed, Turn: own})
+			r.must(r.Stop(r.begin("message-3")))
+			r.wantMessage("after the stop of a later turn", "message-1", Message{State: MessageStopped, Turn: own})
+		})
+	}
+}
+
+func TestAStartedMessageStaysStarted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.begin("message-1")
+	r.busy("message-2")
+	r.busy("message-3")
+	r.must(r.Shown(first, "message-1"))
+	r.must(r.Read(first, "message-2"))
+	r.must(r.Stop(first))
+	r.must(r.Read(first, "message-3"))
+	r.must(r.Read(first, "message-1"))
+	r.end(first, launcherwire.EndReasonStopped)
+	second := r.begin("")
+	r.busy("message-1")
+	r.must(r.Read(second, "message-2"))
+	r.must(r.Stop(second))
+	r.wantMessage("after two stops", "message-1", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofTurn})
+	r.wantMessage("after two stops", "message-2", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
+	r.wantMessage("read before the stop, and known after it", "message-3", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
+	r.end(second, launcherwire.EndReasonStopped)
+	if _, err := r.BeginTurn(KindWork, "message-2"); !errors.Is(err, ErrStarted) {
+		t.Errorf("BeginTurn for a started message = %v, want ErrStarted", err)
+	}
+}
+
+func TestAMessageThatIsShownAfterTheStopIsStarted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("message-1")
+	r.must(r.Stop(turn))
+	r.end(turn, launcherwire.EndReasonStopped)
+	r.must(r.Shown(turn, "message-1"))
+	r.wantMessage("shown after the stop", "message-1", Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn})
+}
+
+func TestOnlyTheMessageOfTheTurnIsShown(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("message-1")
+	r.busy("message-2")
+	for _, message := range []string{"message-2", "message-3", ""} {
+		if err := r.Shown(turn, message); !errors.Is(err, ErrOtherMessage) {
+			t.Errorf("Shown of %q = %v, want ErrOtherMessage", message, err)
+		}
+	}
+	if err := r.Shown("another turn", "message-1"); !errors.Is(err, ErrOtherMessage) {
+		t.Errorf("Shown in another turn = %v, want ErrOtherMessage", err)
+	}
+	r.wantMessage("after the refusals", "message-1", Message{State: MessageOwed, Turn: turn})
+	r.wantMessage("after the refusals", "message-2", Message{State: MessageOwed})
+	r.wantMessage("after the refusals", "message-3", Message{})
+}
+
+func TestAMessageIsForgottenOnlyWhenItCannotComeAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("started")
+	r.must(r.Shown(turn, "started"))
+	r.busy("owed")
+	r.end(turn, launcherwire.EndReasonCompleted)
+	const envoyKeeps = 72 * time.Hour
+	started := Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn}
+
+	r.at = start.Add(2 * envoyKeeps)
+	r.end(r.begin("later"), launcherwire.EndReasonCompleted)
+	r.wantMessage("after twice the time of Envoy", "started", started)
+
+	r.at = start.Add(messageLife + time.Second)
+	r.end(r.begin("last"), launcherwire.EndReasonCompleted)
+	r.wantMessage("after its life", "started", Message{})
+	r.wantMessage("in the run of the program that can hold it", "owed", Message{State: MessageOwed})
+	r.must(r.NewRun("run-2"))
+	r.wantMessage("in a new run", "owed", Message{})
+	if got := r.Message("later").State; got != MessageOwed {
+		t.Errorf("a newer message in a new run is %q, want owed", got)
+	}
+}
+
+func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonFailed, launcherwire.EndReasonInterrupted} {
+		t.Run(string(reason), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.fail(r.begin(""), start.Add(time.Minute))
+			turn := r.begin("")
+			r.must(r.Stop(turn))
+			r.reopen()
+			retryable := true
+			failure := TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)}
+			end, err := r.EndTurn(turn, Ending{Reason: reason, Error: failure, NextTry: start.Add(time.Hour)}, nil)
+			if err != nil || end.Reason != launcherwire.EndReasonStopped || end.Error != (TurnError{}) || !end.NextTry.IsZero() {
+				t.Errorf("EndTurn = %+v, %v, want an end as stopped with no error and no new try", end, err)
+			}
+			r.reopen()
+			if ends := r.Unconfirmed(); len(ends) != 2 || !reflect.DeepEqual(ends[1], end) {
+				t.Errorf("the saved end is %+v, want %+v", ends, end)
+			}
+			if retry, failed := r.Retry(); failed {
+				t.Errorf("Retry after a stop = %+v", retry)
+			}
+		})
+	}
+}
+
+func TestATurnThatSavedAReportGetsNoNewTry(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("")
+	end, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Minute)}, []string{"report-1"})
+	if !errors.Is(err, ErrNoNewTry) {
+		t.Errorf("EndTurn = %v, want ErrNoNewTry", err)
+	}
+	r.reopen()
+	if ends := r.Unconfirmed(); len(ends) != 1 || !reflect.DeepEqual(ends[0], end) || end.Turn != turn || !end.NextTry.IsZero() {
+		t.Errorf("the ends are %+v, and EndTurn gave %+v", ends, end)
+	}
+	if retry, _ := r.Retry(); retry != (Retry{Failures: 1}) {
+		t.Errorf("Retry = %+v, want one failure and no new try", retry)
+	}
+	if _, open := r.OpenTurn(); open {
+		t.Error("the turn is open after its end")
+	}
+}
+
+func TestAKeyIsInOneEndAlsoAfterTheJournalDroppedThatEnd(t *testing.T) {
+	t.Parallel()
+	drops := map[string]func(r *rig){
+		"a new run dropped it": func(r *rig) {
+			r.must(r.SetLaunch(launch(2)))
+			r.must(r.NewRun("run-2"))
+		},
+		"the limit of confirmed ends dropped it": func(r *rig) {
+			r.must(r.change(func(s *state, _ time.Time) error {
+				for number := range confirmedEnds {
+					s.Ends = append(s.Ends, End{Turn: fmt.Sprintf("turn-%d", number), Number: uint64(number + 1), Conversation: "conversation-2",
+						At: start, Confirmed: number > 0, Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
+				}
+				s.Ended["conversation-2"] = confirmedEnds
+				return nil
+			}))
+			r.must(r.Confirm("turn-0"))
+		},
+	}
+	for how, drop := range drops {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.must(r.NewRun("run-1"))
+			r.must(r.SetLaunch(launch(1)))
+			first := r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
+			r.wantSaved("the first turn", first, "a")
+			second := r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
+			r.wantSaved("a turn that saved nothing", second)
+			r.must(r.Confirm(first.Turn))
+			r.must(r.Confirm(second.Turn))
+			drop(r)
+			r.reopen()
+			if _, known := r.EndsAfter(first.Turn); known {
+				t.Fatal("the journal still has the first end, so this test shows nothing")
+			}
+			if !r.Given("a") || r.Given("c") {
+				t.Errorf("Given is %v for a, which the dropped end has, and %v for c, which no end has", r.Given("a"), r.Given("c"))
+			}
+			r.wantSaved("the turn after the journal dropped the first end", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "c"), "c")
+			if !r.Given("c") {
+				t.Error("Given is false for c after its end")
+			}
+		})
+	}
+}
+
+func TestAKeyWithoutItsFileIsForgotten(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.wantSaved("the first turn", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a", "b")
+	r.wantSaved("with a deleted", r.end(r.begin(""), launcherwire.EndReasonCompleted, "b"))
+	r.reopen()
+	if r.Given("a") || !r.Given("b") {
+		t.Errorf("Given is %v for a, whose file is gone, and %v for b", r.Given("a"), r.Given("b"))
+	}
+	r.wantSaved("with a there again", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a")
+}
+
+func TestTheCallerCannotChangeTheKeysAfterEndTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	keys := []string{"a", "b"}
+	r.end(r.begin(""), launcherwire.EndReasonCompleted, keys...)
+	keys[0] = "c"
+	for _, when := range []string{"in memory", "after a reopen"} {
+		if !r.Given("a") || r.Given("c") {
+			t.Errorf("%s: Given is %v for a, which the end has, and %v for c, which came into the caller's list later", when, r.Given("a"), r.Given("c"))
+		}
+		r.reopen()
+	}
+}
+
+func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want Retry) {
+		t.Helper()
+		if got, failed := r.Retry(); got != want || failed != (want.Failures > 0) {
+			t.Errorf("%s: Retry = %+v, %v, want %+v", when, got, failed, want)
+		}
+	}
+	want("at the start", Retry{})
+	r.fail(r.begin(""), start.Add(time.Minute))
+	r.fail(r.begin(""), start.Add(2*time.Minute))
+	failed := Retry{Failures: 2, Due: start.Add(2 * time.Minute)}
+	want("after two failures", failed)
+	r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	want("after an interruption", failed)
+	r.reopen()
+	r.must(r.NewRun("run-2"))
+	want("after a restart", failed)
+	r.fail(r.begin(""), time.Time{})
+	want("after a failure at the limit", Retry{Failures: 3})
+	r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	want("after a completed turn", Retry{})
+}
+
+func TestANewRunDropsTheConfirmedEndsOfOtherLaunches(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.NewRun("run-1"))
+	noLaunch := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.must(r.SetLaunch(launch(1)))
+	unconfirmed := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	oldLaunch := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.must(r.SetLaunch(launch(2)))
+	kept := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	for _, turn := range []string{noLaunch, oldLaunch, kept} {
+		r.must(r.Confirm(turn))
+	}
+	open := r.begin("")
+	r.must(r.NewRun("run-1"))
+	if later, known := r.EndsAfter(noLaunch); !known || !slices.Equal(turnsOf(later), []string{unconfirmed, oldLaunch, kept}) {
+		t.Errorf("after the same run again: EndsAfter = %q, %v", turnsOf(later), known)
+	}
+	r.must(r.NewRun("run-2"))
+	r.reopen()
+	if got := turnsOf(r.Unconfirmed()); !slices.Equal(got, []string{unconfirmed}) {
+		t.Errorf("Unconfirmed = %q, want %q", got, unconfirmed)
+	}
+	if later, known := r.EndsAfter(kept); !known || len(later) != 0 {
+		t.Errorf("EndsAfter the end of the launch that the agent has = %q, %v", turnsOf(later), known)
+	}
+	for name, turn := range map[string]string{"a dropped end": oldLaunch, "an end with a dropped one after it": unconfirmed} {
+		if later, known := r.EndsAfter(turn); known {
+			t.Errorf("EndsAfter %s = %q, want a gap", name, turnsOf(later))
+		}
+	}
+	if turn, still := r.OpenTurn(); !still || turn.ID != open {
+		t.Errorf("the open turn is %+v, %v, want %s", turn, still, open)
+	}
+	r.end(open, launcherwire.EndReasonInterrupted)
+	r.must(r.Confirm(kept))
+	r.must(r.ClearLaunch())
+	r.must(r.Confirm(open))
+	r.must(r.NewRun("run-3"))
+	if last, known := r.LastEnd(); !known || last.Turn != open {
+		t.Errorf("LastEnd = %+v, %v, want the newest end, of %s", last, known, open)
+	}
+	if later, known := r.EndsAfter(kept); known {
+		t.Errorf("EndsAfter a dropped end = %q, want a gap", turnsOf(later))
+	}
+}
+
+type numbered struct {
+	Conversation string
+	Number       uint64
+}
+
+func TestEachConversationCountsItsOwnEnds(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turns := []string{
+		r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn,
+		r.end(r.begin(""), launcherwire.EndReasonFailed).Turn,
+		r.begin(""),
+	}
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.end(turns[2], launcherwire.EndReasonInterrupted)
+	turns = append(turns, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn)
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/other"}))
+	turns = append(turns, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn)
+	check := func(when string) {
+		t.Helper()
+		var got []numbered
+		for _, end := range r.Unconfirmed() {
+			got = append(got, numbered{end.Conversation, end.Number})
+		}
+		want := []numbered{{"conversation-1", 1}, {"conversation-1", 2}, {"conversation-1", 3}, {"conversation-2", 1}, {"conversation-2", 2}, {"conversation-2", 3}}
+		if !slices.Equal(got, want) || !slices.Equal(turnsOf(r.Unconfirmed()), turns) {
+			t.Errorf("%s: the ends are %v of %q, want %v of %q", when, got, turnsOf(r.Unconfirmed()), want, turns)
+		}
+		if last, known := r.LastEnd(); !known || last.Turn != turns[5] {
+			t.Errorf("%s: LastEnd = %+v, %v, want %s", when, last, known, turns[5])
+		}
+		if later, known := r.EndsAfter(turns[3]); !known || !slices.Equal(turnsOf(later), turns[4:]) {
+			t.Errorf("%s: EndsAfter = %q, %v, want %q", when, turnsOf(later), known, turns[4:])
+		}
+		for _, turn := range turns[:3] {
+			if later, known := r.EndsAfter(turn); known {
+				t.Errorf("%s: EndsAfter a turn of the earlier conversation = %q, want a gap", when, turnsOf(later))
+			}
+		}
+	}
+	check("after the change of the conversation")
+	r.reopen()
+	check("opened again")
+
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if last, known := r.LastEnd(); !known || last.Turn != turns[2] {
+		t.Errorf("back in the first conversation: LastEnd = %+v, %v, want %s", last, known, turns[2])
+	}
+	if later, known := r.EndsAfter(turns[0]); !known || !slices.Equal(turnsOf(later), turns[1:3]) {
+		t.Errorf("back in the first conversation: EndsAfter = %q, %v, want %q", turnsOf(later), known, turns[1:3])
+	}
+	if end := r.end(r.begin(""), launcherwire.EndReasonCompleted); (numbered{end.Conversation, end.Number} != numbered{"conversation-1", 4}) {
+		t.Errorf("the next end in the first conversation is %+v, want number 4", end)
+	}
+}
+
+func TestAnEndKeepsTheRunAndTheConversationOfItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.NewRun("run-1"))
+	old := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	open := r.begin("")
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-2"))
+	r.end(open, launcherwire.EndReasonInterrupted)
+	r.reopen()
+	newer := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.reopen()
+	type origin struct{ Turn, Conversation, Run string }
+	var got []origin
+	for _, end := range r.Unconfirmed() {
+		got = append(got, origin{end.Turn, end.Conversation, end.Run})
+	}
+	want := []origin{{old, "conversation-1", "run-1"}, {open, "conversation-1", "run-1"}, {newer, "conversation-2", "run-2"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("the ends are %+v, want %+v", got, want)
+	}
+}
+
+func TestTheNewestEndOfTheConversationStays(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	older := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	interrupted := r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	r.must(r.Confirm(interrupted.Turn))
+	interrupted.Confirmed = true
+	r.must(r.NewRun("run-1"))
+	r.reopen()
+	r.must(r.NewRun("run-2"))
+	if last, known := r.LastEnd(); !known || !reflect.DeepEqual(last, interrupted) {
+		t.Errorf("after two new runs: LastEnd = %+v, %v, want %+v", last, known, interrupted)
+	}
+
+	newer := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.must(r.Confirm(newer))
+	r.must(r.NewRun("run-3"))
+	if later, known := r.EndsAfter(interrupted.Turn); known {
+		t.Errorf("after a newer end and a new run: EndsAfter the older end = %q, want a gap", turnsOf(later))
+	}
+	if last, known := r.LastEnd(); !known || last.Turn != newer {
+		t.Errorf("after a newer end and a new run: LastEnd = %+v, %v, want %s", last, known, newer)
+	}
+
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-4"))
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if got := turnsOf(r.Unconfirmed()); !slices.Equal(got, []string{older}) {
+		t.Errorf("Unconfirmed = %q, want the end that nobody confirmed, %s", got, older)
+	}
+	if last, known := r.LastEnd(); known {
+		t.Errorf("after another conversation and a new run: LastEnd = %+v, want none", last)
+	}
+}
+
+func TestAThousandConfirmedEndsAreKept(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := func(number int) string { return fmt.Sprintf("turn-%d", number) }
+	r.must(r.change(func(s *state, _ time.Time) error {
+		for number := 1; number <= 1002; number++ {
+			s.Ended["conversation-1"]++
+			s.Ends = append(s.Ends, End{Turn: turn(number), Number: s.Ended["conversation-1"], Conversation: "conversation-1",
+				At: start, Confirmed: number != 1 && number != 1002, Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
+		}
+		return nil
+	}))
+	if later, known := r.EndsAfter(turn(2)); !known || len(later) != 1000 {
+		t.Errorf("before the limit: EndsAfter = %d ends, %v, want 1000", len(later), known)
+	}
+	r.must(r.Confirm(turn(1002)))
+	r.reopen()
+	if got := turnsOf(r.Unconfirmed()); !slices.Equal(got, []string{turn(1)}) {
+		t.Errorf("Unconfirmed = %q, want the oldest end", got)
+	}
+	for _, number := range []int{1, 2} {
+		if later, known := r.EndsAfter(turn(number)); known {
+			t.Errorf("EndsAfter %s = %d ends, want a gap", turn(number), len(later))
+		}
+	}
+	if later, known := r.EndsAfter(turn(3)); !known || len(later) != 999 || later[0].Turn != turn(4) || later[998].Turn != turn(1002) {
+		t.Errorf("EndsAfter %s = %q, %v, want the 999 later ends in order", turn(3), turnsOf(later), known)
+	}
+}
+
+func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	at := func(minutes time.Duration) time.Time { return start.Add(minutes * time.Minute) }
+	want := func(when, message string, want Window) {
+		t.Helper()
+		r.reopen()
+		if got := r.Message(message).Window; got != want {
+			t.Errorf("%s: the window of %s is %+v, want %+v", when, message, got, want)
+		}
+	}
+	first := r.begin("message-1")
+	r.busy("message-2")
+	r.at = at(1)
+	r.end(first, launcherwire.EndReasonInterrupted)
+	r.must(r.NewRun("run-2"))
+	want("before a later turn", "message-1", Window{Conversation: "conversation-1"})
+	r.at = at(2)
+	own, err := r.BeginTurn(KindProgram, "")
+	r.must(err)
+	closed := Window{Conversation: "conversation-1", Until: at(2)}
+	want("in a turn of the program", "message-1", closed)
+	want("without a turn of its own", "message-2", Window{})
+	r.busy("message-1")
+	r.at = at(3)
+	r.end(own.ID, launcherwire.EndReasonCompleted)
+	r.at = at(4)
+	second := r.begin("message-2")
+	want("after busy and a third turn", "message-1", closed)
+	want("in its own turn", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
+	r.must(r.Stop(second))
+	want("after a stop", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
+	r.must(r.Shown(second, "message-2"))
+	want("with its proof", "message-2", Window{})
+	r.end(second, launcherwire.EndReasonStopped)
+	r.must(r.Confirm(second))
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-3"))
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if last, known := r.LastEnd(); known {
+		t.Fatalf("the journal still has the end %+v, so the next check shows nothing", last)
+	}
+	r.at = at(5)
+	r.begin("message-3")
+	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5)})
+}
+
+func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when, message string, since time.Time) {
+		t.Helper()
+		r.reopen()
+		if got, waits := r.WaitsSince(message); !got.Equal(since) || waits == since.IsZero() {
+			t.Errorf("%s: %s waits since %v (%v), want %v", when, message, got, waits, since)
+		}
+	}
+	want("before the first turn", "message-2", time.Time{})
+	first := r.begin("message-1")
+	r.at = start.Add(time.Minute)
+	r.busy("message-2")
+	want("during the first turn", "message-1", start)
+	want("during the first turn", "message-2", start)
+	r.must(r.Shown(first, "message-1"))
+	want("with its proof", "message-1", time.Time{})
+	r.end(first, launcherwire.EndReasonCompleted)
+	r.at = start.Add(2 * time.Minute)
+	second := r.begin("message-3")
+	r.busy("message-2")
+	want("after a second busy", "message-2", start)
+	want("in its own turn", "message-3", r.at)
+	r.end(second, launcherwire.EndReasonCompleted)
+	r.at = start.Add(3 * time.Minute)
+	r.end(r.begin("message-2"), launcherwire.EndReasonInterrupted)
+	want("after a turn of its own that did not show it", "message-2", start)
+	r.must(r.Stop(r.begin("message-4")))
+	want("after a stop", "message-2", start)
+	want("after a stop of its own turn", "message-4", r.at)
+}
+
+func TestTheLimitKeepsTheNewestEndOfTheConversation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	newest := r.end(r.begin(""), launcherwire.EndReasonInterrupted).Turn
+	r.must(r.Confirm(newest))
+	r.must(r.change(func(s *state, _ time.Time) error {
+		for number := range uint64(confirmedEnds) {
+			s.Ends = append(s.Ends, End{Turn: fmt.Sprintf("turn-%d", number+1), Number: number + 1, Conversation: "conversation-2",
+				At: start, Confirmed: number+1 < confirmedEnds, Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
+		}
+		s.Ended["conversation-2"] = confirmedEnds
+		return nil
+	}))
+	r.must(r.Confirm(fmt.Sprintf("turn-%d", confirmedEnds)))
+	r.reopen()
+	if last, known := r.LastEnd(); !known || last.Turn != newest {
+		t.Errorf("back in the first conversation: LastEnd = %+v, %v, want %s", last, known, newest)
+	}
+	if got := len(r.state.Ends); got != confirmedEnds {
+		t.Errorf("the journal has %d confirmed ends, want %d", got, confirmedEnds)
+	}
+}
+
+func TestTheEndsAfterATurnComeInOrder(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	var turns []string
+	for range 3 {
+		turns = append(turns, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn)
+	}
+	open := r.begin("")
+	for i, turn := range turns {
+		if later, known := r.EndsAfter(turn); !known || !slices.Equal(turnsOf(later), turns[i+1:]) {
+			t.Errorf("EndsAfter turn %d = %q, %v, want %q", i+1, turnsOf(later), known, turns[i+1:])
+		}
+	}
+	for _, turn := range []string{"another turn", open, ""} {
+		if _, known := r.EndsAfter(turn); known {
+			t.Errorf("EndsAfter %q is known, want a gap", turn)
+		}
+	}
+	slices.Sort(turns)
+	if len(slices.Compact(append(turns, open))) != 4 {
+		t.Errorf("two of the turns %q and %s have the same ID", turns, open)
+	}
+}
+
+func TestAConfirmationCanComeAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("")
+	if err := r.Confirm(turn); !errors.Is(err, ErrUnknownTurn) {
+		t.Errorf("Confirm of the open turn = %v, want ErrUnknownTurn", err)
+	}
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.must(r.Confirm(turn))
+	r.must(r.Confirm(turn))
+	if left := r.Unconfirmed(); len(left) != 0 {
+		t.Errorf("Unconfirmed = %+v, want none", left)
+	}
+}
+
+func TestTheDebtKeepsTheLastCallsWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	var calls []Call
+	for i := range 25 {
+		calls = append(calls, Call{ID: "toolu_" + strconv.Itoa(i), Title: strings.Repeat("é", 250)})
+	}
+	_, err := r.EndTurn(r.begin(""), Ending{Reason: launcherwire.EndReasonInterrupted}, nil, calls...)
+	r.must(err)
+	calls[24].ID = "changed by the caller"
+	r.reopen()
+	debt, _ := r.Owed()
+	kept := debt.Calls
+	if len(kept) != 20 || kept[0].ID != "toolu_5" || kept[19].ID != "toolu_24" || utf8.RuneCountInString(kept[19].Title) != 200 || !utf8.ValidString(kept[19].Title) {
+		t.Fatalf("the journal kept the calls %+v, want the last 20 with titles of 200 characters", kept)
+	}
+	kept[0].ID = "changed through the answer"
+	if again, _ := r.Owed(); again.Calls[0].ID != "toolu_5" {
+		t.Fatal("the caller changed the journal through the answer of Owed")
+	}
+}
+
+func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
+	t.Parallel()
+	const (
+		completed   = launcherwire.EndReasonCompleted
+		failed      = launcherwire.EndReasonFailed
+		stopped     = launcherwire.EndReasonStopped
+		interrupted = launcherwire.EndReasonInterrupted
+	)
+	due, later := start.Add(time.Minute), start.Add(time.Hour)
+	call := []Call{{ID: "toolu_1", Title: "sleep 599"}}
+	for name, tc := range map[string]struct {
+		first   Ending
+		kind    Kind
+		then    Ending
+		keys    []string
+		owed    string
+		retry   Retry
+		noCalls bool
+	}{
+		"interrupted, and the program completes a turn": {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: completed}, owed: "first"},
+		"interrupted, and the program fails": {
+			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "first",
+			retry: Retry{Failures: 1, Due: later},
+		},
+		"interrupted, and a turn of the program saves a report": {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: completed}, keys: []string{"report-1"}},
+		"interrupted, and a turn of the program is stopped":     {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: stopped}},
+		"interrupted, and the launcher completes a turn":        {first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: completed}},
+		"interrupted, and a turn of the launcher fails": {
+			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed, NextTry: later}, owed: "second",
+			retry: Retry{Failures: 1, Due: later}, noCalls: true,
+		},
+		"interrupted, and a turn of the launcher fails for good": {
+			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed}, retry: Retry{Failures: 1},
+		},
+		"interrupted twice": {first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: interrupted}, owed: "second"},
+		"interrupted, and then with a report": {
+			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: interrupted}, keys: []string{"report-1"},
+		},
+		"failed, and the program completes a turn": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: completed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and the program fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "first",
+			retry: Retry{Failures: 2, Due: later}, noCalls: true,
+		},
+		"failed, and the program fails for good": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed}, owed: "first",
+			retry: Retry{Failures: 2, Due: due}, noCalls: true,
+		},
+		"failed, and a turn of the program is stopped":            {first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: stopped}},
+		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
+		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Due: later}, noCalls: true},
+		"completed, and a turn of the program is interrupted too": {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: interrupted}, owed: "second"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turns := map[string]string{"": ""}
+			end := func(name string, kind Kind, ending Ending, keys []string) {
+				turn, err := r.BeginTurn(kind, "")
+				r.must(err)
+				turns[name] = turn.ID
+				_, err = r.EndTurn(turn.ID, ending, keys, call...)
+				r.must(err)
+				r.reopen()
+			}
+			end("first", KindWork, tc.first, nil)
+			end("second", tc.kind, tc.then, tc.keys)
+			debt, owed := r.Owed()
+			if owed != (tc.owed != "") || debt.End.Turn != turns[tc.owed] {
+				t.Errorf("Owed = %+v, %v, want the %q turn of %v", debt, owed, tc.owed, turns)
+			}
+			if named := len(debt.Calls) == 1; named != (owed && !tc.noCalls) {
+				t.Errorf("Owed has the calls %+v", debt.Calls)
+			}
+			if retry, _ := r.Retry(); retry != tc.retry {
+				t.Errorf("Retry = %+v, want %+v", retry, tc.retry)
+			}
+		})
+	}
+}
+
+func TestADebtBelongsToItsConversation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	first, _ := r.Conversation()
+	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
+	if debt, owed := r.Owed(); owed {
+		t.Fatalf("Owed = %+v in another conversation", debt)
+	}
+	r.must(r.SetConversation(first))
+	if _, owed := r.Owed(); !owed {
+		t.Fatal("back in the first conversation, nothing is owed")
+	}
+	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
+	own, err := r.BeginTurn(KindProgram, "")
+	r.must(err)
+	r.fail(own.ID, start.Add(time.Minute))
+	if debt, _ := r.Owed(); debt.End.Turn != own.ID {
+		t.Fatalf("Owed = %+v, want the failed turn %s of this conversation", debt, own.ID)
+	}
+}

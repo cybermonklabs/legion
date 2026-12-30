@@ -17,18 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	// kept for one release: decisions-step
-	owed, err := graphcensus.AsksOwed(ctx, database)
+	owed, err := graphcensus.ObjectsOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask graphcensus.AsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask graphcensus.ObjectsOwed over the seeded database: %v", err)
 	}
 	if owed {
-		t.Error("graphcensus.AsksOwed answers true over the seeded database, so a server's boot runs the asks backfill before it serves")
+		t.Error("graphcensus.ObjectsOwed answers true over the seeded database, so a server's boot runs the object backfill before it serves")
 	}
 
 	var followerRows, followersUnnamed int
@@ -213,9 +214,9 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 		switch {
 		case !closed:
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn on %q, which is no closed issue", id, issueKey))
-		case reason != api.WithdrawnReason(issueKey):
+		case reason != asking.WithdrawnReason(issueKey):
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn by the close of %s with the reason %q, not %q",
-				id, issueKey, reason, api.WithdrawnReason(issueKey)))
+				id, issueKey, reason, asking.WithdrawnReason(issueKey)))
 		}
 		return nil
 	}); err != nil {
@@ -228,31 +229,31 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 }
 
 // kept for one release: decisions-step
-func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
+func assertSettleRefusesAnAskWithNoNode(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
 	if err := run.settleOwedWork(ctx); err != nil {
 		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
 	}
-	var cleared string
+	var taken string
 	if err := run.database.Pool.QueryRow(ctx, `
-		update asks set node_kind = null, node_address = null
-		where id = (select id from asks order by id limit 1)
-		returning id::text
-	`).Scan(&cleared); err != nil {
-		t.Fatalf("clear the node columns of one ask: %v", err)
+		update graph_nodes set state = $2
+		where kind = $1 and id = (select id::text from asks order by id limit 1)
+		returning id
+	`, graphstore.KindAsk, graphstore.StateGone).Scan(&taken); err != nil {
+		t.Fatalf("take away the node of one ask: %v", err)
 	}
 	err := run.settleOwedWork(ctx)
-	if _, restored := run.database.Pool.Exec(ctx, `update asks set node_kind = $2, node_address = id::text where id = $1::uuid`,
-		cleared, graphstore.KindAsk); restored != nil {
-		t.Fatalf("put back the node columns of ask %s: %v", cleared, restored)
+	if _, restored := run.database.Pool.Exec(ctx, `update graph_nodes set state = $3 where kind = $1 and id = $2`,
+		graphstore.KindAsk, taken, graphstore.StateLive); restored != nil {
+		t.Fatalf("put back the node of ask %s: %v", taken, restored)
 	}
 	if err == nil {
-		t.Fatalf("the settle step passed a data set whose ask %s names no node", cleared)
+		t.Fatalf("the settle step passed a data set whose ask %s has no node", taken)
 	}
-	if !strings.Contains(err.Error(), "graphcensus.AsksOwed") {
-		t.Errorf("the settle step refused the data set whose ask %s names no node without naming graphcensus.AsksOwed: %v",
-			cleared, err)
+	if !strings.Contains(err.Error(), "graphcensus.ObjectsOwed") {
+		t.Errorf("the settle step refused the data set whose ask %s has no node without naming graphcensus.ObjectsOwed: %v",
+			taken, err)
 	}
 }
 

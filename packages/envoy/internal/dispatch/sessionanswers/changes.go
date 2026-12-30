@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -175,7 +176,7 @@ const cursorCheckQuery = `
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so
 // a message the session writes names its parent's in_reply_to too, read through messages; a
 // comment the session writes in an ask's thread makes the session a follower of the ask
-// (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// (asks.FollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // a session that renews another session's approval request hands it back (ask.handed_back) and
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
 // names the ask's thread; and a session's reply to a mention brings the mentioned comment into
@@ -252,7 +253,7 @@ var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.ans
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
 // event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
 // session's topic $3), or one of the same events whose published_destinations hold one of
-// Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
+// the other forms of its copy $10 (readOtherForms). The test sits in the select list, and
 // touchedSources materializes these rows before it reads it, so none of it reaches the scan,
 // whose where clause then implies the predicate of no other partial index of events that it could
 // AND in and read whole: a where clause that held the person's actor implies those of
@@ -285,7 +286,7 @@ var touchedFilter = sourceFilter{
 
 // touchedSources is the sources of query held to the touched items: $1 the session, $2 the
 // window's start, $3 the session's topic, $4 to $8 the touched items (touchedEvents,
-// touchedFilter) and $10 Dispatch's forms of its copy. Its destination arm is the touched events
+// touchedFilter) and $10 the other forms of its copy. Its destination arm is the touched events
 // that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
@@ -314,7 +315,7 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where ` + readablePost("$9", false) + `
 	union all
 	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
@@ -364,7 +365,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
 			return err
 		}
-		forms, err := readDispatchForms(ctx, tx, session)
+		forms, err := readOtherForms(ctx, tx, session)
 		if err != nil {
 			return err
 		}
@@ -434,7 +435,7 @@ func (t touchedItems) empty() bool {
 }
 
 // readTouched lists the items touchedQuery names after after, up to upTo, and the late
-// publications on Dispatch's forms of the session's copy, forms, that formsTouchedQuery names. It
+// publications on the other forms of the session's copy, forms, that formsTouchedQuery names. It
 // re-reads late publications from after's Unsettled, but from no earlier than since or than
 // Window before after's event.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
@@ -478,10 +479,10 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 	}
 	rows, err = tx.Query(ctx, formsTouchedQuery, forms, *unsettled, after.ID)
 	if err != nil {
-		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+		return touchedItems{}, fmt.Errorf("read the touched items on the other forms: %w", err)
 	}
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, add); err != nil {
-		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+		return touchedItems{}, fmt.Errorf("read the touched items on the other forms: %w", err)
 	}
 	return touched, nil
 }
