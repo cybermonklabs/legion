@@ -285,7 +285,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			if answer, held := t.workHeld(ctx, claimOf, hold, token, row.Issue, ask.ID); held {
 				return answer
 			}
-			return wait("The daemon has reserved this run's task and is binding its session. Ask again.")
+			return wait("Your next task is not ready while this turn runs. End your turn now. A message tells you when you can read it.")
 		}
 		return none
 	}

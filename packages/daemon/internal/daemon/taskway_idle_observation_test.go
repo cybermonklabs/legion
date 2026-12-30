@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -178,6 +179,9 @@ func TestStartTaskWaitsForItsReservedLaunchBeforeTheSessionBinds(t *testing.T) {
 	answer := r.runs.StartTask(t.Context(), r.worker, "pod-1", shimwire.LauncherStartTask{ID: "reserved", Generation: c.Generation, Session: c.Session})
 	if answer.State != shimwire.StartTaskWait || answer.Reason == "" || answer.Launch != nil {
 		t.Fatalf("reserved launch answer %+v, want wait with no launch", answer)
+	}
+	if !strings.Contains(answer.Reason, "End your turn now.") || strings.Contains(strings.ToLower(answer.Reason), "ask again") {
+		t.Fatalf("reserved launch reason %q must tell the agent to end its turn without asking again", answer.Reason)
 	}
 	for _, ask := range []shimwire.LauncherStartTask{
 		{ID: "earlier-run", Generation: c.Generation - 1, Session: c.Session},
