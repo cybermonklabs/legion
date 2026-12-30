@@ -336,8 +336,7 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 	core.CallerIssueCloserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.Credential()
-		_, writes := call.Writer()
-		return callerExpect((credential.IsPerson() || call.provesProjectDaemon(project)) && (call.human || writes), true)
+		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
 	},
 	core.CallerTaskReleaseForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
