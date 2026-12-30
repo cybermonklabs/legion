@@ -150,7 +150,8 @@ func TestSchedulerPublishesWestReceiptDuringCentralOutage(t *testing.T) {
 			receipt, err := p.store.ReadRunResult(ctx, publicationWest, source.Repo, source.RepositoryID, engine.Hash, update.Name, fixturePodUID)
 			if err != nil || receipt.Parent == nil || receipt.Parent.Generation != wantParent || receipt.Parent.Bucket != tc.wantRegion ||
 				receipt.Buckets["us-west1"].Result != "ok" || receipt.Buckets["us-west1"].Entry != entry.Generation ||
-				entry.Parent == nil || *entry.Parent != wantParent || entry.RunSequence != 3 || update.Kind != codegraphsched.KindUpdate ||
+				entry.Parent == nil || *entry.Parent != wantParent || entry.Run != update.RunID ||
+				entry.RunSequence != 3 || update.Kind != codegraphsched.KindUpdate ||
 				(!tc.runAdmittedJob && update.Predecessor != wantParent) {
 				t.Fatalf("West publication did not record its verified predecessor: want=%s/%s entry=%+v receipt=%+v job=%+v error=%v",
 					tc.wantRegion, wantParent, entry, receipt, update, err)
@@ -319,7 +320,7 @@ func (p *regionalSchedulerPorts) build(t *testing.T, job codegraphsched.JobReque
 	t.Helper()
 	engine := publicationEngine()
 	entry := publicationEntry(int(job.RunSequence), int(job.RunSequence), p.store.Now())
-	entry.Commit, entry.Run, entry.Kind = job.Target, job.Name, string(job.Kind)
+	entry.Commit, entry.Run, entry.Kind = job.Target, job.RunID, string(job.Kind)
 	req := Request{Repo: job.Source.Repo, RepositoryID: job.Source.RepositoryID, Engine: engine, Buckets: p.buckets,
 		Predecessor: job.Predecessor, Sources: codegraphbases.Sources{Revision: job.List.Revision,
 			Sources: []codegraphbases.Source{{Repo: job.Source.Repo, RepositoryID: job.Source.RepositoryID, DefaultBranch: job.Source.DefaultBranch}}}}
