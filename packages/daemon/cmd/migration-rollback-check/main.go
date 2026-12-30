@@ -130,9 +130,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 }
 
 type migration struct {
-	path    string
-	changes []columnChange
-	indexes []indexCheck
+	path        string
+	changes     []columnChange
+	indexes     []indexCheck
+	triggers    []triggerCheck
+	foreignKeys []foreignKeyCheck
 }
 
 func checkReferences(previous string, loaded []migration, targets []columnChange) error {

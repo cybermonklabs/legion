@@ -46,6 +46,24 @@ type indexCheck struct {
 	EarlierTempTable bool
 }
 
+type triggerCheck struct {
+	Migration string
+	SQL       string
+	Name      string
+	Schema    string
+	Table     string
+}
+
+type foreignKeyCheck struct {
+	Migration     string
+	SQL           string
+	Schema        string
+	Table         string
+	ParentSchema  string
+	ParentTable   string
+	ParentColumns []string
+}
+
 func (index indexCheck) table() column {
 	schema := index.Schema
 	if schema == "" {

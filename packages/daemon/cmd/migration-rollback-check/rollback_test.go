@@ -131,8 +131,11 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"partial index with executable predicate", "create index rollback_probe on project_pauses (id) where case when ended_at is not null then split_part(reason, ':', 2)::integer > 0 else false end;", "index rollback_probe on public.project_pauses has a WHERE predicate"},
 		{"whole row index expression", "create index rollback_probe on project_pauses ((project_pauses));", "index rollback_probe on public.project_pauses has an expression key"},
 		{"inline check", "alter table claims add column counter integer default 0 check (counter > 0);", "adds a CHECK constraint to public.claims"},
-		{"new table inline foreign key", "create table claim_notes (token text references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
-		{"new table foreign key constraint", "create table claim_notes (token text, foreign key (token) references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
+		{"replaced trigger function", "create or replace function legion_tree_fence() returns trigger language plpgsql as $$ begin return null; end $$;", "cannot classify migration statement: create or replace function legion_tree_fence()"},
+		{"function that returns a value", "create function rollback_probe() returns integer language sql as $$ select 1 $$;", "cannot classify migration statement: create function rollback_probe() returns integer"},
+		{"procedure", "create procedure rollback_probe() language sql as $$ select 1 $$;", "cannot classify migration statement: create procedure rollback_probe()"},
+		{"set of triggers", "create function rollback_probe() returns setof trigger language plpgsql as $$ begin return; end $$;", "cannot classify migration statement: create function rollback_probe() returns setof trigger"},
+		{"new trigger function", "create function rollback_probe() returns trigger language plpgsql as $$ begin return null; end $$;", ""},
 		{"new table self reference", "create table claim_notes (id bigint primary key, parent bigint references claim_notes(id));", ""},
 		{"procedural SQL", "do $$ begin execute 'drop table claims'; end $$;", "do $$ begin execute 'drop table claims'; end $$;"},
 		{"unknown DDL", "alter table claims enable row level security;", "alter table claims enable row level security;"},
@@ -239,6 +242,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	base := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + packages
 	failure := oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms")
 	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1"}` + "\n"
+	accepted := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay accepted trigger rollback_probe on public.rollback_probes: the previous release's schema has no public.rollback_probes"}` + "\n"
 	good := clone + pass + recordClone + recordPass + progress + failure + packages
 	traceSummary := func(count string) string {
 		return `{"Package":"` + record + `","Action":"output","Output":"sqlcheck: ` + count +
@@ -257,6 +261,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	}{
 		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
+		{"identical failure with catalog acceptances", base, clone + pass + recordClone + recordPass + progress + accepted + failure + packages, "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
 		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
@@ -348,5 +353,213 @@ func TestReplayKeepsHistoricalClaimAssertionsInAnOrderedFixture(t *testing.T) {
 	unrelated := strings.Replace(original, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask", "TestAnotherHistoricalFixture", 1)
 	if got := orderHistoricalClaimFixtures(unrelated); got != unrelated {
 		t.Error("the overlay changed a different historical test")
+	}
+}
+
+// The statements of 20261230032324_taskway_runs_and_turn_ends.up.sql, the first migration on main
+// whose triggers and foreign keys the release check had to judge.
+const taskwayMigration = `create table taskway_runs (
+  claim_token text primary key references claims (token) on delete cascade,
+  generation bigint not null,
+  recorded_at timestamptz not null
+);
+create trigger taskway_runs_tree_fence after insert or update or delete on taskway_runs
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_runs_truncate_fence before truncate on taskway_runs
+  for each statement execute function legion_tree_fence();
+
+create table taskway_turn_ends (
+  session text not null,
+  turn text not null,
+  claim_token text not null references claims (token) on delete cascade,
+  generation bigint not null,
+  number bigint not null,
+  record jsonb not null,
+  recorded_at timestamptz not null,
+  primary key (session, turn)
+);
+
+create index taskway_turn_ends_claim_token on taskway_turn_ends (claim_token);
+create trigger taskway_turn_ends_tree_fence after insert or update or delete on taskway_turn_ends
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
+  for each statement execute function legion_tree_fence();`
+
+func TestTriggersCarryPreviousTableChecksIntoReplay(t *testing.T) {
+	t.Parallel()
+	const table = "create table rollback_probes (id bigint primary key);"
+	const function = "create function rollback_probe() returns trigger language plpgsql as $$ begin return null; end $$;"
+	const trigger = "create trigger rollback_probe after insert or update or delete on rollback_probes\n  for each row execute function rollback_probe();"
+	const existing = "create trigger claims_probe before truncate on public.claims for each statement execute function rollback_probe();"
+	result, err := classifyMigration(table + "\n" + function + "\n" + trigger + "\n" + existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []triggerCheck{
+		{SQL: trigger, Name: "rollback_probe", Table: "rollback_probes"},
+		{SQL: existing, Name: "claims_probe", Schema: "public", Table: "claims"},
+	}
+	if !reflect.DeepEqual(result.triggers, want) || len(result.changes) != 0 || len(result.foreignKeys) != 0 {
+		t.Fatalf("migration = %+v, want only trigger checks %+v", result, want)
+	}
+}
+
+func TestNewTableForeignKeysCarryParentChecksIntoReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sql  string
+		want []foreignKeyCheck
+	}{
+		{"inline reference", "create table claim_notes (token text references claims(token) on delete cascade);",
+			[]foreignKeyCheck{{Table: "claim_notes", ParentTable: "claims", ParentColumns: []string{"token"}}}},
+		{"table constraint on a qualified parent", "create table claim_notes (token text, foreign key (token) references public.claims(token));",
+			[]foreignKeyCheck{{Table: "claim_notes", ParentSchema: "public", ParentTable: "claims", ParentColumns: []string{"token"}}}},
+		{"reference to the parent's primary key", "create table archive.claim_notes (token text references claims);",
+			[]foreignKeyCheck{{Schema: "archive", Table: "claim_notes", ParentTable: "claims"}}},
+		{"self reference", "create table claim_notes (id bigint primary key, parent bigint references claim_notes(id));", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := classifyMigration(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.want {
+				tc.want[i].SQL = tc.sql
+			}
+			if !reflect.DeepEqual(result.foreignKeys, tc.want) || len(result.changes) != 0 {
+				t.Fatalf("migration = %+v, want only foreign key checks %+v", result, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreviousWritesNameEachTableAndColumnTheReleaseChanges(t *testing.T) {
+	t.Parallel()
+	sources := map[string]string{
+		"store/writes.go": "package store\n" +
+			"const forget = `delete from claims where token = $1`\n" +
+			"const empty = `truncate table archive.records, inbox`\n" +
+			"const fold = `merge into audit a using inbox i on a.event = i.delivery when matched then delete`\n" +
+			"const mark = `update claims set message_mark_at = $2, state = $3 where token = $1`\n" +
+			"const save = `insert into inbox (delivery) values ($1) on conflict (delivery) do update set received = now()`\n" +
+			"const drain = `with gone as (delete from outbox where id = $1 returning id) select id from gone`\n" +
+			"const read = `select token from claims where state = 'ready'`\n",
+		"store/writes_test.go": "package store\nconst reset = `delete from project_pauses`\n",
+	}
+	writes, err := previousWrites(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, write := range writes {
+		if !regexp.MustCompile(`^store/writes\.go:[0-9]+:[0-9]+$`).MatchString(write.At) {
+			t.Errorf("write %+v does not name its file:line:column", write)
+		}
+		got = append(got, write.description())
+	}
+	want := []string{
+		"DELETE on public.claims",
+		"TRUNCATE on archive.records",
+		"TRUNCATE on public.inbox",
+		"MERGE on public.audit",
+		"UPDATE of public.claims.message_mark_at",
+		"UPDATE of public.claims.state",
+		"UPDATE of public.inbox.received",
+		"DELETE on public.outbox",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("previous writes = %q, want %q", got, want)
+	}
+}
+
+func TestReplayRefusesATriggerOnATableThePreviousReleaseHas(t *testing.T) {
+	t.Parallel()
+	trigger := triggerCheck{Migration: "m.up.sql", SQL: "create trigger claims_probe after delete on claims for each row execute function rollback_probe();", Name: "claims_probe", Table: "claims"}
+	_, err := judgeTrigger(trigger, true)
+	if err == nil || !strings.Contains(err.Error(), "trigger claims_probe on public.claims") || !strings.Contains(err.Error(), "previous release has public.claims") || !strings.Contains(err.Error(), trigger.SQL) {
+		t.Fatalf("refusal = %v, want one naming the trigger, the table and the statement", err)
+	}
+	trigger.Name, trigger.Table = "rollback_probe", "rollback_probes"
+	accepted, err := judgeTrigger(trigger, false)
+	if err != nil || !strings.HasPrefix(accepted, replayAccepted) || !strings.Contains(accepted, "trigger rollback_probe on public.rollback_probes") {
+		t.Fatalf("judgement = %q, %v, want an acceptance naming the trigger", accepted, err)
+	}
+}
+
+func TestReplayJudgesANewTableForeignKeyByThePreviousWritesOfItsParent(t *testing.T) {
+	t.Parallel()
+	fk := foreignKeyCheck{Migration: "m.up.sql", SQL: "create table taskway_runs (claim_token text primary key references claims (token) on delete cascade);",
+		Table: "taskway_runs", ParentTable: "claims", ParentColumns: []string{"token"}}
+	claims := parentFacts{Exists: true, Schema: "public", Table: "claims", Columns: []string{"token"}}
+	mark := previousWrite{Schema: "public", Table: "claims", Kind: "UPDATE", Column: "message_mark_at", At: "store/wake.go:84:21"}
+	write := func(table, kind, column string) previousWrite {
+		return previousWrite{Schema: "public", Table: table, Kind: kind, Column: column, At: "store/write.go:7:9"}
+	}
+	withSources := func(sources ...cascadeSource) parentFacts {
+		facts := claims
+		facts.Sources = sources
+		return facts
+	}
+	for _, tc := range []struct {
+		name        string
+		childExists bool
+		parent      parentFacts
+		writes      []previousWrite
+		want        string
+	}{
+		{"previous release only updates other columns", false, claims, []previousWrite{mark}, ""},
+		{"new parent", false, parentFacts{}, []previousWrite{write("claims", "DELETE", "")}, ""},
+		{"previous release has the new table", true, claims, nil, "previous release has public.taskway_runs"},
+		{"delete from the parent", false, claims, []previousWrite{mark, write("claims", "DELETE", "")}, "DELETE on public.claims at store/write.go:7:9"},
+		{"truncate of the parent", false, claims, []previousWrite{write("claims", "TRUNCATE", "")}, "TRUNCATE on public.claims at store/write.go:7:9"},
+		{"merge into the parent", false, claims, []previousWrite{write("claims", "MERGE", "")}, "MERGE on public.claims at store/write.go:7:9"},
+		{"update of a referenced column", false, claims, []previousWrite{write("claims", "UPDATE", "token")}, "UPDATE of public.claims.token at store/write.go:7:9"},
+		{"two-step cascade", false, withSources(cascadeSource{Schema: "public", Table: "issues", Cascades: true}),
+			[]previousWrite{write("issues", "DELETE", "")}, "DELETE on public.issues at store/write.go:7:9, which cascades into public.claims"},
+		{"cascading key update", false, withSources(cascadeSource{Schema: "public", Table: "issues", Cascades: true, Keys: []string{"key"}}),
+			[]previousWrite{write("issues", "UPDATE", "key")}, "UPDATE of public.issues.key at store/write.go:7:9, which cascades into public.claims"},
+		{"update of a column that cascades nothing", false, withSources(cascadeSource{Schema: "public", Table: "issues", Cascades: true, Keys: []string{"key"}}),
+			[]previousWrite{write("issues", "UPDATE", "title")}, ""},
+		{"delete from a table that cascades nothing", false, withSources(cascadeSource{Schema: "public", Table: "issues"}),
+			[]previousWrite{write("issues", "DELETE", "")}, ""},
+		{"truncate of any table the parent references", false, withSources(cascadeSource{Schema: "public", Table: "issues"}),
+			[]previousWrite{write("issues", "TRUNCATE", "")}, "TRUNCATE on public.issues at store/write.go:7:9, which cascades into public.claims"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accepted, err := judgeForeignKey(fk, tc.childExists, tc.parent, tc.writes)
+			if tc.want == "" {
+				if err != nil || !strings.HasPrefix(accepted, replayAccepted) || !strings.Contains(accepted, "public.taskway_runs") || !strings.Contains(accepted, "public.claims") {
+					t.Fatalf("judgement = %q, %v, want an acceptance naming both tables", accepted, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "public.taskway_runs adds a FOREIGN KEY referencing public.claims") || !strings.Contains(err.Error(), fk.SQL) {
+				t.Fatalf("refusal = %v, want one naming %q, the foreign key and the statement", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheTaskwayMigrationPassesWhenThePreviousReleaseNeverDeletesAClaim(t *testing.T) {
+	t.Parallel()
+	result, err := classifyMigration(taskwayMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.changes) != 0 || len(result.triggers) != 4 || len(result.foreignKeys) != 2 || len(result.indexes) != 1 {
+		t.Fatalf("migration = %+v, want 4 trigger checks, 2 foreign key checks and 1 index check", result)
+	}
+	writes := []previousWrite{{Schema: "public", Table: "claims", Kind: "UPDATE", Column: "message_mark_at", At: "store/wake.go:84:21"}}
+	claims := parentFacts{Exists: true, Schema: "public", Table: "claims", Columns: []string{"token"}}
+	for _, trigger := range result.triggers {
+		if _, err := judgeTrigger(trigger, false); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, fk := range result.foreignKeys {
+		if _, err := judgeForeignKey(fk, false, claims, writes); err != nil {
+			t.Error(err)
+		}
 	}
 }
