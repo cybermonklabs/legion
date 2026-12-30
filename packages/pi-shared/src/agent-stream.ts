@@ -183,15 +183,27 @@ function recutPictures(row: RingEntry, body: RenderedBody | undefined): RowPictu
 class RestorePicturePlans {
   readonly #planned = new Map<string, PlannedPicture>();
   readonly #rows = new Map<object, PlannedPicture[]>();
-  #bytes = 0;
+  readonly #hold: PictureHold;
+  #count: number;
+  #bytes: number;
+
+  constructor(hold: PictureHold) {
+    const { entries, bytes } = hold.retained();
+    this.#hold = hold;
+    this.#count = entries;
+    this.#bytes = bytes;
+  }
 
   add(row: RingEntry, pictures: readonly PlannedPicture[]): void {
     for (const picture of pictures) {
       let planned = this.#planned.get(picture.digest);
       if (planned === undefined) {
-        if (this.#planned.size === PICTURE_HOLD_COUNT || this.#bytes + picture.decoded > PICTURE_HOLD_BYTES) continue;
+        if (!this.#hold.holds(picture.digest)) {
+          if (this.#count >= PICTURE_HOLD_COUNT || this.#bytes + picture.decoded > PICTURE_HOLD_BYTES) continue;
+          this.#count += 1;
+          this.#bytes += picture.decoded;
+        }
         this.#planned.set(picture.digest, picture);
-        this.#bytes += picture.decoded;
         planned = picture;
       }
       const entries = this.#rows.get(row.token);
@@ -1279,7 +1291,7 @@ export class AgentStreamPublisher {
       return false;
     }
     if (!this.#put(entry)) return false;
-    this.#admitPictures(entry, planned);
+    this.#admitPictures(entry, planned, batchAt === undefined);
     if (entry.committed || entry.pictures?.positioned === true) this.#queuePictureVerification(entry.key);
     if (!publish) return false;
     this.#show(subject, entry, live);
@@ -1708,7 +1720,7 @@ export class AgentStreamPublisher {
     const latest = this.#placedForRestore(messages, walk, undefined, inBranch);
     this.#order.adopt(walk.order);
     const rows: RingEntry[] = [];
-    const pictures = new RestorePicturePlans();
+    const pictures = new RestorePicturePlans(this.#pictures);
     let room = this.#budget - this.#liveChargeExcept("");
     for (let index = latest.length - 1; index >= 0; index -= 1) {
       const slot = latest[index];
@@ -1899,7 +1911,9 @@ export class AgentStreamPublisher {
       if (!firstCommit && (id === undefined || id === priorId) &&
           (noteSource === undefined || noteSource === previousNote)) continue;
       const at = this.#position(slot, "counted", position, candidate ?? held, firstCommit, subject, (row) => moved.push(row));
-      candidates.set(slot.key, { at, key: slot.key, raw, id: id ?? priorId, noteSource });
+      const sameSource = candidate !== undefined && (noteSource === undefined || noteSource === previousNote);
+      candidates.set(slot.key, sameSource ? { ...candidate, id: id ?? priorId }
+        : { at, key: slot.key, raw, id: id ?? priorId, noteSource });
     }
     for (const row of moved) this.#show(subject, row);
 
@@ -1914,7 +1928,7 @@ export class AgentStreamPublisher {
     let first = latest.length;
     let refused: RingEntry | undefined;
     const rows: RingEntry[] = [];
-    const pictures = new RestorePicturePlans();
+    const pictures = new RestorePicturePlans(this.#pictures);
     let room = this.#budget - this.#liveChargeExcept("");
     for (let index = latest.length - 1; index >= 0; index--) {
       const slot = latest[index];

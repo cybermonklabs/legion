@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { readAgentStreamImagePiece } from "@legion/contracts";
 import { materializedHistory, SESSION } from "../test/history-pages";
 import { agentStreamKey, AgentStreamPublisher } from "./agent-stream";
+import { PICTURE_HOLD_BYTES } from "./agent-stream-images";
 
 const SUBJECT = `agentstream.${SESSION}.frames`;
 
@@ -397,4 +398,52 @@ test.each(["restore", "batch"] as const)("T9 %s keeps an older report's hold and
   } finally {
     write.mockRestore();
   }
+});
+
+test.each(["restore", "batch"] as const)("T9 %s plans pictures against the room the hold still has", (path) => {
+  const { stream } = harness();
+  const held = (2 * PICTURE_HOLD_BYTES) / 3;
+  const small = PICTURE_HOLD_BYTES / 6;
+  stream.record(SUBJECT, toolResult(1, held), false, undefined, undefined, false);
+  const rows = [toolResult(2, small), toolResult(3, PICTURE_HOLD_BYTES)];
+  if (path === "restore") stream.restore(rows);
+  else stream.commitBatch(SUBJECT, rows, () => undefined);
+  expect(holdBytes(stream)).toBe(held + small);
+  expect(replayToolResult(stream, "picture-2").result.images).toHaveLength(1);
+});
+
+test("T17 a batch keeps the first picture of an ordinary duplicate and takes the later Dispatch id", async () => {
+  const { stream } = harness();
+  const reply = (index: number) => ({
+    content: [{ data: pictureBytes(index, 48).toString("base64"), mimeType: "image/png", type: "image" }],
+    role: "assistant",
+    streamId: "same-reply",
+    timestamp: 1,
+  });
+  const ids = new Map<unknown, string>();
+  const [first, second] = [reply(1), reply(2)];
+  ids.set(first, "first-id");
+  ids.set(second, "second-id");
+  stream.commitBatch(SUBJECT, [first, second], (raw) => ids.get(raw));
+  const frame = stream.replay(SESSION).frames.find((candidate) => candidate.kind === "message");
+  if (frame?.kind !== "message") throw new Error("The batch row was not replayed");
+  expect(frame.message.dispatchMessageId).toBe("second-id");
+  const [picture] = frame.message.images ?? [];
+  expect(frame.message.images).toHaveLength(1);
+  if (picture === undefined) throw new Error("The batch row listed no picture");
+  expect(await pictureDigest(stream, picture.cursor)).toBe(expectedDigest(1, 48));
+});
+
+test("T9 a batch that commits a live row does not evict another row's picture", () => {
+  const { stream } = harness();
+  stream.record(SUBJECT, toolResult(1, PICTURE_HOLD_BYTES), false, undefined, undefined, false);
+  const live = {
+    content: [{ data: pictureBytes(2, 48).toString("base64"), mimeType: "image/png", type: "image" }],
+    role: "assistant",
+    timestamp: 2,
+  };
+  stream.record(SUBJECT, live, true);
+  stream.commitBatch(SUBJECT, [live], () => undefined);
+  expect(holdBytes(stream)).toBe(PICTURE_HOLD_BYTES);
+  expect(replayToolResult(stream, "picture-1").result.images).toHaveLength(1);
 });

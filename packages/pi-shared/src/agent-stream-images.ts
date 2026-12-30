@@ -353,6 +353,10 @@ export class PictureHold {
     return this.#pictures.get(digest)?.owners.has(owner) ?? false;
   }
 
+  holds(digest: string): boolean {
+    return this.#pictures.has(digest);
+  }
+
   read(digest: string): string | undefined {
     return this.#pictures.get(digest)?.data.toString("base64");
   }
