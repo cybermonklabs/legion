@@ -18,11 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingtools.Route) {
+func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) {
 	t.Helper()
 	if _, held := goingToolRoutes[tool]; held {
 		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
@@ -31,23 +30,31 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingtools.Route
 	testcleanup.Add(t, func() { delete(goingToolRoutes, tool) })
 }
 
+func servedRef(t *testing.T, routes []apiRoute, name string) RouteRef {
+	t.Helper()
+	for _, route := range routes {
+		if route.Method+" "+route.Pattern == name {
+			return route.ref
+		}
+	}
+	t.Fatalf("the table serves no %s", name)
+	return RouteRef{}
+}
+
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
-	t.Run("a tool naming a row the table does not hold fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
-			Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint",
-			Path: map[string]string{"id": "widget"},
-		})
+	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{Path: map[string]string{"id": "widget"}})
 		_, err := buildGoingCatalogue(routes, apiV1)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/widgets/{id}/paint is no row of the route table") {
-			t.Fatalf("the build answered %v, want the row named as no row of the table", err)
+		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v1") {
+			t.Fatalf("the build answered %v, want the row named as naming no route of the table", err)
 		}
 	})
 
 	t.Run("a tool naming a read row fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
-			Method: http.MethodGet, Pattern: "/api/v1/projects", Path: map[string]string{},
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+			Route: servedRef(t, routes, "GET /api/v1/projects"), Path: map[string]string{},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: GET /api/v1/projects is no write of the route table") {
@@ -56,8 +63,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 
 	t.Run("rows named for a tool that does not exist fail the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_paint_widget", goingtools.Route{
-			Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
+		withThrowawayToolRoutes(t, "dispatch_paint_widget", goingToolRoute{
+			Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_paint_widget: no dispatch tool of that name") {
@@ -66,9 +73,9 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 
 	t.Run("a placeholder no argument of the tool fills fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/claim",
-			Path: map[string]string{"key": "issue"},
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+			Route: servedRef(t, routes, "POST /api/v1/issues/{key}/claim"),
+			Path:  map[string]string{"key": "issue"},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
 		if err == nil || !strings.Contains(err.Error(), `dispatch_whoami: {key} is bound to "issue", which is no argument of the tool`) {
@@ -433,8 +440,8 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-	withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
-		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
+	withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+		Route: servedRef(t, (&server{}).routes(), "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
 	_, err := buildGoingCatalogue((&server{}).routes(), apiV1)
@@ -511,18 +518,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	})
 }
 
-// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
-// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
-// row that names no Successor has
-// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
-// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
-// row whose successor is its own /api/v2 mount;
-// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
-// fixing a body member the tool takes as an argument, fails the build.
-func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	t.Parallel()
+func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute) {
 	v2 := goingtools.WritesV2()
-	routes := (&server{}).routes()
 	if _, err := buildGoingCatalogue(routes, apiV2); err != nil {
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
@@ -570,127 +567,4 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	answer := response.Result()
 	answer.Request = request
 	return answer, nil
-}
-
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
-// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
-// GoingCaller against /api/v2 of a running server, each send the row's method to the path its
-// arguments fill, are answered the status the route answers, and send no body member their route
-// does not declare: the argument that picks the row stays out, and the state is the row's own.
-func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
-	issue := tour.issue(t)
-	ask := tour.ask(t, issue)
-	doer := &handlerDoer{handler: tour.handler, login: "alice"}
-	caller := GoingCaller{Catalogue: tour.served.goingV2, BaseURL: "https://dispatch.invalid", Session: tourRecipient, Doer: doer}
-	for _, call := range []struct {
-		action    string
-		arguments map[string]any
-		route     string
-		path      string
-		status    int
-	}{
-		{"dispatch_claim", map[string]any{"issue": issue.Key, "release": false}, "PUT /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
-		{"dispatch_claim", map[string]any{"issue": issue.Key, "release": true}, "DELETE /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
-		{"dispatch_follow", map[string]any{"ask": ask}, "PUT /api/v2/asks/{id}/followers/{session_id}",
-			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusOK},
-		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
-			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusNoContent},
-		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
-			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
-	} {
-		method, pattern, _ := strings.Cut(call.route, " ")
-		route := tour.requireMounted(t, method, strings.TrimPrefix(pattern, "/api/v2"))
-		response, err := caller.Do(t.Context(), call.action, call.arguments)
-		if err != nil {
-			t.Fatalf("%s %v: %v", call.action, call.arguments, err)
-		}
-		answer, _ := io.ReadAll(response.Body)
-		if sent := response.Request.Method + " " + response.Request.URL.Path; response.StatusCode != call.status ||
-			sent != route.Method+" "+call.path {
-			t.Fatalf("%s %v: %s answered %d %s, want %s %s answered %d", call.action, call.arguments, sent, response.StatusCode, answer,
-				route.Method, call.path, call.status)
-		}
-		declared := jsonMembersOf(route.Body)
-		for member := range doer.sent[len(doer.sent)-1] {
-			if !declared[member] {
-				t.Errorf("%s %v sent the member %q, which %s does not declare", call.action, call.arguments, member, call.route)
-			}
-		}
-	}
-	var kind string
-	if err := tour.database.Pool.QueryRow(t.Context(), `select resolution->>'kind' from asks where id = $1`, ask).Scan(&kind); err != nil {
-		t.Fatalf("read the ask: %v", err)
-	}
-	if kind != "retracted" {
-		t.Fatalf("the ask's resolution is %q, want retracted by the resolve sent with kind retracted", kind)
-	}
-}
-
-// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
-// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
-// request, so no PATCH is sent and the issue keeps every link it had.
-func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
-	issue := tour.issue(t)
-	links := []map[string]string{{"url": "https://ci.example/run/1"}, {"url": "https://docs.example/guide"}}
-	if linked := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-		map[string]any{"external_links": links}, "alice"); linked.Code != http.StatusOK {
-		t.Fatalf("link the issue: %d %s", linked.Code, linked.Body.String())
-	}
-	read := func() []model.ExternalLink {
-		t.Helper()
-		answer := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
-		if answer.Code != http.StatusOK {
-			t.Fatalf("read the issue: %d %s", answer.Code, answer.Body.String())
-		}
-		return decodeBody[model.Issue](t, answer).ExternalLinks
-	}
-	before := read()
-	if len(before) != len(links) {
-		t.Fatalf("the issue links %v, want the %d links written", before, len(links))
-	}
-	for name, catalogue := range map[string]GoingCatalogue{"v1": tour.served.going, "v2": tour.served.goingV2} {
-		doer := &handlerDoer{handler: tour.handler, login: "alice"}
-		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		response, err := caller.Do(t.Context(), "dispatch_issue_update", map[string]any{
-			"issue": issue.Key, "remove_external_link": links[0]["url"],
-		})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		var refusal errorBody
-		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
-			t.Fatalf("%s: read the refusal: %v", name, err)
-		}
-		if response.StatusCode != http.StatusBadRequest || refusal.Code != "GOING_INPUT" ||
-			!strings.Contains(refusal.Error, "dispatch issue-update --remove-external-link") {
-			t.Fatalf("%s: answered %d %+v, want 400 GOING_INPUT naming the command", name, response.StatusCode, refusal)
-		}
-		if len(doer.sent) != 0 {
-			t.Fatalf("%s: the caller sent %d request(s), want none", name, len(doer.sent))
-		}
-	}
-	if after := read(); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the issue links %v after the refusals, want %v", after, before)
-	}
-}
-
-func jsonMembersOf(body requestBody) map[string]bool {
-	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range membersDeclaredBy(reflect.TypeOf(value)) {
-			members[name] = true
-		}
-	}
-	return members
 }

@@ -41,9 +41,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
 			}
 			handed := api.NewMeaningVectorResidency()
-			if options := appContextOptions(boot, routes.AppContextOptions{MeaningVectors: handed}); (options.MeaningVectors == handed) != on || (options.MeaningVectors == nil) == on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed the residency %t, any residency %t; want %t and %t",
-					value, options.MeaningVectors == handed, options.MeaningVectors != nil, on, on)
+			if options := appContextOptions(boot, routes.AppContextOptions{MeaningVectors: handed}); options.MeaningVectorArms != on || options.MeaningVectors != handed {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %t and the residency %t; want %t, and the residency whatever the switch says",
+					value, options.MeaningVectorArms, options.MeaningVectors == handed, on)
 			}
 			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectors != nil {
 				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q with no residency made: the router is handed one, want none: configureRuntime makes it", value)

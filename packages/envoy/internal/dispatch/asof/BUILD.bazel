@@ -10,6 +10,7 @@ go_library(
         "decorator.go",
         "doc.go",
         "event_log.go",
+        "one_trip.go",
         "pool_reads.go",
         "shadows.go",
         "shadows_asks.go",
@@ -34,7 +35,6 @@ go_library(
 go_test(
     name = "asof_test",
     srcs = [
-        "absent_fields_test.go",
         "bind_bench_test.go",
         "bind_test.go",
         "bounded_read_test.go",
@@ -57,7 +57,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":asof"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
@@ -78,7 +78,10 @@ go_test(
 # keep
 exports_files(
     ["testdata/absent-fields.json"],
-    visibility = ["//packages/envoy-client:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/internal/dispatch/app:__pkg__",
+    ],
 )
 
 # The statements Bind's tests read, which pgmigrate's driver comparison reads too.

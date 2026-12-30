@@ -198,7 +198,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	matches := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
 		plans := &reportedPlans{sent: sentAs(relatedKeywordMatchesQuery)}
-		explaining := explainedStore(t, ctx, database, plans, settings...)
+		explaining := explainedStore(t, ctx, database, plans.notice, settings...)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
 			found, err := relatedMatchKeywords(ctx, explaining.Pool, nearCopyPlanProject, everyProjectViewer, picked)

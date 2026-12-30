@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -43,12 +43,14 @@ type bootConfig struct {
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
+	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
@@ -70,7 +72,6 @@ type bootConfig struct {
 	NATSReplicas                  int
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
-	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -91,6 +92,9 @@ type bootConfig struct {
 	CIReconcileInterval           time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
+	DBSampleInterval              time.Duration
+	DBSizeInterval                time.Duration
+	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool
@@ -142,6 +146,7 @@ type bootConfig struct {
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
+	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string

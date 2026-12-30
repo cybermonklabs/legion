@@ -114,10 +114,13 @@ type CIIntake struct {
 	epoch     atomic.Int64
 	gone      atomic.Bool
 	replaying bool
-	backoff   time.Duration
-	working   sync.WaitGroup
-	open      ciOpenMessages
-	openHeads openHeadMarks
+	// replayAfter is when the replay may try a batch again after a try failed
+	// (ciIntakeTuning.replayRetryPause); zero after a try that did not fail.
+	replayAfter time.Time
+	backoff     time.Duration
+	working     sync.WaitGroup
+	open        ciOpenMessages
+	openHeads   openHeadMarks
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -138,7 +141,7 @@ func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, lea
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
 		stream: stream, durable: durable, positionKey: positionKey, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
-		openHeads: openHeadMarks{pool: pool, log: tuning.log, durable: durable},
+		openHeads: openHeadMarks{pool: pool, log: tuning.log.With("durable", durable), intake: "dispatch ci intake"},
 	}
 	if durable == bus.DispatchCIDurable {
 		intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
@@ -260,6 +263,12 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return err
 	}
 	if c.stream != bus.Stream {
+		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+		_, err = c.nats.CIStreamInfo(bounded, c.stream)
+		cancel()
+		if err != nil {
+			return err
+		}
 		if !state.Exists {
 			return errCIDurableGone
 		}
@@ -432,7 +441,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
-		if c.replaying && delivering.Err() == nil {
+		if c.replaying && delivering.Err() == nil && !c.tuning.now().Before(c.replayAfter) {
 			c.replayBatch(delivering)
 		}
 		if hook := c.tuning.fetched.Load(); hook != nil {
@@ -474,14 +483,20 @@ func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 	}
 }
 
+// replayBatch replays one batch of the due parked rows. A batch that fails, as one a row's lock
+// conflict rolls back, is tried again after the next fetch that comes no sooner than
+// replayRetryPause after the failure: a fetch that brings messages returns at once, so without the
+// pause a row that conflicts on every try would roll a batch back after every fetch.
 func (c *CIIntake) replayBatch(ctx context.Context) {
 	outcome, err := c.replayer.Batch(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err)
+			c.replayAfter = c.tuning.now().Add(c.tuning.replayRetryPause)
+			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err, "next_try_after", c.replayAfter)
 		}
 		return
 	}
+	c.replayAfter = time.Time{}
 	if outcome.Rows < cievents.ReplayBatchSize {
 		c.replaying = false
 		c.checkParked(ctx, true)
@@ -557,11 +572,13 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	raws := make([]cievents.Raw, len(messages))
 	var newestSeq uint64
 	var newest time.Time
+	now := c.tuning.now()
 	for i, msg := range messages {
 		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
 			Stream: c.stream, Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
-			CanHold: c.canHold,
+			CanHold:          c.canHold,
+			ParkLockConflict: alone && now.Sub(msg.Published) >= ciConflictParkAge,
 			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
 				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimSettled(h, id, effect)) })
 			},
@@ -627,7 +644,11 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			return nil, err
 		}
 	}
-	return results, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	c.window.Projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results), time.Now())
+	return results, nil
 }
 
 const ciRefused = "dispatch ci intake: refused a message outside the CI subjects"

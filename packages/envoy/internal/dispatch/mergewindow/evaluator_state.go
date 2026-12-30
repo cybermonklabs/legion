@@ -89,7 +89,7 @@ func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
 	return nil
 }
 
-func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, lending []deliveryrank.StackLending) time.Time {
+func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, resultsUnread bool, lending []deliveryrank.StackLending) time.Time {
 	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
 	if complete {
@@ -106,7 +106,8 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 				if !due.IsZero() {
 					retry = &due
 				}
-				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3, failures=0 where repo=$1`, repo, fingerprint, retry)
+				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3,
+					failures=case when $4 then least(failures+1,8) else 0 end where repo=$1`, repo, fingerprint, retry, resultsUnread)
 			}
 			if err == nil {
 				err = tx.Commit(ctx)
@@ -397,7 +398,7 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		from merge_window_post_attempts a
 		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved/*a.check*/ and (a.observe_after is null or a.observe_after<=$3)
 		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
+		repo, heads, now, publicationReadsPerPass, now.Add(-CheckCreateSettledAfter))
 	if err != nil {
 		e.log().Error(j.logPrefix+" read unresolved publications", "error", err)
 		return allUnread(heads), false

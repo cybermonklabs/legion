@@ -584,6 +584,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
+		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
@@ -929,9 +931,16 @@ func TestNamesSystemSubject(t *testing.T) {
 	}
 }
 
+var tableProjects = []string{"PRIV"}
+
+const (
+	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
+	tableGeneration    = "0123456789abcdefghijkl"
+)
+
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	return grants
 }

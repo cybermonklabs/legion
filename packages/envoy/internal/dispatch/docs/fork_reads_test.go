@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -19,25 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type forkReads struct {
-	read, renderingReused uint64
-}
-
-func readForkReads(service *Service) forkReads {
-	counts := &service.forkTrees
-	return forkReads{
-		read:            counts.read.Load(),
-		renderingReused: counts.renderingReused.Load(),
-	}
-}
-
-func (r forkReads) minus(base forkReads) forkReads {
-	return forkReads{
-		read:            r.read - base.read,
-		renderingReused: r.renderingReused - base.renderingReused,
-	}
-}
 
 type renderingChecks struct {
 	mu       sync.Mutex
@@ -306,7 +289,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 		}
 	}
 
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{Kind: "user", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	for _, mode := range forkReadsModes {
 		for index, refusal := range []struct {
 			name      string

@@ -47,7 +47,7 @@ func ServiceFrameHeaderMaxBytes(contextCap int) (int, error) {
 	if err := checkContextCap(contextCap); err != nil {
 		return 0, err
 	}
-	return max(SessionServiceFrameHeaderBaseBytes+sessionContextsLineBytes(contextCap), RoleServiceFrameHeaderMaxBytes), nil
+	return SessionServiceFrameHeaderBaseBytes + sessionContextsLineBytes(contextCap), nil
 }
 
 func ServiceFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {

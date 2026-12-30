@@ -241,7 +241,7 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				item := listenerCopy(role, sizedSender, "a relayed message")
 				item.Payload = payload
 				stored := rig.store(t, holder, item, item.DedupeKey, topic)
-				if err := relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time)); err != nil {
+				if _, err := relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time)); err != nil {
 					t.Fatalf("copy the relayed frame to the kept lane: %v", err)
 				}
 				return bus.KeptRoleSubject(role), item.EventID, topic
@@ -275,6 +275,11 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(raw.Data, &item); err != nil || item.Payload != payload {
 					t.Fatalf("%s is stored with a payload of %d bytes (%v), want it whole at %d", what, len(item.Payload), err, len(payload))
+				}
+				if role, forward := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); forward && strings.HasPrefix(on, contracts.AgentTopicPrefix) {
+					requireFrameEpoch(t, what, raw.Data, epochLeaderClaim(t, harness.registry, role).HolderEpoch())
+				} else if item.HolderEpoch != nil {
+					t.Fatalf("%s on %s names holder epoch %d, want none: only a role's forward to its holder names one", what, on, *item.HolderEpoch)
 				}
 				var want []string
 				if header {
@@ -644,6 +649,10 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
 					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
 				}
+				if mayHaveIt, dropped := saidOfTheMessage(letter); mayHaveIt != "" || !dropped {
+					t.Errorf("the dead letter says %q and %q, want that Envoy dropped the message, and no session that may have received it", letter.PayloadSummary, letter.Payload)
+				}
+				requireOriginLetterKey(t, letter, "role "+role)
 			}
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival}); len(lines) != 2 {
 				t.Errorf("the two listeners logged %v, want one %s line each", lines, level)
@@ -693,7 +702,8 @@ func TestARoleMessageOnAPrivateAgentSubjectNeverLosesItsProject(t *testing.T) {
 		item := listenerTestEnvelope(subject, "agent-topic."+id.New())
 		item.Role, item.Payload = role, sizedPayload(length)
 		stored := rig.store(t, subject, item, item.DedupeKey, "")
-		return item, relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time))
+		_, err := relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time))
+		return item, err
 	}
 	first, err := relayed(calibration)
 	if err != nil {

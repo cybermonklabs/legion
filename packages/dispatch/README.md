@@ -360,24 +360,25 @@ The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` a
 `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
-`tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
+`tsgo -b --clean`, then builds them with `tsgo -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
 checks (`web/tsconfig.scripts.json`) and the browser tests (`e2e/tsconfig.json`). Each writes
 declarations only, under the ignored `.tsbuild/`, and an import of another program's source file
 that no reference allows fails. The clean comes first so that every run checks every file:
-`tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
-`paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
-The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
+`tsgo -b` leaves behind the declarations it wrote for a source file that was later deleted or
+renamed, and an import of that file keeps resolving through them, so a build over an earlier
+run's outputs passes a removal unchecked.
 
 CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
 `:typecheck_e2e`). A program that references others reads their declarations, which
-`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
-(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
-the scripts). To check the scripts locally, run `bun run typecheck:declarations`
-and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
-The Bazel declaration build uses the generated API files declared by `//packages/contracts:api_generated` and runs only declaration emission.
-For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
+`bun run typecheck:declarations` writes under `.tsbuild/` with `tsgo -b --noCheck`
+over `web/tsconfig.test.json`, which references the app and the scripts. The
+Bazel declaration build uses the generated API files from
+`//packages/contracts:api_generated` and runs only `typecheck:declarations:emit`.
+To check one program locally, run `bun run typecheck:declarations`, then
+`bun x --no-install tsgo -p e2e/tsconfig.json --noEmit` (or use the config for
+the program you changed).
 
 Shared list marks import no issue-page vocabulary.
 Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
@@ -426,7 +427,7 @@ The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
 Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
-Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
@@ -509,7 +510,7 @@ comparisons and any newly captured baselines under its test outputs.
 wide widths, and that resizing an open Inbox approval raises no browser error. The machine
 sign-in spec checks its real page for columns that exceed the available room.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+Point 5 of the [layout rule](ARCHITECTURE.md#layout) sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
@@ -627,6 +628,8 @@ in the request path. A file-only read has no ask lists, so it counts answer requ
 unassigned and gives no issue-attributed answer timings.
 An old live Send without a message ID can time its endpoint but cannot time delivery.
 Leave the stored historical records unchanged.
+
+`bazel test --config=ci //packages/dispatch:expert_path_access_test` checks the request projection from structured JSON and legacy text, with and without a Cloud Logging envelope.
 
 The merge can happen before the RUM seed.
 To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,
@@ -751,7 +754,7 @@ The credential requests heading supplies the target only when requests are the s
 It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
 A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
 The 15-second bound still applies while a load is pending.
-Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
+Below 1024 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
@@ -808,11 +811,12 @@ The mark's request fields depend on how the run ends:
    request and any server part are those of the attempt that answered.
 3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
    is out, sends its mark at the bound with `request_pending: true` and that read's
-   `request_route`. Its own read is the ask, the comment list, the message list or the session's
-   messages the open reads. That read can be one that was already out before the press, or the
-   refetch of a list the cache held without the thread's root. Only a read the result still needs
-   can be pending: a refetch made after the result had its data is not that read, even while it is
-   still out at the bound. A document read the result also waits on is never named.
+   `request_route`. Its own read is the ask, the comment thread, the issue-message conversation
+   or the session's messages the open reads. That read can be one that was already out before the
+   press, or the refetch of a list the cache held without the thread's root. Only a read the
+   result still needs can be pending: a refetch made after the result had its data is not that
+   read, even while it is still out at the bound. A document read the result also waits on is
+   never named.
 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
    reads include one already out before the press and a refetch of a cached list. A measured open
    whose own read's first attempt answered with no timing ID also names no request field. It
@@ -945,8 +949,9 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 6.` and include `Server GET /api/v1/comments/{id}`
-for Inbox opens. The checker still accepts formats 3–5 without that row.
+Current reports use `Timing report format: 7.` and include `Server GET /api/v1/comments/{id}`
+and `Server GET /api/v1/issues/{key}/messages/{id}` for Inbox opens.
+The checker still accepts formats 3–5 without either row and format 6 without the issue-message row.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
@@ -1071,12 +1076,12 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 6 for current reports, and each older format a published record holds.
+`--check-record` validates timing report format 7 for current reports, and each older format a published record holds.
 Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
-In formats 5 and 6, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+In formats 5, 6 and 7, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
 The checker matches these shares by step, part and cohort, not by physical row order.
 The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,

@@ -524,7 +524,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   judge. That wait gives the source queries time to settle.
 
   Run the label-only measurement from `packages/envoy` with
-  `go test -v -run '^TestVerdictTimeLabelMeasurements$' ./cmd/merge-bot-check`.
+  `go test -tags testhooks -v -run '^TestVerdictTimeLabelMeasurements$' ./cmd/merge-bot-check`.
   Set `VERDICT_TIME_RECORDINGS` to also measure each JSON recording in a local directory.
   Run `python3 cmd/merge-bot-check/testdata/verdict-time/review/plants.py` to exercise the
   historical inference mutations with Go overlays. Set `VERDICT_TIME_SIMULATIONS=10000000`
@@ -568,8 +568,8 @@ It acts as three identities, as production's common case does, and reads each on
 environment; no flag takes a token, and none reaches the record:
 
 - `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
-  request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
-  broker, the deployment’s proof App profile is such a profile, and it is behind the broker's
+  request: it pushes the branches and opens the pull requests and their stacks. In the deployment's
+  broker, the proof App profile is such a profile, and it is behind the broker's
   proxy: its release is a placeholder, and the proxy puts the installation token in its place only
   in a request that goes through the proxy. So run the command inside the grant, targeted to the
   scratch repository:
@@ -874,9 +874,9 @@ no gap at all.
 ## Local tests
 
 ```sh
-go test -count=1 ./cmd/merge-bot-check/
-go test -race -count=1 ./cmd/merge-bot-check/
-go vet ./cmd/merge-bot-check/
+go test -tags testhooks -count=1 ./cmd/merge-bot-check/
+go test -tags testhooks -race -count=1 ./cmd/merge-bot-check/
+go vet -tags testhooks ./cmd/merge-bot-check/
 ```
 
 The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date` on `PATH`.

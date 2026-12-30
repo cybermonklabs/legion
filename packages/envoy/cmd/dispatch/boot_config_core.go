@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -119,6 +120,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
+	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
@@ -182,6 +185,9 @@ func agentSecretsURLRefusal(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
 		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
+	}
+	if cipherclient.ProxiedLocalhost(raw) {
+		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w", cipherclient.ErrProxiedLocalhost)
 	}
 	return nil
 }

@@ -23,6 +23,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func seedLinkWindowRepositoryIdentity(t *testing.T, h *mergewindowtest.Harness) {
+	t.Helper()
+	recorded := h.Exec(`
+		insert into project_repository_ids (project, repo, repository_id)
+		select p.key, w.repo, $2
+		from projects p join merge_window_repositories w on w.repo = p.default_repo
+		where p.key = 'WIN' and w.repo = $1 and w.default_branch <> ''
+	`, mergewindowtest.Repo, mergewindowtest.RepositoryID)
+	if recorded.RowsAffected() != 1 {
+		t.Fatalf("recorded %d repository IDs for project WIN, want one for the window's %s", recorded.RowsAffected(), mergewindowtest.Repo)
+	}
+}
+
 func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -33,6 +46,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
+	seedLinkWindowRepositoryIdentity(t, h)
 	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -148,12 +147,5 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 	var asofRefusal *asof.RefusedError
 	if _, err := asof.BeginImport(cut, db.Pool, importWait, snapshot, `set transaction read write`); !errors.As(err, &asofRefusal) {
 		t.Errorf("a setting of the transaction's modes answered %v, want asof's refusal", err)
-	}
-}
-
-func execFixture(t *testing.T, ctx context.Context, database *store.Store, what, sql string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, sql); err != nil {
-		t.Fatalf("%s: %v", what, err)
 	}
 }

@@ -36,7 +36,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 }
 
 func (route apiRoute) answersAmbiguousID() bool {
-	if route.IDs != nil && route.IDs.resolves() {
+	if route.IDs != nil && resolves(*route.IDs) {
 		return true
 	}
 	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {

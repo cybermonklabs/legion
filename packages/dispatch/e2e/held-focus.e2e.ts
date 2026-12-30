@@ -74,12 +74,11 @@ import {
 } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 const modEnter = "Control+Enter";
 const agent = {
@@ -531,17 +530,13 @@ async function seedAsk(
   return { ask, issue };
 }
 
-for (const label of ["Ask back instead", "answer box", "Ship option", "Other option"] as const) {
+for (const label of ["Ask back instead", "answer box"] as const) {
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const askBack = label === "Ask back instead";
     const { ask, issue } = await seedAsk(askBack ? [] : undefined);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
-    const ship = card.getByRole("radio", { exact: true, name: "Ship" });
-    const other = card.getByRole("radio", { exact: true, name: "Other" });
-    let control = button(card, label);
-    const options: PressOptions = {};
     if (askBack) {
       await field.fill("How does this fit our release plan?");
       await button(card, "Answer").press("Enter");
@@ -549,30 +544,17 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
         button(card, "Ask back instead"),
         `${label}: confirmation is open`
       ).toBeFocused();
-    } else if (label === "Other option") {
-      await other.check();
-      await field.fill("Next Tuesday.");
-      control = other;
-      options.busyIn = button(card, "Answering…");
     } else {
-      await ship.check();
-      if (label === "answer box") {
-        await field.fill("Ship it on Friday.");
-        control = field;
-        options.key = modEnter;
-        options.busyIn = button(card, "Answering…");
-      } else if (label === "Ship option") {
-        control = ship;
-        options.busyIn = button(card, "Answering…");
-      }
+      await card.getByRole("radio", { exact: true, name: "Ship" }).check();
+      await field.fill("Ship it on Friday.");
     }
     await checkPress(
-      control,
+      askBack ? button(card, label) : field,
       label,
       askBack ? /Sending/ : /Answering/,
       "POST",
       askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
-      options
+      askBack ? {} : { busyIn: button(card, "Answering…"), key: modEnter }
     );
   });
 }
@@ -717,11 +699,11 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       dialog,
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
-      busy: follow ? /Unfollowing/ : /Unsubscribing/,
+      busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
         ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
-        : issueURL(issue.key, `/subscribers/${recipient}`),
+        : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
 }

@@ -15,6 +15,7 @@ var endpointRefused = errors.New("endpoint does not name an allowed push service
 
 // AllowedEndpoint is shared by registration and delivery so removing an extra origin also stops
 // sends to subscriptions that were saved while it was allowed. Its error never names the endpoint.
+// It takes http to localhost in lower case alone, since net/http sends any other spelling to HTTP_PROXY.
 func AllowedEndpoint(endpoint string, extraOrigins []string) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.User != nil || strings.Contains(endpoint, "#") || strings.HasSuffix(u.Host, ":") {
@@ -44,7 +45,7 @@ func AllowedEndpoint(endpoint string, extraOrigins []string) error {
 		}
 	case "http":
 		addr, _ := netip.ParseAddr(host)
-		if host != "localhost" && !addr.Unmap().IsLoopback() {
+		if u.Hostname() != "localhost" && !addr.Unmap().IsLoopback() {
 			return endpointRefused
 		}
 	default:

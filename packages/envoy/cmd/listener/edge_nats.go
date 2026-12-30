@@ -35,6 +35,10 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
+func connectRelaySockets(cfg config.Service, edge *edgeGrant, dialOptions []bus.ConnectOption) (*bus.Client, error) {
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, dialOptions)...)
+}
+
 type streamReader struct{ mode, who string }
 
 var (

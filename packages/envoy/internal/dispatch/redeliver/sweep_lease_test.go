@@ -40,10 +40,13 @@ func startSweep(t *testing.T, sweeper *redeliver.Sweeper, interval time.Duration
 		defer close(done)
 		sweeper.Run(ctx, interval, leases)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the running sweep to return after cancellation", done)
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the running sweep to return after cancellation", done)
+		})
+	}
 	t.Cleanup(stop)
 	return stop
 }

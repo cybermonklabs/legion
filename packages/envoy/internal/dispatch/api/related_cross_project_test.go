@@ -237,10 +237,8 @@ func askWindowsHold(t *testing.T, database *store.Store, askID, phrase string) b
 // cross-project item is one the rule left out rather than one whose vector missed.
 //
 // What each form offers is the verdict here, not how long its check waits on its meaning half:
-// the server takes the test's give-up (meaningVerdictBound) for the check's bounds and for the
-// write's search budget. On the held clock a deadline that wall time passed before the check
-// armed it fires at once, and a write's budget runs from its commit, so on a busy machine that
-// budget would answer the three writes by keywords alone.
+// the server takes the test's give-up (meaningVerdictBound) for the check's bounds. On the held
+// clock a deadline that wall time passed before the check armed it fires at once.
 // If this test fails because it is brittle, delete it.
 func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *testing.T) {
 	t.Parallel()
@@ -248,8 +246,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), relatedBound: meaningVerdictBound(t)})
-	served.writeSearchBudget = meaningVerdictBound(t)
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), relatedBound: meaningVerdictBound(t)})
 	target, own, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, "XASK")
 	createSuggestionProject(t, handler, "XOTH")
 	owner := createSearchIssue(t, handler, "XOTH", "Backlog runbook", "What to do when the backlog grows.")
@@ -685,8 +682,8 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 // The grace, and nothing later, ends the check's wait for the leg. The server runs production's
 // meaning allowance and grace on a fake clock that stands still through the seeding, so the write's
 // check starts at checkStart and arms its meaning deadline relatedMeaningAllowance after it. The
-// write's search budget, which ends that wait too and in production ends before the grace, takes
-// the test's give-up (meaningVerdictBound), past the clock's one move. The case holds the write's
+// write's search budget, which ends that wait too and in production ends before the grace, lies
+// past the clock's one move (testServerOptions.writeSearchBudget). The case holds the write's
 // leg until it releases it, whatever the leg's context does, so only the grace can end the check's
 // wait for it: the check arms that grace crossProjectGrace after its start once the meaning stage
 // has answered, and the case moves the clock from that start to the grace in one step, short of
@@ -700,7 +697,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	}
 	clock := clocktest.New(checkStart)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clock})
-	served.writeSearchBudget = meaningVerdictBound(t)
 	held := newHeldCrossProjectRead(t)
 	served.beforeCrossProjectRead = held.read
 	target, _, host, _ := crossProjectAsker(t, handler, database, embedder, "XSLOW")
@@ -756,9 +752,8 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 // A cross-project query that fails leaves the same answer, and records no reason: the leg is
 // offered beside the check's own result and never decides it. The answer is the verdict, not how
 // long the check waits on its meaning half: the server takes the test's give-up
-// (meaningVerdictBound) for the check's bounds and for the write's search budget, which
-// runs from the commit on the held clock, so a busy machine does not answer the ask create by
-// keywords alone.
+// (meaningVerdictBound) for the check's bounds, so a busy machine does not answer the ask create
+// by keywords alone.
 func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -766,7 +761,6 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 		embedder.vectors[text] = queryVector()
 	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), relatedBound: meaningVerdictBound(t)})
-	served.writeSearchBudget = meaningVerdictBound(t)
 	failing := &failingCrossProjectRead{}
 	served.beforeCrossProjectRead = failing.read
 	target, _, host, _ := crossProjectAsker(t, handler, database, embedder, "XFAIL")

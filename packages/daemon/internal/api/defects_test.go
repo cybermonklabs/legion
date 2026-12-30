@@ -13,13 +13,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
@@ -68,6 +69,7 @@ func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handl
 	t.Helper()
 	standAtTheMerge(t, h, merger)
 	mergeThePullRequest(t, h, handlers)
+	setIssueColumns(t, h, statusRoot, "merger_completion_owed = true")
 }
 
 func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
@@ -87,13 +89,35 @@ func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 
 func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
-		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
-		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {
-		t.Fatalf("merge the pull request of %s: %v", statusRoot, err)
+	var engine *workflow.Engine
+	for _, handler := range handlers {
+		if e, ok := handler.(*workflow.Engine); ok {
+			engine = e
+		}
 	}
+	if engine == nil {
+		t.Fatal("no workflow engine among the handlers")
+	}
+	takeTheMerge(t, h, engine, statusRoot, "default", 42, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))
 	if at := issuePhaseOf(t, h, statusRoot); at != phase.Verifying {
 		t.Fatalf("%s after its merge stands in %s, want verifying", statusRoot, at)
+	}
+}
+
+func takeTheMerge(t *testing.T, h *harness, engine *workflow.Engine, key, task string, number int, mergedAt time.Time) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(context.Background(), `update pull_requests set state = 'merged', merge_sha = $3, merged_at = $4
+		where repo = 'acme/widgets' and number = $1 and issue = $2`, number, key, strings.Repeat("c", 40), mergedAt); err != nil {
+		t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := record.NewStore().Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		return engine.TakeMerge(ctx, tx, *issue, task, "acme/widgets", number, true)
+	}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
 	}
 }
 
@@ -163,22 +187,6 @@ func noticesOfKindOn(t *testing.T, h *harness, issue, kind string) int {
 	return count
 }
 
-func storedWaitOn(t *testing.T, h *harness, issue string) record.StoredWait {
-	t.Helper()
-	var encoded []byte
-	if err := h.store.Pool().QueryRow(context.Background(), "select close_wait from issues where key = $1", issue).Scan(&encoded); err != nil {
-		t.Fatalf("read the stored wait of %s: %v", issue, err)
-	}
-	var wait record.StoredWait
-	if len(encoded) == 0 {
-		return wait
-	}
-	if err := json.Unmarshal(encoded, &wait); err != nil {
-		t.Fatalf("decode the stored wait of %s: %v", issue, err)
-	}
-	return wait
-}
-
 func closeWaitRequestsOn(t *testing.T, h *harness, issue string) []string {
 	t.Helper()
 	var open []record.Defect
@@ -212,15 +220,8 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 			rows[0].role != "implementer" || rows[0].head != defectHead || rows[0].generation != 1 {
 			t.Fatalf("defects = %+v, want the one defect %s of generation 1 the implementer reported at %s", rows, answer.Defect, defectHead)
 		}
-		if got := outboxRows(t, h, statusRoot)["close_wait_publish"]; got != 1 {
-			t.Fatalf("close_wait_publish rows = %d, want 1: close-wait.md names the defect", got)
-		}
 		if got := noticesOfKindOn(t, h, statusRoot, "defect-reported"); got != 1 {
 			t.Fatalf("defect-reported notices = %d, want 1 to the owning architect", got)
-		}
-		wait := storedWaitOn(t, h, statusRoot)
-		if len(wait.Defects) != 1 || strconv.FormatInt(wait.Defects[0].ID, 10) != answer.Defect || wait.Defects[0].Role != claim.RoleImplementer || wait.Defects[0].Head != defectHead {
-			t.Fatalf("the stored wait's defects = %+v, want defect %s with its role and head", wait.Defects, answer.Defect)
 		}
 
 		again := answeredDefect(t, reportDefectAs(h, implementer.grant(t), statusRoot, "  The retry never stops:\n internal/retry/loop.go:42   loops after the budget ends.  ", defectHead, ""))
@@ -255,9 +256,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 		if at := issuePhaseOf(t, h, statusRoot); at != phase.Verifying {
 			t.Fatalf("%s after the report stands in %s, want verifying", statusRoot, at)
-		}
-		if wait := storedWaitOn(t, h, statusRoot); len(wait.Defects) != 1 {
-			t.Fatalf("the stored wait's defects = %+v, want the one reported", wait.Defects)
 		}
 	})
 
@@ -370,6 +368,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	}{
 		{"a blank defect", " \n\t ", defectHead, "", "DEFECT_TEXT_REQUIRED"},
 		{"a defect of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
+		{"a defect whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
 		{"a defect holding a decision block", "The retry never stops.\n\n" + theDecisionBlock + "\n", defectHead, "", "DEFECT_TEXT_DECISION_BLOCK"},
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
@@ -470,10 +469,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		if len(rows) != 1 || !rows[0].withdrawn || rows[0].reason != "same as 3" {
 			t.Fatalf("defects = %+v, want the one defect withdrawn with its reason", rows)
 		}
-		wait := storedWaitOn(t, h, statusRoot)
-		if len(wait.Defects) != 0 || len(wait.Withdrawn) != 1 || strconv.FormatInt(wait.Withdrawn[0].ID, 10) != id || wait.Withdrawn[0].Reason != "same as 3" {
-			t.Fatalf("the stored wait = %+v, want no defect and the withdrawal of %s with its reason", wait, id)
-		}
 		if at := issuePhaseOf(t, h, statusRoot); at != phase.Retro {
 			t.Fatalf("%s after the withdrawal stands in %s, want retro", statusRoot, at)
 		}
@@ -502,10 +497,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		if requests := closeWaitRequestsOn(t, h, statusRoot); len(requests) != 0 {
 			t.Fatalf("the close of %s waits on the requests %v after the withdrawal, want none", statusRoot, requests)
 		}
-		wait := storedWaitOn(t, h, statusRoot)
-		if len(wait.Withdrawn) != 1 || wait.Withdrawn[0].ID != id || wait.Withdrawn[0].Kind != record.DefectKindRequest || wait.Withdrawn[0].Reason != reason {
-			t.Fatalf("the stored wait's withdrawals = %+v, want request %s with its reason", wait.Withdrawn, request)
-		}
 	})
 
 	for _, tc := range []struct {
@@ -533,6 +524,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		name, reason, code string
 	}{
 		{"a reason of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "DEFECT_REASON_TOO_LONG"},
+		{"a reason whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), "DEFECT_REASON_TOO_LONG"},
 		{"a reason holding a decision block", "Fixed by the retro.\n\n" + theDecisionBlock + "\n", "DEFECT_REASON_DECISION_BLOCK"},
 	} {
 		t.Run(tc.name+" is refused "+tc.code, func(t *testing.T) {
@@ -618,7 +610,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	})
 }
 
-func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
+func TestWithdrawnDefectReasonsSurviveLaterReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		at       phase.Phase
@@ -652,43 +644,20 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 			reporter := newLiveClaim(t, h, statusRoot, tc.reporter)
 			answeredDefect(t, reportDefectAs(h, reporter.grant(t), statusRoot, defectText, defectHead, ""))
 
-			wait := storedWaitOn(t, h, statusRoot)
-			if len(wait.Withdrawn) != 2 || wait.Withdrawn[0].ID != ids[0] || wait.Withdrawn[0].Reason != reasons[0] ||
-				wait.Withdrawn[1].ID != ids[1] || wait.Withdrawn[1].Reason != reasons[1] {
-				t.Fatalf("the stored wait's withdrawals = %+v, want defects %d and %d with their reasons", wait.Withdrawn, ids[0], ids[1])
+			rows := defectRows(t, h, statusRoot)
+			if len(rows) != 4 {
+				t.Fatalf("defects after the new report = %+v, want two withdrawals and two open defects", rows)
 			}
-			document := closeWaitDocumentOn(t, h, statusRoot)
-			for _, reason := range []string{reasons[0], "fixed by the retro"} {
-				if !strings.Contains(document, reason) {
-					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
+			for i, reason := range reasons {
+				if row := rows[i]; row.id != ids[i] || !row.withdrawn || row.reason != reason {
+					t.Errorf("defect = %+v, want defect %d withdrawn with reason %q", row, ids[i], reason)
 				}
 			}
-			for _, line := range strings.Split(lineending.ToLF(document), "\n") {
-				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
-					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
-				}
-			}
-			if !strings.Contains(lineending.ToLF(document), "\n      ## Closed\n") {
-				t.Errorf("close-wait.md = %q, want the reason's second line inside the item's code block", document)
+			if rows[2].id != ids[2] || rows[2].withdrawn || rows[3].withdrawn || rows[3].text != defectText {
+				t.Errorf("open defects = %+v, want defect %d and the new report", rows[2:], ids[2])
 			}
 		})
 	}
-}
-
-func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
-	t.Helper()
-	var document string
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		held, err := record.NewStore().Issue(ctx, tx, issue)
-		if err != nil || held == nil {
-			return fmt.Errorf("read %s: %v", issue, err)
-		}
-		document, err = record.CloseWaitDocument(*held)
-		return err
-	}); err != nil {
-		t.Fatalf("render close-wait.md of %s: %v", issue, err)
-	}
-	return document
 }
 
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -28,9 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func declaredReads() map[string]readEntry {
+func declaredReads(declared []routeDecl) map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, route := range routeRegistry {
+	for _, route := range declared {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
@@ -53,7 +54,9 @@ func v2AnswersRows() map[string]routeDecl {
 	for _, row := range (&server{}).routeRows() {
 		if row.Method == http.MethodGet && row.Versions == onlyV2 && row.Read.AsOf == asOfAnswers {
 			pattern := versionPrefix(apiV2) + row.Pattern
-			rows[row.Method+" "+pattern] = routeDecl{Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read}
+			rows[row.Method+" "+pattern] = routeDecl{
+				Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read, AbsentFields: row.AbsentFields,
+			}
 		}
 	}
 	return rows
@@ -116,11 +119,9 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // two mounts of the read of several records, which would otherwise answer a token's cut with the
 // present; it refuses a route of kind answers whose class says nothing of what it answers at a
 // cut (AtACut), and a route of another kind whose class says it, naming the route each time.
-// The refusals replace the package's declarations for their length
-// (withRouteRegistry).
-//
-//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (plantedRefusal, withRouteRegistry).
+// Each refused table is installed through fresh registries (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
+	t.Parallel()
 	t.Run("register refuses a GET row whose AsOf is unset, naming the row", func(t *testing.T) {
 		if refusal := registerRefusal(t); refusal != "" {
 			t.Fatalf("api.Register refused the read class as it stands: %s", refusal)
@@ -186,7 +187,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
-// rule admits (asOfProbe). Every row that does not answer as_of, every method, answers 400
+// rule admits (asOfProbe; a rule that takes a proven daemon alone gets that daemon's own signed
+// request). Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -204,11 +206,24 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
+	const daemonToken = "notice-daemon"
+	broker, daemon := ciphertokentest.NewStubBroker(t), newBrokerCaller(t)
+	broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, "TEST"))
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		exclusionRosterReaders: map[string]string{"x": exclusionRosterService},
+		brokerTokens:           stubBrokerTokens(t, broker),
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
+	probeOf := func(route apiRoute, query string) *http.Request {
+		if route.Caller.Kind != callerNoticeDaemon {
+			return asOfProbe(route, query, reader)
+		}
+		request := daemon.presenting(t, route.Method, readOnlyProbePath(route.Pattern), daemonToken, routeProbeBodyValue(route))
+		request.URL.RawQuery = query
+		request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
+		return request
+	}
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
@@ -225,7 +240,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()
-		chain.ServeHTTP(response, asOfProbe(route, query, reader))
+		chain.ServeHTTP(response, probeOf(route, query))
 		if route.decoded() && !rowAnswersAsOf(route) {
 			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
@@ -235,7 +250,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
+				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
 				if refusal := gateRefusalOf(refusedRaw); len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), invalidQuery)
@@ -256,7 +271,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
+				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
 				refusal := gateRefusalOf(refusedRaw)
 				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
@@ -273,7 +288,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		}
 		recorder.runs = nil
 		present := httptest.NewRecorder()
-		chain.ServeHTTP(present, asOfProbe(route, "", reader))
+		chain.ServeHTTP(present, probeOf(route, ""))
 		if present.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) {
 			t.Errorf("%s answers as_of, and a request with none answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut",
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.runs)

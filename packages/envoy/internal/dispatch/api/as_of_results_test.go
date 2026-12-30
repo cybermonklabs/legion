@@ -61,7 +61,7 @@ func newPastResultsRig(t *testing.T) (*brokerTokenRig, *pastResultsGitHub) {
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
@@ -229,7 +229,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
+	const absent = "/checks/*/ci,/checks/*/ci_unread,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency,/checks/*/results/*/not_counted," +
 		"/checks/*/sha256,/checks/*/version"
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
@@ -245,7 +245,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2, c1, c2, c3 and c4: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "ci_unread", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}
@@ -497,7 +497,8 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 // job did not run, the deploy, for a check of the running program, or the head a check before the
 // merge must pass at. In each row the older result stands and a newer one hides it from a reader who
 // takes the newest, so the present's standing read keeps both. A read at a cut reads none of the
-// three, so it keeps both too.
+// three, so it keeps both too, and where one of them gives the present its reason not to count a
+// result, it names not_counted as left out.
 func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 	t.Parallel()
 	rig, github := newPastResultsRig(t)
@@ -513,13 +514,14 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			}
 			want = append([]string{decodeBody[recordedResult](t, response).Result.ID}, want...)
 		}
-		standing := func(when, target string) displaymodel.CheckBlock {
+		standing := func(when, target string) (check displaymodel.CheckBlock, leftOut []string) {
 			t.Helper()
 			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("the standing read %s: status=%d body=%s", when, response.Code, response.Body.String())
 			}
-			check := checkOf(t, decodeBody[issueResults](t, response), "c")
+			leftOut = strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ",")
+			check = checkOf(t, decodeBody[issueResults](t, response), "c")
 			var held []string
 			for _, result := range check.Results {
 				held = append(held, result.ID)
@@ -527,15 +529,22 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			if !slices.Equal(held, want) {
 				t.Fatalf("the standing read %s holds the results %v, want the newer and the older, %v", when, held, want)
 			}
-			return check
+			return check, leftOut
 		}
 		target := "/api/v1/issues/" + issue + "/results?results=standing"
-		present := standing("of the present", target)
+		present, _ := standing("of the present", target)
 		if present.Results[0].NotCounted != refusal || present.Results[1].NotCounted != "" {
 			t.Fatalf("the present counts the newer result as %q and the older as %q, want %q and a result that counts",
 				present.Results[0].NotCounted, present.Results[1].NotCounted, refusal)
 		}
-		standing("at the cut", withAsOf(t, target, settledResultsCut(t, database, rig.served)))
+		then, leftOut := standing("at the cut", withAsOf(t, target, settledResultsCut(t, database, rig.served)))
+		if then.Results[0].NotCounted != "" || then.Results[1].NotCounted != "" {
+			t.Errorf("the read at the cut counts the newer result as %q and the older as %q, want no reason of the present",
+				then.Results[0].NotCounted, then.Results[1].NotCounted)
+		}
+		if refusal != "" && !slices.Contains(leftOut, "/checks/*/results/*/not_counted") {
+			t.Errorf("the read at the cut leaves out %v, want not_counted named", leftOut)
+		}
 	}
 
 	t.Run("a check whose CI job did not run", func(t *testing.T) {

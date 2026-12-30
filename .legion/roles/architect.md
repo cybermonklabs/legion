@@ -4,10 +4,9 @@
 | --- | --- |
 | Daemon, Envoy, Dispatch, plugin or script change | `skill://brainstorming` for the spec, then `skill://writing-plans` for the plan |
 | Role prompt, skill or task agent file change (`packages/pi-legion/agents/` for task agents) | Use `skill://brainstorming`. Name `skill://writing-skills` on each task that writes the text. |
-| Strategy change (what Legion and Dispatch are for in `STRATEGY.md`) | `skill://ce-strategy` |
 
-- **Architecture sources:** Give the spec, `STRATEGY.md` and the root `ARCHITECTURE.md` to the spec's fresh reader.
-  Include each affected package's `ARCHITECTURE.md` and the `.dispatch/architecture/<id>.md` notes it lists.
+- **Architecture sources:** Before designing, read the affected `.dispatch/architecture/<id>.md` notes named or linked in the root and affected components' `ARCHITECTURE.md` files.
+  Give the spec, those notes, `STRATEGY.md` and the root and affected components' `ARCHITECTURE.md` files to the spec's fresh reader.
   List these sources in the planner's assignment as inputs for the planner's review of the finished plan.
 
 - **Architecture records:** An `ARCHITECTURE.md` documents what code cannot show: purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.

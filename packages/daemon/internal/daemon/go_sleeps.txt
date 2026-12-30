@@ -4,17 +4,9 @@ approved_version_news_part_one_steps_live_test.go 4 pending
 approved_version_news_sessions_live_test.go 1 pending
 broker_boot_recovery_live_test.go 1 timing-as-subject bootRun.at: the recovery's timeline puts its faults and readings at fixed times after its start, over 32 minutes, and the sleep ends at the next of them.
 claim_compaction_live_test.go 1 timing-as-subject paneStandin.ServeHTTP: the stand-in's summary must outlast worker_rpc_timeout_seconds, 5 s by default, and the first rung of the retry ladder, 30 s, and that slowness is the case.
-completion_rollback_live_test.go 2 outside-process-or-server the earlier daemon, this head's pane: neither the earlier release's daemon nor the pane kept from this head says that nothing more will happen, so each sleep waits liveSettle before the proof reads that pane. No change to them can be shown: completion-rollback.sh, their only proof, stops at the boot of legion-v27.6.0, which refuses dispatch_token_broker under tmux.
 completion_rollback_live_test.go 1 timing-as-subject rollbackReleaseCompletion: a second answer to one completion must not come in the liveSettle after the first, from this head's daemon, before the rollback and after the return, or from the earlier release's in between. No change to it can be shown, as for the two above.
-delivery_rank_fleet_live_test.go 1 pending
 dispatch_broker_live_test.go 2 timing-as-subject TestEveryClientRenewsAndStopsOnARefusal: each client writes at 0, 60, 300 and 450 s of a token's life of 420 s, and once more 5 s after the last token held has expired.
-first_message_reviewer_wait_live_test.go 1 pending
-issue_reads_test.go 1 timing-as-subject TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded: The GitHub stand-in holds the activity read 300 ms so the head follow takes real time; readIssuePullRequest stamps answeredAt with time.Now (issue_reads.go, no clock.Clock) and the test compares that wall-clock stamp with the handler's time.Now, over Postgres and HTTP, so neither a fake clock nor synctest reaches it.
 issue_reconcile_test.go 1 timing-as-subject droppingDispatch.EventsAfter: TestASlowLogReadDoesNotStarveTheReconcile makes the stand-in Dispatch answer its log read three times the 50 ms attempt bound late, and an answer slower than that bound, which context.WithTimeout holds on the wall clock, is the case.
 listener_credential_test.go 1 timing-as-subject TestTheBootRefusesAListenerThatRefusesTheDaemonsToken: the broker's first token lives 1 s, and the stand-in listener holds its 503 for that second, so that the token lapses while the listener holds its answer and the next lookup must trade again.
-merge_state_batches_test.go 2 timing-as-subject TestTheInstallationsQueriesArePaced: The handler's 40 ms is the GraphQL stand-in's own query time, which queryGate.settle paces by, and the test's subject is the real gap between real HTTP queries (start - previous end ≥ took); queryGate reads time.Now and time.Since itself with no clock.Clock, and the Postgres pool rules out synctest.; TestAFollowerIsReadNoSoonerThanItIsDue: TestAFollowerIsReadNoSoonerThanItIsDue spaces two real-clock handovers by unit while workflowRuntime stamps due times with time.Now() over real HTTP and Postgres (real time-span subject).
 owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
-owner_steps_live_test.go 1 pending
-plan_roles_live_test.go 1 pending
-tasks_joined_live_test.go 2 pending
-tasks_live_test.go 2 pending
+tasks_live_test.go 1 pending

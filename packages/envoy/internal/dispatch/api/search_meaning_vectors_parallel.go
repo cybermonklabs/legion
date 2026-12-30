@@ -228,6 +228,7 @@ type meaningItemAnswer struct {
 	exhausted  bool
 	timeout    time.Duration
 	left       time.Duration
+	elapsed    time.Duration
 	rolledBack bool
 }
 
@@ -262,6 +263,9 @@ type meaningQueue struct {
 	running, takers, held   int
 	firstHeld               bool
 	started                 time.Time
+	mergedAt                time.Time
+	slowestWalk             time.Duration
+	slowestExact            time.Duration
 	fatal                   error
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
 	causes                  []string
@@ -705,7 +709,9 @@ func (q *meaningQueue) serve(ctx context.Context, conn meaningConn, state *meani
 	for {
 		item, ok := q.next(state.role)
 		if ok {
+			started := q.clock.Now()
 			answer, err := q.runItem(ctx, conn, state, item)
+			answer.elapsed = q.clock.Now().Sub(started)
 			ok = !q.settle(ctx, state.role, item, answer, err)
 		}
 		if !ok {
@@ -1030,6 +1036,14 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.mu.Unlock()
 	defer q.changed.Broadcast()
 	q.running--
+	if !answer.dropped && !answer.exhausted {
+		switch item.kind {
+		case meaningWalkItem:
+			q.slowestWalk = max(q.slowestWalk, answer.elapsed)
+		case meaningExactItem, meaningShortItem, meaningCodeItem:
+			q.slowestExact = max(q.slowestExact, answer.elapsed)
+		}
+	}
 	if err == nil {
 		switch {
 		case answer.dropped:
@@ -1148,6 +1162,7 @@ func meaningRowOrder(a, b meaningRow) int {
 
 func (q *meaningQueue) merge() {
 	q.merged = true
+	q.mergedAt = q.clock.Now()
 	for _, arm := range q.arms {
 		rows := q.rows[arm]
 		if rows == nil {
@@ -1268,6 +1283,25 @@ func (q *meaningQueue) recordFilteredPasses(trace *searchTrace) {
 			trace.steps = append(trace.steps, searchStep{Name: searchStepFilteredPass, US: pass.preparation.Microseconds(),
 				Outcome: pass.outcome.String(), Path: pass.graph})
 		}
+	}
+}
+
+func (q *meaningQueue) recordRounds(trace *searchTrace, joined time.Time, outcome string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	left := q.clock.Now()
+	merged, first := left, outcome
+	if q.merged {
+		merged, first = q.mergedAt, searchOutcomeOK
+		if merged.Before(joined) {
+			merged = joined
+		}
+	}
+	trace.recordPart(searchStepRound1, merged.Sub(joined), first)
+	trace.recordPart(searchStepSlowestWalk, q.slowestWalk, first)
+	trace.recordPart(searchStepSlowestExact, q.slowestExact, first)
+	if q.merged {
+		trace.recordPart(searchStepRound2, left.Sub(merged), outcome)
 	}
 }
 

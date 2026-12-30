@@ -143,11 +143,19 @@ var agentPodsDescription = "The pod of each named session that runs in one, for 
 	"of its containers counted in the last hour), evicted (an eviction counted in the last hour), pending, ended or unknown " +
 	"(no phase in Cloud Monitoring); restarts; cpu_cores and cpu_limit_cores, memory_bytes and memory_limit_bytes, and " +
 	"disk_bytes and disk_limit_bytes, the pod's use against its limits from Kubernetes' metrics in Cloud Monitoring, " +
-	"read at measured_at and kept at most a minute; last_turn_at, the session's newest model call in the model gateway's " +
+	"except that each disk figure is null unless the kubelet gives it for every claim it sums, a claim it names in " +
+	"neither reading being in neither sum, a named volume with more than one claim has neither figure, and disk_bytes is null " +
+	"where the kubelet reads a claim's use as 0, as it reads every raw block claim, " +
+	"except where DISPATCH_POD_VIEW_DISK_VOLUME names a volume with one such claim, kube-state-metrics names one uid for the pod " +
+	"and DISPATCH_POD_VIEW_GUEST_DISK_USED has a reading of that uid: then the guest's latest reading is disk_bytes, and " +
+	"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL's latest reading of that uid, where it has one, disk_limit_bytes in place of the claim's size, " +
+	"all read at measured_at and kept at most a minute; last_turn_at, the session's newest model call in the model gateway's " +
 	"calls of the last seven days, read at turns_read_at; spend_usd, the session's model spend by root session in the " +
 	"spend table, read at spend_read_at; and logs_url, the pod's logs in Cloud Logging. A null figure is one its source " +
 	"did not give. The spend and the last calls are BigQuery reads that run in the background, at most hourly for the " +
 	"spend and every five minutes for the calls, so a session named for the first time has null read times until that " +
 	"read ends. An unconfigured deployment returns no items. A failed binding read, including a configured pod view " +
 	"with no locations, returns 503 POD_VIEW_UNAVAILABLE only if the caller can already see a requested session. " +
-	"A failed series read for a visible, bound pod also returns this refusal."
+	"A failed series read for a visible, bound pod also returns this refusal, except a failed or slow read of the guest's " +
+	"disk: a failed read of its used bytes leaves disk_bytes null, and of its total leaves disk_limit_bytes the claim's " +
+	"size, or null where the kubelet gives none."

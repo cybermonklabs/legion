@@ -64,11 +64,13 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
@@ -189,7 +191,7 @@ func (startup *startupState) configureRuntime() {
 		client, err := google.DefaultClient(ctx, podview.Scope)
 		if err != nil {
 			slog.Error("dispatch: find the Google credential the pod view reads with", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
 		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
@@ -287,15 +289,14 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	if !boot.MeaningVectorArms {
-		built.MeaningVectors = nil
-	}
+	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true

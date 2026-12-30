@@ -22,7 +22,7 @@ type AddressReading = "answered" | "listed" | "unlisted";
 
 const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
-const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
+const READING_VIEW_SELECTOR = '[data-testid="inbox-reading-view"][data-inbox-reading-row]';
 
 type HandOffTarget = string | null;
 

@@ -1389,6 +1389,18 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_merge_state",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1397,6 +1409,13 @@
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
     "crosses": true,
     "steps": ["first-hold"]
   },
@@ -1552,7 +1571,28 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_presence",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
   },
@@ -1615,7 +1655,28 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_presence",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
   },

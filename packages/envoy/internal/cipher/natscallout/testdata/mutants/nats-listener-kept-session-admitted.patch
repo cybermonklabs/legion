@@ -6,7 +6,7 @@
 +++ b/packages/envoy/natsgrant/families.go
 @@ -67,7 +67,6 @@
  		family(envoyLane + "mark.*.*"),
- 		family(native.OwnerWakePrefix+">", writerFanout, writerRoleService),
+ 		family(envoyLane+"ownerwake.>", writerFanout, writerRoleService),
  		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 -		family(bus.KeptSessionPrefix+">", writerRoleService),
  		family(bus.KeptDaemonPrefix+">", writerRoleService),

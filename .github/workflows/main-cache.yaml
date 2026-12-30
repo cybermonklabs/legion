@@ -552,7 +552,7 @@ jobs:
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
-            --jobs=64)
+            --jobs=100)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
@@ -579,6 +579,10 @@ jobs:
           if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
+            # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
+            if grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
+              phases=(test-build test guard build)
+            fi
           fi
           result=0
           for phase in "${phases[@]}"; do
@@ -596,6 +600,12 @@ jobs:
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+            elif [[ $phase == guard ]]; then
+              # The deadline inventory reads only a command that starts with bazel.
+              export ci_bazel_phase=guard
+              bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
+                --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
+              unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
@@ -683,26 +693,34 @@ jobs:
               if not match:
                   return False
               digest, size = match.groups()
-              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
               report.parent.mkdir(parents=True, exist_ok=True)
               partial = report.with_suffix('.part')
-              try:
-                  cache.request('GET', f'/cas/{digest}')
-                  with cache.getresponse() as response:
-                      if response.status != 200:
-                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
-                          return False
-                      with partial.open('wb') as output:
-                          shutil.copyfileobj(response, output)
-                  with partial.open('rb') as output:
-                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
-                  if partial.stat().st_size != int(size) or actual != digest:
-                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
-                  partial.replace(report)
-                  return True
-              finally:
-                  cache.close()
-                  partial.unlink(missing_ok=True)
+              for retry in (True, False):
+                  cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+                  try:
+                      try:
+                          cache.request('GET', f'/cas/{digest}')
+                          response = cache.getresponse()
+                      except TimeoutError as error:
+                          if not retry:
+                              error.add_note(f'Bazel cache timed out fetching {report.relative_to(dest)} ({digest})')
+                              raise
+                          continue
+                      with response:
+                          if response.status != 200:
+                              print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                              return False
+                          with partial.open('wb') as output:
+                              shutil.copyfileobj(response, output)
+                      with partial.open('rb') as output:
+                          actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                      if partial.stat().st_size != int(size) or actual != digest:
+                          raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                      partial.replace(report)
+                      return True
+                  finally:
+                      cache.close()
+                      partial.unlink(missing_ok=True)
 
           def report_key(identity):
               return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))

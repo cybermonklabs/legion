@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -53,28 +54,6 @@ func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 		requests = append(requests, hook, safeDeleteHookRequest{hook.method, v2, hook.body})
 	}
 	return requests
-}
-
-type storedDeleteMark struct {
-	held                 bool
-	deletedAt, deletedBy string
-	count                int64
-}
-
-func readDeleteMark(t *testing.T, database *store.Store, document string) storedDeleteMark {
-	t.Helper()
-	mark := storedDeleteMark{held: true}
-	err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(deleted_at::text, ''), coalesce(deleted_by->>'id', ''), delete_count
-		from artifact_deletions where artifact_id = $1`, document,
-	).Scan(&mark.deletedAt, &mark.deletedBy, &mark.count)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storedDeleteMark{}
-	}
-	if err != nil {
-		t.Fatalf("read the delete mark of %s: %v", document, err)
-	}
-	return mark
 }
 
 func safeDeleteHookEventCount(t *testing.T, database *store.Store, issue string) int {
@@ -252,9 +231,17 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 // Another action, and an artifact that is no document, are refused and write nothing.
 func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	registry := metrics.New()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	document := createIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
+	before := roomSyncRemovals(t, registry)
+	wantRemovals := func(want int64) {
+		t.Helper()
+		if got := roomSyncRemovals(t, registry) - before; got != want {
+			t.Fatalf("delete-mark hook removal sends = %d, want %d", got, want)
+		}
+	}
 	hook := func(path, action string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPost, path, map[string]string{"action": action}, "alice")
 	}
@@ -277,6 +264,7 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	if mark := readDeleteMark(t, database, document.ID); mark.held {
 		t.Fatalf("after a clear of a live document artifact_deletions holds %+v, want no row", mark)
 	}
+	wantRemovals(0)
 
 	for round, path := range []string{v1, v2} {
 		count := int64(round + 1)
@@ -290,12 +278,14 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 		if status := readStatus(); status != http.StatusGone {
 			t.Fatalf("after mark %d the document reads %d, want 410", count, status)
 		}
+		wantRemovals(count)
 		if answer := hook(path, "mark"); answer.Code != http.StatusNoContent {
 			t.Fatalf("mark of the marked document at %s answered %d %s, want 204", path, answer.Code, answer.Body.String())
 		}
 		if again := readDeleteMark(t, database, document.ID); again != marked {
 			t.Fatalf("a mark of the marked document left %+v, want %+v as it stood", again, marked)
 		}
+		wantRemovals(count)
 		if answer := hook(path, "clear"); answer.Code != http.StatusNoContent {
 			t.Fatalf("clear at %s answered %d %s, want 204", path, answer.Code, answer.Body.String())
 		}
@@ -306,6 +296,7 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 		if status := readStatus(); status != http.StatusOK {
 			t.Fatalf("after clear %d the document reads %d, want 200", count, status)
 		}
+		wantRemovals(count)
 	}
 
 	picture := uploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
@@ -315,6 +306,29 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	if mark := readDeleteMark(t, database, picture.ID); mark.held {
 		t.Fatalf("after a refused mark of a picture artifact_deletions holds %+v, want no row", mark)
 	}
+
+	refused := createIssueDocument(t, handler, issue.Key, "refused.md", "# Refused\n")
+	seedExec(t, database, "refuse a delete mark at its outer commit", `
+		create function refuse_delete_mark() returns trigger language plpgsql as $$
+		begin
+			if new.artifact_id = '`+refused.ID+`'::uuid and new.deleted_at is not null then
+				raise exception 'the test refuses the delete mark at its commit';
+			end if;
+			return new;
+		end $$;
+		create constraint trigger refuse_delete_mark after insert or update on artifact_deletions
+			deferrable initially deferred for each row execute function refuse_delete_mark();
+	`)
+	if answer := hook("/api/v1/artifacts/"+refused.ID+"/_test/delete-mark", "mark"); answer.Code < http.StatusInternalServerError {
+		t.Fatalf("mark refused at commit answered %d %s, want a server error", answer.Code, answer.Body.String())
+	}
+	if mark := readDeleteMark(t, database, refused.ID); mark.held {
+		t.Fatalf("refused commit kept delete mark %+v", mark)
+	}
+	if answer := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+refused.ID, nil, "alice"); answer.Code != http.StatusOK {
+		t.Fatalf("document after refused mark reads %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	wantRemovals(2)
 }
 
 // The events hook appends a removal and a restore as the caller and the issue's events read their

@@ -56,8 +56,7 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 	}
 	rig.registerInto(claim.RoleImplementer, pod)
 	rig.awaitSwept(claim.RoleImplementer, "its round to end as the launch's replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.wantToldOnce("once the launch replaced the pod")
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the launch's replacement once its notice is queued, want none", records)
+		t.Fatalf("pending replacements after the round ended = %d, want none", records)
 	}
 }

@@ -92,7 +92,7 @@ func newBudgetFixture(t *testing.T, tracer pgx.QueryTracer) budgetFixture {
 		clock:        fake, text: "sextant",
 		began: make(chan time.Time, queryEmbeddingCalls), answered: make(chan struct{}, queryEmbeddingCalls),
 	}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: tracer, clock: fake})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: tracer, clock: fake, embedBudget: searchEmbedBudget})
 	createInteractionIssue(t, handler, "BUDGET", "Sextant calibration", "The sextant drifts by a degree.")
 	endSearchStatementsAt(t, served, time.Hour)
 	awaitBackgroundWrites(t, served)

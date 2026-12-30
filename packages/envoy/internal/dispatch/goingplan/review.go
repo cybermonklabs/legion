@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"reflect"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -185,7 +184,7 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 			if key := created[n]; key != "" {
 				return key, nil
 			}
-			return nil, fmt.Errorf("required create row %d did not create an issue", n)
+			return nil, refusal("required create row %d did not create an issue", n)
 		}
 		return v, nil
 	}

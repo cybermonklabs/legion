@@ -895,8 +895,13 @@ func TestARoleSendWhoseEarlierForwardMayBeStoredIsMaybeStoredAheadOfALaterSizeRe
 		t.Fatalf("a send whose first forward went out unacknowledged answered %d with code %q (%.400s), want 503 %s: that forward may still reach %s",
 			answer.Code, body.Code, answer.Body.String(), listenerwire.CodeMaybeStored, first)
 	}
-	if !strings.Contains(answer.Body.String(), longer) {
-		t.Fatalf("the answer %.400s names no %s: the send did not reach the holder whose frame has no room, so it proves nothing", answer.Body.String(), longer)
+	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"holder": longer}); len(lines) != 1 {
+		t.Fatalf("the listener recorded %d publishes with holder %s, want the send's: it did not reach the holder whose frame has no room, so it proves nothing", len(lines), longer)
+	}
+	for _, holder := range []string{first, longer} {
+		if strings.Contains(answer.Body.String(), holder) {
+			t.Fatalf("the answer %.400s names %s; want no holder: the one the forward went to may have left", answer.Body.String(), holder)
+		}
 	}
 	if want := []string{contracts.LegacyAgentSubject(first)}; !slices.Equal(sent, want) {
 		t.Fatalf("the send forwarded to %v, want once to %s and never to %s, whose frame does not fit", sent, want[0], longer)

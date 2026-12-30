@@ -16,7 +16,7 @@ bazel test //scripts:owner_steps_client_test
 
 Running `bash scripts/e2e/owner-steps-client.sh` also invokes this Bazel target.
 Bazel provides PostgreSQL, NATS, Dispatch and both client trees; the test does not fetch source or dependencies.
-The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the rig of [`owner-steps.sh`](./owner-steps.md#owner-stepssh) (`ownerStepsRig`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
+The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the owner's rig (`ownerStepsRig`, in `internal/daemon/owner_steps_rig_test.go`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
 Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun:
 it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
 Its call `tool` runs a host's own `legion` tool with the call's arguments:
@@ -60,7 +60,7 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 | `<host>-declared-wait-gives-slot` | the tester's `declare_wait` through the host's tool on the pull request's checks, with a wake time two hours out | the declaration; `admission.active` names the issue no more, and the state's record of it names that wait | `control-<host>-slot-held-without-wait`: before the wait `admission.active` names the issue |
 | `<host>-ci-settles-the-wait` | the fake GitHub's settlement of the pull request's checks on the run's broker; the host's reminder told of that delivery (`news` with its key) | the daemon tells the tester's role topic of that pull request; the host's report of the news on its wait is answered `{"ended":true}`; the issue takes its admission slot back, with no wait standing, before the wake time | `control-<host>-ci-unsettled-keeps-the-wait`: for three seconds before the settlement the tester is told nothing, its wait stands, the issue holds no slot, and its wake time is ahead |
 
-Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
+Two things are stood in for, beside what the step-records rig (`internal/daemon/step_records_rig_test.go`) stands in for:
 
 - no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim;
 

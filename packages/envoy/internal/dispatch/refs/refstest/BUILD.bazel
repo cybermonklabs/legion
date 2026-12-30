@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "backlink_counts.go",
         "backlink_kinds.go",
+        "block_texts.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
         "main_c38ec898_loaders.go",
@@ -27,5 +28,12 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/explaintest",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

@@ -27,7 +27,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	t.Helper()
 	e := newGatedQueryEmbedder("sextant", nil)
 	statements := &backendStatements{}
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held(), embedBudget: pastTheRun})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held()})
 	endSearchStatementsAt(t, srv, bound)
 	if !srv.meaningVectorsFilled(t.Context()) {
 		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")

@@ -23,13 +23,6 @@ type socks5Dialer struct {
 	lastErr *atomic.Pointer[error]
 }
 
-func (d *socks5Dialer) bounded(remaining time.Duration) *socks5Dialer {
-	if remaining >= d.timeout {
-		return d
-	}
-	return &socks5Dialer{address: d.address, proxy: d.proxy, timeout: remaining, lastErr: d.lastErr}
-}
-
 func (d *socks5Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()

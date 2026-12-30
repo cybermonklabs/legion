@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -75,8 +78,6 @@ func provesResultsToken(credential *model.Credential) bool {
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
-	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
-	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -86,15 +87,44 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		if issue {
+		supplied, ok := s.bodyActor(w, r, limit, optional)
+		if !ok {
+			return
+		}
+		acting := caller
+		var err error
+		if !credentialProvesSession(caller) {
+			acting, err = bearerSessionActor(r, caller, supplied)
+		}
+		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	issue, decoded := PatternNames(route.Pattern, "key"), route.decoded()
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if human || caller.Credential.Holds(model.ScopePerson) {
+			next(w, r)
+			return
+		}
+		switch {
+		case issue:
 			key := r.PathValue("key")
 			project, ok := s.requireSeenIssue(w, r, key)
 			if !ok {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), seenIssueKey{}, seenIssueRow{key: key, project: project}))
-		}
-		if document && !route.decoded() {
+		case !decoded:
 			artifact, ok := s.pathDocument(w, r)
 			if !ok {
 				return
@@ -105,21 +135,58 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		path := r.PathValue(sessionPath)
-		if follower {
-			path = strings.TrimSpace(path)
+		proven := credentialProvesSession(caller)
+		session, err := bearerSessionActor(r, caller, supplied)
+		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
+			next(w, r)
+			return
+		}
+		if !issue && decoded {
+			if _, ok := s.pathDocument(w, r); !ok {
+				return
+			}
+		}
+		switch {
+		case !proven:
+			refuseUnprovenRemover(w, r, session.ID)
+		case caller.ID != r.PathValue(sessionPath):
+			s.refuseCaller(w, r, rule)
+		default:
+			s.writeHandlerError(w, r, err)
+		}
+	}
+}
+
+func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	reads := route.Method == http.MethodGet
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if human {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		addressed, err := requestSessionID(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		acting := caller
-		var err error
-		if !credentialProvesSession(caller) {
+		switch {
+		case credentialProvesSession(caller):
+		case reads:
+			acting.ID = cmp.Or(requestSession(r), addressed)
+		default:
+			supplied, ok := s.bodyActor(w, r, limit, optional)
+			if !ok {
+				return
+			}
 			acting, err = bearerSessionActor(r, caller, supplied)
 		}
-		if err == nil && acting.ID != path {
-			if document && route.decoded() {
-				if _, ok := s.pathDocument(w, r); !ok {
-					return
-				}
-			}
+		if err == nil && acting.ID != addressed {
 			s.refuseCaller(w, r, rule)
 			return
 		}
@@ -140,6 +207,43 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 			return
 		}
 		next(w, r)
+	}
+}
+
+// gateIssueCloser applies the verified caller rule or the reasoned cancellation's stored authority.
+func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		person := caller.Credential.IsPerson()
+		if !person && !credentialProvesSession(caller) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		key := r.PathValue(keyPath)
+		project := legionProjectOf(key)
+		input := v2Body[issueCloseInput](r)
+		if !person && !writer.provesProjectDaemon(project) &&
+			(input.Reason == nil || !provesManagingCloseSession(writer, project)) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		admission := admittedIssueClose{writer: writer}
+		if input.Reason != nil {
+			admission.request = s.prepareIssueClose(w, r, key, input, writer)
+			if admission.request == nil {
+				return
+			}
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), admittedIssueCloseKey{}, admission)))
 	}
 }
 
@@ -186,19 +290,99 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		switch {
-		case !writer.provesReportSession():
+		if !writer.provesReportSession() {
 			s.writeHandlerError(w, r, errReportSession)
-		case keyPath != "" && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
-			s.refuseCaller(w, r, rule)
-		default:
-			next(w, r)
+			return
 		}
+		if keyPath != "" && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))) {
+			executes, err := s.executesOutsideTask(r, route, writer)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !executes {
+				s.refuseCaller(w, r, rule)
+				return
+			}
+		}
+		next(w, r)
 	}
 }
 
+func (s *server) gateResultSupersession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	id := route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok || !s.requireResultV2(w, r, r.PathValue(id)) {
+			return
+		}
+		if !human && (!credentialProvesSession(caller) || !caller.Proven) {
+			echoSupersessionRefusalKey(w, r)
+			s.refuseCaller(w, r, route.Caller)
+			return
+		}
+		if !human && v2Body[checkResultSupersessionInput](r).AttestLegacyBranches {
+			echoSupersessionRefusalKey(w, r)
+			writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
+	if key, present, err := requestKeyHeader(r); present && err == nil {
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	}
+}
+
+// executesOutsideTask reports whether a caller that is not the path issue's own daemon is
+// the proven daemon of the project that executes the task work the request names. A team of
+// another project takes a task by naming a team issue of its own project, then confirms,
+// retires and releases the attempt recorded with its project. The router admits that daemon
+// on those routes alone; the native handler still decides the team's authority in its own
+// transaction. Every other caller, including a proven session that is no daemon, stays
+// refused before anything is read.
+func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer issueWriter) (bool, error) {
+	ctx, issue, project := r.Context(), r.PathValue("key"), writer.callerProject
+	if project == "" || !writer.provesProjectDaemon(project) || hidesIssue(ctx, issue) {
+		return false, nil
+	}
+	switch kind := route.Caller.Kind; {
+	case kind == callerReportDaemon && route.Resource == "take":
+		decoded, read := decodedV2(r)
+		if !read || !decoded.bodyRead {
+			return false, nil
+		}
+		take, ok := decoded.body.(report.TaskTake)
+		return ok && take.TeamIssue != "" && take.TeamIssue != issue && legionProjectOf(take.TeamIssue) == project, nil
+	case kind == callerReportDaemon && route.Resource == "launches" &&
+		(route.Method == http.MethodPut || route.Method == http.MethodDelete):
+		target, err := runReportTargetOf(r)
+		if err != nil {
+			return false, nil
+		}
+		pool, err := s.readyPool()
+		if err != nil {
+			return false, err
+		}
+		executing, _, err := taskRunAuthority(ctx, pool, target.issue, target.run)
+		return err == nil && executing == project, err
+	case kind == callerTaskRelease:
+		pool, err := s.readyPool()
+		if err != nil {
+			return false, err
+		}
+		var held bool
+		err = pool.QueryRow(ctx, `select exists (select 1 from workflow_task_attempts
+			where issue_key = $1 and team_project = $2)`, issue, project).Scan(&held)
+		return held, err
+	}
+	return false, nil
+}
+
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := patternWildcards(route.Pattern)
+	wildcards := PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -278,7 +462,7 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBo
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	if _, err := readJSONBody(r, &body, limit.Bytes, limit.TooLarge); err != nil {
+	if _, err := readJSONBody(r, &body, limit.Bytes, bodyLimitRefusal(limit)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}

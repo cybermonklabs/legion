@@ -16,7 +16,15 @@ const (
 	NoLimit LimitKind = iota
 	PrimaryLimit
 	SecondaryLimit
+	// UnclassifiedLimit is a refusal whose kind neither its headers nor its body tell: a 403 or a
+	// 429 with no documented message and no rate header, or a GraphQL error typed RATE_LIMITED
+	// whose message names neither limit.
+	UnclassifiedLimit
 )
+
+// GitTransportClass is the class of a refusal of git's own transport (a 429 from the host git
+// fetches and pushes over), which names no limit of the API's.
+const GitTransportClass = "git_transport"
 
 const (
 	rateLimitPhrase          = "rate limit"
@@ -91,12 +99,16 @@ func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind 
 	return kind
 }
 
+// RefusalClass is the class a refusal of this kind is counted and logged under: primary,
+// secondary or unclassified, and empty for NoLimit.
 func (kind LimitKind) RefusalClass() string {
 	switch kind {
 	case PrimaryLimit:
 		return "primary"
 	case SecondaryLimit:
 		return "secondary"
+	case UnclassifiedLimit:
+		return "unclassified"
 	default:
 		return ""
 	}

@@ -216,13 +216,13 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if len(delivered) != 2 || delivered[seqs[1]] != 2 || delivered[seqs[2]] != 1 {
 		t.Fatalf("the pulls after a nak delivered %v (sequence to delivery count), want %d delivered twice and %d once", delivered, seqs[1], seqs[2])
 	}
-	if err := client.Connection().FlushWithContext(rowWait(t)); err != nil {
-		t.Fatalf("flush: %v", err)
-	}
-	state, err = client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
-	if err != nil || state.NumPending != 0 || state.NumAckPending != 0 || state.AckFloorStreamSeq != seqs[2] || state.DeliveredStreamSeq != seqs[2] {
-		t.Fatalf("the durable after every ack = %+v, %v; want nothing pending, floor and delivered at %d", state, err, seqs[2])
-	}
+	testwait.Until(t, fmt.Sprintf("the durable to count every ack: nothing pending, floor and delivered at %d", seqs[2]), func() (CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
+		if err != nil {
+			t.Fatalf("read the info of %s: %v", ciPullTestDurable, err)
+		}
+		return state, state.NumPending == 0 && state.NumAckPending == 0 && state.AckFloorStreamSeq == seqs[2] && state.DeliveredStreamSeq == seqs[2]
+	})
 	empty, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, 200*time.Millisecond)
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v; want none and no error", len(empty), err)

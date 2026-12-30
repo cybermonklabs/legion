@@ -5,7 +5,7 @@ _LOCAL_GROUPS = {
     "architecture": ["architecture_files"],
     "gazelle": ["gazelle_files"],
     "go": ["go_files", "go_tree_srcs"],
-    "go_validation": ["go_tree_srcs"],
+    "go_files": ["go_files"],
     "imports": ["go_import_files"],
     "migrations": ["envoy_migration_up_sql"],
     "sleeps": ["go_sleeps"],
@@ -23,10 +23,9 @@ def workspace_sources(name, kind = "all"):
         srcs = [
             "//%s:%s" % (child, group)
             for child, child_module in PACKAGES
-            if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_validation"] or child_module == module)
+            if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module)
             for group in local_groups
         ],
-        output_group = "go_validation" if kind == "go_validation" else "",
         visibility = ["//visibility:public"],
     )
 

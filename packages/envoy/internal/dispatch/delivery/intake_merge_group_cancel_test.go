@@ -12,13 +12,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var cancelTestEntries = []cancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}}
@@ -300,7 +300,7 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 		t.Fatalf("the intake logged no hand-back naming delivery %s: %v", envelope.SourceEventID, logs())
 	}
 
-	stream, err := natsClient.JS().StreamInfo(bus.Stream)
+	stream, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}

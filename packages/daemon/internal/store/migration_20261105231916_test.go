@@ -97,17 +97,20 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 	if compares != 0 {
 		t.Errorf("%d check_compare rows survive the migration, want none: no daemon can run one", compares)
 	}
-	for _, kept := range []struct{ kind, issue string }{
-		{kind: "check_bound", issue: "LEGION-208"},
-		{kind: "check_look", issue: "LEGION-209"},
+	for _, kept := range []struct {
+		kind, issue string
+		rows        int
+	}{
+		{kind: "check_bound", issue: "LEGION-208", rows: 1},
+		{kind: "check_look", issue: "LEGION-209", rows: 0},
 	} {
 		var rows int
 		if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1 and issue = $2`,
 			kept.kind, kept.issue).Scan(&rows); err != nil {
 			t.Fatalf("count the %s rows of %s after the migration: %v", kept.kind, kept.issue, err)
 		}
-		if rows != 1 {
-			t.Errorf("%s has %d %s rows after the migration, want the one it was queued with", kept.issue, rows, kept.kind)
+		if rows != kept.rows {
+			t.Errorf("%s has %d %s rows after the migration, want %d", kept.issue, rows, kept.kind, kept.rows)
 		}
 	}
 }

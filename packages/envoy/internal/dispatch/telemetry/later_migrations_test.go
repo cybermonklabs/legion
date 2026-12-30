@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +72,19 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 		}
 	}
 
-	store.MigrateSchema(t)
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var later []int
+	for _, migration := range migrations {
+		if migration.Version >= laterMigrationsStart {
+			later = append(later, migration.Version)
+		}
+	}
+	if applied := store.MigrateSchema(t); len(applied) < 2 || !slices.Equal(applied, later) {
+		t.Fatalf("one pass applied the migrations %v, want each one from %d on, two or more, in order: %v", applied, laterMigrationsStart, later)
+	}
 
 	after := storedRows(t, store)
 	for table, rows := range before {

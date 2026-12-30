@@ -29,6 +29,25 @@ const (
 	searchReadTry = 5 * time.Second
 )
 
+// ErrStreamWentBack is a read whose answer shows a stream without a message that the reader knows of:
+// the stream lost its newest messages, or a server answered that no longer leads it.
+var ErrStreamWentBack = errors.New("bus: the stream went back behind a message the reader knows of, or a former leader answered")
+
+type streamReachKey struct{}
+
+// WithStreamReach carries a sequence that the stream is known to have reached. A server whose stream
+// ends before it leads the stream no more, or has lost its newest messages, so what it does not hold
+// proves nothing: under ctx its list of subjects, its end of a subject and its "no message found"
+// answer ErrStreamWentBack. The farthest sequence that ctx carries counts.
+func WithStreamReach(ctx context.Context, sequence uint64) context.Context {
+	return context.WithValue(ctx, streamReachKey{}, max(sequence, streamReach(ctx)))
+}
+
+func streamReach(ctx context.Context) uint64 {
+	reach, _ := ctx.Value(streamReachKey{}).(uint64)
+	return reach
+}
+
 type StoredMessage struct {
 	Sequence      uint64
 	Subject       string
@@ -175,25 +194,34 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	return storedEnd{seq: last.Sequence, time: last.Time, leader: info.leader()}, nil
 }
 
+// StreamEnd is the sequence of the stream's newest message and the time at which the server stored it.
+type StreamEnd struct {
+	Sequence uint64
+	Stored   time.Time
+}
+
 // StoredSubjects is each subject under filter that the stream holds a message on, and the stream's
-// last sequence, from one STREAM.INFO. The server reads that sequence before it lists the subjects,
+// end, from one STREAM.INFO. The server reads that end before it lists the subjects,
 // so a subject the answer leaves out held no message at or below it. More subjects than one answer
-// lists, or an answer that is not the stream leader's, is an error, never a shorter list.
-func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, uint64, error) {
+// lists, or an answer that is not the stream leader's, is an error, never a shorter list. A client
+// can publish on a literal * or >, so a listed subject can be a wildcard to a read: a caller that
+// reads by the names leaves out each one that ConcreteSubject refuses.
+func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, StreamEnd, error) {
 	info, err := c.filteredStreamInfo(ctx, filter, 0)
 	if err != nil {
-		return nil, 0, err
+		return nil, StreamEnd{}, err
 	}
 	if len(info.State.Subjects) != *info.Total {
-		return nil, 0, fmt.Errorf("bus: %s lists %d of the %d subjects it holds under %s", Stream, len(info.State.Subjects), *info.Total, filter)
+		return nil, StreamEnd{}, fmt.Errorf("bus: %s lists %d of the %d subjects it holds under %s", Stream, len(info.State.Subjects), *info.Total, filter)
 	}
-	return slices.Collect(maps.Keys(info.State.Subjects)), info.State.LastSeq, nil
+	return slices.Collect(maps.Keys(info.State.Subjects)), StreamEnd{Sequence: info.State.LastSeq, Stored: info.State.LastTime}, nil
 }
 
 type leaderStreamInfo struct {
 	Total *int `json:"total"`
 	State struct {
 		LastSeq  uint64            `json:"last_seq"`
+		LastTime time.Time         `json:"last_ts"`
 		Subjects map[string]uint64 `json:"subjects"`
 	} `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
@@ -210,6 +238,9 @@ func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset i
 	}
 	if info.Total == nil || *info.Total < 0 {
 		return leaderStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	if reach := streamReach(ctx); info.State.LastSeq < reach {
+		return leaderStreamInfo{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, reach)
 	}
 	return info, nil
 }
@@ -387,6 +418,24 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 		return false, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
 	}
 	return true, nil
+}
+
+// FirstSequenceSince is the sequence of the stream's first message, on any subject, stored at or after
+// since. It is one server's answer with no read behind it: nats.ErrMsgNotFound says that this server
+// finds none, and not that the stream holds none.
+func (c *Client) FirstSequenceSince(ctx context.Context, since time.Time) (uint64, error) {
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	first, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+		StartTime time.Time `json:"start_time"`
+		NextFor   string    `json:"next_by_subj"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: since.UTC(), NextFor: ">", NoHeader: true}, searchReadTry)
+	if err != nil {
+		return 0, err
+	}
+	return first.Sequence, nil
 }
 
 // KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role. A role

@@ -144,7 +144,7 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord) {
 	t.Helper()
 	reads := newBM25ReadTracer()
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: reads, clock: clocktest.Held(), embedBudget: pastTheRun})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: reads, clock: clocktest.Held()})
 	createInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	reads.armed.Store(true)

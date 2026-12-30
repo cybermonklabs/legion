@@ -122,11 +122,11 @@ func (p *reportedPlans) take(t *testing.T) []json.RawMessage {
 	return plans
 }
 
-func explainedStore(t *testing.T, ctx context.Context, database *store.Store, plans *reportedPlans, settings ...string) *store.Store {
+func explainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
 	t.Helper()
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		config.ConnConfig.OnNotice = plans.notice
+		config.ConnConfig.OnNotice = notice
 	})
 	conn, err := explaining.Pool.Acquire(ctx)
 	if err != nil {
@@ -262,7 +262,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		t.Run(held.name, func(t *testing.T) {
 			plans := &reportedPlans{sent: sentAs(duplicateScoreQuery)}
 			heldDeps := deps
-			heldDeps.Store = explainedStore(t, ctx, database, plans, held.settings...)
+			heldDeps.Store = explainedStore(t, ctx, database, plans.notice, held.settings...)
 			gate := directServer(heldDeps)
 			for _, create := range []struct{ project, spec string }{
 				{nearCopyPlanProject, spec}, {nearCopySmallPlanProject, strings.Join(manyWords, " ") + "."},
@@ -328,7 +328,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		t.Helper()
 		plans := &reportedPlans{sent: sentAs(relatedTermSetSQL)}
 		heldDeps := deps
-		heldDeps.Store = explainedStore(t, ctx, database, plans, append([]string{"set auto_explain.log_verbose = on"}, settings...)...)
+		heldDeps.Store = explainedStore(t, ctx, database, plans.notice, append([]string{"set auto_explain.log_verbose = on"}, settings...)...)
 		served := directServer(heldDeps)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -51,6 +52,20 @@ func intentSubject(intentID string) string {
 	return intentSubjectPrefix + intentID
 }
 
+func sessionHoldsRole(deps Deps, key string) func(context.Context, string) bool {
+	sessionID, ok := subjectnames.AgentSession(key)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context, role string) bool {
+		res, err := resolveRole(ctx, deps, role)
+		if err != nil {
+			return true
+		}
+		return res.Holder == sessionID
+	}
+}
+
 // intentRole returns the role token if intent targets a role ("role:<name>"), or "".
 func intentRole(intent model.DeliveryIntent) string {
 	role, ok := strings.CutPrefix(intent.Target, "role:")
@@ -73,12 +88,10 @@ func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	return contracts.LegacyAgentSubject(intent.Addressee)
 }
 
-// intentSelectColumns are the delivery_intents columns scanIntent reads, in model.DeliveryIntent's
-// order.
 const intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
 	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
-	created_at, settled_at`
+	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id) as event_created_at`
 
 // scanIntent reads one delivery_intents row selected by intentSelectColumns, and after it the
 // columns extra points at, which a reader that selects more of its own hands in (loadEventIntents).
@@ -89,7 +102,7 @@ func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
 		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
 		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
-		&intent.CreatedAt, &intent.SettledAt,
+		&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt,
 	}
 	return intent, row.Scan(append(into, extra...)...)
 }
@@ -185,8 +198,8 @@ func intentPastBoundOf(row string) string {
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
 // and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so destinations.hasIntents distinguishes new-build events from
-// old-build events with no intents.
+// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
+// that names nobody.
 func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
@@ -417,17 +430,7 @@ func (o *Outbox) relayIntentLane(
 			// which writes nothing the rule reads. An expired intent sends nothing, so the rule,
 			// which orders sends, does not hold it.
 			if !relayOnly && intent.EventID != nil && !intent.GivesUp() {
-				var holds func(context.Context, string) bool
-				if sessionID, ok := strings.CutPrefix(lane.key, contracts.AgentTopicPrefix); ok {
-					holds = func(ctx context.Context, role string) bool {
-						res, rErr := resolveRole(ctx, o.deps, role)
-						if rErr != nil {
-							return true
-						}
-						return res.Holder == sessionID
-					}
-				}
-				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, holds)
+				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, sessionHoldsRole(o.deps, lane.key))
 				if err != nil {
 					if ctx.Err() == nil {
 						slog.Error("dispatch outbox: read copy rule for delivery intent",

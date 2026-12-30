@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `plain-words` skill's pattern catalog states each pattern in its own words.
+  It no longer copies lines of ce-noslop's catalog. The rules are the same.
+time: 2026-12-27T23:02:33Z
+custom:
+  Issue: INFRA-6331

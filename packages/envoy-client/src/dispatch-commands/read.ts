@@ -68,7 +68,7 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
-  referencedByReadsEveryEdgeIn,
+  readIssueReferences,
   routeHeldBySession,
   STRUCTURAL_EDGES_IN,
 } from "./render-issue";
@@ -464,16 +464,13 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
-  const incoming = referencedByReadsEveryEdgeIn(references)
-    ? await graphReferences(client, { to: issueRef }, cut)
-    : structuralIn;
   return {
     text: issueSummary(
       read.issue,
       read.events,
-      references,
+      await readIssueReferences(client, issueRef, references, structuralIn, cut),
       pictures.lines,
-      { incoming, outgoing },
+      outgoing,
       linkBase,
       coverage,
       agents,

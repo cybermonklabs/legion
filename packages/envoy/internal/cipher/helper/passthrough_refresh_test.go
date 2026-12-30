@@ -19,7 +19,14 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t 
 	signed := r.srv.Broker.cred.Load()
 
 	release := heldRefresh(t, r.fake, r.srv.Broker)
-	finishRefresh := sync.OnceValue(release)
+	var (
+		finishOnce sync.Once
+		finishErr  error
+	)
+	finishRefresh := func() error {
+		finishOnce.Do(func() { finishErr = release() })
+		return finishErr
+	}
 	t.Cleanup(func() { _ = finishRefresh() })
 
 	r.fake.mu.Lock()

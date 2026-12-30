@@ -62,12 +62,12 @@ func newRulesRig(t *testing.T) *rulesRig {
 		github: fake, client: newRulesClient(t, fake), envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
 }
 
-func newRulesClient(t *testing.T, fake *rulesGitHub) *githubapp.Client {
+func newRulesClient(t *testing.T, fake *rulesGitHub, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 	key, err := fixtureKey()
 	must(t, err)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: key}, server.URL, githubapp.WithHTTPClient(server.Client()))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: key}, server.URL, append(options, githubapp.WithHTTPClient(server.Client()))...)
 	must(t, err)
 	return client
 }
@@ -173,9 +173,14 @@ func (r *rulesRig) pullInRepo(number int, key string, storedAt, updatedAt time.T
 	pull := rulesPull{number: number, key: key, repo: repo, headRepo: headRepo, updated: updatedAt, state: "open"}
 	r.github.mu.Lock()
 	r.github.pulls[number] = pull
+	repositoryID := r.github.repos[repo].id
 	r.github.mu.Unlock()
+	r.exec(`insert into project_repository_ids (project, repo, repository_id)
+		select project_key, $2, $3 from issues where key = $1
+		on conflict (project, repo) do nothing`, key, repo, repositoryID)
 	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
+		PullRepositoryID: repositoryID, PullRequestID: int64(number),
 		IssueKey: &key, AttributionSource: "title", AttributionReason: key + " mentioned in the title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
 	}))
 }
@@ -337,6 +342,7 @@ type rulesGitHub struct {
 	noWriteGrant       bool
 	noInstallation     bool
 	beforePullRead     func(int) error
+	beforeRequest      func(method, path, body string)
 	commentRefusal     int
 	patchRefusal       int
 	loseCommentAnswer  bool
@@ -416,6 +422,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if f.beforeRequest != nil {
+		f.beforeRequest(r.Method, r.URL.Path, string(body))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, rulesRequest{method: r.Method, path: r.URL.Path, body: string(body), bearer: r.Header.Get("Authorization"), query: r.URL.RawQuery})
@@ -491,16 +500,20 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if merged {
 				state = "closed"
 			}
-			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
-				"merged": merged, "locked": pull.locked, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
-				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
+			encodeFixture(f.t, w, map[string]any{"id": n, "number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
+				"merged": merged, "locked": pull.locked, "updated_at": pull.updated,
+				"head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]any{"id": f.repos[pull.headRepo].id, "full_name": pull.headRepo}},
+				"base": map[string]any{"ref": "main", "repo": map[string]any{"id": f.repos[pull.repo].id, "full_name": pull.repo, "archived": pull.baseArchived}}})
 			return
 		case "GET " + pull.pullPath() + "/commits":
 			if pull.commitStatus != 0 {
 				w.WriteHeader(pull.commitStatus)
 				return
 			}
-			encodeFixture(f.t, w, []any{})
+			encodeFixture(f.t, w, []map[string]any{{
+				"sha":    pull.sha(),
+				"commit": map[string]string{"message": "Update the pull request"},
+			}})
 			return
 		case "GET " + pull.eventsPath():
 			f.serveEvents(w, r, n)

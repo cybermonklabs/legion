@@ -688,7 +688,7 @@ func presentQueueArguments(t testing.TB, ctx context.Context, served *server, da
 	if err != nil {
 		t.Fatalf("read whether the meaning vector fill is done: %v", err)
 	}
-	arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil && filled)
+	arms := meaningQueueArms(parameters, served.deps.MeaningVectorArms && filled)
 	if len(arms) == 0 {
 		return arguments
 	}

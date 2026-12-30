@@ -173,6 +173,23 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.replays).toBe(4);
 });
 
+test("a replayed and a live turn that hold a part of an unknown type show their known parts", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const withImage = (frame: Extract<AgentStreamFrame, { kind: "message" }>) => ({
+    ...frame,
+    message: { ...frame.message, parts: [...frame.message.parts, { type: "image" }] },
+  });
+  replay(socket, PLANNER, { earlier: null, frames: [withImage(turn("replayed", 1, 1))] });
+  liveFrame(socket, PLANNER, withImage(turn("live", 2, 2)));
+  expect(result.current.conversation.messages).toEqual([
+    turn("replayed", 1, 1).message,
+    turn("live", 2, 2).message,
+  ]);
+  expect([...result.current.replayedIds]).toEqual(["replayed"]);
+});
+
 test("a queued notice from a discarded branch does not restart the replacement's replay", () => {
   const { result } = renderStream(PLANNER);
   const socket = sockets.latest();

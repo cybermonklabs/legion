@@ -10,12 +10,14 @@ import {
   AskFollowerEventPayloadSchema,
   AskSchema,
   CheckStateChangedEventPayloadSchema,
+  CommentEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenCommentDeliverySchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -217,6 +219,40 @@ test("message rows and written events accept deliveries with or without withdraw
   expect(
     MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
   ).toBe(false);
+});
+
+test("delivery rows and written comment events keep an attempt's two times, one of them or neither", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const attempt = {
+    attempt: 1,
+    delivery: "steer",
+    envelope_id: null,
+    state: "failed",
+    error: "not sent",
+    reply_id: null,
+    created_at: "2026-12-27T10:01:00Z",
+  } as const;
+  const stopped_at = "2026-12-28T10:02:00Z";
+  for (const times of [
+    {},
+    { stopped_at },
+    { first_tried_at: "2026-12-27T10:02:00Z", stopped_at },
+  ]) {
+    const message = { ...attempt, ...times, message_id: id, session_id: "ses_one" };
+    expect(MessageDeliverySchema.parse(message)).toEqual(message);
+    const comment = {
+      ...attempt,
+      ...times,
+      comment_id: id,
+      target: "session:ses_one",
+      session_id: null,
+      resolve_error: null,
+    };
+    expect(WrittenCommentDeliverySchema.parse(comment)).toEqual(comment);
+    expect(CommentEventPayloadSchema.parse({ id, deliveries: [comment] }).deliveries).toEqual([
+      comment,
+    ]);
+  }
 });
 
 test("a retired document's superseded approval accepts a carried version, null and older events", () => {

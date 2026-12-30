@@ -13,6 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight:       sightOpenOnly,
 		Description: "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY; a field of the wrong JSON type is refused with 400 INVALID_JSON. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.putNewIssueSettings,
+		GoingExempt: goingWriteNoToolYet,
 		Body:        requestBody{Kind: bodyJSON, Type: putNewIssueSettingsInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
 		Scope:       scopeDeployment,

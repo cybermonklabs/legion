@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,6 +48,18 @@ func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 	drainThenAnalyze(t, t.Context(), database, "vacuum analyze")
 }
 
+func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the connection the plans are read on: %v", err)
+	}
+	defer conn.Release()
+	if err := conn.Conn().DeallocateAll(ctx); err != nil {
+		t.Fatalf("drop the connection's prepared statements: %v", err)
+	}
+}
+
 type readerCost struct{ first, later int }
 
 func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
@@ -67,10 +81,13 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 // of the first each read at most a quarter more shared buffers than the second's, beside 64, whether
 // he names OPEN or both projects.
 //
-// auto_explain reports the plans Postgres ran. Each search runs nine times on one connection: a
-// connection's first search also fills its caches and is left out, and from the sixth run Postgres
-// may keep a prepared statement's generic plan, so the later runs are judged apart. The least of
-// each group counts, since another test's DDL on the server makes a run read more.
+// auto_explain reports the plans Postgres ran. Each reader's search runs nine times on one
+// connection, whose prepared statements are dropped first, and each run gives the plan of all three
+// statements. The first run also fills the connection's caches and is left out. The count and the
+// page are prepared statements: Postgres plans them for their values five times, and from the sixth
+// run it may keep a generic plan, so the later runs are judged apart. The candidate read goes by the
+// simple protocol, which plans it for its values every time. The least of each group counts, since
+// another test's DDL on the server makes a run read more.
 //
 // Negative control: the count of the reader of OPEN alone with VAULT left among the projects he
 // names, which the server takes out, reads VAULT's rows and fails the bound.
@@ -80,49 +97,65 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	_, database, deps := newTestServer(t, testServerOptions{})
 	seedReaderCostCorpus(t, database)
 
-	plans := &reportedPlans{sent: sentAs("")}
-	deps.Store = explainedStore(t, ctx, database, plans, "set auto_explain.log_buffers = on")
-	served := directServer(deps)
 	stages := []struct {
-		name string
-		of   func(searchParameters) string
+		name  string
+		of    func(searchParameters) string
+		plans reportedPlans
 	}{
-		{"the candidate read", func(p searchParameters) string {
+		{name: "the candidate read", of: func(p searchParameters) string {
 			read, _ := bm25ReadOf(t, deps.Store, p)
 			return read
 		}},
-		{"the count", searchParameters.bm25Count},
-		{"the page", searchParameters.keywordStatement},
+		{name: "the count", of: searchParameters.bm25Count},
+		{name: "the page", of: searchParameters.keywordStatement},
 	}
+	for i := range stages {
+		stages[i].plans.sent = sentAs("")
+	}
+	deps.Store = explainedStore(t, ctx, database, func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		for i := range stages {
+			stages[i].plans.notice(conn, notice)
+		}
+	}, "set auto_explain.log_buffers = on")
+	served := directServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	costs := func(t *testing.T, who string, parameters searchParameters) []readerCost {
 		t.Helper()
 		parameters.text, parameters.limit, parameters.who = readerCostWord, searchDefaultLimit, bob
-		read := make([]readerCost, len(stages))
-		for i, stage := range stages {
-			plans.sent = sentAs(stage.of(parameters))
-			plans.take(t)
-			var buffers []int
-			for run := 1; run <= 9; run++ {
-				answer, err := served.runKeywordSearch(withHeldViewer(ctx, parameters.viewer), parameters, searchStatementBound)
-				if err != nil {
-					t.Fatalf("run %d of the search %s: %v", run, who, err)
-				}
-				if want := 5 * readerCostOpen; answer.Total != want {
-					t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
-				}
-				reported := plans.take(t)
+		statements := make([]string, len(stages))
+		for i := range stages {
+			statements[i] = stages[i].of(parameters)
+		}
+		for i := range stages {
+			stages[i].plans.sent = sentAs(statements[i])
+			stages[i].plans.take(t)
+		}
+		dropPreparedStatements(t, ctx, deps.Store)
+		buffers := make([][]int, len(stages))
+		for run := 1; run <= 9; run++ {
+			answer, err := served.runKeywordSearch(withHeldViewer(ctx, parameters.viewer), parameters, searchStatementBound)
+			if err != nil {
+				t.Fatalf("run %d of the search %s: %v", run, who, err)
+			}
+			if want := 5 * readerCostOpen; answer.Total != want {
+				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
+			}
+			for i := range stages {
+				reported := stages[i].plans.take(t)
 				if len(reported) != 1 {
-					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported), stage.name)
+					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported), stages[i].name)
 				}
 				top := explaintest.Nodes(t, reported[0])[0]
-				buffers = append(buffers, int(top.SharedHitBlocks+top.SharedReadBlocks))
+				buffers[i] = append(buffers[i], int(top.SharedHitBlocks+top.SharedReadBlocks))
 			}
-			read[i] = readerCost{first: slices.Min(buffers[1:5]), later: slices.Min(buffers[5:])}
+		}
+		read := make([]readerCost, len(stages))
+		for i := range stages {
+			read[i] = readerCost{first: slices.Min(buffers[i][1:5]), later: slices.Min(buffers[i][5:])}
 			if read[i].first == 0 || read[i].later == 0 {
-				t.Fatalf("%s of the search %s reads no buffer: %v", stage.name, who, buffers)
+				t.Fatalf("%s of the search %s reads no buffer: %v", stages[i].name, who, buffers[i])
 			}
-			t.Logf("%s of the search %s reads %v shared buffers", stage.name, who, buffers)
+			t.Logf("%s of the search %s reads %v shared buffers", stages[i].name, who, buffers[i])
 		}
 		return read
 	}

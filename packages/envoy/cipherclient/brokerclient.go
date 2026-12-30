@@ -73,6 +73,13 @@ func TradeSession(getenv func(string) string, own string) string {
 
 func HTTPClient() *http.Client { return internal.HTTPClient() }
 
+// ProxiedLocalhost reports whether raw is plain http to a spelling of localhost that net/http sends to
+// HTTP_PROXY.
+func ProxiedLocalhost(raw string) bool { return internal.ProxiedLocalhost(raw) }
+
+// ErrProxiedLocalhost says why an address that ProxiedLocalhost names is refused.
+var ErrProxiedLocalhost = internal.ErrProxiedLocalhost
+
 func SetTransport(rt http.RoundTripper) { internal.SetTransport(rt) }
 
 func NewDPoPTransport(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundTripper {

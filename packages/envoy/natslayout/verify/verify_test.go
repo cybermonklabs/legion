@@ -88,6 +88,12 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.Topology()
 		case natsgrant.KindEdgeListener:
 			grant = edge
+		case natsgrant.KindAuditRead:
+			grant = natsgrant.AuditRead()
+		case natsgrant.KindAuditDrill:
+			grant = natsgrant.AuditDrill()
+		case natsgrant.KindAuditDrillControl:
+			grant = natsgrant.AuditDrillControl()
 		case natsgrant.KindProbe:
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:

@@ -24,7 +24,7 @@ go_test(
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         ":versions",
         "//packages/envoy/internal/dispatch/store",

@@ -61,6 +61,16 @@ func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 	return PerSessionForm{}, false
 }
 
+// PerSessionFormPrefixes is the prefix of each per-session form. A subject under one can still be
+// malformed: PerSessionFormOf decides.
+func PerSessionFormPrefixes() []string {
+	prefixes := make([]string, 0, len(perSessionForms))
+	for _, form := range perSessionForms {
+		prefixes = append(prefixes, form.prefix)
+	}
+	return prefixes
+}
+
 // UnderPerSessionFormPrefix reports whether subject is under a form's prefix, well formed or not;
 // one that PerSessionFormOf refuses names no session, so no session owns it.
 func UnderPerSessionFormPrefix(subject string) bool {

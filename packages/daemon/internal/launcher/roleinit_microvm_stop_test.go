@@ -661,7 +661,7 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 			RolesDir: s.cover.RolesDir, Roles: []string{"a", "b"}, Stdout: os.Stdout, Stderr: os.Stdout,
 			StopGrace: 5 * time.Second, MicroVM: true,
 			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot, roleTempDir: s.cover.TempDir,
-			roleInitLaunch: s.launch,
+			roleHomeLayers: s.cover.homeLayersRoot(), roleInitLaunch: s.launch,
 		})
 		listener.codeReturned(err)
 		result <- err

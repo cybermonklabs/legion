@@ -214,8 +214,19 @@ func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
 }
 
+type publishDenied struct {
+	subject   string
+	violation error
+}
+
+func (e *publishDenied) Error() string {
+	return fmt.Sprintf("bus: %v to %q: %v", ErrPublishDenied, e.subject, e.violation)
+}
+
+func (e *publishDenied) Unwrap() []error { return []error{ErrPublishDenied, e.violation} }
+
 func deniedPublishError(subject string, violation error) error {
-	return fmt.Errorf("bus: %w to %q: %w", ErrPublishDenied, subject, violation)
+	return &publishDenied{subject: subject, violation: violation}
 }
 
 var (

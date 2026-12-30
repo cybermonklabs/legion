@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -156,7 +157,12 @@ type premortemRig struct {
 
 func newPremortemRig(t *testing.T) premortemRig {
 	t.Helper()
-	rig := premortemRig{reasoningRig: newReasoningRig(t), capture: readPremortemCapture(t)}
+	return newPremortemRigOn(t, testServerOptions{})
+}
+
+func newPremortemRigOn(t *testing.T, options testServerOptions) premortemRig {
+	t.Helper()
+	rig := premortemRig{reasoningRig: newReasoningRigOn(t, options), capture: readPremortemCapture(t)}
 	project := strings.Split(rig.issue, "-")[0]
 	other := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": project, "title": "The issue whose check a risk names",
@@ -497,6 +503,33 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	}
 	if after := rig.storeCounts(); after != before {
 		t.Errorf("the dry run left %v nodes and tuples, want the %v it found", after, before)
+	}
+}
+
+func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	rig := newPremortemRigOn(t, testServerOptions{metrics: registry})
+	awaitSettledDocuments(t, rig.database)
+	path := "/api/v1/issues/" + rig.issue + "/artifacts/" + rig.slug + "/premortem-convert"
+	before := roomSyncRemovals(t, registry)
+
+	previewed := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"prevented_by": rig.premortemMap(), "dry_run": true}, "alice")
+	if previewed.Code != http.StatusOK {
+		t.Fatalf("the dry run: status=%d body=%s", previewed.Code, previewed.Body.String())
+	}
+	if rose := roomSyncRemovals(t, registry) - before; rose != 0 {
+		t.Fatalf("the dry run raised the dispatch_doc_removed sends by %d, want 0", rose)
+	}
+	converted := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"prevented_by": rig.premortemMap()}, "alice")
+	if converted.Code != http.StatusOK {
+		t.Fatalf("the conversion: status=%d body=%s", converted.Code, converted.Body.String())
+	}
+	if report := decodeBody[PremortemReport](t, converted); report.DryRun || report.AlreadyConverted || report.Lens.Address == nil {
+		t.Fatalf("the conversion answers %+v, want the document converted", report)
+	}
+	if rose := roomSyncRemovals(t, registry) - before; rose != 1 {
+		t.Errorf("the conversion raised the dispatch_doc_removed sends by %d, want 1", rose)
 	}
 }
 

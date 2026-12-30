@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -287,7 +288,7 @@ func cacheRows() []cacheRow {
 			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
 				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
 					return identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: p.sessions, Cache: p.cache, Membership: &identity.Membership{
-						People: p.people, Sessions: p.sessions, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
+						People: p.people, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
 					}}
 				})
 				ctx := t.Context()
@@ -563,7 +564,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rule := identity.DomainRule{Domain: "example.com"}
 	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: &identity.Membership{
-		People: process.people, Sessions: process.sessions, SignIn: flow, Rule: rule, Cache: process.cache,
+		People: process.people, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}}
 	broker := events.NewBroker()
@@ -575,7 +576,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	testcleanup.Add(t, background.Wait)
 	process.handler = handler
 	return &revocationProcess{cacheProcess: process, issuer: issuer}
@@ -651,7 +652,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 // that entry allows.
 //
 //   - A sign-out (POST /auth/logout: PgSessionStore.RevokeSessions, PgPeopleStore.End).
-//   - A sign-in that Membership ends (DomainRule.End: PgPeopleStore.EndSubject). Another process
+//   - A sign-in that Membership ends (Membership.end: PgPeopleStore.EndJudged). Another process
 //     signed the person out and in again, and their new sign-in's confirmation has lapsed; the new
 //     cookie, of a newer generation than the old cookie's entry, reads through, and the issuer
 //     refuses its refresh, which ends the sign-in. The old cookie is then refused here, where its

@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -1355,7 +1354,6 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, documentClock: clocktest.New(time.Now()), brokerTokens: stubBrokerTokens(t, broker),
-		issueSettleBudget: testwait.UntilGiveUp(t), shutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
@@ -1501,4 +1499,40 @@ func statusOrError(response *httptest.ResponseRecorder, want int) error {
 		return fmt.Errorf("status=%d, want %d; body=%s", response.Code, want, response.Body.String())
 	}
 	return nil
+}
+
+func (r *storeWriterRig) askRowWrittenStep() storeStep {
+	return storeStep{
+		name: "the ask's row written", order: projectionStep,
+		hold: holdTableWrites(r, "asks"), at: settledRowStatement,
+		takes: []tableLock{{"asks", rowExclusiveMode}},
+	}
+}
+
+func (r *storeWriterRig) patchIssueSteps(issue *string) []storeStep {
+	return []storeStep{runOwnerLockStep(issue), r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep()}
+}
+
+func (r *storeWriterRig) plainTupleAppendStep() storeStep {
+	step := r.tupleAppendStep()
+	step.at = plainTupleAppendStatement
+	return step
+}
+
+func (r *storeWriterRig) objectNodeSteps(object, table, insert string) []storeStep {
+	node := object + "'s node"
+	return []storeStep{
+		{
+			name: node, order: nodeStep,
+			hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
+			takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+		},
+		{
+			name: object + "'s row", order: projectionStep, names: node,
+			hold: holdTableWrites(r, table), at: insert,
+			takes: []tableLock{{table, rowExclusiveMode}},
+		},
+		r.eventAppendStep(),
+		r.tupleAppendStep(),
+	}
 }

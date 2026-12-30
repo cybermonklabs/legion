@@ -73,9 +73,12 @@ def _walk(ctx, not_vet_tags):
     tags = {}
     files = {}
     level = [(ctx.workspace_root.realpath, "", "")]
-    for _ in range(128):
+    level_breaks = ctx.path(Label("@bazel_tools//tools:BUILD")).dirname
+    for depth in range(128):
         if not level:
             break
+        if depth:
+            ctx.watch(level_breaks.get_child("legion-vet-tags-level-%d" % depth))  # keep: bazelbuild/bazel#30883, as in workspace_packages_repository.bzl. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
         for path, relative, module in level:
             entries = path.readdir(watch = "yes")
@@ -93,6 +96,7 @@ def _walk(ctx, not_vet_tags):
                 if entry.is_dir:
                     if (name.startswith((".", "_")) or name in _SKIP or entry != entry.realpath):
                         continue
+                    ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
                     below.append((entry, relative + "/" + name if relative else name, module))
                 elif module and name.endswith(".go") and not name.startswith((".", "_")):
                     ctx.watch(entry)

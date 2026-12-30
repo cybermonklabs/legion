@@ -27,15 +27,16 @@
 # settings are the variables `envoy-dispatch ci-backfill` reads (cmd/dispatch/ci_backfill.go):
 # HOME, where it finds its data directory and the user's configuration (os.UserHomeDir);
 # DATABASE_URL; DISPATCH_GITHUB_API_BASE; the App (auth.LoadAppFromEnv); envoy.json's directory and
-# overrides (config.Load); and NATS's permission for a remote server, SOCKS5 proxy and credential
-# (bus.Connect). ci_backfill_job_test.go runs the command with these alone.
+# overrides (config.Load); and NATS's permission for a remote server, SOCKS5 proxy and credential,
+# and whether the hub's operator makes its stores (bus.Connect). ci_backfill_job_test.go runs the
+# command with these alone.
 def settings: [
   "HOME",
   "DATABASE_URL",
   "DISPATCH_GITHUB_API_BASE",
   "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_SLUG", "DISPATCH_APP_NAME",
   "XDG_CONFIG_HOME", "DISPATCH_SERVER_URL", "NATS_URLS",
-  "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY",
+  "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_STREAMS_OPERATOR_MADE",
   "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"
 ];
 

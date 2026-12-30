@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 async function boardAtRest(page: Page): Promise<void> {
-  await page.getByRole("region", { name: "Project board" }).evaluate(async (board) => {
+  await page.getByRole("region", { exact: true, name: "Project board" }).evaluate(async (board) => {
     for (;;) {
       const running = board.getAnimations({ subtree: true });
       if (running.length === 0) {

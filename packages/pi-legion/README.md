@@ -4,9 +4,10 @@
 (`packages/pi-envoy`). It carries one extension entry, `extensions/legion.ts`: the Legion
 lifecycle, which boots a root architect or a phase worker from the daemon's pane environment
 (`LEGION_TREE`/`LEGION_ROLE`), registers the controller (`LEGION_CONTROLLER`), registers the
-`legion` tool, whose operations mint their own daemon grants in-process, and holds the phase a
-worker is in open until its `handoff_complete`. A session without that environment gets only
-Legion's own skills from it. The Envoy messaging and Dispatch tools every session uses are
+`legion` tool and holds a worker's phase open until its `handoff_complete` is applied.
+The tool sends a task-bound completion to Dispatch and mints grants in-process for operations
+that need one from the daemon. A session without that environment gets only Legion's own skills.
+The Envoy messaging and Dispatch tools every session uses are
 `@sjawhar/pi-envoy`'s, and this plugin reaches them through the in-process interface that package
 publishes
 (`packages/pi-shared/src/interface.ts`): in a Legion session the entry refuses to run, naming the
@@ -67,9 +68,9 @@ process that loads it drops its own `--preload` word from `BUN_OPTIONS`, keeping
 drops `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and the C environment alike.
 `ARCHITECTURE.md` says why; `test/not-dumpable-preload.test.ts` runs it, on the pinned Oh My Pi too.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack`: it builds the one
-entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
-whole, `scripts/bundled-dependencies.ts`), stages this package's partition of `skills/`, and takes
+`scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`: it builds
+the entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
+whole, `scripts/bundled-dependencies.ts`), stages this package's skills of `skills/`, and takes
 group and other write from every path the pack ships (each `files` entry, each bundled package,
 the manifest and the root's README and licence files), so the tarball's modes do not depend on
 the packer's umask. It refuses to pack

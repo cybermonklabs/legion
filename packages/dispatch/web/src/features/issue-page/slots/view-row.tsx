@@ -7,8 +7,7 @@ import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
 import { parseIssuePath } from "../../refs/page-routes";
-import { useMediaQuery } from "../../shell/useDialog";
-import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
+import { OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
@@ -20,16 +19,21 @@ import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
 import { useTakeViewPress, useViewPress } from "./view-press";
 
-export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {
+export function ViewRowSlot({
+  contentsPaned,
+  issue,
+  route,
+}: SlotProps & { readonly contentsPaned: boolean }): ReactNode {
   const { hash, search } = useLocation();
   const { filter } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  return <ViewRowCounts filter={filter} issue={issue} />;
+  return <ViewRowCounts contentsPaned={contentsPaned} filter={filter} issue={issue} />;
 }
 
 const ViewRowCounts = memo(function ViewRowCounts({
+  contentsPaned,
   filter,
   issue,
-}: Pick<SlotProps, "issue"> & { readonly filter: string }): ReactNode {
+}: Pick<SlotProps, "issue"> & { readonly contentsPaned: boolean; readonly filter: string }): ReactNode {
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const signals = useMemo(
@@ -40,14 +44,23 @@ const ViewRowCounts = memo(function ViewRowCounts({
     [filter, namesHeld, readsHeld, root, viewer]
   );
   const waiting = useWaitingCount(issue.key, issue.project);
-  return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
+  return (
+    <ViewRowControls
+      contentsPaned={contentsPaned}
+      issue={issue}
+      signals={signals}
+      threads={threadsSignal(waiting)}
+    />
+  );
 });
 
 function ViewRowControls({
+  contentsPaned,
   issue,
   signals,
   threads,
 }: Pick<SlotProps, "issue"> & {
+  readonly contentsPaned: boolean;
   readonly signals: Readonly<Record<Filter, PresetSignal>> | undefined;
   readonly threads: PresetSignal | undefined;
 }): ReactNode {
@@ -56,7 +69,6 @@ function ViewRowControls({
   const press = useViewPress(following);
   const takePress = useTakeViewPress();
   const route = parseIssuePath(pathname, search);
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
@@ -72,7 +84,7 @@ function ViewRowControls({
         active={active}
         issueKey={issue.key}
         outline={
-          paned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
+          contentsPaned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
         }
         signals={signals}
         takePress={takePress}

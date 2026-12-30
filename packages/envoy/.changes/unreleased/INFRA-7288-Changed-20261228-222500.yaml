@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  When a release of Dispatch changes the display parser, the display tree fill now stores the tree
+  of a comment, message, broadcast, ask, review, check result, component or node text only where it
+  was written (a component: imported) in the 30 days before the fill began, and of no document
+  version. The first read of any other text parses it, answers the same tree as before and stores
+  it, as the first read of a new document version already did. The fill used to store a tree for
+  every text Dispatch ever held.
+  A batch of the fill reads at most 1,000 rows, however many of them are older. A fill that an
+  older server began goes on where it stopped, also where that was among the document versions, and
+  an older server goes on from a fill that this one began. The trees that earlier fills stored go
+  when the partition of their parser version is dropped, as before.
+time: 2026-12-28T22:25:00Z
+custom:
+  Issue: INFRA-7288

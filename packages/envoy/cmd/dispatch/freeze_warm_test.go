@@ -528,10 +528,13 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			defer close(done)
 			legionfacts.Run(running, deps)
 		}()
-		stop := sync.OnceFunc(func() {
-			cancel()
-			testwait.Receive(t, "the actual facts consumer to stop", done)
-		})
+		var stopOnce sync.Once
+		stop := func() {
+			stopOnce.Do(func() {
+				cancel()
+				testwait.Receive(t, "the actual facts consumer to stop", done)
+			})
+		}
 		t.Cleanup(stop)
 		defer stop()
 		testwait.Until(t, "the actual facts consumer to commit its mark, drain and read through every feed", func() (bool, bool) {

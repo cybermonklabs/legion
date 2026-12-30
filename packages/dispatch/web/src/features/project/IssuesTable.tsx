@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import {
@@ -41,12 +42,7 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -122,6 +118,8 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
  *  one checkbox every row has. */
 const ROW_CHECKBOX = 'input[type="checkbox"]';
 
+const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
+
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
  *  and labels the palette and the shortcut help have always shown. */
@@ -166,7 +164,7 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  * creation got no answer, with Dismiss; and the warning that an epic of that title exists, with
  * Create anyway and Cancel new epic), Table (the rows, in their own box that scrolls sideways with
  * its key columns pinned at the left, the data-table exception of the Layout rule in
- * `web/src/AGENTS.md`, then the pager) and, while rows are ticked, Selection
+ * `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are ticked, Selection
  * (`IssueTableSelection`, over the page rather than in it). The action dialogs open over it. Each
  * group lays out its own entries; which rows' labels the reader opened is the table's
  * (`OpenedLabelsContext`), since a row the window stops drawing loses its own state.
@@ -708,27 +706,27 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <p className={dangerText} role="alert">
+              <p className={ERROR_LINE} role="alert">
                 Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <button
-                  type="button"
+                <Button
                   aria-label={
                     closedMissing ? "Retry loading closed issues" : "Retry loading issues"
                   }
                   onClick={() => void listingError.refetch()}
+                  variant="link"
                 >
                   Retry
-                </button>
+                </Button>
               </p>
             ) : null}
             {unreadableAncestors > 0 ? (
-              <p className={dangerText} role="alert">
+              <p className={ERROR_LINE} role="alert">
                 Could not load {unreadableAncestors}{" "}
                 {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
                 epic.{" "}
-                <button type="button" onClick={() => void ancestry.refetch()}>
+                <Button onClick={() => void ancestry.refetch()} variant="link">
                   Retry loading ancestors
-                </button>
+                </Button>
               </p>
             ) : null}
             {wantsDone && everyIssue.isPending ? (
@@ -782,20 +780,10 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <button
-                  type="button"
-                  onClick={finish}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
-                >
-                  Finish
-                </button>{" "}
-                <button
-                  type="button"
-                  onClick={dismiss}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
-                >
-                  Dismiss
-                </button>
+                <div className="flex gap-2">
+                  <Button onClick={finish}>Finish</Button>
+                  <Button onClick={dismiss}>Dismiss</Button>
+                </div>
               </section>
             ) : null}
             {unansweredEpic ? (
@@ -803,27 +791,29 @@ export function IssuesTable({
                 <LandedWithoutAnswer what={`The epic “${unansweredEpic}”`}>
                   The selected issues have not been moved. Find the epic in the project before
                   moving them.{" "}
-                  <button type="button" onClick={dismissUnansweredEpic}>
+                  <Button onClick={dismissUnansweredEpic} variant="link">
                     Dismiss
-                  </button>
+                  </Button>
                 </LandedWithoutAnswer>
               </div>
             ) : null}
             {duplicateEpic && newEpic ? (
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
-                  }
-                >
-                  Create anyway
-                </button>
-                <button type="button" onClick={() => setDuplicateEpic(undefined)}>
-                  Cancel new epic
-                </button>
+                <div className="flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11">
+                  <Button
+                    onClick={() =>
+                      void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
+                    }
+                    pending={busy}
+                    variant="link"
+                  >
+                    Create anyway
+                  </Button>
+                  <Button onClick={() => setDuplicateEpic(undefined)} variant="link">
+                    Cancel new epic
+                  </Button>
+                </div>
               </div>
             ) : null}
           </div>
@@ -832,18 +822,18 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <p className={dangerText} role="alert">
+        <p className={ERROR_LINE} role="alert">
           {ISSUES_NOT_LOADED}{" "}
-          <button
-            type="button"
+          <Button
             onClick={() => {
               void issues.refetch();
               void userState.refetch();
               if (missingParents.length) void ancestry.refetch();
             }}
+            variant="link"
           >
             Retry loading issues
-          </button>
+          </Button>
         </p>
       ) : null}
       {loaded ? (

@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -505,21 +504,37 @@ type IssueComponents struct {
 
 //carry:part issues_model.go
 
+// IssueEligibility records whether any blocked_by target still holds the issue.
+// A response that did not read eligibility omits both fields.
+type IssueEligibility struct {
+	Eligible      *bool    `json:"eligible,omitempty"`
+	UnmetBlockers []string `json:"unmet_blockers,omitzero"`
+}
+
+func NewIssueEligibility(unmet []string) IssueEligibility {
+	if unmet == nil {
+		unmet = []string{}
+	}
+	eligible := len(unmet) == 0
+	return IssueEligibility{Eligible: &eligible, UnmetBlockers: unmet}
+}
+
 // Issue is the complete native issue record.
 type Issue struct {
-	Key                    string          `json:"key"`
-	Project                string          `json:"project"`
-	Number                 int             `json:"number"`
-	Title                  string          `json:"title"`
-	Status                 string          `json:"status"`
-	Priority               *int            `json:"priority"`
-	ResolvedPriority       *int            `json:"resolved_priority"`
-	PriorityFrom           *string         `json:"priority_from"`
-	Rank                   string          `json:"rank"`
-	Labels                 []string        `json:"labels"`
-	Parent                 *string         `json:"parent"`
-	BlockedBy              []string        `json:"blocked_by"`
-	Needs                  []string        `json:"needs"`
+	Key              string   `json:"key"`
+	Project          string   `json:"project"`
+	Number           int      `json:"number"`
+	Title            string   `json:"title"`
+	Status           string   `json:"status"`
+	Priority         *int     `json:"priority"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	Rank             string   `json:"rank"`
+	Labels           []string `json:"labels"`
+	Parent           *string  `json:"parent"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	IssueEligibility
 	Advances               []IssueAdvance  `json:"advances"`
 	AdvancesRevision       int64           `json:"advances_revision"`
 	Assignee               *string         `json:"assignee"`
@@ -534,6 +549,7 @@ type Issue struct {
 	CreatedAt              time.Time       `json:"created_at"`
 	UpdatedAt              time.Time       `json:"updated_at"`
 	ClosedAt               *time.Time      `json:"closed_at"`
+	CancelledCloseSeq      int64           `json:"cancelled_close_seq,omitempty"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	PlanArtifactID         string          `json:"plan_artifact_id"`
@@ -1042,7 +1058,7 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // answer's text names, each once and in the order the text names them, read by the rules of a
 // comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
-// as it sends it to a follower (outbox.addAnswerParties), and every copy carries the list, the
+// as it sends it to a follower, and every copy carries the list, the
 // outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
 // its size: outbox's standInWholeFields). Only a person's answer records them
 // (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
@@ -1083,17 +1099,39 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed                  []string         `json:"changed,omitzero"`
-	Ancestors                []string         `json:"ancestors,omitzero"`
-	ThreadLogins             []string         `json:"thread_logins,omitzero"`
-	Forced                   *ForcedCreate    `json:"forced,omitempty"`
-	P0Role                   string           `json:"p0_role,omitempty"`
-	StatusRights             bool             `json:"status_rights,omitempty"`
-	StatusRole               string           `json:"status_role,omitempty"`
-	WriteID                  string           `json:"write_id,omitempty"`
-	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
-	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
-	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	Changed                  []string                `json:"changed,omitzero"`
+	Ancestors                []string                `json:"ancestors,omitzero"`
+	ThreadLogins             []string                `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate           `json:"forced,omitempty"`
+	P0Role                   string                  `json:"p0_role,omitempty"`
+	StatusRights             *bool                   `json:"status_rights,omitempty"`
+	StatusRole               string                  `json:"status_role,omitempty"`
+	LegionLabelChange        string                  `json:"legion_label_change,omitempty" enum:"added,removed"`
+	WriteID                  string                  `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string                  `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool                    `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause        `json:"cause,omitempty"`
+	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	Close                    *IssueCloseMark         `json:"close,omitempty"`
+}
+
+// OpeningGitHubReference records the native import's original repository, number and verified kind.
+type OpeningGitHubReference = report.OpeningGitHubReference
+
+const (
+	IssueCloseVerified = "verified"
+	IssueCloseOrdinary = "ordinary"
+	// IssueCloseCancelled identifies a reasoned close without verified delivery.
+	IssueCloseCancelled = "cancelled"
+)
+
+type IssueCloseMark struct {
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
+	FoldedInto  string  `json:"folded_into,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
+	ExpectedSeq int64   `json:"expected_sequence,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -1135,6 +1173,23 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 // the payload records the stamp that the row keeps.
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
+	return p
+}
+
+func (p IssueEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
+	return p
+}
+
+const IssueEligibilityChangedEventType = "issue.eligibility_changed"
+
+type IssueEligibilityChangedEventPayload struct {
+	Key string `json:"key"`
+	IssueEligibility
+}
+
+func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
 	return p
 }
 
@@ -1329,37 +1384,35 @@ func DeliveryTaken(state string) bool {
 // the SQL list an `in` test over an event's type takes: an answer (ask.answered), a comment
 // (comment.created), a new message (message.created), a reply to a message (message.answered),
 // and an ask's resolution (ask.resolved). Each query that asks it reads this one definition: the
-// agents' answers read (sessionanswers.query, its reached_by_destination), which lists only the
-// declines among the resolutions (declinedResolution), and the rule for the window it is measured
-// over and its sessions (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery),
-// whose predicates test the type alone and so hold for every ask.resolved. The predicates of the
-// partial indexes that read is served by hold the same list in the same order, written out in
-// their migrations, which Go cannot reach (events_person_words_with_declines, 20261111002444, and
-// events_person_words_destinations, 20261125131000): a change of this list is a new index too.
+// rule for the window that the agents' answers read is measured over and its sessions
+// (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
+// type alone and so hold for every ask.resolved, and the predicate of the indexes below with its
+// actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
+// predicates of the partial indexes on events that hold these events hold the same list in the
+// same order, written out in their migrations, which Go cannot reach
+// (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
+// 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
+// new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
-// DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
-// subject, names as Dispatch's form of a session's copy (native.DispatchAgentSubject): the session
-// of a subject native.ParseDispatchAgentSubject accepts, and null for every other subject. Each
-// query that reads a session from a recorded subject reads this one definition; deliveryaudit's
-// comments.sql, a script psql runs, holds its text for d.subject.
-func DispatchFormSessionSQL(subject string) string {
-	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
-		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
-	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+// PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
+// doc names share, over the events row named alias: a person's event of one of its types
+// (events_person_words_published also requires published_at is not null). It answers false,
+// never null, for an actor with no kind, since event_recipients.person_words is not null. A writer
+// of that column takes the condition from here, so the rows of every writer agree, except store's
+// catch-up pass (store.Store.CatchUpRecipients), which spells it in its own read and says why there.
+func PersonWordsSQL(alias string) string {
+	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }
 
-// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
-// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
-// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
-// every other topic.
-func SessionOfTopicSQL(topic string) string {
-	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
-		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
-}
-
-func unanchored(pattern string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
+// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
+// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
+func PersonWordsEvent(actorKind, eventType string) bool {
+	switch eventType {
+	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
+		return actorKind == "user"
+	}
+	return false
 }
 
 //carry:part posts_model.go
@@ -1378,6 +1431,9 @@ type CommentDelivery struct {
 	ResolveError *string   `json:"resolve_error"`
 	ReplyID      *string   `json:"reply_id"`
 	CreatedAt    time.Time `json:"created_at"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
 //carry:part posts_model.go
@@ -1804,7 +1860,7 @@ type StepRecordedEventPayload struct {
 //carry:part legion_model.go
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
-// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// carries the recorded plan fields (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
 // first write of a plan names `issue` among them. A write that sets no field of the plan appends
 // no event, so a write sent again, or one of a version at or below the one the plan holds, is none.
@@ -2000,9 +2056,17 @@ func IsIssueStatus(status string) bool {
 	return ok
 }
 
+// RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
+// with its name or id as the one group: the one text of the rule that ParseRoute compiles and that
+// SQL reads with `substring(route from <pattern>)`.
+const (
+	RoleRoutePattern    = `^role:([a-z0-9-]+)$`
+	SessionRoutePattern = `^session:([A-Za-z0-9_-]+)$`
+)
+
 var (
-	roleRoutePattern    = regexp.MustCompile(`^role:([a-z0-9-]+)$`)
-	sessionRoutePattern = regexp.MustCompile(`^session:([A-Za-z0-9_-]+)$`)
+	roleRoutePattern    = regexp.MustCompile(RoleRoutePattern)
+	sessionRoutePattern = regexp.MustCompile(SessionRoutePattern)
 )
 
 // ParseRoute validates and decomposes one supported issue delivery route.

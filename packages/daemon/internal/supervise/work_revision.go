@@ -57,6 +57,7 @@ func (m *Machine) invalidateWork(id string) {
 }
 
 func (m *Machine) confirmWork(written WorkAdvance) {
+	m.sessionLeft()
 	if len(written.IDs) == 0 || len(written.IDs) > len(m.workAdvance.IDs) ||
 		written.Base != m.workAdvance.Base || !slices.Equal(written.IDs, m.workAdvance.IDs[:len(written.IDs)]) {
 		return

@@ -2,15 +2,20 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// TestTheArmsSettingOffDarkensTheReadSideAlone holds DISPATCH_MEANING_VECTOR_ARMS, which hands the
-// server no residency when off (cmd/dispatch's appContextOptions): a server with no residency sends,
+// TestTheArmsSettingOffDarkensTheReadSideAlone holds DISPATCH_MEANING_VECTOR_ARMS off
+// (Deps.MeaningVectorArms), on a server that holds its residency as every deployment does: it sends,
 // for a search of documents and comments, the statement main sent before the arms - the set's own
 // meaning forms, whose issue, ask and message arms walk the graphs of embeddings and whose documents
 // and comments take the meaning of their own windows, named by their shape alone (runMeaningSearch
@@ -22,7 +27,7 @@ import (
 // owner's copies in its own transaction, and the maintenance pass's stale-copy sweep still deletes a
 // stale copy. So a partition is current when the arms are turned on.
 //
-// The control is the same search on a server with the residency (the setting on): its queue reads
+// The control is the same search on a server with the setting on: its queue reads
 // the small project exactly and walks the large one's graphs, recorded read, names +vectors, and
 // finds the comment and the document by meaning alone. It shows the switch took effect while the
 // writes carried on.
@@ -40,11 +45,8 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var residency *MeaningVectorResidency
-			if row.arms {
-				residency = NewMeaningVectorResidency()
-			}
-			w := buildVectorArmWorld(t, row.project, testServerOptions{meaningVectorExactWindows: row.bound}, residency)
+			w := buildVectorArmWorld(t, row.project, testServerOptions{meaningVectorExactWindows: row.bound}, NewMeaningVectorResidency())
+			w.served.deps.MeaningVectorArms = row.arms
 			graphs(t, w.database)
 			ctx := context.Background()
 			if row.bound < 0 {
@@ -73,6 +75,127 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 			armsOffWritesCarryOn(t, w)
 		})
 	}
+}
+
+// TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone holds meaningVectorArmsHeader on a
+// server that holds its residency, whose fill is done and whose DISPATCH_MEANING_VECTOR_ARMS is off.
+// A search without the header, one at a past time that sends it, and the related-item check with its
+// leg to other projects, sent it too, read no slice of meaning_vectors. A search of the present that
+// sends it does, names its shape +vectors and finds the readable document that shares no word with
+// the query.
+//
+// Rows of PRIV hold the vectors nearest the query. The reader who may not open PRIV is answered none
+// of them, nor is a slice of PRIV read; the control is the same search by a reader who may, whom it
+// answers one first. The control of the related-item check is the same check with the setting on.
+// Every slice is within its kind's exact-read bound, so no search needs a graph recorded warm.
+func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
+	t.Parallel()
+	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff)
+	seedExec(t, w.database, "the meaning vector fill done",
+		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	graphs(t, w.database)
+	w.meaning, w.served.beforeMeaningItem = hiddenRowsExactSlices, w.sawItem
+	w.served.deps.MeaningVectors, w.served.deps.MeaningVectorArms = NewMeaningVectorResidency(), true
+	hiddenRowsMeaningBounds(t, w)
+	w.addRowsOfAnotherProject(t)
+	w.settle(t)
+	w.requireAddedVectors(t, false)
+	drainSearchItems(t, t.Context(), w.database)
+	safeHorizon(t, w.served)
+	cut := databaseCut(t, w.database)
+	fillTextVersionsPast(t, w.database, cut)
+
+	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
+	const related = "/api/v1/projects/HOME/related"
+	w.relatedAnswer(t, http.MethodPost, related, check, hiddenRowsReader)
+	w.served.deps.MeaningVectorArms = false
+
+	send := func(t *testing.T, method, target string, body any, reader, header string) (*httptest.ResponseRecorder, map[string]bool) {
+		t.Helper()
+		request := newDispatchRequest(t, method, target, body, reader)
+		if header != "" {
+			request.Header.Set(meaningVectorArmsHeader, header)
+		}
+		w.takeRead()
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		return wantStatus(t, method+" "+target+" as "+reader, response, http.StatusOK), w.takeRead()
+	}
+	search := func(t *testing.T, target, reader, header string) (named []string, shape string, read map[string]bool) {
+		t.Helper()
+		response, read := send(t, http.MethodGet, target, nil, reader, header)
+		var results []displaymodel.SearchResult
+		if strings.HasPrefix(target, "/api/v2/") {
+			results = decodeBody[searchResultsV2](t, response).Items
+		} else {
+			results = decodeBody[displaymodel.SearchResponse](t, response).Results
+		}
+		for _, result := range results {
+			named = append(named, result.Kind+" "+result.ID)
+		}
+		w.served.detached.Wait()
+		return named, oneSearchRecord(t, w.database, "id = $1::uuid", searchIDOf(t, target, response)).Shape, read
+	}
+	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, searchMaxLimit)
+	present := "/api/v1/search/results" + query
+	document := "document " + w.base.document
+	for _, row := range []struct {
+		name, target, header string
+		vectors              bool
+	}{
+		{"no header", present, "", false},
+		{"another value", present, "off", false},
+		{"the header", present, "on", true},
+		{"the header on the older route", "/api/v1/search" + query, "on", true},
+		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true},
+		{"the header at a past time", withAsOf(t, present, cut), "on", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)
+			if got := strings.HasSuffix(shape, searchShapeVectors); got != row.vectors || (len(read) > 0) != row.vectors || slices.Contains(named, document) != row.vectors {
+				t.Errorf("the search ran the shape %q, read the slices %v and answered %s; want the vector arms run: %t",
+					shape, read, w.labelled(named), row.vectors)
+			}
+			if len(named) == 0 {
+				t.Error("the search answered nothing, so it shows no hidden row left out")
+			}
+			for _, item := range named {
+				if w.hidden[hiddenRowsReader][item] {
+					t.Errorf("the search answered %s, which %s may not read", w.label(item), hiddenRowsReader)
+				}
+			}
+			for slice := range read {
+				if strings.HasSuffix(slice, " of PRIV") {
+					t.Errorf("the search read the slice %s, whose project %s may not open", slice, hiddenRowsReader)
+				}
+			}
+		})
+	}
+	t.Run("control: the header from a reader of PRIV", func(t *testing.T) {
+		named, shape, _ := search(t, present, hiddenRowsScopedReader, "on")
+		if !strings.HasSuffix(shape, searchShapeVectors) || len(named) == 0 || !w.hidden[hiddenRowsReader][named[0]] {
+			t.Errorf("the search ran the shape %q and answered %s; want one ending in %s and a row of PRIV first", shape, w.labelled(named), searchShapeVectors)
+		}
+	})
+	t.Run("the related-item check and its leg to other projects", func(t *testing.T) {
+		response, read := send(t, http.MethodPost, related, check, hiddenRowsReader, "on")
+		offered := decodeBody[displaymodel.Suggestions](t, response)
+		if len(read) != 0 {
+			t.Errorf("the check read the slices %v of meaning_vectors, want none", read)
+		}
+		if offered.Search != relatedMeaningAndKeywords || len(offered.Related) == 0 || len(offered.OtherProjects) == 0 {
+			t.Errorf("the check searched by %s and offers %d related items and %d questions of other projects, want both by meaning and keywords",
+				offered.Search, len(offered.Related), len(offered.OtherProjects))
+		}
+	})
+	t.Run("the header before the fill is done", func(t *testing.T) {
+		seedExec(t, w.database, "the meaning vector fill not done", `update meaning_vectors_fill set done = false`)
+		w.served.meaningVectorsFill.last.Store(int32(fillNotDone))
+		w.served.meaningVectorsFill.rereadAt.Store(0)
+		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, searchShapeVectors) || len(read) != 0 {
+			t.Errorf("the search ran the shape %q and read the slices %v, want main's statement", shape, read)
+		}
+	})
 }
 
 func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {

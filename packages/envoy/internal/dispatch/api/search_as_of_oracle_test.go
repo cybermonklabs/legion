@@ -1325,7 +1325,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
-	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
+	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, absent: declaredAbsent(cutSearchRoute), cut: cut, misnamed: misnamedAbsent}
 	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
 	if err := served.searchAsksAtTheCut(ctx, served.deps.Store.Pool, page.Results, pageItemsOf(page.Results).asks, false); err != nil {
 		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)

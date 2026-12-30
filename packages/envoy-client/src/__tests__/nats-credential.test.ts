@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import type { NatsConnection, Status } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
   checkoutBinaries,
@@ -419,6 +420,10 @@ async function closeWithin(connection: NatsConnection | undefined): Promise<void
   );
 }
 
+function statusNote(status: Status): string {
+  return status.type === "error" ? `${status.type} ${status.error.name}` : status.type;
+}
+
 describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
@@ -475,8 +480,8 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
@@ -567,8 +572,8 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           const warnings: string[] = [];
@@ -597,7 +602,7 @@ describe.skipIf(!envoyStackEnabled)(
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
           expect(warnings.join("\n")).toContain(
-            "refused the connection's live broker token (AUTHORIZATION_VIOLATION)"
+            "refused the connection's live broker token (Authorization Violation)"
           );
           for (const one of broker.state.minted)
             expect(warnings.join("\n")).not.toContain(one.value);
