@@ -130,7 +130,10 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	if err != nil {
 		return err
 	}
-	footnotes := s.ReadGraphFootnotes(ctx, node, nil, true, &prefixes)
+	footnotes, err := s.ReadGraphFootnotes(ctx, node, nil, true, &prefixes)
+	if err != nil {
+		return err
+	}
 	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }
@@ -246,7 +249,10 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		}
 	}
 	var budget FootnoteDocuments
-	called, placed := CalledFootnotes(ctx, s, blocks, drawn, 0, &budget)
+	called, placed, err := CalledFootnotes(ctx, s, blocks, drawn, 0, &budget)
+	if err != nil {
+		return err
+	}
 	budget.WarnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))

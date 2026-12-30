@@ -96,7 +96,8 @@ Refuse a delegated comment on an issue or a document whose authored prose names 
 Links in quotes, code and footnote definitions remain citations.
 A reply to the token's own delivery sends to nobody named in its body.
 A delegated JSON write accepts only the members its operation permits.
-When the `/api/v2` member parser is reached, a body whose members cannot be decoded is refused with `400 INVALID_JSON` before a member-dependent permission check.
+A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
+`null` counts as an object with no members, so the operation refuses it for what it lacks.
 Keep each GET whose read class writes state closed to a delegated token, because what it writes is none of the text answers that the token may write.
 
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.
