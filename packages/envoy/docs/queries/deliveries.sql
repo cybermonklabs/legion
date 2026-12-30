@@ -14,6 +14,11 @@
 -- is read, so a delivery received before the window and done inside it counts in the window before.
 -- The acknowledgements of service durables are durable_acks.sql's, and ClickHouse's reader's are a
 -- query of ClickHouse.
+-- Two limits that no row shows. A relay writes no `received` line for a message that was in the
+-- stream before that relay started, or before the session's messages were last put back. Such a
+-- message counts by its `done` line. Where the session never reports it done and no earlier relay
+-- counted it, this count misses it. A message sent to a role counts under `role`, although a
+-- session received it, so the `session` rows do not hold every delivery to a session.
 
 SET TimeZone = 'UTC';
 

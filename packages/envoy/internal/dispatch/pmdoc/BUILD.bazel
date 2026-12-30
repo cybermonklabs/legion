@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -16,6 +17,9 @@ CACHE_HEAP = [
     "TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound",
     "TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound",
 ]
+
+# keep
+COMMENT_TRIALS = ["TestCommentTrialWrites"]
 
 # keep
 MANY_MARKS = ["TestRenderWritesATextUnderManyMarksInNLogNWork"]
@@ -66,6 +70,7 @@ go_library(
         "display_links.go",
         "display_places.go",
         "display_tree_version.go",
+        "display_tree_version_testhooks.go",
         "doc.go",
         "elements.go",
         "emphasis.go",
@@ -95,6 +100,7 @@ go_library(
         "nesting.go",
         "node.go",
         "node_exchange.go",
+        "nohooks.go",
         "panic.go",
         "parse.go",
         "parts_headline.go",
@@ -181,6 +187,7 @@ go_test(
         "carry_block_ids_test.go",
         "change_request_release_test.go",
         "code_held_lines_test.go",
+        "comment_trials_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_std_test.go",
@@ -205,6 +212,7 @@ go_test(
         "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
+        "earlier_manifests_hooks_test.go",
         "edit_quote_finder_test.go",
         "elements_test.go",
         "email_readback_test.go",
@@ -293,6 +301,7 @@ go_test(
         "schema_test.go",
         "search_origins_test.go",
         "span_escape_test.go",
+        "staged_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -308,6 +317,7 @@ go_test(
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
+        "update_runs_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -330,7 +340,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + COMMENT_TRIALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -412,6 +422,13 @@ go_test_part(
 )
 
 # keep
+go_test_by_hand(
+    name = "pmdoc_comment_trials",
+    of = "pmdoc_test",
+    tests = COMMENT_TRIALS,
+)
+
+# keep
 go_test_part(
     name = "pmdoc_counted_test",
     size = "medium",
@@ -466,6 +483,25 @@ go_test_part(
     ],
 )
 
+# pmdoc_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "pmdoc_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheProductionBuildRefusesToCreateAStagedElement"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    data = [],
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+    tags = [],
+)
+
 # keep
 go_coverage_test_binary(
     name = "pmdoc_counted_binary",
@@ -476,6 +512,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     covermode = "count",
+    gotags = ["testhooks"],
     modules = "pmdoc_counted_modules.txt",
     overlay_tool = "//packages/envoy/internal/dispatch/pmdoc/genbytealg/cmd",
     std_coverpkg = [
