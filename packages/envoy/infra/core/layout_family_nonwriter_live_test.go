@@ -38,17 +38,18 @@ var rigStaticIdentities = map[string][]string{
 }
 
 var calloutIdentities = map[string][]string{
-	natsgrant.KindListener:        {reviewed.IdentityListener},
-	natsgrant.KindWebhookListener: {reviewed.IdentityWebhookListener},
-	natsgrant.KindDispatch:        {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
-	natsgrant.KindEdgeListener:    {reviewed.IdentityEdgeListener},
-	natsgrant.KindDaemon:          {reviewed.IdentityDaemon},
+	natsgrant.KindListener:         {reviewed.IdentityListener},
+	natsgrant.KindWebhookListener:  {reviewed.IdentityWebhookListener},
+	natsgrant.KindDispatch:         {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
+	natsgrant.KindDispatchListener: {reviewed.IdentityDispatchListener},
+	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
+	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
 }
 
 var listenerExposedFamilies = []string{"notifications.envoy.github_rate.>", bus.UnseenSessionSubject}
 
 func listenerFamily(identity string) bool {
-	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
+	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener || identity == reviewed.IdentityDispatchListener
 }
 
 func requireListenerExposure(t *testing.T, family string, g clientsGrant, subject string) {
@@ -64,6 +65,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	switch kind {
 	case natsgrant.KindDispatch:
 		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch), natsgrant.FamilyGrantListener)
+	case natsgrant.KindDispatchListener:
+		grant = natsgrant.FamilyDeny(natsgrant.DispatchListener(rigDispatch), natsgrant.FamilyGrantListener)
 	case natsgrant.KindListener:
 		grant = natsgrant.FamilyDeny(natsgrant.Listener(rigListener), natsgrant.FamilyGrantListener)
 	case natsgrant.KindWebhookListener:

@@ -487,17 +487,20 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
 	roleLogins, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
-	services := slices.Concat(exampleServices, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
+	dispatchListener, err := config.ParseNATSServices("dispatch-listener/example-dispatch/*="+dispatchListenerAccount, boot.Settings{})
+	require.NoError(t, err)
+	services := slices.Concat(exampleServices, dispatchListener, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
-		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
-		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
-		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
-		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-token":          {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":          {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token":  {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-listener-token": {account: dispatchListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":            {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":           {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":            {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":          {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	requests := map[string]Request{"session": a.request(t, "nonce")}
 	for raw := range tokens {
@@ -1003,7 +1006,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
 			services, err := config.ParseNATSServices(text, boot.Settings{})
@@ -1040,9 +1043,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour)}, decision)
+			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", test.projects...), Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour)}, decision)
 			for _, project := range test.projects {
 				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
@@ -1069,6 +1070,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 		"notifications.envoy.deliver.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
 		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
+		"_INBOX_envoy.listener.host%2Eexample%2Einternal.roles.b8290492a190c42b9d7c9c1ddc87bc955da367c2598889b368179e5f32a4f42b.>",
 	}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
