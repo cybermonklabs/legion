@@ -51,7 +51,7 @@ func TestMergeWindowNotJudgedSummaryExplainsUnreadCodeOwners(t *testing.T) {
 	}), pull(2, issueAt("ACME", 30)))
 	heads := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
 	h, v := verdictOf(t, heads, 2)
-	const title = "Not judged: whether #1 holds it; changed files or CODEOWNERS data for #1"
+	const title = "Not judged: #2 waits for whether #1 holds it; changed files or CODEOWNERS data for #1"
 	const reason = "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #1."
 	if h.Conclusion != "failure" || v.Kind != mergewindow.NotJudged || h.Title != title || !strings.Contains(h.Summary, reason) {
 		t.Fatalf("got conclusion %q, kind %v, title %q, summary %q; want Not judged with failure, title %q and sentence %q",
