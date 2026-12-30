@@ -585,18 +585,21 @@ func TestAFailedColdEditLoadLogsItsCause(t *testing.T) {
 		return loaded, nil
 	}
 	const (
-		roomFailed    = "dispatch: a document room failed"
-		preloadFailed = "dispatch: the load before a document edit's lock failed"
+		roomFailed     = "dispatch: a document room failed"
+		preloadFailed  = "dispatch: the load before a document edit's lock failed"
+		questionFailed = "dispatch: the question to the other servers before a document edit's lock failed"
 	)
 	for _, row := range []struct {
 		name    string
 		preload bool
+		closed  bool
 		edit    func(LoadedDocument) (LoadedDocument, error)
 		fold    func(StoredLoad) (StoredLoad, error)
 		message string
 		logged  string
 		want    error
 	}{
+		{name: "the question before the lock", preload: true, closed: true, message: questionFailed, logged: "unclassified", want: ErrServiceUnavailable},
 		{name: "the load before the lock", preload: true, message: preloadFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
 			edit: func(LoadedDocument) (LoadedDocument, error) { return LoadedDocument{}, timeout }},
 		{name: "the edit's load under the lock", message: roomFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
@@ -615,6 +618,13 @@ func TestAFailedColdEditLoadLogsItsCause(t *testing.T) {
 			service := newPreloadServiceOn(t, database, faults, logger)
 			seedServiceText(t, service, artifactID, preloadedText)
 			closeDocumentRoom(t, service, artifactID)
+			if row.closed {
+				rooms, err := database.Pool.Rooms()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rooms.Close()
+			}
 			before := logs.Len()
 			faults.injected.Store(true)
 			var err error

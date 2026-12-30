@@ -16,11 +16,11 @@ func (s *Service) askBeforeLock(ctx context.Context, artifactID string) error {
 	if err := loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the read of the processes to ask before an edit", func(ctx context.Context) error {
 		rooms, err := s.store.Pool.Rooms()
 		if err != nil {
-			return editLoadError(err)
+			return err
 		}
 		conn, err := rooms.Acquire(ctx)
 		if err != nil {
-			return editLoadError(err)
+			return err
 		}
 		defer conn.Release()
 		read, err = readRoomQueryMembers(ctx, conn, artifactID, true)
