@@ -3576,7 +3576,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   try {
     const user = userEvent.setup();
     const pane = await screen.findByTestId("inbox-pane");
-    await user.click(await within(pane).findByRole("textbox", { name: "Comment" }));
+    await user.click(await within(pane).findByRole("textbox", { name: "Reply" }));
     await user.paste("Reply meant for the first");
     await user.click(within(pane).getByRole("button", { name: "Send" }));
     await within(pane).findByText("Couldn't send — Dispatch refused the message");
@@ -3590,7 +3590,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
       })
     );
     expect(pane.querySelector('[data-inbox-thread="message-2"]')).not.toBeNull();
-    const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(next.value).toBe("");
     expect(within(pane).queryByRole("alert")).toBeNull();
     expect(within(pane).queryByTestId("agent-send-held")).toBeNull();

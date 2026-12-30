@@ -21,6 +21,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
+import { useInHeldFoot } from "../ask-body/held-foot";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
@@ -84,6 +85,7 @@ export function AgentMessageComposer({
   const queryClient = useQueryClient();
   const store = useHeldSends();
   const { sending, sendingNow } = hold;
+  const inHeldFoot = useInHeldFoot();
   const [ownIssueKey, setOwnIssueKey] = useState(() => {
     const held = store.get(sendKey)?.request;
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
@@ -136,7 +138,7 @@ export function AgentMessageComposer({
     : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
 
   return (
-    <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
+    <div className={inHeldFoot ? undefined : `mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
       {replyTo === null ? (
         <AgentIssuePicker
           box={box}
@@ -166,6 +168,7 @@ export function AgentMessageComposer({
           }
           heldSend={heldSend}
           hostDraft={keptDraft}
+          inline={inHeldFoot}
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}
