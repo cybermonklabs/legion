@@ -170,7 +170,7 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 		return a.arms, nil
 	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") && event.Payload.Target != ""
-	if event.Notify && !targeted {
+	if (event.Notify || event.Type == "deploy.written") && !targeted && event.Type != "project.updated" {
 		a.route()
 		a.claimant()
 		a.primaryCredits()
@@ -194,7 +194,7 @@ func MayAdmitArm(eventType string, notify bool) bool {
 	switch eventType {
 	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
 		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
-		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed:
+		"issue.claimed", "issue.released", "deploy.written", unsubscribeRequest, controllerFeed:
 		return true
 	}
 	return false
