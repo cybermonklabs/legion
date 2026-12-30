@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 
-import { focusableIn } from "../../components/focus-place";
+import { focusableIn, ownStopOf } from "../../components/focus-place";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
@@ -15,13 +15,13 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
   );
 }
 
-function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null {
+function stopAfterDiscard(button: HTMLButtonElement, byKey: boolean): HTMLElement | null {
   const section = button.closest("section");
   if (section === null) return null;
   const buttons = [...section.querySelectorAll<HTMLButtonElement>("button")];
   const index = buttons.indexOf(button);
   const sibling = buttons[index + 1] ?? buttons[index - 1];
-  if (sibling !== undefined) return sibling;
+  if (sibling !== undefined) return byKey ? sibling : ownStopOf(section);
   const scope = section.parentElement?.closest("main") ?? section.parentElement;
   if (scope === null) return null;
   const controls = focusableIn(scope).filter((control) => !section.contains(control));
@@ -78,8 +78,8 @@ function WriteList({
                         onClick={(event) => {
                           const button = event.currentTarget;
                           const next =
-                            document.activeElement === button && button.matches(":focus-visible")
-                              ? nextControlAfterDiscard(button)
+                            document.activeElement === button
+                              ? stopAfterDiscard(button, button.matches(":focus-visible"))
                               : null;
                           if (discardWrite(writes, row)) next?.focus({ preventScroll: true });
                         }}

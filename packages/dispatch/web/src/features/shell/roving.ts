@@ -14,12 +14,12 @@ export function focusIsLoose(place: Element | null): boolean {
 let focusingPageMain: HTMLElement | null = null;
 const pageMainLandings = new Set<(main: HTMLElement) => void>();
 
-export function focusPageMain(main: HTMLElement | null): void {
+export function focusPageMain(main: HTMLElement | null, options?: FocusOptions): void {
   if (main === null) return;
   const previous = focusingPageMain;
   focusingPageMain = main;
   try {
-    main.focus();
+    main.focus(options);
   } finally {
     focusingPageMain = previous;
   }

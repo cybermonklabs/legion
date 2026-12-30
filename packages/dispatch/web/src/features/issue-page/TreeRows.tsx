@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
+import { focusGoesTo } from "../../components/press-focus";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -84,6 +85,7 @@ export function TreeRows({
               key={key}
               level={row.level}
               onOpen={() => onOpenDeeper(row.of.id)}
+              under={[...row.trail, row.of.id].join(">")}
             />
           );
         }
@@ -150,10 +152,12 @@ function BranchMore({
   held,
   level,
   onOpen,
+  under,
 }: {
   held: number;
   level: number;
   onOpen: () => void;
+  under: string;
 }): ReactNode {
   const depth = level - 1;
   return (
@@ -164,6 +168,7 @@ function BranchMore({
       role="treeitem"
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
+      {...focusGoesTo(`[data-row-key="${CSS.escape(under)}"] + *`)}
     >
       {rowDepthGuides(depth)}
       <button

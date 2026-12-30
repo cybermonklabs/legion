@@ -6,6 +6,7 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { firstFocusableIn } from "../../../components/focus-place";
+import { focusGoesTo } from "../../../components/press-focus";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -112,11 +113,15 @@ export function ThreadsView({
       {wide ? null : (
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+          data-thread-back=""
           onClick={() => {
             setNewThread(false);
             if (record !== undefined) navigate(listPath);
           }}
           type="button"
+          {...(record === undefined
+            ? {}
+            : focusGoesTo(`[data-thread-row="${CSS.escape(record)}"]`))}
           {...pageChrome}
         >
           {THREADS_WORDS.back_to_list}
@@ -175,7 +180,10 @@ export function ThreadsView({
       className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
     >
       {wide || !open ? (
-        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+        <div
+          className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}
+          {...focusGoesTo("[data-thread-back]")}
+        >
           <ThreadList
             issue={issue}
             lists={lists}

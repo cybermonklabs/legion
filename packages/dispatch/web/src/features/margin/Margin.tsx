@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } fr
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
+import { focusGoesTo } from "../../components/press-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useColumnSide } from "../../hooks/useColumnEdges";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
@@ -124,6 +125,7 @@ export function Margin({
           aria-label="Collapsed margin"
           className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
+          {...focusGoesTo('[aria-label="Hide margin"]')}
         >
           <button
             aria-label="Show margin"
@@ -145,6 +147,7 @@ export function Margin({
         className={`contents ${columnShown ? MARGIN_COLUMN_CLASS : "xl:hidden"}`}
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
         style={{ width: `${marginWidth}px` }}
+        {...focusGoesTo('[aria-label="Show margin"]')}
       >
         <hr
           aria-controls="review-margin"

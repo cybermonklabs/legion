@@ -2,8 +2,10 @@ import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { ListGroupRow } from "../../components/list/ListFrame";
+import { focusGoesTo } from "../../components/press-focus";
 import type { InboxGroup } from "./grouping";
-import type { InboxListRow } from "./list-row";
+import { ROW_ATTRIBUTE } from "./inbox-row";
+import { type InboxListRow, rowId } from "./list-row";
 
 export const GROUP_PAGE = 50;
 
@@ -34,12 +36,19 @@ export function groupItems({
         onToggle={() => onToggleFold(group.key)}
       />
     );
+  const next = group.rows[rows.length];
   return [
     heading,
     ...rows.map((row) => renderRow(row)),
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
-        <Button data-inbox-show-more={group.key} onClick={() => onShowMore(group.key)}>
+        <Button
+          data-inbox-show-more={group.key}
+          onClick={() => onShowMore(group.key)}
+          {...(next === undefined
+            ? {}
+            : focusGoesTo(`[${ROW_ATTRIBUTE}="${CSS.escape(rowId(next))}"]`))}
+        >
           {`Show ${Math.min(held, GROUP_PAGE)} more${group.label === undefined ? "" : ` in ${group.label}`}`}
         </Button>
       </li>

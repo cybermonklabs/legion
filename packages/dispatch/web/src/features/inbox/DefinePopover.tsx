@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
-import { boxInSight } from "../../components/focus-place";
+import { boxInSight, focusNoScroll } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
@@ -270,6 +270,16 @@ export function DefinePopover({
       current.left === left && current.top === top ? current : { left, top }
     );
   });
+
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const panel = panelRef.current;
+    return () => {
+      if (opener instanceof HTMLElement && panel?.contains(document.activeElement)) {
+        focusNoScroll(opener);
+      }
+    };
+  }, []);
 
   const close = useRef(onClose);
   close.current = onClose;
