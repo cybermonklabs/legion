@@ -1,0 +1,13 @@
+# nats-topics-partial-is-unread: a list without its key synced counts as one that could not be read.
+# package: ./internal/catchup/topics/
+# must fail: TestAListWithoutItsSyncedKeyIsPartialUntilItHasIt
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -100,6 +100,6 @@
+ 	case err == nil:
+ 		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
+ 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
+-		r.list.State = visible.ListPartial
++		r.list.State = visible.ListUnread
+ 	}
+ }

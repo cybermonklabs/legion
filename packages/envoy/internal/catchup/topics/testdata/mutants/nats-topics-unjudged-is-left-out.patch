@@ -1,0 +1,20 @@
+# nats-topics-unjudged-is-left-out: a topic that needs an unread list gets no verdict, which refuses the whole call.
+# package: ./internal/catchup/topics/
+# must fail: TestEachTopicHasAVerdict
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -28,9 +28,11 @@
+ // may follow. The verdict is Later only for a topic that names a project outside the rights while private is not
+ // whole. A text that is no topic is refused for good, whatever could be read.
+ func Judge(session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
+-	verdicts := make([]mailrules.TopicVerdict, len(named))
+-	for i, topic := range named {
+-		verdicts[i] = mailrules.JudgeTopic(topic, factsOf(topic, session, scope, allowed, private))
++	verdicts := make([]mailrules.TopicVerdict, 0, len(named))
++	for _, topic := range named {
++		if verdict := mailrules.JudgeTopic(topic, factsOf(topic, session, scope, allowed, private)); !verdict.Later {
++			verdicts = append(verdicts, verdict)
++		}
+ 	}
+ 	return verdicts
+ }

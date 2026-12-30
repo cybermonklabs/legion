@@ -1,0 +1,14 @@
+# nats-topics-leaves-out-tells-private: leaves_out looks into the list, and so says whether there is a private project.
+# package: ./internal/catchup/topics/
+# must fail: TestWhatAFollowedTopicLeavesOut
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -47,7 +47,7 @@
+ 		// A limited member's session gets nothing of a public project outside its rights, and only leaves_out can
+ 		// tell it so.
+ 		ReachesNoProject:       namesNone || len(others) > 0,
+-		ReachesPrivateProjects: namesNone,
++		ReachesPrivateProjects: namesNone && len(private.Projects) > 0,
+ 	}
+ }
+ 
