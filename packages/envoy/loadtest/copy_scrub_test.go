@@ -1258,7 +1258,7 @@ func TestAPrivateWritersPhaseAndRoleAreReplacedOneForOne(t *testing.T) {
 				t.Errorf("%s's handoffs hold the phase %q and its events name %v, want the one phase in both", issue, phase, slices.Collect(maps.Keys(images)))
 			}
 			read := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue+"/handoffs/"+phase+"/latest", nil)
-			read.Header.Set("X-Dispatch-User", "alice")
+			read.Header.Set("X-Dispatch-User", copiedWriter(t, database, issue))
 			answer := httptest.NewRecorder()
 			if handler.ServeHTTP(answer, read); answer.Code != http.StatusOK {
 				t.Errorf("GET %s's handoff of the phase %s answered %d: %s", issue, phase, answer.Code, answer.Body.String())
