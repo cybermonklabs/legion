@@ -351,7 +351,20 @@ func (r *backlogStopRig) receive(t *testing.T, event intake.DispatchIssue) {
 	if err != nil || !found {
 		t.Fatalf("the stand-in Dispatch stores no event at %d of %s (%v)", event.Seq, event.Key, err)
 	}
+	hint := notificationHint(t, event, raw)
+	if err := r.w.taskIssues.reconcile(t.Context(), hint); err != nil {
+		t.Fatalf("the issue worker's reconcile of %+v: %v", hint, err)
+	}
+	r.settle(t)
+}
+
+// notificationHint is the hint the intake builds for the notification of the stored Dispatch event
+// raw of event (intake/task_issue.go taskIssueHint, taskLifecyclePayload.canChangeWork): a label
+// removal, or a move to a parked status, triage or todo, can change the issue's work.
+func notificationHint(t *testing.T, event intake.DispatchIssue, raw json.RawMessage) intake.IssueHint {
+	t.Helper()
 	var stored struct {
+		ID      int64  `json:"id"`
 		Type    string `json:"type"`
 		Payload struct {
 			Status            string   `json:"status"`
@@ -363,13 +376,9 @@ func (r *backlogStopRig) receive(t *testing.T, event intake.DispatchIssue) {
 		t.Fatal(err)
 	}
 	moved := slices.Contains(stored.Payload.Changed, "status")
-	hint := intake.IssueHint{Issue: event.Key, Event: 1000 + event.Seq, Revision: event.Seq, Kind: stored.Type,
+	return intake.IssueHint{Issue: event.Key, Event: stored.ID, Revision: event.Seq, Kind: stored.Type,
 		Lifecycle: stored.Type == "issue.updated" && (stored.Payload.LegionLabelChange == "removed" ||
 			moved && (dispatch.Parked(stored.Payload.Status) || stored.Payload.Status == "triage" || stored.Payload.Status == "todo"))}
-	if err := r.w.taskIssues.reconcile(t.Context(), hint); err != nil {
-		t.Fatalf("the issue worker's reconcile of %+v: %v", hint, err)
-	}
-	r.settle(t)
 }
 
 // giveUp is the read the intake wakes when it gives up a Dispatch issue event (intake/giveup.go):

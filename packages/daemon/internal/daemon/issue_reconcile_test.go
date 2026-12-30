@@ -435,6 +435,25 @@ func (r *issueReconcileRig) payOwedAsTheDaemon(t *testing.T, id string) {
 	}
 }
 
+// receive hands the notification of a stored Dispatch event to the issue worker, as the intake hands
+// every Dispatch issue notification over on the task path (intake/task_issue.go handoffIssue): the
+// worker reads the workflow Dispatch shows now and takes the event's lifecycle change at its own
+// event (taskIssueQueue.reconcile). It then settles what the worker left owed.
+func (r *issueReconcileRig) receive(t *testing.T, event intake.DispatchIssue) {
+	t.Helper()
+	r.client.mu.Lock()
+	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, 1000+event.Seq)
+	r.client.mu.Unlock()
+	if err != nil || !found {
+		t.Fatalf("the stand-in Dispatch stores no event at %d of %s (%v), so there is nothing to hand to the issue worker", event.Seq, event.Key, err)
+	}
+	hint := notificationHint(t, event, raw)
+	if err := r.w.taskIssues.reconcile(t.Context(), hint); err != nil {
+		t.Fatalf("the issue worker's reconcile of %+v: %v", hint, err)
+	}
+	r.settle(t, deliveredID(event))
+}
+
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -679,114 +698,78 @@ func deliveredID(event intake.DispatchIssue) string {
 	return intake.DispatchEventID(1000 + event.Seq)
 }
 
-func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *testing.T) {
+// TestAStoppedRootsTodoResumesItAtItsEventUnlessALaterStatusChangeSupersedesIt holds a person's todo of
+// a stopped root to the issue worker, which takes every Dispatch issue notification on the task path
+// (configureTaskWorkflow, intake/task_issue.go handoffIssue). The worker takes the todo at its own
+// event, with the workflow Dispatch shows now: the todo resumes the root while Dispatch still shows
+// it at todo, and a later change of its status supersedes it (checkTaskRootAdmission,
+// TaskAdmissionSuperseded), so the root keeps its stop until its next todo. A read of the reconcile
+// before the notifications changes neither outcome. The control hands the todo's notification to the
+// worker before the later edit, where the todo must resume the root.
+func TestAStoppedRootsTodoResumesItAtItsEventUnlessALaterStatusChangeSupersedesIt(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
 	type laterEdit struct {
 		name, changed string
 		edit          func(*dispatch.IssueSummary)
+		supersedes    bool
 		stopsAgain    bool
 	}
-	type outcome struct {
-		stopped, read, got *record.Issue
-		replayed           intake.ReplayOutcome
-		closed             record.IntakeClosedHow
-	}
-	resume := func(name string, later laterEdit, reads int, givenUp, laterFirst bool) (out outcome) {
+	type outcome struct{ stopped, got *record.Issue }
+	resume := func(name string, later laterEdit, reads int, todoFirst bool) (out outcome) {
 		t.Helper()
 		if !runOrSkip(t, name, "there is no record of "+reconcileRunning+" to hold this test to", func(t *testing.T) {
 			rig := newIssueReconcileRig(t)
-			rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
-			rig.deliver(t, "backlog", rig.client.move(t, reconcileRunning, "status", backlog))
+			rig.onTheTaskPath(t)
+			rig.receive(t, rig.client.move(t, reconcileRunning, "status", backlog))
 			out.stopped = readIssue(t, rig.w.pool, reconcileRunning)
 			if out.stopped == nil || out.stopped.StoppedBy != reconcileRunning {
 				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", reconcileRunning, out.stopped)
 			}
 			moved := rig.client.move(t, reconcileRunning, "status", todo)
-			var given record.IntakeFailure
-			if givenUp {
-				given = rig.giveUp(t, moved, 11)
+			if todoFirst {
+				rig.receive(t, moved)
 			}
 			edited := rig.client.move(t, reconcileRunning, later.changed, later.edit)
-			if laterFirst {
-				rig.consume(t, edited)
-			}
-			for range reads {
+			for pass := range reads {
 				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+				rig.settle(t, fmt.Sprintf("read-%d", pass))
 			}
-			out.read = readIssue(t, rig.w.pool, reconcileRunning)
-			if !givenUp {
-				rig.deliver(t, deliveredID(moved), moved)
+			if !todoFirst {
+				rig.receive(t, moved)
 			}
-			if !laterFirst {
-				rig.deliver(t, deliveredID(edited), edited)
-			}
-			if givenUp {
-				answer, err := rig.replayAnswer(t, given, true)
-				var closed *record.IntakeGiveUpClosedError
-				switch {
-				case errors.As(err, &closed):
-					out.closed = closed.How
-				case err != nil:
-					t.Fatalf("replay give-up %d: %v", given.ID, err)
-				case len(answer.Replayed) != 1:
-					t.Fatalf("the replay of give-up %d answered %+v, want the one record replayed", given.ID, answer)
-				default:
-					out.replayed = answer.Replayed[0].Outcome
-				}
-				rig.deliver(t, "todo-under-another-id", moved)
-			}
+			rig.receive(t, edited)
 			out.got = readIssue(t, rig.w.pool, reconcileRunning)
 		}) {
 			t.FailNow()
 		}
 		return out
 	}
-	same := func(t *testing.T, what string, got, control *record.Issue) {
-		t.Helper()
-		if got.StoppedBy != control.StoppedBy || got.Generation != control.Generation || got.Phase != control.Phase || got.Status != control.Status ||
-			got.DispatchStatus != control.DispatchStatus || got.LastDispatchSeq != control.LastDispatchSeq {
-			t.Errorf("%s left %s at %s/%s generation %d, Dispatch's %s at %d, stopped by %q; "+
-				"want it as the delivery of the todo and the later edit alone leaves it, %s/%s generation %d, Dispatch's %s at %d, stopped by %q",
-				what, reconcileRunning, got.Phase, got.Status, got.Generation, got.DispatchStatus, got.LastDispatchSeq, got.StoppedBy,
-				control.Phase, control.Status, control.Generation, control.DispatchStatus, control.LastDispatchSeq, control.StoppedBy)
-		}
-	}
 	for _, later := range []laterEdit{
 		{name: "a retitle", changed: "title", edit: func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" }},
-		{name: "a person's in_progress", changed: "status", edit: func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }},
-		{name: "a person's backlog again", changed: "status", edit: backlog, stopsAgain: true},
+		{name: "a person's in_progress", changed: "status", edit: func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }, supersedes: true},
+		{name: "a person's backlog again", changed: "status", edit: backlog, supersedes: true, stopsAgain: true},
 	} {
-		control := resume("the control: the todo and "+later.name+", with no read before them", later, 0, false, false)
+		control := resume("the control: the todo's notification before "+later.name, later, 0, true)
 		if (control.got.StoppedBy != "") != later.stopsAgain || control.got.Generation != control.stopped.Generation+1 {
-			t.Fatalf("control: the person's todo and %s delivered alone left %s generation %d stopped by %q, want generation %d stopped again: %t",
+			t.Fatalf("control: the person's todo taken before %s left %s generation %d stopped by %q, want generation %d stopped again: %t; "+
+				"a todo the worker takes while Dispatch shows it resumes the root: the control cannot fail",
 				later.name, reconcileRunning, control.got.Generation, control.got.StoppedBy, control.stopped.Generation+1, later.stopsAgain)
 		}
-		for _, reads := range []int{1, 2} {
-			what := fmt.Sprintf("the todo and %s delivered after %d reads of the reconcile", later.name, reads)
-			got := resume(what, later, reads, false, false)
-			if got.read.Generation != got.stopped.Generation+1 {
-				t.Errorf("%d reads of the reconcile left %s at generation %d stopped by %q, want generation %d: the read applies the person's todo on its own event",
-					reads, reconcileRunning, got.read.Generation, got.read.StoppedBy, got.stopped.Generation+1)
+		for _, reads := range []int{0, 1, 2} {
+			what := fmt.Sprintf("the notifications of the todo and %s taken after both, with %d reads of the reconcile before them", later.name, reads)
+			got := resume(what, later, reads, false)
+			switch {
+			case later.supersedes && (got.got.StoppedBy != reconcileRunning || got.got.Generation != got.stopped.Generation):
+				t.Errorf("%s left %s at %s/%s generation %d stopped by %q; want its stop kept at generation %d: %s supersedes the todo before the worker takes it",
+					what, reconcileRunning, got.got.Phase, got.got.Status, got.got.Generation, got.got.StoppedBy, got.stopped.Generation, later.name)
+			case !later.supersedes && (got.got.StoppedBy != "" || got.got.Generation != got.stopped.Generation+1 ||
+				got.got.Phase != control.got.Phase || got.got.Status != control.got.Status):
+				t.Errorf("%s left %s at %s/%s generation %d stopped by %q; want it resumed once, as the control leaves it, %s/%s generation %d with no stop",
+					what, reconcileRunning, got.got.Phase, got.got.Status, got.got.Generation, got.got.StoppedBy,
+					control.got.Phase, control.got.Status, got.stopped.Generation+1)
 			}
-			same(t, what, got.got, control.got)
-		}
-		what := fmt.Sprintf("the todo's give-up, the give-up's reconcile, %s delivered, the todo's replay and its delivery under another id", later.name)
-		got := resume(what, later, 1, true, false)
-		same(t, what, got.got, control.got)
-		if got.replayed != intake.ReplayAlreadyApplied {
-			t.Errorf("the replay of the todo's give-up after %s answered %s, want %s: the reconcile applied the todo under its own event id",
-				later.name, got.replayed, intake.ReplayAlreadyApplied)
-		}
-		what = fmt.Sprintf("later delivery before the give-up reconcile: the todo's give-up, %s delivered, the reconcile, the todo's replay and its delivery under another id",
-			later.name)
-		got = resume(what, later, 1, true, true)
-		same(t, what, got.got, control.got)
-		if got.closed != record.IntakeApplied {
-			t.Errorf("the replay of the todo's give-up after %s's delivery and the reconcile found it closed %q and answered %q; "+
-				"want it closed as applied before the replay: the delivery of the later event settles the given-up todo first",
-				later.name, got.closed, got.replayed)
 		}
 	}
 }
@@ -824,74 +807,70 @@ func TestAListingOfARootWhoseAppliedTodoALaterStopHoldsRecordsDispatchsLaterStat
 	}
 }
 
+// TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResumesItOnce holds the
+// controller's todo as the controller writes it now, under its own session with the status_role
+// controller Dispatch marks (operatorParkRig.operatorSets), and as the issue worker takes it on the
+// task path. The daemon relays no controller's status write: it records the asker of its own write
+// only for a person (outbox.ownWrite), and its own todo resumes a stop only as the write a person
+// asked for (applyTaskLifecycle). The child is labelled as the root is: on the task path an
+// unlabelled issue reads as a stop (taskSnapshotStops).
 func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResumesItOnce(t *testing.T) {
 	t.Parallel()
 	const child = "CAPTURE-962"
-	for _, direct := range []bool{false, true} {
-		how := "through the daemon"
-		if direct {
-			how = "its own"
-		}
-		resume := func(name, key string, read bool) (stopped, got *record.Issue) {
-			t.Helper()
-			if !runOrSkip(t, name, "there is no record of "+key+" to hold this test to", func(t *testing.T) {
-				rig := newIssueReconcileRig(t)
-				rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
-				putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: reconcileRunning, Parent: new(reconcileRunning), Project: "CAPTURE",
-					Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
-					LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-				rig.client.mu.Lock()
-				rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
-					Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), LastSeq: 1})
-				rig.client.mu.Unlock()
-				rig.deliver(t, "root-backlog", rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
-				if key == child {
-					rig.deliver(t, "root-todo", rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
-				}
-				stopped = readIssue(t, rig.w.pool, key)
-				if stopped.StoppedBy != reconcileRunning {
-					t.Fatalf("premise: %s after the person's backlog of %s is stopped by %q, want %s", key, reconcileRunning, stopped.StoppedBy, reconcileRunning)
-				}
-				toTodo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
-				var todo intake.DispatchIssue
-				if direct {
-					todo = rig.client.moveWith(t, key, "status", dispatch.Actor{Kind: "session", ID: "ses-controller"}, map[string]any{"status_role": "controller"}, toTodo)
-				} else {
-					recordOwnWriteIn(t, rig.w.pool, record.OwnWriteAsker{Issue: key, ReadingSeq: stopped.LastDispatchSeq, Status: "todo",
-						Requester: claim.RoleController, Operation: "legion:set_status:" + key + ":controller-todo"})
-					todo = rig.client.moveBy(t, key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(child)}, toTodo)
-				}
-				edited := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
-				if read {
-					rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
-				}
-				rig.deliver(t, "controller-todo", todo)
-				rig.deliver(t, "person-in-progress", edited)
-				got = readIssue(t, rig.w.pool, key)
-			}) {
-				t.FailNow()
+	const how = "its own"
+	resume := func(name, key string, read bool) (stopped, got *record.Issue) {
+		t.Helper()
+		if !runOrSkip(t, name, "there is no record of "+key+" to hold this test to", func(t *testing.T) {
+			rig := newIssueReconcileRig(t)
+			rig.onTheTaskPath(t)
+			putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: reconcileRunning, Parent: new(reconcileRunning), Project: "CAPTURE",
+				Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", HandedOver: true,
+				LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			rig.client.mu.Lock()
+			rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
+				Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), HandedOver: true, LastSeq: 1})
+			rig.client.mu.Unlock()
+			rig.receive(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
+			if key == child {
+				rig.receive(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
 			}
-			return stopped, got
-		}
-		stopped, control := resume("the control: a child, the controller's todo "+how+", with no read before the events", child, false)
-		if control.StoppedBy != "" || control.Generation != stopped.Generation+1 {
-			t.Fatalf("control: the controller's todo %s and the person's in_progress delivered alone left %s generation %d stopped by %q; want generation %d with no stop",
-				how, child, control.Generation, control.StoppedBy, stopped.Generation+1)
-		}
-		_, got := resume("a child, the controller's todo "+how+", with the reconcile's read before the events", child, true)
-		if got.StoppedBy != "" || got.Generation != control.Generation || got.Phase != control.Phase || got.Status != control.Status ||
-			got.DispatchStatus != control.DispatchStatus || got.LastDispatchSeq != control.LastDispatchSeq {
-			t.Fatalf("the controller's todo %s and the person's in_progress delivered after the reconcile read them left %s at %s/%s generation %d, "+
-				"Dispatch's %s at %d, stopped by %q; want it resumed once, as their delivery alone leaves it: %s/%s generation %d, Dispatch's %s at %d",
-				how, child, got.Phase, got.Status, got.Generation, got.DispatchStatus, got.LastDispatchSeq, got.StoppedBy,
-				control.Phase, control.Status, control.Generation, control.DispatchStatus, control.LastDispatchSeq)
-		}
-		for _, read := range []bool{false, true} {
-			stopped, root := resume(fmt.Sprintf("the root, the controller's todo %s, with a read before the events: %t", how, read), reconcileRunning, read)
-			if root.StoppedBy != reconcileRunning || root.Generation != stopped.Generation {
-				t.Fatalf("the controller's todo %s of the stopped root %s, read first: %t, left it at generation %d stopped by %q; want its stop kept at generation %d",
-					how, reconcileRunning, read, root.Generation, root.StoppedBy, stopped.Generation)
+			stopped = readIssue(t, rig.w.pool, key)
+			if stopped == nil || stopped.StoppedBy != reconcileRunning {
+				t.Fatalf("premise: %s after the person's backlog of %s = %+v, want it stopped by %s", key, reconcileRunning, stopped, reconcileRunning)
 			}
+			toTodo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
+			todo := rig.client.moveWith(t, key, "status", dispatch.Actor{Kind: "session", ID: "ses-controller"}, map[string]any{"status_role": "controller"}, toTodo)
+			edited := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
+			if read {
+				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+				rig.settle(t, "read")
+			}
+			rig.receive(t, todo)
+			rig.receive(t, edited)
+			got = readIssue(t, rig.w.pool, key)
+		}) {
+			t.FailNow()
+		}
+		return stopped, got
+	}
+	stopped, control := resume("the control: a child, the controller's todo "+how+", with no read before the events", child, false)
+	if control.StoppedBy != "" || control.Generation != stopped.Generation+1 {
+		t.Fatalf("control: the controller's todo %s and the person's in_progress taken alone left %s generation %d stopped by %q; want generation %d with no stop",
+			how, child, control.Generation, control.StoppedBy, stopped.Generation+1)
+	}
+	_, got := resume("a child, the controller's todo "+how+", with the reconcile's read before the events", child, true)
+	if got.StoppedBy != "" || got.Generation != control.Generation || got.Phase != control.Phase || got.Status != control.Status ||
+		got.DispatchStatus != control.DispatchStatus || got.LastDispatchSeq != control.LastDispatchSeq {
+		t.Fatalf("the controller's todo %s and the person's in_progress taken after the reconcile read them left %s at %s/%s generation %d, "+
+			"Dispatch's %s at %d, stopped by %q; want it resumed once, as taking them alone leaves it: %s/%s generation %d, Dispatch's %s at %d",
+			how, child, got.Phase, got.Status, got.Generation, got.DispatchStatus, got.LastDispatchSeq, got.StoppedBy,
+			control.Phase, control.Status, control.Generation, control.DispatchStatus, control.LastDispatchSeq)
+	}
+	for _, read := range []bool{false, true} {
+		stopped, root := resume(fmt.Sprintf("the root, the controller's todo %s, with a read before the events: %t", how, read), reconcileRunning, read)
+		if root.StoppedBy != reconcileRunning || root.Generation != stopped.Generation {
+			t.Fatalf("the controller's todo %s of the stopped root %s, read first: %t, left it at generation %d stopped by %q; want its stop kept at generation %d",
+				how, reconcileRunning, read, root.Generation, root.StoppedBy, stopped.Generation)
 		}
 	}
 }

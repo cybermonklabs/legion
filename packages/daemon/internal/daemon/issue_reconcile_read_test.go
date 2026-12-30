@@ -170,11 +170,27 @@ func (r *issueReconcileRig) leaveUnread(t *testing.T) {
 	}
 }
 
+// levelAtWork holds the running root to what the daemon's task path leaves after a read of a listing
+// level with its status: at work, with Dispatch's in_progress still recorded at 1. The read takes from
+// a listing that is not todo only a stop or a close (applyUnseenListedStatus), and the record's
+// sequence is where the issue worker's scan of the events it has not taken starts
+// (recoverMissedTaskStop), so a read that recorded Dispatch's sequence would hide the backlog at 2
+// from the worker.
+func levelAtWork(t *testing.T, what string, got reconcileView) {
+	t.Helper()
+	working(t, what, got)
+	if got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 {
+		t.Fatalf("%s after %s = %+v, want Dispatch's in_progress still recorded at 1: a read of a level listing records no sequence", reconcileRunning, what, got)
+	}
+}
+
 // TestAReplayOfAMoveALevelReadPassedStopsNothing reads on the daemon's task path, as production does
 // (configureTaskWorkflow). There a give-up's replay of a running root's backlog stops nothing on its
 // own: the workflow takes the stop of a root that has run only with the read of its log since its
 // record (TaskRootStatusWaitsForHistory), which only the issue worker makes. So the control is the
-// read that stops the root, where no move back follows the backlog.
+// read that stops the root, where no move back follows the backlog. The last case is why the read
+// records no sequence: the worker, once the backlog's notification reaches it, still stops the root
+// at the backlog's own event (R36, recoverMissedTaskStop).
 func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -204,16 +220,32 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 			}
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 			rig.settle(t, "read")
-			atWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
+			levelAtWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 
 			if answer := rig.replayOf(t, given, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
 				t.Fatalf("the replay of the backlog's give-up answered %+v, want it applied", answer)
 			}
 			rig.settle(t, "replay")
-			atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
+			levelAtWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
 			rig.client.assertNoWrite(t)
 		})
 	}
+
+	t.Run("the issue worker takes the backlog's notification after the read", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.onTheTaskPath(t)
+		toBacklog := rig.client.move(t, reconcileRunning, "status", backlog)
+		rig.client.move(t, reconcileRunning, "status", back)
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		rig.settle(t, "read")
+		levelAtWork(t, "the reconcile's read", viewOf(t, rig.w.pool, reconcileRunning))
+		rig.receive(t, toBacklog)
+		if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.StoppedBy != reconcileRunning || got.Phase == phase.Implementing {
+			t.Fatalf("%s after the issue worker took the backlog's notification = %+v, want it stopped by itself at the backlog's own event (R36)", reconcileRunning, got)
+		}
+		rig.client.assertNoWrite(t)
+	})
 }
 
 // heldDone gives up a running root's done and the todo after it, and reads the root on the daemon's
@@ -230,6 +262,10 @@ func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 	return done
 }
 
+// TestAReplayWaitsForTheReleaseOfAHeldRow reads on the daemon's task path, as production does. That
+// path reads with no stream position for admission to wait for (reconcileTaskAdmission passes target
+// 0), so admission holds no row and no replay waits: the read records Dispatch's todo, and the replay
+// of the done it passed closes nothing.
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
 	t.Run("the control, the replay with no read before it", func(t *testing.T) {
