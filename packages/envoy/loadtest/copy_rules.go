@@ -3348,7 +3348,7 @@ var copyRules = map[string]copyTableRule{
 		Why:   "how far the server's fill of each table's stored keys has come; the copy empties those keys (copyEmptyColumns), so there no fill has begun",
 	},
 	"question_document_removals": {
-		Table:    copyRuleReplicate,
+		Table:    copyRuleOmit,
 		UUIDCols: []string{"artifact_id"},
 		PKCols:   []string{"artifact_id"},
 		Why: "the documents that are gone, by which the server's stamps tell a revision of a removed document from one whose document they do not find; " +
