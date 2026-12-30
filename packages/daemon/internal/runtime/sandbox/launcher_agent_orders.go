@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// AgentCancelTurn orders the launcher of that run to end this turn, and returns false when the turn had
-// ended already.
+// AgentCancelTurn orders the launcher of that run to end this turn, and returns false when this turn does
+// not run.
 func (r *Runtime) AgentCancelTurn(ctx context.Context, token claim.Token, podUID string, generation uint64, turn string) (bool, error) {
 	session, conversation, err := r.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderCancelTurn)
 	if err != nil {

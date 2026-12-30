@@ -1071,6 +1071,7 @@ Once the cause is fixed, `legion claims retry --claim <token>` starts a failed c
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
 
 The controller's `stop`, `retry`, `compact` and `fresh_session` each take `claim`, the agent token from `read_state`.
+In a shell of its session, `legion controller compact`, `new-conversation` and `cancel-turn` take the same token as `--claim`.
 
 For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 

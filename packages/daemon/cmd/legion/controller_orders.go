@@ -1,0 +1,178 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+// compactWait lets the daemon answer first: it waits for a compaction itself, for runtime.CompactTimeout.
+var compactWait = runtime.CompactTimeout + 30*time.Second
+
+func init() {
+	programbound.Register(&compactWait)
+}
+
+// controllerOrders are the commands that the project's controller gives an order to an agent with. Each
+// one logs in with the secret that the controller was started with.
+func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
+	return []*cobra.Command{
+		controllerOrder("cancel-turn", "end the turn that an agent is in; its conversation stays", &defaultWait, cancelTurnOrder, stdout, stderr),
+		controllerOrder("compact", "shorten the conversation of an agent that is in no turn", &compactWait, compactOrder, stdout, stderr),
+		controllerOrder("new-conversation", "start an agent that is in no turn again, in a new conversation", &defaultWait, newConversationOrder, stdout, stderr),
+		controllerOrder("replace-pod", "have the pod of an issue replaced, after its agents were asked to push their work", &defaultWait, replacePodOrder, stdout, stderr),
+	}
+}
+
+func controllerOrder(use, short string, wait *time.Duration, declare func(c *controllerCall) clicmd.Action, stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: use, Short: short, Args: clicmd.NoArguments}
+	call := &controllerCall{newOperatorCall(cmd, "", stdout, stderr)}
+	call.withWait(wait, "how long to wait for the daemon's answer; the daemon goes on with the order after it")
+	cmd.RunE = clicmd.Runs(declare(call))
+	return cmd
+}
+
+type controllerCall struct{ *operatorCall }
+
+func (c *controllerCall) agent() *string {
+	return c.flags.String("claim", "", "the agent's token, from `legion claims list` or `read_state` (required)")
+}
+
+// give logs in and sends the order that body makes of the login's grant.
+func (c *controllerCall) give(ctx context.Context, path string, body func(grant string) any, print func(io.Writer, []byte) error) int {
+	secret, err := controllerStartSecret()
+	if err != nil {
+		redact.PrintRefusal(c.stderr, c.name(), err)
+		return 1
+	}
+	daemon, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	_, answer, ok := c.request(ctx, daemon, http.MethodPost, "/legion/v1/grants", map[string]string{"secret": secret})
+	if !ok {
+		return 1
+	}
+	var login api.GrantResponse
+	if err := decodeAnswer(answer, &login); err != nil {
+		return c.printAnswer(daemon, "/legion/v1/grants", answer, func(io.Writer, []byte) error { return err })
+	}
+	return c.send(ctx, daemon, http.MethodPost, path, body(login.GrantID), print)
+}
+
+// controllerStartSecret reads the secret that this controller was started with: by legion controller
+// start, or by the daemon.
+func controllerStartSecret() (string, error) {
+	if file := os.Getenv("LEGION_CONTROLLER_SECRET_FILE"); file != "" {
+		return config.ReadSecretPointer("LEGION_CONTROLLER_SECRET_FILE", file)
+	}
+	if file := os.Getenv("LEGION_BOOT_TOKEN_FILE"); file != "" && os.Getenv("LEGION_CONTROLLER") == "1" {
+		return config.ReadSecretPointer("LEGION_BOOT_TOKEN_FILE", file)
+	}
+	return "", errors.New("only the project's controller gives this order: run it in the controller's session, " +
+		"which names its secret in LEGION_CONTROLLER_SECRET_FILE or LEGION_BOOT_TOKEN_FILE. An operator uses `legion claims`")
+}
+
+func cancelTurnOrder(c *controllerCall) clicmd.Action {
+	agent := c.agent()
+	turn := c.flags.String("turn", "", "the turn to cancel; without it the daemon refuses, and names the turn that runs")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("claim"); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/claims/cancel-turn", func(grant string) any {
+			return api.CancelTurnRequest{ClaimRequest: api.ClaimRequest{GrantID: grant, Claim: *agent}, Turn: *turn}
+		}, func(w io.Writer, answer []byte) error {
+			var cancel api.CancelTurnResponse
+			if err := decodeAnswer(answer, &cancel); err != nil {
+				return err
+			}
+			said := "cancelled turn %s\n"
+			if !cancel.Cancelled {
+				said = "turn %s does not run; nothing changed\n"
+			}
+			_, err := fmt.Fprintf(w, said, *turn)
+			return err
+		})
+	}
+}
+
+func compactOrder(c *controllerCall) clicmd.Action {
+	agent := c.agent()
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("claim"); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/claims/compact", func(grant string) any {
+			return api.ClaimRequest{GrantID: grant, Claim: *agent}
+		}, func(w io.Writer, answer []byte) error {
+			var compaction api.CompactResponse
+			err := decodeAnswer(answer, &compaction)
+			switch {
+			case err != nil:
+			case compaction.Compacted:
+				_, err = fmt.Fprintln(w, "compacted the conversation")
+			default:
+				_, err = fmt.Fprintf(w, "not compacted: %s\n", orNone(compaction.Reason))
+			}
+			return err
+		})
+	}
+}
+
+func newConversationOrder(c *controllerCall) clicmd.Action {
+	agent := c.agent()
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("claim"); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/claims/fresh-session", func(grant string) any {
+			return api.ClaimRequest{GrantID: grant, Claim: *agent}
+		}, func(w io.Writer, answer []byte) error {
+			var fresh api.FreshSessionResponse
+			err := decodeAnswer(answer, &fresh)
+			if err == nil {
+				// The daemon says here that it did not start the agent again, or not the phase.
+				_, err = fmt.Fprintln(w, cmp.Or(fresh.PhaseNotRestarted, "started the agent in a new conversation"))
+			}
+			return err
+		})
+	}
+}
+
+func replacePodOrder(c *controllerCall) clicmd.Action {
+	issue := c.flags.String("issue", "", "the key of the issue (required)")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("issue"); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/issues/pod-update", func(grant string) any {
+			return api.PodUpdateRequest{GrantID: grant, Issue: *issue}
+		}, func(w io.Writer, answer []byte) error {
+			var update api.PodUpdateResponse
+			if err := decodeAnswer(answer, &update); err != nil {
+				return err
+			}
+			said := "opened round %s: %s. Legion asks the agents to push their work, and does not check that they did before it replaces the pod\n"
+			if !update.Opened {
+				said = "round %s was open already: %s\n"
+			}
+			_, err := fmt.Fprintf(w, said, update.Round, update.Reasons)
+			return err
+		})
+	}
+}

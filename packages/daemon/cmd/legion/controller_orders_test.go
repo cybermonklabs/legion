@@ -1,0 +1,230 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+type cliOrders struct{ done bool }
+
+func (o cliOrders) OpenTurn(legionclaim.Token) string { return "turn-7" }
+
+func (o cliOrders) CancelTurn(context.Context, legionclaim.Token, uint64, string) (bool, error) {
+	return o.done, nil
+}
+
+func (o cliOrders) Compact(context.Context, legionclaim.Token, uint64, string) (bool, string, error) {
+	if o.done {
+		return true, "", nil
+	}
+	return false, "the summary failed", nil
+}
+
+// newControllersDaemon has one ready agent whose program the launcher runs, and gives this process
+// the environment of the controller that legion controller start began.
+func newControllersDaemon(t *testing.T, done bool) (*operatorDaemon, string) {
+	t.Helper()
+	d := newOperatorDaemon(t, func(opts *api.Options) {
+		opts.Controller, opts.Grants = testpg.CloneStore(t, "legion_cmd_controller"), credential.New(nil)
+		opts.AgentRun = func(legionclaim.Token, uint64) bool { return true }
+		opts.AgentOrders = cliOrders{done: done}
+		opts.RequestPodUpdate = func(context.Context, string) (api.PodUpdateResponse, error) {
+			return api.PodUpdateResponse{Round: "round-1", Reasons: "the controller asked for it", Opened: done}, nil
+		}
+	})
+	if code, _, _ := d.claims(d.spawnArgs()...); code != 0 {
+		t.Fatalf("spawn exited %d, want 0", code)
+	}
+	d.ready(architectClaim)
+	started := d.startController()
+	t.Setenv("LEGION_DAEMON_URL", d.url)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", started+"\n"))
+	return d, started
+}
+
+func (d *operatorDaemon) startController() string {
+	d.t.Helper()
+	operator := clicmd.Operator{Base: d.url, Bearer: claimsOperatorToken}
+	status, answer, err := operator.Do(d.t.Context(), http.MethodPost, "/legion/v1/controller/secret",
+		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()})
+	var minted api.ControllerSecretResponse
+	if err == nil {
+		err = json.Unmarshal(answer, &minted)
+	}
+	if err != nil || minted.Secret == "" {
+		d.t.Fatalf("the controller's secret = %d %s: %v", status, answer, err)
+	}
+	return minted.Secret
+}
+
+func runController(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code = run(context.Background(), append([]string{"legion", "controller"}, args...), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) {
+	agent := []string{"--claim", string(architectClaim)}
+	for _, tc := range []struct {
+		name string
+		done bool
+		args []string
+		path string
+		body map[string]string
+		says string
+	}{
+		{"a cancel", true, append([]string{"cancel-turn", "--turn", "turn-7"}, agent...), "/legion/v1/claims/cancel-turn",
+			map[string]string{"claim": string(architectClaim), "turn": "turn-7"}, "cancelled turn turn-7\n"},
+		{"a cancel of a turn that does not run", false, append([]string{"cancel-turn", "--turn", "turn-7"}, agent...), "/legion/v1/claims/cancel-turn",
+			map[string]string{"claim": string(architectClaim), "turn": "turn-7"}, "turn turn-7 does not run; nothing changed\n"},
+		{"a compaction", true, append([]string{"compact"}, agent...), "/legion/v1/claims/compact",
+			map[string]string{"claim": string(architectClaim)}, "compacted the conversation\n"},
+		{"a compaction that did nothing", false, append([]string{"compact"}, agent...), "/legion/v1/claims/compact",
+			map[string]string{"claim": string(architectClaim)}, "not compacted: the summary failed\n"},
+		{"a new conversation", true, append([]string{"new-conversation"}, agent...), "/legion/v1/claims/fresh-session",
+			map[string]string{"claim": string(architectClaim)}, "started the agent in a new conversation\n"},
+		{"a replacement of a pod", true, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
+			map[string]string{"issue": "LEGION-208"}, "opened round round-1: the controller asked for it. Legion asks the agents to push their work, and does not check that they did before it replaces the pod\n"},
+		{"a replacement that was asked for before", false, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
+			map[string]string{"issue": "LEGION-208"}, "round round-1 was open already: the controller asked for it\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, secret := newControllersDaemon(t, tc.done)
+
+			code, out, errb := runController(t, tc.args...)
+
+			if code != 0 || !strings.HasPrefix(out, tc.says) {
+				t.Errorf("legion controller %v = %d, stdout %q, stderr %q; want 0 and %q", tc.args, code, out, errb, tc.says)
+			}
+			if strings.Contains(out+errb, secret) {
+				t.Error("the command printed the controller's secret")
+			}
+			seen := d.requests()
+			order := seen[len(seen)-1]
+			var body map[string]string
+			if err := json.Unmarshal(order.Body, &body); err != nil {
+				t.Fatalf("the order's body is %q: %v", order.Body, err)
+			}
+			grant := body["grantId"]
+			delete(body, "grantId")
+			maps.DeleteFunc(body, func(_, value string) bool { return value == "" })
+			if order.Method != http.MethodPost || order.Path != tc.path || grant == "" || !maps.Equal(body, tc.body) || order.Authorization != "" {
+				t.Errorf("the order was %s %s with %v, a grant %t and the bearer %q; want %s with %v and a grant alone",
+					order.Method, order.Path, body, grant != "", order.Authorization, tc.path, tc.body)
+			}
+		})
+	}
+}
+
+// newAnsweringDaemon gives each order the answer that order makes.
+func newAnsweringDaemon(t *testing.T, order func() any) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/legion/v1/grants" {
+			_ = json.NewEncoder(w).Encode(api.GrantResponse{GrantID: "grant-1"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(order())
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_DAEMON_URL", server.URL)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+}
+
+// A compaction takes minutes, longer than the other orders wait for the daemon.
+func TestACompactionIsAwaitedLongerThanTheOtherOrders(t *testing.T) {
+	product := defaultWait
+	t.Cleanup(func() { defaultWait = product })
+	defaultWait = time.Second
+	ended := make(chan struct{})
+	newAnsweringDaemon(t, func() any {
+		<-ended
+		return api.CompactResponse{Compacted: true}
+	})
+
+	code, _, errb := runController(t, "cancel-turn", "--claim", string(architectClaim), "--turn", "turn-7")
+	if code != 1 || !strings.Contains(errb, "not answered within the --wait bound of 1s") {
+		t.Errorf("a cancel that got no answer = %d, stderr %q; want 1 after the wait", code, errb)
+	}
+	time.AfterFunc(2*time.Second, func() { close(ended) })
+	if code, out, errb := runController(t, "compact", "--claim", string(architectClaim)); code != 0 || out != "compacted the conversation\n" {
+		t.Errorf("a compaction that took longer = %d, stdout %q, stderr %q; want its answer", code, out, errb)
+	}
+}
+
+// The daemon answers 200 also when it stopped the agent and the new start was refused.
+func TestANewConversationThatDidNotStartIsNotCalledStarted(t *testing.T) {
+	const refused = "the agent was stopped for a fresh session, and the start of it in a new session was refused: no pod"
+	newAnsweringDaemon(t, func() any { return api.FreshSessionResponse{PhaseNotRestarted: refused} })
+
+	if code, out, errb := runController(t, "new-conversation", "--claim", string(architectClaim)); code != 0 || out != refused+"\n" {
+		t.Errorf("the order = %d, stdout %q, stderr %q; want 0 and the daemon's sentence alone, %q", code, out, errb, refused)
+	}
+}
+
+func TestACommandWithoutTheTurnToCancelNamesTheOneThatRuns(t *testing.T) {
+	newControllersDaemon(t, true)
+
+	code, _, errb := runController(t, "cancel-turn", "--claim", string(architectClaim))
+
+	if code != 1 || !strings.Contains(errb, "turn turn-7 runs now") {
+		t.Errorf("a cancel without a turn = %d, stderr %q; want 1 and the turn that runs", code, errb)
+	}
+}
+
+func TestAControllerThatWasReplacedGivesNoOrder(t *testing.T) {
+	d, _ := newControllersDaemon(t, true)
+	d.startController()
+
+	code, _, errb := runController(t, "compact", "--claim", string(architectClaim))
+
+	if code != 1 || !strings.Contains(errb, "INVALID_CONTROLLER_CAPABILITY") {
+		t.Errorf("the replaced controller's order = %d, stderr %q; want 1 with INVALID_CONTROLLER_CAPABILITY", code, errb)
+	}
+	if slices.ContainsFunc(d.requests(), func(seen legiontest.SeenRequest) bool { return seen.Path == "/legion/v1/claims/compact" }) {
+		t.Error("the order reached the daemon")
+	}
+}
+
+func TestAControllerThatTheDaemonStartedLogsInWithItsBootToken(t *testing.T) {
+	_, secret := newControllersDaemon(t, true)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", "")
+	t.Setenv("LEGION_CONTROLLER", "1")
+	t.Setenv("LEGION_BOOT_TOKEN_FILE", writeFile(t, "boot-token", secret))
+
+	if code, _, errb := runController(t, "compact", "--claim", string(architectClaim)); code != 0 {
+		t.Errorf("the order = %d, stderr %q; want 0", code, errb)
+	}
+}
+
+func TestAnAgentThatIsNotTheControllerHasNoLoginForItsOrders(t *testing.T) {
+	d, secret := newControllersDaemon(t, true)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", "")
+	t.Setenv("LEGION_BOOT_TOKEN_FILE", writeFile(t, "boot-token", secret))
+	before := len(d.requests())
+
+	code, _, errb := runController(t, "compact", "--claim", string(architectClaim))
+
+	if code != 1 || !strings.Contains(errb, "only the project's controller") {
+		t.Errorf("another agent's order = %d, stderr %q; want 1 saying that it is the controller's", code, errb)
+	}
+	if got := len(d.requests()); got != before {
+		t.Errorf("%d requests reached the daemon, want none", got-before)
+	}
+}

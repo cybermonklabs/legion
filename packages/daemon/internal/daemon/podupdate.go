@@ -1707,6 +1707,7 @@ type podOpeningStep struct {
 	opened           bool
 	held             podUpdateLimit
 	heldSet          int
+	heldNext         string
 }
 
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
@@ -1723,8 +1724,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if limit, set, held := sweep.holds(issue); held {
-		return podOpeningStep{held: limit, heldSet: set}
+	if limit, reached, held := sweep.holds(issue); held {
+		return podOpeningStep{held: limit, heldSet: reached.set, heldNext: reached.next}
 	}
 	if !controllerAskedRound(reasons) {
 		wait, unread := s.podUpdateCacheWait(ctx, issue, repository, false)

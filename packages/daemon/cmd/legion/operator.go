@@ -29,6 +29,7 @@ type operatorCall struct {
 	port                *int
 	stdout, stderr      io.Writer
 	wait                *time.Duration
+	waitUnset           *time.Duration
 	waited              time.Duration
 	until               time.Time
 	clock               callClock
@@ -46,8 +47,8 @@ func init() {
 	programbound.Register(&defaultWait)
 }
 
-func (c *operatorCall) withWait(usage string) {
-	c.wait = c.flags.Duration("wait", defaultWait, usage)
+func (c *operatorCall) withWait(unset *time.Duration, usage string) {
+	c.waitUnset, c.wait = unset, c.flags.Duration("wait", *unset, usage)
 }
 
 func (c *operatorCall) bound(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -86,7 +87,7 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 	if c.wait != nil && *c.wait > 0 {
 		c.waited = *c.wait
 		if !c.flags.Changed("wait") {
-			c.waited = programbound.Of(&defaultWait)
+			c.waited = programbound.Of(c.waitUnset)
 		}
 		c.until = c.clock.Now().Add(c.waited)
 	}
@@ -125,7 +126,7 @@ func (c *operatorCall) send(ctx context.Context, op clicmd.Operator, method, pat
 func (c *operatorCall) request(ctx context.Context, op clicmd.Operator, method, path string, body any) (int, []byte, bool) {
 	status, answer, cut, ok := c.requestCut(ctx, op, method, path, body)
 	if cut {
-		fmt.Fprintf(c.stderr, "%s: %s %s was not answered within the --wait bound of %s; the daemon goes on with it under its own deadlines. Read `legion claims list` to see where the claim stood, and ask again\n",
+		fmt.Fprintf(c.stderr, "%s: %s %s was not answered within the --wait bound of %s; the daemon goes on with it under its own deadlines. Read `read_state` (`legion claims list`) to see where the claim stands, and ask again\n",
 			c.name(), method, redact.URL(op.Base+path), c.waited)
 	}
 	return status, answer, ok
