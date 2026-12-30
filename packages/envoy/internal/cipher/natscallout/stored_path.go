@@ -19,7 +19,7 @@ import (
 // gets only what those two leave until the decision's deadline. The machine's clock counts it
 // (projectaccess.ReadContext): a context's deadline is a time of that clock, and the service's can differ.
 const (
-	memberLimit = 200 * time.Millisecond
+	memberLimit = 300 * time.Millisecond
 	pathLimit   = 200 * time.Millisecond
 	listLimit   = 200 * time.Millisecond
 )
@@ -106,7 +106,8 @@ func admitPath(ctx context.Context, deps Deps, valid answerDeadline) (sessionpat
 }
 
 // withinContact cuts what the contact leaves to whole seconds from the receipt, the moment from which loginEnd
-// counts and rounds up: counted from any later one, the login would outlast the contact by up to a second.
+// counts and rounds up: counted from any later one, the login would outlast its bound, contactMargin before the
+// contact ends, by up to a second.
 func withinContact(deps Deps, valid answerDeadline, state *people.State, asked, ends time.Time) (time.Time, error) {
 	if err := valid.right.Check(state); err != nil {
 		return time.Time{}, accessRefusal(valid.answer.Session, err)

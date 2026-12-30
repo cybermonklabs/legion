@@ -1,0 +1,14 @@
+# nats-people-question-gets-as-little-time-as-the-kept-kind: a sign-in waits 200 ms for a person's kind, so Dispatch has 100 of them to answer before the kept kind is read.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAKeptFullMemberSignsInWhileTheQuestionToDispatchStillWaits
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -19,7 +19,7 @@
+ // gets only what those two leave until the decision's deadline. The machine's clock counts it
+ // (projectaccess.ReadContext): a context's deadline is a time of that clock, and the service's can differ.
+ const (
+-	memberLimit = 300 * time.Millisecond
++	memberLimit = 200 * time.Millisecond
+ 	pathLimit   = 200 * time.Millisecond
+ 	listLimit   = 200 * time.Millisecond
+ )

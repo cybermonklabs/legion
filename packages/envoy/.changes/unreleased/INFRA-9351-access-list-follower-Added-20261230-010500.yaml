@@ -15,11 +15,13 @@ body: |-
   somebody whom the list refuses.
   Connections are cut only where `BROKER_NATS_SERVER_NAMES` is set; elsewhere they stay until their login
   ends.
-  An entry of `BROKER_SIGNIN_WORKSPACE_DOMAINS` with a label that begins with `xn--` and holds a letter
-  outside ASCII, which is no domain name, now refuses the start.
+  A `BROKER_SIGNIN_DOMAIN` that is no domain name, such as `xn--a.example` or a list, now refuses the start.
+  One word, capitals and a final dot are still taken.
   While Dispatch gives no usable answer, a login with a private or preparing project, or of a limited
-  member, ends ten minutes after the last one. The others go on, while all of Dispatch is away too, as
-  long as their token lasts: nobody gets a new one then.
+  member, ends ten minutes after the last one. The others go on. While all of Dispatch is away, a
+  trade that names a project for a person gets no new token, nor does a restricted member's machine login,
+  so such a session goes on at most until its token ends. A full member's machine login that names no
+  project still gets new tokens, for less than an hour after Dispatch's last answer about that person.
   `broker_nats_access_list_answers_total` and `broker_nats_access_list_failures_total` count how each
   question ended, and an alert on
   `time() - max(broker_nats_access_list_contact_timestamp_seconds) > 60` sees within a minute that the list

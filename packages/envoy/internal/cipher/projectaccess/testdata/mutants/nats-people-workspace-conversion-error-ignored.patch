@@ -1,16 +1,16 @@
 # nats-people-workspace-conversion-error-ignored: a domain whose conversion failed counts by what the conversion gave back beside its error.
 # package: ./internal/oidc/
-# must fail: TestADomainIsConvertedAsItWasGivenAndItsALabelsHoldASCIIAlone
+# must fail: TestADomainIsConvertedAsItWasGiven
 --- a/packages/envoy/internal/oidc/workspace_domains.go
 +++ b/packages/envoy/internal/oidc/workspace_domains.go
-@@ -22,8 +22,8 @@
- // with xn-- holds ASCII alone (UTS #46, processing step 4). idna decodes one with other letters without an
- // error, so each label is also mapped behind an a, where idna decodes none.
+@@ -20,8 +20,8 @@
+ // DomainALabels is domain as its A-labels, and whether it is a domain name. It converts domain as it was
+ // given, since Go's lower case makes a plain i of U+0130 and so names another domain.
  func DomainALabels(domain string) (string, bool) {
 -	ascii, err := idna.Lookup.ToASCII(domain)
--	return ascii, err == nil && IsDomainName(ascii) && !hasBrokenALabel(domain)
+-	return ascii, err == nil && IsDomainName(ascii)
 +	ascii, _ := idna.Lookup.ToASCII(domain)
-+	return ascii, IsDomainName(ascii) && !hasBrokenALabel(domain)
++	return ascii, IsDomainName(ascii)
  }
  
- func hasBrokenALabel(domain string) bool {
+ // DomainInLetters is ascii, a domain name as its A-labels, in its own letters, or as it stands where an A-label

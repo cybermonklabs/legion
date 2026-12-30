@@ -3,12 +3,12 @@
 # must fail: TestTheOperatorsDomainIsConvertedAsItWasGiven
 --- a/packages/envoy/internal/oidc/workspace_domains.go
 +++ b/packages/envoy/internal/oidc/workspace_domains.go
-@@ -22,7 +22,7 @@
- // with xn-- holds ASCII alone (UTS #46, processing step 4). idna decodes one with other letters without an
- // error, so each label is also mapped behind an a, where idna decodes none.
+@@ -20,7 +20,7 @@
+ // DomainALabels is domain as its A-labels, and whether it is a domain name. It converts domain as it was
+ // given, since Go's lower case makes a plain i of U+0130 and so names another domain.
  func DomainALabels(domain string) (string, bool) {
 -	ascii, err := idna.Lookup.ToASCII(domain)
 +	ascii, err := idna.Lookup.ToASCII(strings.ToLower(domain))
- 	return ascii, err == nil && IsDomainName(ascii) && !hasBrokenALabel(domain)
+ 	return ascii, err == nil && IsDomainName(ascii)
  }
  
