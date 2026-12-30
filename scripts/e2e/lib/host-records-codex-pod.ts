@@ -10,7 +10,7 @@ import { claimedRole, type Role } from "./host-records-role";
 import { type Json, Refusal, until } from "./host-records-runtime";
 import { withSomeWaiting } from "./host-records-unanswered-records";
 
-interface Mail {
+export interface Mail {
   readonly words: string;
   readonly delivery: Json;
   readonly rows: 0 | 1;
@@ -28,9 +28,9 @@ interface PodSession extends Running {
 }
 
 const SOON_SECS = 5;
-const AFTER_THE_RUN_SECS = 3_600;
+export const AFTER_THE_RUN_SECS = 3_600;
 
-function unloadThreadsAfter({ codexHome }: CodexHost, seconds: number): void {
+export function unloadThreadsAfter({ codexHome }: CodexHost, seconds: number): void {
   const config = join(codexHome, "config.toml");
   writeFileSync(config, `thread_unload_delay_secs = ${seconds}\n${readFileSync(config, "utf8")}`);
 }
@@ -54,9 +54,9 @@ async function podSession(
   return { scenarios, host, role, topic };
 }
 
-const QUEUE_LOOK_MS = 10_000;
+export const QUEUE_LOOK_MS = 10_000;
 
-function threadsThatShow(host: CodexHost, words: string): string[] {
+export function threadsThatShow(host: CodexHost, words: string): string[] {
   return shownRows(host.allRollouts(), words).map(({ rollout }) => rollout.thread);
 }
 
@@ -72,7 +72,7 @@ async function someRow(host: CodexHost, words: string): Promise<void> {
   );
 }
 
-async function shownOnce(
+export async function shownOnce(
   { scenarios, host }: Running,
   words: string,
   thread = host.thread
@@ -121,7 +121,7 @@ async function eachKind(session: PodSession, label: string): Promise<Mail[]> {
   return [...mail, { words, delivery, rows: 0, question: { id, asked, posted } }];
 }
 
-async function bringAgain(
+export async function bringAgain(
   { scenarios, host }: Running,
   mail: readonly Mail[],
   after: string
@@ -267,7 +267,7 @@ function isUnloaded(host: CodexHost, thread: string): boolean {
   );
 }
 
-function isQueued(host: CodexHost, thread: string, words: string): boolean {
+export function isQueued(host: CodexHost, thread: string, words: string): boolean {
   return codexRows(
     host,
     "queue",
