@@ -41,6 +41,7 @@
     sans-serif;
   --leading-prose: 22px;
   --spacing-indent: 28px;
+  --spacing-inline-link-padding: 6px;
   --spacing-prose-link-padding: calc((1lh - 1.25em) / 2);
 }
 
@@ -298,6 +299,7 @@
   --color-page-hair: #ddd8cf;
   --color-page-pane: #fafaf9;
   --color-page-mark: #efedea;
+  --color-page-selected: #f8f8f7;
   --color-page-guide: #e7e5e4;
   --color-page-bullet: #a8a29e;
   --color-page-question: #2563eb;
@@ -344,6 +346,7 @@
     --color-page-hair: #314158;
     --color-page-pane: #0f172b;
     --color-page-mark: #1d293d;
+    --color-page-selected: #0f172b;
     --color-page-guide: #1d293d;
     --color-page-bullet: #62748e;
     --color-page-question: #51a2ff;
@@ -393,6 +396,19 @@ label:has(input[type="radio"]) button[role="radio"],
 button[role="checkbox"][data-checkbox-alone] {
   min-width: revert-layer;
   min-height: revert-layer;
+}
+
+@media (width < 80rem) and (any-pointer: coarse) {
+  :where([data-design-inline]) {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  :where([data-design-inline="show-more"]) {
+    padding-block: var(--spacing-inline-link-padding);
+  }
 }
 
 @font-face {
