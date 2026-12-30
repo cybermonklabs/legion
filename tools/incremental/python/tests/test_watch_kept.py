@@ -166,6 +166,8 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
     monkeypatch.setattr(_c_code, "_owners", {})
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
+    monkeypatch.setattr(_stage, "_left_names", set())
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 
@@ -745,6 +747,157 @@ def test_a_library_that_was_imported_before_a_stage_is_no_change(
     assert stage(lambda: None)["files"] == ["table.txt"]
 
 
+# Each has something that `use` keeps for whoever asks again, and `ask` gets nothing of it.
+NOT_BY_NAME = {
+    "nothing": ["def ask(): return 1"],
+    "another name": ["level = [1]", "def ask(): return level[0]"],
+    "a function that calls a library": ["import os", "def ask(): return os.path.join('a', 'b')"],
+    "a class of its own": [
+        "class One:",
+        "    def get(self): return len([self])",
+        "def ask(): return One().get()",
+    ],
+    "a list that has both functions": ["def ask(): return 1", "both = [use, ask]"],
+}
+BY_NAME = {
+    "the function": ["def ask(): return use()"],
+    "another name for it": ["again = use", "def ask(): return again()"],
+    "a list that has it": ["both = [use]", "def ask(): return both[0]()"],
+    "a function in between": ["def between(): return use()", "def ask(): return between()"],
+    "a default": ["def ask(it=use): return it()"],
+    "a closure": [
+        "def outer(it):",
+        "    def ask(): return it()",
+        "    return ask",
+        "ask = outer(use)",
+    ],
+    "a text": ["def ask(): return globals()['use']()"],
+    "an attribute of a class": [
+        "class One:",
+        "    it = staticmethod(use)",
+        "    def get(self): return self.it()",
+        "class Two(One): pass",
+        "one = Two()",
+        "def ask(): return one.get()",
+    ],
+    "code that `exec` made": ["exec('def ask(): return use()')"],
+    "a function that the stage makes": [
+        "def ask():",
+        "    def inner(): return [use for _ in 'a'][0]",
+        "    return inner()()",
+    ],
+    "a generator": ["def ask(): return next(use() for _ in 'a')"],
+    "a thread": [
+        "import threading",
+        "def ask():",
+        "    one = threading.Thread(target=use)",
+        "    one.start(), one.join()",
+    ],
+}
+
+
+@pytest.mark.parametrize("way", ["a dictionary", "a cached function", "a name of the module"])
+@pytest.mark.parametrize("asks", NOT_BY_NAME)
+def test_a_stage_gets_nothing_of_what_its_code_does_not_name(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType], way: str, asks: str
+) -> None:
+    lines = [*NOT_BY_NAME[asks], "def asks_again(): return use()"]
+    tables = load(textwrap.dedent(WAYS[way]) + "\n".join(lines))
+    assert stage(tables.use)["files"] == ["table.txt"]
+    for _ in range(2):
+        record = stage(tables.ask)
+        assert (record["files"], record["earlier"]) == ([], [])
+    assert stage(tables.asks_again)["files"] == ["table.txt"]
+    assert stage(tables.ask)["files"] == []
+
+
+@pytest.mark.parametrize("way", ["a dictionary", "a cached function", "a name of the module"])
+@pytest.mark.parametrize("asks", BY_NAME)
+def test_a_stage_gets_what_its_code_leads_to(
+    stage: Finish, load: Callable[..., types.ModuleType], way: str, asks: str
+) -> None:
+    lines = [*BY_NAME[asks], "def asks_nothing(): return 1"]
+    tables = load(textwrap.dedent(WAYS[way]) + "\n".join(lines))
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.ask)["files"] == ["table.txt"]
+
+
+def test_a_stage_leaves_on_what_it_got_from_an_earlier_one(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    more = """
+        size = None
+        def takes():
+            global size
+            size = len(use())
+        def ask(): return size
+        def asks_nothing(): return 1
+        """
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    stage(tables.use)
+    assert stage(tables.takes)["files"] == ["table.txt"]
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.ask)["files"] == ["table.txt"]
+
+
+def test_what_a_stage_got_by_a_name_is_left_where_it_sets_a_variable(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SIZE", raising=False)
+    more = """
+        import os
+        def sets(): os.environ["SIZE"] = str(len(use()))
+        """
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    stage(tables.use)
+    assert stage(tables.sets)["files"] == ["table.txt"]
+    assert stage(lambda: None)["files"] == ["table.txt"]
+    monkeypatch.delenv("SIZE")
+
+
+def test_a_stage_that_is_a_cached_function_gets_all(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(WAYS["a cached function"])
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert stage(tables.use)["files"] == ["table.txt"], "Python runs none of its code again"
+
+
+def test_where_nobody_can_say_what_code_runs_a_stage_gets_all(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def ask(): return 1")
+    stage(tables.use)
+    for tool in (3, 4):
+        sys.monitoring.use_tool_id(tool, "another")
+    try:
+        assert stage(tables.ask)["files"] == ["table.txt"]
+    finally:
+        for tool in (3, 4):
+            sys.monitoring.free_tool_id(tool)
+    assert stage(tables.ask)["files"] == []
+
+
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*:DeprecationWarning")
+def test_a_stage_that_forks_gets_all(stage: Finish, load: Callable[..., types.ModuleType]) -> None:
+    more = """
+        import os
+        def ask():
+            if (child := os.fork()) == 0:
+                try:
+                    use()
+                finally:
+                    os._exit(0)
+            os.waitpid(child, 0)
+        def other(): return 1
+        """
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    stage(tables.use)
+    assert stage(tables.other)["files"] == []
+    assert stage(tables.ask)["files"] == ["table.txt"]
+
+
 def declares(root: pathlib.Path, work: Work, *files: str) -> watch.Record:
     watch.begin(str(root), str(root / ".scratch"), [str(root / name) for name in files])
     work()
@@ -889,13 +1042,13 @@ def test_each_module_is_gone_through_once_at_a_begin(
     load(WAYS["a dictionary"])
     stage(lambda: None)
     done = list[object]()
-    state = _kept._state
+    space = _kept._Walk.space
 
-    def counted(space: _kept._Space, seen: set[int]) -> list[int]:
-        done.append(space.get("__name__"))
-        return state(space, seen)
+    def counted(self: _kept._Walk, one: _kept._Space) -> _kept._State:
+        done.append(one.get("__name__"))
+        return space(self, one)
 
-    monkeypatch.setattr(_kept, "_state", counted)
+    monkeypatch.setattr(_kept._Walk, "space", counted)
     stage(lambda: None)
     load(WAYS["a class"], "later_tables")
     stage(lambda: None)

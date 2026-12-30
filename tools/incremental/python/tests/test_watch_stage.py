@@ -60,6 +60,8 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     """Does one stage after the other in this process, and gives the record of each."""
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
+    monkeypatch.setattr(_stage, "_left_names", set())
     monkeypatch.setattr(_stage, "_kept", _stage.Kept(_hooks.is_of_project))
     # Not of the C code that the tests' own libraries have.
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
@@ -1516,6 +1518,8 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
 
     def record(steps: list[tuple[str, str]]) -> dict[str, object]:
         monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+        monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
+        monkeypatch.setattr(_stage, "_left_names", set())
         monkeypatch.chdir(root)
         shutil.rmtree(place, ignore_errors=True)
         (place / "b").mkdir(parents=True)

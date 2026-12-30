@@ -6,6 +6,7 @@ objects that modules lead to are compared by their addresses. None of their own 
 
 from __future__ import annotations
 
+import collections
 import contextvars
 import functools
 import gc
@@ -18,6 +19,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 import zlib
 from collections.abc import Callable, Iterable, Mapping
 from importlib.machinery import ModuleSpec
@@ -27,6 +29,8 @@ from incremental_watch._hooks import IMPORTS, behind
 from incremental_watch._places import whole
 
 type _Space = Mapping[Any, Any]
+# The address of each name's value, and of what it leads to where that can change in its place.
+type _State = tuple[dict[str, int], dict[str, list[int]]]
 # Of each call on the way: the names of its module, the line, and the instruction.
 type _Place = tuple[tuple[int, int, int], ...]
 
@@ -38,6 +42,7 @@ _address: Callable[[object], int] = object.__hash__
 # Of a class, without the code that its own class can put there.
 _module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 _names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
+_all_of: Callable[[type], tuple[type, ...]] = type.__dict__["__mro__"].__get__
 _names_in: Callable[[types.ModuleType], _Space] = vars(types.ModuleType)["__dict__"].__get__
 _CACHED = type(functools.lru_cache(lambda: None))
 _KEEP_NOTHING = (
@@ -51,6 +56,12 @@ _LEAVES = {
 _HOST, _LIBRARY, _PROJECT, _OTHER = 1, 2, 3, 4
 _NOBODY = frozenset[int]()
 _LEADS_ON = 1 << 14  # `Py_TPFLAGS_HAVE_GC`
+_NO_NAMES = set[str]()
+# By which code gets at something that it does not name.
+_BY_ANY_NAME = frozenset(
+    "__dict__ __globals__ __import__ __subclasses__ attrgetter eval exec gc getattr getmembers"
+    " globals import_module inspect locals methodcaller modules pickle runpy vars".split()
+)
 
 
 class Kept:
@@ -59,21 +70,23 @@ class Kept:
     def __init__(self, is_of_project: Callable[[str], bool]) -> None:
         self._is_of_project = is_of_project
         self._modules: dict[int, _Space] = {}
+        self._gone: list[_Space] = []  # that were among them
         self._imported = 0
-        self._before: dict[int, list[int]] | None = {}
-        self._seen = set[int]()
+        self._known = _Known()
+        self._before: dict[int, _State] | None = {}  # None where there is too much
+        self._reach: _Reach | None = None  # for the modules as they are in `_before`
         # Of each library that looked at something: what it held then, or None while it is imported.
-        self._libraries: dict[int, tuple[_Space, list[int] | None]] = {}
+        self._libraries: dict[int, tuple[_Space, _State | None]] = {}
         self._others: dict[int, bool] = {}
         self._askers: dict[str, frozenset[int]] = {}
         # From where in the code each path was asked for; nothing where that is more than one place.
         self._places: dict[str, set[_Place]] = {}
         self._kinds: dict[int, tuple[int, _Space]] = {}
         # Of each module of the project that this stage imported: what it held at the end of that.
-        self._new: dict[int, tuple[_Space, list[int]]] = {}
+        self._new: dict[int, tuple[_Space, _State]] = {}
         self._for_imports: set[str] = set()  # the paths that were looked at for such an import
         self._thread = 0
-        self._sent: dict[int, list[int]] = {}
+        self._sent: dict[int, _State] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
 
@@ -91,9 +104,12 @@ class Kept:
         self._thread = threading.get_ident()
         spaces = self._spaces()
         if self._before is not None and not spaces.keys() <= self._before.keys():
-            new = {at: space for at, space in spaces.items() if at not in self._before}
-            self._before |= self._states(new)
-            self._forget_too_much()
+            walk = _Walk(self._known)
+            for at, space in spaces.items():
+                if at not in self._before:
+                    self._before[at] = walk.space(space)
+            self._reach = None
+            self._forget_too_much(walk)
 
     def pause(self) -> None:
         """The stage is over. The host can change variables from here on."""
@@ -121,7 +137,7 @@ class Kept:
             if kind == _LIBRARY:
                 askers.add(at)
                 if at not in self._libraries:
-                    before = None if _is_being_imported(space) else _state(space, set())
+                    before = None if _is_being_imported(space) else self._state(space)
                     self._libraries[at] = space, before
             is_for_import |= kind == _PROJECT and _is_being_imported(space)
             frame = frame.f_back
@@ -164,9 +180,9 @@ class Kept:
         space = _names_in(module)
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
             self._for_imports.add(whole(file))
-            seen = set[int]()
-            state = _state(space, seen)
-            if len(seen) < _MOST:
+            walk = _Walk(self._known)
+            state = walk.space(space)
+            if len(walk.owners) < _MOST:
                 self._new[_address(module)] = space, state
 
     def is_new(self) -> bool:
@@ -188,44 +204,88 @@ class Kept:
     def _is_other(self, at: int) -> bool:
         if at not in self._others:
             space, before = self._libraries[at]
-            self._others[at] = before is None or _state(space, set()) != before
+            self._others[at] = before is None or self._state(space) != before
         return self._others[at]
 
-    def is_something(self, variables: Iterable[str] = ()) -> bool:
-        """Whether a module holds something else than when this was asked last, or one of the
-        `variables`, which the project's own code set in this stage."""
+    def changed(self, variables: Iterable[str] = ()) -> set[str] | None:
+        """The names in the project's modules by which code gets something else than when this was
+        asked last. None where a later stage can get it by no name: there is too much to compare,
+        or one of the `variables` is another one, which the project's own code set in this stage."""
         before = self._before
         if before is None:
-            return True
-        spaces, self._seen = self._spaces(), set()
+            return None
+        spaces, walk = self._spaces(), _Walk(self._known)
         # In the order of the last time, since each thing is listed where it is found first.
-        now = self._states({at: spaces[at] for at in {**before, **spaces} if at in spaces})
+        now = {at: walk.space(spaces[at]) for at in {**before, **spaces} if at in spaces}
         self._before = now
         # What is gone holds nothing for anybody.
-        is_changed = any(
-            before.get(at) != state and not (at not in before and self._is_as_imported(at))
-            for at, state in now.items()
-        )
-        self._forget_too_much()
-        return (
-            is_changed
+        names = set[str]()
+        for at, state in now.items():
+            if at not in before and self._is_as_imported(at):
+                continue
+            names |= _names_of_change(before.get(at, ({}, {})), state)
+        if names or before.keys() != now.keys():
+            self._reach = None
+        self._known.forget(self._gone)
+        self._gone = []
+        self._forget_too_much(walk)
+        if (
+            self._before is None
             or not self._changed.isdisjoint(map(os.fsencode, variables))
             or any(self._sent.get(at) != state for at, state in _of_sent().items())
-        )
+        ):
+            return None
+        return self._reach_of_now().leads_to(names) if names else names
+
+    def _reach_of_now(self) -> _Reach:
+        if self._reach is None:
+            spaces = self._spaces()
+            self._reach = _Reach(
+                self._known, [spaces[at] for at in self._before or () if at in spaces]
+            )
+        return self._reach
+
+    def reaches(self, ran: Iterable[types.CodeType], names: set[str], own: tuple[str, ...]) -> bool:
+        """Whether this code can get what one of these names leads to. That of the host is in the
+        directories `own`. A host that only calls C code can have called anything."""
+        no_codes = (*own, *_KEEP_NOTHING)
+        codes = [code for code in ran if not code.co_filename.startswith(no_codes)]
+        if self._before is None or not codes:
+            return True
+        reach, inner = self._reach_of_now(), set[int]()
+        names = reach.leads_to(names)
+        left = list(codes)
+        while left:
+            nested = [one for one in left.pop().co_consts if type(one) is types.CodeType]
+            inner.update(map(_address, nested))
+            left += nested
+        for code in codes:
+            of = reach.of_code(code)
+            if not of.isdisjoint(names):
+                return True
+            is_made = bool(of) and code.co_filename.startswith("<")  # by `exec`
+            if (is_made or self._is_of_project(code.co_filename)) and (
+                not names.isdisjoint(code.co_names)
+                or not _BY_ANY_NAME.isdisjoint(code.co_names)
+                or not (of or _address(code) in inner)
+            ):
+                return True
+        return False
 
     def _is_as_imported(self, at: int) -> bool:
         if at not in self._new:
             return False
         space, state = self._new[at]
-        return _state(space, set()) == state
+        return self._state(space) == state
 
-    def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:
-        return {at: _state(space, self._seen) for at, space in spaces.items()}
+    def _state(self, space: _Space) -> _State:
+        """Of one module, for itself."""
+        return _Walk(self._known).space(space)
 
-    def _forget_too_much(self) -> None:
-        if len(self._seen) >= _MOST:
-            self._before = None
-            self._seen.clear()
+    def _forget_too_much(self, walk: _Walk) -> None:
+        if len(walk.owners) >= _MOST:
+            self._before = self._reach = None
+            self._known = _Known()
 
     def _spaces(self) -> dict[int, _Space]:
         """The names of the project's modules."""
@@ -236,11 +296,13 @@ class Kept:
                 for module in list(sys.modules.values())
                 if issubclass(type(module), types.ModuleType)
             ]
+            before = self._modules
             self._modules = {
                 at: space
                 for at, space in modules
                 if isinstance(file := space.get("__file__"), str) and self._is_of_project(file)
             }
+            self._gone += [space for at, space in before.items() if at not in self._modules]
         return self._modules
 
 
@@ -262,58 +324,187 @@ def _is_being_imported(space: _Space) -> bool:
     return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
 
 
-def _of_sent() -> dict[int, list[int]]:
+def _of_sent() -> dict[int, _State]:
     """The states of the classes that cloudpickle sent without their module. It knows them again,
     and fills them anew each time it takes one out. They must not live longer for this look."""
     pickles = sys.modules.get("cloudpickle.cloudpickle")
     sent: Mapping[Any, Any] = getattr(pickles, "_DYNAMIC_CLASS_TRACKER_BY_ID", {})
     classes = [one for one in list(sent.values()) if isinstance(one, type)]  # or a `TypeVar`
-    return {_address(one): _state(_names_of(one), set()) for one in classes}
+    return {_address(one): _Walk(_Known()).space(_names_of(one)) for one in classes}
 
 
 def _variables() -> dict[bytes, bytes]:
     return getattr(os.environ, "_data", {})
 
 
-def _state(space: _Space, seen: set[int]) -> list[int]:
-    """The addresses of all that it leads to and that is not in `seen` yet. They have one order as
-    long as nothing changes."""
-    module = space.get("__name__")
-    found = list[int]()
-    left = _named(space)
-    while left and len(seen) < _MOST:
-        # A package gets a name for each of its modules when that is imported.
-        left = [value for value in left if type(value) is not types.ModuleType]
-        found += map(_address, left)
-        leads_on, more = list[Any](), list[Any]()
-        for value in left:
+class _Names:
+    """The names of a module or a class with the addresses of their values, and which of these can
+    lead to something that changes in its place."""
+
+    def __init__(self, space: _Space, module: object, owner: Callable[[], object]) -> None:
+        self.owner, self.values = owner, list(map(_address, space.values()))
+        self.at: dict[str, int] = {}
+        self.leads: list[str] = []
+        self.functions: list[str] = []  # that lead on only by an attribute that somebody sets
+        for name, value in _named(space):
             kind = type(value)
-            if kind in _LEAVES or _address(value) in seen:
-                continue
-            if issubclass(kind, type) and _module_of(value) != module:
-                continue  # it is followed where it is from
-            seen.add(_address(value))
-            if issubclass(kind, type):
-                more += _named(_names_of(value))
-            elif kind is dict and ("__builtins__" in value or "__build_class__" in value):
-                pass  # the names of a module, to which each of its functions leads
-            elif issubclass(kind, logging.Filterer):
-                pass  # it leads to all others, and changes with each message
-            elif kind is _CACHED:
-                found.append(_CACHED.cache_info(value).misses)
-            elif kind is contextvars.ContextVar:
-                more.append(value.get(None))
-            elif kind.__flags__ & _LEADS_ON:
-                leads_on.append(value)
-            else:
-                found.append(_content(value))
-        left = [*gc.get_referents(*leads_on), *more]
-    return found
+            if kind is types.ModuleType:
+                continue  # a package gets a name for each of its modules when that is imported
+            self.at[name] = _address(value)
+            if kind is types.FunctionType and all(type(one) in _LEAVES for one in _of(value)):
+                self.functions.append(name)
+            elif not _is_end(value, kind, module):
+                self.leads.append(name)
+
+    def leading(self, space: _Space) -> list[tuple[str, Any]]:
+        set_there = [name for name in self.functions if space[name].__dict__]
+        return [(name, space[name]) for name in (*self.leads, *set_there)]
 
 
-def _named(space: _Space) -> list[Any]:
+class _Known:
+    """The names of modules and classes from one look to the next."""
+
+    def __init__(self) -> None:
+        self._all: dict[int, _Names] = {}
+
+    def of_module(self, space: _Space) -> _Names:
+        return self._of(_address(space), space, space.get("__name__"), lambda: space)
+
+    def of_class(self, one: type, module: object) -> _Names:
+        return self._of(_address(one), _names_of(one), module, weakref.ref(one))
+
+    def _of(self, at: int, space: _Space, module: object, owner: Callable[[], object]) -> _Names:
+        names = self._all.get(at)
+        is_same = names is not None and names.owner() is owner()
+        if names is None or not is_same or names.values != list(map(_address, space.values())):
+            names = self._all[at] = _Names(space, module, owner)
+        return names
+
+    def forget(self, spaces: Iterable[_Space]) -> None:
+        for space in spaces:
+            self._all.pop(_address(space), None)
+        self._all = {at: one for at, one in self._all.items() if one.owner() is not None}
+
+
+class _Walk:
+    """Goes from a name to all that it leads to, each thing once."""
+
+    def __init__(self, known: _Known) -> None:
+        self._known = known
+        self.owners: dict[int, str] = {}  # the first name that leads to it
+
+    def space(self, space: _Space) -> _State:
+        names, module = self._known.of_module(space), space.get("__name__")
+        leading = names.leading(space)
+        return names.at, {name: self.follow(name, value, module) for name, value in leading}
+
+    def follow(self, name: str, value: Any, module: object) -> list[int]:
+        """The addresses of what it leads to. They have one order as long as nothing changes."""
+        found, seen, left = list[int](), self.owners, [value]
+        while left and len(seen) < _MOST:
+            found += map(_address, left)
+            leads_on, more = list[Any](), list[Any]()
+            for value in left:
+                kind, at = type(value), _address(value)
+                self.meets(name, value, at)
+                if at in seen or _is_end(value, kind, module):
+                    continue
+                seen[at] = name
+                if kind is types.FunctionType:
+                    more += _of(value)
+                    more += value.__dict__.values()
+                elif issubclass(kind, type):
+                    found += self.names_of(value, module, more)
+                elif kind is _CACHED:
+                    found.append(_CACHED.cache_info(value).misses)
+                    more += vars(value).values()
+                elif kind is contextvars.ContextVar:
+                    more.append(value.get(None))
+                elif kind.__flags__ & _LEADS_ON:
+                    leads_on.append(value)
+                else:
+                    found.append(_content(value))
+            left = [*gc.get_referents(*leads_on), *more]
+            left = [value for value in left if type(value) is not types.ModuleType]
+        return found
+
+    def meets(self, name: str, value: Any, at: int) -> None: ...
+
+    def names_of(self, one: type, module: object, more: list[Any]) -> Iterable[int]:
+        names = self._known.of_class(one, module)
+        more += [value for _, value in names.leading(_names_of(one))]
+        return names.at.values()
+
+
+class _Reach(_Walk):
+    """Which name of the project's modules leads to what."""
+
+    def __init__(self, known: _Known, spaces: Iterable[_Space]) -> None:
+        super().__init__(known)
+        # For each name, what it leads to, as far as another one can be the first there.
+        self._others = collections.defaultdict[str, set[int]](set)
+        self._codes: dict[int, tuple[types.CodeType, set[str]]] = {}
+        for space in spaces:
+            for name, value in _named(space):
+                if type(value) is not types.ModuleType:
+                    self.follow(name, value, space.get("__name__"))
+
+    def meets(self, name: str, value: Any, at: int) -> None:
+        kind = type(value)
+        if kind is types.FunctionType:
+            code = value.__code__
+            self._codes.setdefault(_address(code), (code, set()))[1].add(name)
+        if kind not in _LEAVES and not issubclass(kind, logging.Filterer):
+            self._others[name].add(at)
+
+    def names_of(self, one: type, module: object, more: list[Any]) -> Iterable[int]:
+        more += [value for _, value in _named(_names_of(one))]
+        more += _all_of(one)
+        return ()
+
+    def of_code(self, code: types.CodeType) -> set[str]:
+        return self._codes.get(_address(code), (code, _NO_NAMES))[1]
+
+    def leads_to(self, names: set[str]) -> set[str]:
+        """These, and each name that leads to what one of these is the first to lead to."""
+        found, is_more = set(names), bool(names)
+        while is_more:
+            more = {
+                name
+                for name, others in self._others.items()
+                if name not in found and any(self.owners.get(one) in found for one in others)
+            }
+            found |= more
+            is_more = bool(more)
+        return found
+
+
+def _is_end(value: Any, kind: type, module: object) -> bool:
+    """Whether nothing is behind it that a stage can leave, or something that is looked at where it
+    is from."""
+    if kind in _LEAVES or issubclass(kind, logging.Filterer):
+        return True  # each logger leads to all others, and changes with each message
+    if kind is dict:  # the names of a module are followed for that one
+        return "__builtins__" in value or "__build_class__" in value
+    return issubclass(kind, type) and _module_of(value) != module
+
+
+def _of(function: types.FunctionType) -> list[Any]:
+    """What it leads to, but for its attributes."""
+    named = function.__kwdefaults__
+    values = named.values() if named else ()
+    return [*(function.__defaults__ or ()), *(function.__closure__ or ()), *values]
+
+
+def _names_of_change(before: _State, now: _State) -> set[str]:
+    (was_at, was), (at, found) = before, now
+    names = set() if was_at is at else {name for name, one in at.items() if was_at.get(name) != one}
+    return names | {name for name, one in found.items() if was.get(name) != one}
+
+
+def _named(space: _Space) -> list[tuple[str, Any]]:
     names = list(space.items())
-    return [value for name, value in names if not (isinstance(name, str) and name[:2] == "__")]
+    return [(name, value) for name, value in names if not str(name).startswith("__")]
 
 
 def _content(value: Any) -> int:
