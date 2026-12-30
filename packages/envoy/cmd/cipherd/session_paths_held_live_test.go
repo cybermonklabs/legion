@@ -36,8 +36,9 @@ type heldRead struct {
 }
 
 type silence struct {
-	begun atomic.Bool
-	asked atomic.Int64
+	begun   atomic.Bool
+	asked   atomic.Int64
+	looking atomic.Bool
 }
 
 type databaseReads struct {
@@ -97,6 +98,14 @@ func (d *databaseReads) take(statement string) *heldRead {
 	return held
 }
 
+// isALooks is whether statement is one of the looks for connections to cut, which no sign-in makes: a
+// sign-in inserts a cut, and it asks for a look at its list in a statement on the held list.
+func isALooks(statement string) bool {
+	return strings.Contains(statement, `"nats_cut_looks"`) ||
+		strings.Contains(statement, `"nats_cuts"`) && !strings.HasPrefix(statement, "insert") ||
+		strings.Contains(statement, `"session_list_looks"`) && !strings.Contains(statement, " as held")
+}
+
 func (d *databaseReads) relay(t *testing.T, databaseURL string, process int) string {
 	t.Helper()
 	address, _ := storetest.Relay(t, databaseURL, "disable", func(ctx context.Context, client, server net.Conn) { d.pass(ctx, process, client, server) })
@@ -128,9 +137,11 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 			name, rest, _ := bytes.Cut(message[5:], []byte{0})
 			statement, _, _ := bytes.Cut(rest, []byte{0})
 			statements[string(name)] = string(statement)
+			silent.looking.Store(isALooks(string(statement)))
 		case 'B':
 			_, rest, _ := bytes.Cut(message[5:], []byte{0})
 			name, _, _ := bytes.Cut(rest, []byte{0})
+			silent.looking.Store(isALooks(statements[string(name)]))
 			if read := d.take(statements[string(name)]); read != nil {
 				held.Store(read)
 			}
@@ -157,7 +168,7 @@ func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.
 			return
 		}
 		answer = append(answer, message...)
-		if message[0] == readyForQuery {
+		if message[0] == readyForQuery && !silent.looking.Swap(false) {
 			d.trips.Add(1)
 		}
 		if read := held.Load(); read != nil {
