@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,6 +33,14 @@ const (
 	issueStateSettleBudget     = 3 * time.Second
 	issueStateSettleRetryPause = 20 * time.Millisecond
 )
+
+func issueStateArms() map[string]reflect.Type {
+	arms := make(map[string]reflect.Type, len(model.IssueStatuses))
+	for _, status := range model.IssueStatuses {
+		arms[status] = reflect.TypeFor[issues.StateInput]()
+	}
+	return arms
+}
 
 func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
@@ -735,9 +745,9 @@ func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) 
 		s.StoreBodyDisplayTrees(ctx, key, bodies...)
 	}
 	for _, sweep := range planned.sweeps {
-		withdrawn := make([]model.Ask, 0, len(sweep.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(sweep.Withdrawn))
 		for _, id := range sweep.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
 	}

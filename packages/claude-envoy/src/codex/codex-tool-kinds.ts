@@ -10,7 +10,6 @@ import {
   capAgentStreamDiff,
   capAgentStreamToolText,
 } from "@legion/contracts"
-import { shellQuote } from "@legion/envoy-client/shell-quote"
 import {
   type AgentStreamToolDescriber,
   agentStreamPlan,
@@ -18,7 +17,8 @@ import {
 } from "@legion/pi-shared/agent-stream-tools"
 import { fields, firstLine, planFinished, text } from "../agent-work"
 import { rememberBoundedEntry } from "../bounded-set"
-import type { CodexFileChange, CodexTranscriptEvent } from "./codex-transcript"
+import type { CodexNestedCall } from "./codex-rows"
+import { type CodexFileChange, type CodexTranscriptEvent, commandLine } from "./codex-transcript"
 import { planOf } from "./codex-work"
 
 export const CODEX_CALLS_KEPT = 16_384
@@ -128,6 +128,19 @@ export class CodexToolFacts {
     else if (event.kind === "turn-started" && planFinished(this.#plan)) this.#plan = []
   }
 
+  nested(event: CodexNestedCall): void {
+    const { call, callId } = event
+    this.#calls.delete(callId)
+    this.#details.delete(callId)
+    rememberBoundedEntry(
+      this.#calls,
+      callId,
+      { name: call.name, namespace: call.namespace },
+      CODEX_CALLS_KEPT,
+    )
+    this.#ran(event)
+  }
+
   get(callId: string): CodexCallFacts | undefined {
     const known = this.#calls.get(callId)
     if (known === undefined) return undefined
@@ -180,16 +193,6 @@ export class CodexToolFacts {
 }
 
 const PATCH_HEADER = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/m
-
-const SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash"])
-
-function commandLine(argv: unknown): string | undefined {
-  if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) return undefined
-  const [program = "", flag, script] = argv
-  const shell = SHELLS.has(program.slice(program.lastIndexOf("/") + 1))
-  if (shell && argv.length === 3 && (flag === "-c" || flag === "-lc")) return text(script)
-  return text(argv.map(shellQuote).join(" "))
-}
 
 function execute(command: string | undefined, cwd: unknown): AgentStreamToolCallView | undefined {
   if (command === undefined) return undefined
