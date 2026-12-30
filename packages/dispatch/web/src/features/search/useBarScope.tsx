@@ -75,8 +75,9 @@ export function useBarScope(): BarScope {
         : { scope, widen: widens ? () => setScopeLevel("project") : undefined },
     context: {
       ...selectionContext(selected, address.pathname, address.search),
+      selection: "",
       issue: targets.issue ?? "",
-      issues: pageIssues,
+      issues: pageIssues.slice(0, 0),
       path: address.pathname,
       project: targets.project ?? "",
       session: pageSession,
