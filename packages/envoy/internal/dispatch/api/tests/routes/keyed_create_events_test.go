@@ -297,6 +297,10 @@ func createProofEventContract(fixture *createProofFixture) {
 	case "POST /deploys":
 		fixture.EventAbsence = "results_deploys.go: recordDeploy calls delivery.RecordDeploy; delivery/deploys.go: appendDeployWritten appends only on associated projects, and events.AppendOnProjects returns no events for the pre-request empty project set; deploy.recorded belongs to the separate RunDeployFanOut worker, which this tour does not run"
 		fixture.Before = createProofBeforeDeploy
+	case "PUT /projects/{key}/legion/fence":
+		fixture.EventAbsence = "legion/fence.go: RaiseFence writes legion_fences and commits without appending an event"
+	case "POST /issues/{key}/node-operations":
+		fixture.EventAbsence = "route_api_v2_issues_{key}_node-operations+post.go: writeNodeOperations commits what conversationnodes.Apply wrote without an append"
 	case "POST /issues/{key}/lenses":
 		fixture.EventAbsence = "reasoning_routes.go: invokeLensFrom (v2_lenses.go: invokeLensV2) calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/nodes/{id}/findings":
@@ -357,7 +361,7 @@ func createProofEventContract(fixture *createProofFixture) {
 		fixture.ExpectEvents = createProofReviewEvents(*fixture)
 	case "POST /issues", "POST /projects/{key}/legion-outages":
 		fixture.ExpectEvents = createProofIssueEvents(*fixture)
-	case "PATCH /issues/{key}", "POST /issues/{key}/status-change", "POST /issues/{key}/status-writes":
+	case "PATCH /issues/{key}", "POST /issues/{key}/status-change", "POST /issues/{key}/status-writes", "PUT /issues/{key}/state":
 		fixture.ExpectEvents = createProofStatusEvents(*fixture)
 	case "POST /issues/{key}/comments", "POST /artifacts/{id}/comments", "POST /comments/{id}/reply", "POST /comments/{id}/replies", "POST /comments/{id}/deliveries", "PATCH /comments/{id}", "PUT /comments/{id}/body", "DELETE /comments/{id}", "POST /comments/{id}/accept", "PUT /comments/{id}/state", "PUT /going-runs/{id}/reversal":
 		fixture.ExpectEvents = createProofCommentEvents(*fixture)
@@ -911,7 +915,7 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *tests
 		childStatus := func(from, to string) createProofExpectedEvent {
 			return createProofEventFields("child.status", "issue:"+parent.Key, map[string]any{"child_key": child.Key, "from": from, "to": to})
 		}
-		return func(t *testing.T, _ *httptest.ResponseRecorder, created []createProofRow) []createProofExpectedEvent {
+		build := func(t *testing.T, _ *httptest.ResponseRecorder, created []createProofRow) []createProofExpectedEvent {
 			t.Helper()
 			const rule = "Dispatch keeps a parent's status in line with its children's: a closed issue has no open issue below it."
 			author := model.Actor{Kind: "system", ID: "parent-status-rule"}
@@ -967,6 +971,15 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *tests
 				t.Fatalf("no status event list for %s", fixture.Variant)
 				return nil
 			}
+		}
+		if fixture.Route != createProofStateRoute {
+			return build
+		}
+		// This route writes every issue in one transaction and gives the project's new order once, after them.
+		return func(t *testing.T, answer *httptest.ResponseRecorder, created []createProofRow) []createProofExpectedEvent {
+			t.Helper()
+			expected := slices.DeleteFunc(build(t, answer, created), func(event createProofExpectedEvent) bool { return event.Type == "project.updated" })
+			return append(expected, order(createProofWaitingIssues(t, tour, named.Project)...))
 		}
 	}
 }

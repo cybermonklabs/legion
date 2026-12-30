@@ -302,7 +302,7 @@ func approvedCreateProofFixtures(fixtures []createProofFixture) []createProofFix
 				held.Approve(t, tour)
 				apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+held.key, map[string]any{"status": "done"}, http.StatusOK)
 				testserver.AwaitSettled(t, tour.Database, held.id)
-				body := map[string]any{"status": "todo"}
+				body, _ := createProofStatusBody(base.Route, "todo")
 				if _, marked := request.Body.(map[string]any)["write_id"]; marked {
 					body["expected_sequence"], body["write_id"] = apitest.IssueLastSeq(t, tour.Database, held.key), uuid.NewString()
 				}

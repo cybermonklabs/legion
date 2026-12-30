@@ -182,3 +182,77 @@ func nativeCreateProofFixtures() []createProofFixture {
 		},
 	}
 }
+
+// The tour of this route writes a requirement. A check also stores which requirements it serves.
+func nodeOperationCreateProofFixtures() []createProofFixture {
+	const route = "POST /api/v2/issues/{key}/node-operations"
+	check := func(requirement string) map[string]any {
+		return map[string]any{
+			"op": "create", "kind": "check", "text": "Two writes at once keep their order.", "serves": []string{requirement},
+			"fields": map[string]string{"negative_control": "Without the lock the second write comes first."},
+		}
+	}
+	request := func(tour *testserver.RouteTour, issue apitest.TourIssue, operation map[string]any) (*testserver.RouteTour, testserver.TourRequest) {
+		return tour, testserver.TourRequest{
+			Path: map[string]string{"key": issue.Key}, Body: map[string]any{"ops": []map[string]any{operation}}, As: testserver.TourPerson("alice"),
+		}
+	}
+	return []createProofFixture{
+		{
+			Route: route, Variant: "check-of-a-requirement", Status: http.StatusOK, Change: createProofChangedOperation,
+			Stores: map[string]int{"graph_nodes/check": 1, "graph_tuples/serves": 1},
+			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
+				issue := tour.Issue(t)
+				return request(tour, issue, check(createProofRequirement(t, tour, issue)))
+			},
+		},
+		{
+			Route: route, Variant: "check-that-serves-another-requirement", Status: http.StatusOK, Change: createProofChangedOperation,
+			Stores: map[string]int{"graph_tuples/serves": 1},
+			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
+				issue := tour.Issue(t)
+				first, second := createProofRequirement(t, tour, issue), createProofRequirement(t, tour, issue)
+				node := createProofOperation(t, tour, issue, check(first))
+				return request(tour, issue, map[string]any{"op": "set", "node": node, "serves": []string{first, second}})
+			},
+		},
+	}
+}
+
+// createProofRequirement writes a requirement under a message of alice and gives its address.
+func createProofRequirement(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue) string {
+	t.Helper()
+	message := apitest.DecodeBody[model.Message](t, apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost,
+		"/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "Every write keeps its order."}, http.StatusCreated))
+	return createProofOperation(t, tour, issue, map[string]any{
+		"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": "dispatch://" + issue.Key + "/message/" + message.ID,
+	})
+}
+
+// createProofOperation writes one operation on the nodes of the issue and gives the address of its node.
+func createProofOperation(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, operation map[string]any) string {
+	t.Helper()
+	answer := apitest.DecodeBody[struct {
+		Nodes []struct {
+			Address string `json:"address"`
+		} `json:"nodes"`
+	}](t, apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/node-operations",
+		map[string]any{"ops": []map[string]any{operation}}, http.StatusOK))
+	if len(answer.Nodes) != 1 {
+		t.Fatalf("one operation answered %d nodes", len(answer.Nodes))
+	}
+	return answer.Nodes[0].Address
+}
+
+func createProofChangedOperation(t *testing.T, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	body := maps.Clone(request.Body.(map[string]any))
+	operation := maps.Clone(body["ops"].([]map[string]any)[0])
+	if serves, _ := operation["serves"].([]string); operation["op"] == "set" {
+		operation["serves"] = serves[1:]
+	} else {
+		operation["text"] = "The order of two writes is the order of their commits."
+	}
+	body["ops"], request.Body = []map[string]any{operation}, body
+	return request
+}

@@ -68,6 +68,7 @@ var createProofTourTables = map[string]map[string]int{
 	"POST /issues/{key}/handoffs":                             {"handoffs": 1},
 	"POST /issues/{key}/parent-approvals":                     {"artifact_reviews": 1},
 	"POST /projects/{key}/legion-outages":                     {"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1, "comments": 1, "core_outage_items": 1, "core_outage_effects": 1},
+	"POST /issues/{key}/node-operations":                      {"graph_nodes/requirement": 1},
 	"POST /issues/{key}/lenses":                               {"graph_nodes/lens": 1, "graph_tuples/has_kind": 1},
 	"POST /issues/{key}/results":                              {"check_results": 1},
 	"POST /issues/{key}/result-carries":                       {"check_results": 1},
@@ -87,6 +88,7 @@ var createProofTourTables = map[string]map[string]int{
 	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      {"workflow_nodes": 2},
 	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": {"workflow_nodes": 2},
 	"PUT /results/{id}/supersession":                  {"check_result_supersessions": 1},
+	"PUT /projects/{key}/legion/fence":                {"legion_fences": 1},
 	"DELETE /issues/{key}/subscribers/{session_id}":   {"events": 1},
 	"DELETE /artifacts/{id}/subscribers/{session_id}": {"events": 1},
 }
@@ -148,6 +150,13 @@ func createProofFixtures(routes []core.ApiRouteForTest) []createProofFixture {
 				fixture.Acknowledgement = createProofFreshApprovalAck
 			case "POST /projects/{key}/legion-outages":
 				fixture.Change = createProofChangedOutage
+			case "POST /issues/{key}/node-operations":
+				fixture.Change = createProofChangedOperation
+			case "PUT /projects/{key}/legion/fence":
+				fixture.Change = func(_ *testing.T, request testserver.TourRequest) testserver.TourRequest {
+					request.Body = map[string]any{"epoch": 2}
+					return request
+				}
 			case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 				"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
 				fixture.Names = createProofAttestationNames
@@ -185,6 +194,7 @@ func createProofFixtures(routes []core.ApiRouteForTest) []createProofFixture {
 		}
 	}
 	fixtures = append(fixtures, nativeCreateProofFixtures()...)
+	fixtures = append(fixtures, nodeOperationCreateProofFixtures()...)
 	fixtures = append(fixtures, workflowCreateProofFixtures()...)
 	fixtures = append(fixtures, runReportCreateProofFixtures()...)
 	fixtures = append(fixtures, taskCreateProofFixtures()...)

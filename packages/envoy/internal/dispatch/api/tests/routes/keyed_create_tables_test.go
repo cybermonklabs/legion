@@ -43,7 +43,7 @@ var createProofDomain = []createProofTables{
 		"check_results", "check_result_retractions", "check_result_supersessions", "spec_check_results",
 	}},
 	{"projects and access", []string{
-		"projects", "project_access", "project_controllers", "access_groups", "access_group_members", "agent_tokens",
+		"projects", "project_access", "project_controllers", "legion_fences", "access_groups", "access_group_members", "agent_tokens",
 		"agent_read_tokens", "push_subscriptions", "priority_nodes",
 	}},
 	{"repositories and outages", []string{
@@ -106,13 +106,13 @@ var createProofAuxiliary = []createProofTables{
 	}},
 	{"the history or the revision of a change", []string{
 		"going_run_events", "going_events", "project_access_changes", "project_privacy_preparations",
-		"design_gate_changes", "design_gate_publications", "writing_check_events", "delivery_rank_*_revisions",
+		"design_gate_changes", "design_gate_publications", "writing_check_events", "delivery_rank_*_revisions", "issue_role_holder_revisions",
 	}},
 	{"a setting", []string{
 		"new_issue_settings", "issue_components", "issue_task_progress_rules", "project_rank_orders",
 	}},
 	{"bookkeeping of keys and proofs", []string{
-		"request_keys", "request_key_steps", "message_send_request_keys", "dpop_proofs", "workflow_run_report_refusals",
+		"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "message_send_request_keys", "dpop_proofs", "workflow_run_report_refusals",
 	}},
 	{"who a caller is, which its sign-in check writes on any call", []string{
 		"session_owners", "people",

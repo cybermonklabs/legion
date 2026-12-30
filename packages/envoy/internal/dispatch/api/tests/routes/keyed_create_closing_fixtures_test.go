@@ -114,7 +114,7 @@ func issueCloseCreateProofFixtures() []createProofFixture {
 	var fixtures []createProofFixture
 	for _, route := range []string{
 		"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}", "POST /api/v1/issues/{key}/status-change",
-		"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
+		"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes", createProofStateRoute,
 	} {
 		stores, marked := map[string]int{"artifact_versions": 1, "doc_updates": 1}, strings.HasSuffix(route, "/status-writes")
 		if marked {
@@ -122,8 +122,9 @@ func issueCloseCreateProofFixtures() []createProofFixture {
 		}
 		for _, move := range []struct{ variant, status string }{{"closed-with-question-block", "done"}, {"reopened-with-question-block", "todo"}} {
 			reopens := move.status == "todo"
+			body, arm := createProofStatusBody(route, move.status)
 			fixtures = append(fixtures, createProofFixture{
-				Route: route, Variant: move.variant, Status: http.StatusOK, Stores: stores,
+				Route: route, Variant: move.variant, Arm: arm, Status: http.StatusOK, Stores: stores,
 				Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 					issue := tour.Issue(t)
 					tour.QuestionBlock(t, issue)
@@ -131,7 +132,6 @@ func issueCloseCreateProofFixtures() []createProofFixture {
 						apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
 						testserver.AwaitSettled(t, tour.Database, issue.Document)
 					}
-					body := map[string]any{"status": move.status}
 					if marked {
 						body["expected_sequence"], body["write_id"] = apitest.IssueLastSeq(t, tour.Database, issue.Key), uuid.NewString()
 					}

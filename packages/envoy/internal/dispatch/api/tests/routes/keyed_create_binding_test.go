@@ -115,6 +115,8 @@ var createProofBindings = map[string][]map[string]string{
 	"going_run_steps": {{"run_id": "path:id", "kind": "=person"}},
 	"going_runs":      {{"id": "answer:id"}},
 	"graph_tuples": {
+		{"from_kind": "=check", "from_id": "created graph_nodes:id", "kind": "=serves", "to_kind": "=requirement", "to_id": "within:ops", "asserted": "=true"},
+		{"from_kind": "=check", "from_id": "within:ops", "kind": "=serves", "to_kind": "=requirement", "to_id": "within:ops", "asserted": "=true"},
 		{"from_kind": "=artifact", "from_id": "named:document", "kind": "=moved_to", "to_kind": "=lens", "to_id": "created graph_nodes:id", "asserted": "=true"},
 		{"from_kind": "=lens", "from_id": "created graph_nodes:id", "kind": "=has_kind", "to_kind": "=lens_kind", "to_id": "=pre-mortem", "asserted": "=true"},
 		{"from_kind": "=risk", "from_id": "created graph_nodes:id", "kind": "=prevented_by", "to_kind": "=block", "to_id": "within:prevented_by", "asserted": "=true"},
@@ -138,8 +140,9 @@ var createProofBindings = map[string][]map[string]string{
 	},
 	"issue_role_session_holders": {{"issue_key": "path:key", "role": "body:holders.*.role", "session": "body:holders.*.session"}},
 	"issues":                     {{"key": "answer:key"}, {"key": "answer:issue"}},
+	"legion_fences":              {{"project_key": "path:key", "epoch": "body:epoch"}},
 	"message_deliveries":         {{"message_id": "answer:id", "attempt": "=1"}, {"message_id": "created messages:id", "attempt": "=1"}, {"message_id": "path:id", "attempt": "answer:attempt"}},
-	"messages":                   {{"id": "created ask_rewrites:question_message"}, {"id": "answer:id"}, {"id": "answer:recipients.*.message.id", "broadcast_id": "answer:id"}, {"id": "event message.created:id", "target": "event message.created:target"}},
+	"messages":                   {{"id": "created ask_rewrites:question_message"}, {"id": "answer:id"}, {"id": "answer:recipients.*.message.id", "broadcast_id": "answer:id"}, {"id": "event message.created:id", "target": "event message.created:target"}, {"id": "event message.created:id", "issue_key": "path:key", "body": "body:reason"}},
 	"post_body_history":          {{"comment_id": "path:id", "body": "prior:body"}, {"message_id": "path:id", "body": "prior:body"}},
 	"priority_nodes":             {{"id": "answer:id"}},
 	"project_access":             {{"project_key": "path:key", "principal": "path:email", "principal_kind": "=person"}},
@@ -327,8 +330,8 @@ func (write createProofWrite) Values(row createProofRow, source string, event cr
 		named, _ := createProofJSONPath(write.body, path)
 		values := createProofLeaves(named)
 		for _, value := range values {
-			if ref, parsed := text.ParseRef(value, text.Origins{}); parsed {
-				values = append(values, text.TargetID(ref))
+			if _, id, parsed := createProofAddress(value); parsed {
+				values = append(values, id)
 			}
 		}
 		return values
@@ -419,6 +422,21 @@ func (write createProofWrite) bindNode(t *testing.T, row createProofRow) map[str
 	return nil
 }
 
+// createProofAddress reads the kind and the id that an address names. The address of a requirement or check node names no
+// issue, so text.ParseRef does not read it.
+func createProofAddress(address string) (kind, id string, parsed bool) {
+	if node, dispatch := strings.CutPrefix(address, "dispatch://"); dispatch {
+		if kind, id, parsed = strings.Cut(node, "/"); parsed && graphstore.IsConversationKind(kind) {
+			return kind, id, true
+		}
+	}
+	ref, parsed := text.ParseRef(address, text.Origins{})
+	if !parsed {
+		return "", "", false
+	}
+	return ref.Kind, text.TargetID(ref), true
+}
+
 func createProofAddresses(value any, kind, id string) bool {
 	switch item := value.(type) {
 	case []any:
@@ -430,8 +448,8 @@ func createProofAddresses(value any, kind, id string) bool {
 			}
 		}
 	case string:
-		ref, parsed := text.ParseRef(item, text.Origins{})
-		return parsed && ref.Kind == kind && text.TargetID(ref) == id
+		addressed, target, parsed := createProofAddress(item)
+		return parsed && addressed == kind && target == id
 	}
 	return false
 }

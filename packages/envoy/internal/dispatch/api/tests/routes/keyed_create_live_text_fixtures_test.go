@@ -195,19 +195,20 @@ func createProofUnsettledQuestion(t *testing.T, tour *testserver.RouteTour, docu
 // TestARefusedStatusWriteStoresAnUnsettledQuestionOnce has the two status-writes routes.
 func closedLiveTextCreateProofFixtures() []createProofFixture {
 	var fixtures []createProofFixture
-	for _, route := range []string{"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}", "POST /api/v1/issues/{key}/status-change"} {
+	for _, route := range []string{"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}", "POST /api/v1/issues/{key}/status-change", createProofStateRoute} {
 		for _, bySession := range []bool{false, true} {
 			variant, stores := "closed-over-an-unsettled-question", map[string]int{"asks": 1, "artifact_versions": 2, "doc_updates": 1}
 			if bySession {
 				variant, stores = variant+"-of-a-session", map[string]int{"asks": 1, "ask_followers": 1, "artifact_versions": 1, "doc_updates": 1}
 			}
 			var issue apitest.TourIssue
+			body, arm := createProofStatusBody(route, "done")
 			fixtures = append(fixtures, createProofFixture{
-				Route: route, Variant: variant, Status: http.StatusOK, Stores: stores,
+				Route: route, Variant: variant, Arm: arm, Status: http.StatusOK, Stores: stores,
 				Setup: func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 					tour := createProofLiveTour(t)
 					issue = tour.Issue(t)
-					return tour, testserver.TourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{"status": "done"}, As: testserver.TourPerson("alice")}
+					return tour, testserver.TourRequest{Path: map[string]string{"key": issue.Key}, Body: body, As: testserver.TourPerson("alice")}
 				},
 				Typed: func(t *testing.T, tour *testserver.RouteTour) {
 					createProofUnsettledQuestion(t, tour, issue.Document, bySession)

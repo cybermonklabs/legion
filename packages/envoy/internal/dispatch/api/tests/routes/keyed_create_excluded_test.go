@@ -39,12 +39,16 @@ var createProofUnchanging = map[string]bool{
 	"POST /api/v2/markdown-round-trips":                true,
 	"POST /api/v1/credential-requests/machine-lookup":  true,
 	"POST /api/v2/machine-login-lookups":               true,
+	"POST /api/v1/projects/{key}/related":              true,
+	"POST /api/v2/projects/{key}/related-searches":     true,
 }
 
 var createProofIdleSteps = map[string]bool{
 	"POST /agents/{session_id}/interrupts":                               true,
 	"DELETE /me/github-account":                                          true,
 	"PUT /members/{email}":                                               true,
+	"PATCH /me/marks: the narrowing read":                                true,
+	"PATCH /me/marks: the narrowing dismissed":                           true,
 	"PATCH /me/marks: the narrowing put back":                            true,
 	"PATCH /me/marks/{kind}/{id}: message":                               true,
 	"PATCH /me/marks/{kind}/{id}: message dismissed as the page drew it": true,
@@ -106,12 +110,20 @@ func createProofExcludedCalls(routes []core.ApiRouteForTest) []createProofFixtur
 	for index := range calls {
 		calls[index].Variant = strings.TrimSpace("creates nothing " + calls[index].Variant)
 	}
+	// Each part of the proof builds this list and takes its share, so the order has to be the same each time.
+	slices.SortFunc(calls, func(a, b createProofFixture) int {
+		return strings.Compare(a.Route+"/"+a.Variant, b.Route+"/"+b.Variant)
+	})
 	return calls
 }
 
 func createProofExcludedCall(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, call createProofFixture, request testserver.TourRequest, broker *pgxpool.Pool) {
 	t.Helper()
 	createProofQuiet(t, tour)
+	if createProofUnchanging[call.Route] {
+		// The search index takes up waiting texts at any time, and that would count as a change by the call.
+		apitest.DrainSearchItems(t, t.Context(), tour.Database)
+	}
 	sources := createProofSources(t, tour, broker, call.Stores)
 	before, digests := createProofRows(t, sources), apitest.DatabaseFingerprint(t, tour.Database)
 	answer := tour.Send(t, route, request, uuid.NewString())
@@ -160,6 +172,15 @@ func createProofChangedTables(before, after map[string]string) []string {
 	return changed
 }
 
+// createProofReply leaves bob's reply to alice in her inbox.
+func createProofReply(t *testing.T, tour *testserver.RouteTour) apitest.TourIssue {
+	t.Helper()
+	issue := tour.Issue(t)
+	root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Ready to merge?"}, "alice")
+	apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "The checks passed.", "reply_to": root.ID}, "bob")
+	return issue
+}
+
 func createProofUntouredCalls() []createProofFixture {
 	calls := []createProofFixture{
 		{
@@ -205,14 +226,23 @@ func createProofUntouredCalls() []createProofFixture {
 		calls = append(calls, createProofFixture{
 			Route: "POST /api/v1/me/inbox/" + path, Variant: "a-reply", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
-				issue := tour.Issue(t)
-				root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Ready to merge?"}, "alice")
-				apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "The checks passed.", "reply_to": root.ID}, "bob")
+				issue := createProofReply(t, tour)
 				body := map[string]any{"project": []string{tour.ProjectOf(t, issue)}, through: time.Now().UTC().Format(time.RFC3339Nano)}
 				if strings.HasSuffix(path, "-by-type") {
 					body["type"] = []string{"comment"}
 				}
 				return tour, testserver.TourRequest{Body: body, As: testserver.TourPerson("alice")}
+			},
+		})
+	}
+	for variant, set := range map[string]string{"a-reply-read": "read_through", "a-reply-dismissed": "dismissed_through"} {
+		calls = append(calls, createProofFixture{
+			Route: "PATCH /api/v2/me/marks", Variant: variant, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
+				createProofReply(t, tour)
+				return tour, testserver.TourRequest{As: testserver.TourPerson("alice"), Body: map[string]any{
+					"filter": map[string]any{"kind": []string{"reply"}}, "set": map[string]any{set: time.Now().UTC().Format(time.RFC3339Nano)},
+				}}
 			},
 		})
 	}
