@@ -39,7 +39,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
   const day = { from: at(window.from), to: at(window.to) };
   const experiments = ["exp-a", "exp-one"] as const;
-  const owners = ["acme", undefined] as const;
   const legacyCommits = ["legacy-before-window", "legacy-in-window"] as const;
 
   function routeModel(end = day.to) {
@@ -120,27 +119,14 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     },
   };
 
-  function withOwner<T>(owner: string | undefined, run: () => T): T {
-    if (owner !== undefined)
-      return withSettings({ ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: owner }, run);
-    const saved = process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER;
-    delete process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER;
-    try {
-      return run();
-    } finally {
-      if (saved !== undefined) process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER = saved;
-    }
-  }
-
   async function answer(
     model: Model,
     selected: { from: string; to: string } = window,
     experiment: string = launch,
-    key: string = project,
-    owner?: string
+    key: string = project
   ) {
     const dependencies: Pick<SurfaceDependencies, "model"> = { model };
-    const runner = withOwner(owner, () => routeRunner(routes(dependencies as SurfaceDependencies)));
+    const runner = routeRunner(routes(dependencies as SurfaceDependencies));
     const label = encodeURIComponent(`experiment:${experiment}`);
     const result = await runner.run(
       new Request(
@@ -172,7 +158,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           "SELECT count(*) AS n FROM experiment_grades WHERE registered = 1"
         )
         .get()?.n;
-      answers.push({ state, rows, ...(await answer(model, window, "exp-a", project, "acme")) });
+      answers.push({ state, rows, ...(await answer(model, window, "exp-a", project)) });
     }
     const [unread] = answers;
     expect(unread?.grades).toEqual({
@@ -194,41 +180,32 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
   });
 
-  test("the grades are the same for any repository owner setting and any experiment ID", async () => {
+  test("the grades are the same for any experiment ID", async () => {
     using model = routeModel();
     keptPreparation(model.db);
     const answers = [];
     for (const experiment of experiments)
-      for (const owner of owners)
-        answers.push({
-          experiment,
-          owner,
-          ...(await answer(model, window, experiment, project, owner)),
-        });
+      answers.push({ experiment, ...(await answer(model, window, experiment, project)) });
     const unread = await (async () => {
       using fresh = routeModel();
-      return answer(fresh, window, "exp-a", project, "acme");
+      return answer(fresh, window, "exp-a", project);
     })();
     expect(
-      answers.map(({ experiment, owner, status, sessions, grades, shown }) => ({
+      answers.map(({ experiment, status, sessions, grades, shown }) => ({
         experiment,
-        owner,
         status,
         sessions,
         grades,
         shown,
       }))
     ).toEqual(
-      experiments.flatMap((experiment) =>
-        owners.map((owner) => ({
-          experiment,
-          owner,
-          status: 200,
-          sessions: 1,
-          grades: unread.grades,
-          shown: [],
-        }))
-      )
+      experiments.map((experiment) => ({
+        experiment,
+        status: 200,
+        sessions: 1,
+        grades: unread.grades,
+        shown: [],
+      }))
     );
   });
 

@@ -465,23 +465,20 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     );
     await viaStore(standin, model(["study-a", "study-b"], readModel.db), { scope: [] });
     const alone = (id: string) =>
-      withSettings(
-        { ACTIVITY_EXPERIMENT_PROJECT: project, ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme" },
-        () => {
-          const page = withExperimentSelection(
-            readModel,
-            {
-              scope: { kind: "experiments", ids: [id] },
-              window: { from: iso(from), to: iso(to) },
-            },
-            (read) => readExperiment(readModel.db, read, { project })
-          );
-          return {
-            pulls: numbers(page.delivered),
-            grades: page.graded,
-          };
-        }
-      );
+      withSettings({ ACTIVITY_EXPERIMENT_PROJECT: project }, () => {
+        const page = withExperimentSelection(
+          readModel,
+          {
+            scope: { kind: "experiments", ids: [id] },
+            window: { from: iso(from), to: iso(to) },
+          },
+          (read) => readExperiment(readModel.db, read, { project })
+        );
+        return {
+          pulls: numbers(page.delivered),
+          grades: page.graded,
+        };
+      });
     const unread = { reason: "the selected experiment's scoped grades have not been read" };
     expect([alone("study-a"), alone("study-b")]).toEqual([
       { pulls: [1], grades: unread },
