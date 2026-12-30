@@ -195,7 +195,7 @@ func TestAMessageThatDispatchNeverJudgesReportsAWakeAtTheServersLastDelivery(t *
 		rig.requireOutcome(t, fmt.Sprintf("after delivery %d", delivered), 0, 0, 0)
 	}
 	rig.requireEnded(t, unjudgedSequence, 200)
-	rig.requireOutcome(t, "after the server's last delivery", 1, 0, 0)
+	rig.requireOutcome(t, "after the message's 200th delivery", 1, 0, 0)
 }
 
 func TestAMessageThatWaitedForDispatchOutlastsOneFailedPublish(t *testing.T) {
