@@ -849,11 +849,6 @@ func routeLayerTable() []routeLayer {
 			}
 			return s.gateDelegatedWrite(route, decoder, next)
 		}, judge: (*server).judgeDelegatedWrite},
-		// Just inside the project check, once the project the row writes is known and a
-		// credential named for another project was refused it, and outside the keyed layer, so a
-		// row that names the controller rule admits its project's controller there, or refuses
-		// a credential that lacks the row's scopes before it claims an idempotency key
-		// (gateControllerRule).
 		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
 		{applies: routeWrites, wrap: (*server).fenceDaemonWrites, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
