@@ -526,3 +526,137 @@ test("a to-do update with its change list reads as one plain line in the list's 
     await context.close();
   }
 });
+
+const LONG_TITLE = `Read ${"every note in the importer's folder ".repeat(6).trim()}`;
+
+function subagentFrames(at: number): AgentStreamFrame[] {
+  const call = (toolCallId: string, toolName: string) => ({
+    argsText: JSON.stringify({ prompt: "Read the notes" }),
+    kind: "subagent" as const,
+    startedAt: at - 30_000,
+    status: "in_progress" as const,
+    toolCallId,
+    toolName,
+    type: "tool-call" as const,
+    view: { kind: "subagent" as const, tasks: [{ title: "Read the notes" }] },
+  });
+  const ended = (toolCallId: string, toolName: string, seq: number, children: unknown[]) =>
+    ({
+      kind: "tool-result",
+      result: {
+        at: at - 10_000,
+        endedAt: at - 10_000,
+        isError: false,
+        output: "The children finished.",
+        status: "completed",
+        toolCallId,
+        toolName,
+        view: { children, kind: "subagent" },
+      },
+      seq,
+      v: 1,
+    }) as AgentStreamFrame;
+  return [
+    {
+      kind: "message",
+      message: {
+        at: at - 30_000,
+        id: "a4",
+        parts: [
+          call("agent-1", "Agent"),
+          { text: "One child reads; two more check the parser.", type: "text" },
+          call("task-1", "task"),
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    },
+    ended("agent-1", "Agent", 2, [
+      {
+        agent: "general-purpose",
+        id: "reader",
+        state: "failed",
+        title: LONG_TITLE,
+        transcriptCursor: "cursor-reader",
+      },
+    ]),
+    ended("task-1", "task", 3, [
+      { agent: "explorer", id: "parser", state: "completed", title: "Check the parser" },
+      { id: "tests", state: "incomplete", title: "Run the tests" },
+    ]),
+  ];
+}
+
+test("in a 390 px view a subagent's line keeps its state word inside the row, and a call that starts several has its own line above theirs", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: subagentFrames(Date.now()), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/agents/${session.session_id}/live`);
+    const rows = frontLiveView(page).getByTestId("agent-tool-call");
+    await expect(rows).toHaveCount(2);
+    const [one, several] = [rows.nth(0), rows.nth(1)];
+
+    const line = one.getByTestId("agent-subagent-line");
+    await expect(line).toHaveText(`${LONG_TITLE} · general-purpose · failed`);
+    await expect(one.getByTestId("agent-tool-header")).toHaveCount(0);
+    const fit = await line.evaluate((element) => {
+      const row = element.getBoundingClientRect();
+      const title = element.querySelector<HTMLElement>(".truncate");
+      const word = [...element.querySelectorAll("span")].find(
+        (span) => span.textContent === "failed"
+      );
+      const middle = (box: DOMRect | undefined) =>
+        box === undefined ? Number.NaN : (box.top + box.bottom) / 2;
+      return {
+        rowRight: row.right,
+        rowWidth: row.width,
+        sameRow: Math.abs(
+          middle(title?.getBoundingClientRect()) - middle(word?.getBoundingClientRect())
+        ),
+        titleCut: title !== null && title.scrollWidth > title.clientWidth,
+        wordRight: word?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY,
+      };
+    });
+    expect(fit.rowWidth, "the line is laid out in a narrow view").toBeLessThanOrEqual(390);
+    expect(fit.titleCut, "the long title is cut short, not wrapped").toBe(true);
+    expect(fit.sameRow, "the title and the state word sit on one line").toBeLessThan(4);
+    expect(fit.wordRight, "the state word stays inside the row").toBeLessThanOrEqual(fit.rowRight);
+    await expect(line.getByRole("button", { name: new RegExp(LONG_TITLE) })).toBeVisible();
+
+    await expect(several.getByTestId("agent-subagents-started")).toHaveText(
+      "task · started 2 subagents"
+    );
+    await expect(several.getByTestId("agent-subagent-line")).toHaveText([
+      "Check the parser · explorer · done",
+      "Run the tests · incomplete",
+    ]);
+    await expect(several.getByTestId("agent-subagent-line").getByRole("button")).toHaveCount(0);
+    await several.getByTestId("agent-tool-result-toggle").click();
+    await expect(several.getByTestId("agent-tool-result")).toHaveText("The children finished.");
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
