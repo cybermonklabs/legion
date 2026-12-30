@@ -306,6 +306,65 @@ func TestAReplacementOverAnAnchoredAlarmHoldsTheLaneUntilItsSpanIsCovered(t *tes
 	}
 }
 
+func TestStatusWarningWaitsForExactAbsenceAndReceiptCoverage(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	base := w.at
+	cutoff := base.Add(3 * time.Minute)
+	const epoch = 101
+	l := laneObservationsOn(t, w.pool, bus.DispatchCICopiesPosition, ciStreamReading{
+		epoch: epoch, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+		firstSeq: 1, lastSeq: 5, ackFloor: 5, quiet: true,
+	})
+	l.watch(base, time.Time{})
+	l.apply(5, base)
+	w.status(w.sha, 100, "success", base.Add(time.Second))
+	if unionMarked(w, w.sha) {
+		t.Fatal("control: the status has a lane gap warning before any observation")
+	}
+
+	l.reading.quiet, l.reading.lastSeq = false, 8
+	l.reading.deliveries = []ciDelivery{
+		{seq: 5, consumerSeq: 1, published: base},
+		{seq: 8, consumerSeq: 2, published: cutoff},
+	}
+	// The broker returned no exact absence result for either skipped copy.
+	l.reading.confirmedAbsent = []uint64{}
+	l.watch(cutoff, time.Time{})
+	gaps := l.gaps(epoch)
+	if len(gaps) != 1 || gaps[0].kind() != "6..7 delivery_gap_absence_unconfirmed" || gaps[0].proved {
+		t.Fatalf("control: the watch recorded %+v, want one unresolved observation for copies 6..7", gaps)
+	}
+	if end := l.hold(); end == nil || !end.Equal(cutoff) || !unionMarked(w, w.sha) {
+		t.Fatalf("control: the unresolved observation set the cutoff to %v and warning to %t, want cutoff %s and a warning",
+			end, unionMarked(w, w.sha), cutoff)
+	}
+
+	earlier := cutoff.Add(-time.Minute)
+	l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, reason)
+		values ($1, 6, 7, $2, $3, false, 'metadata_prefix')`, epoch, base, earlier)
+	l.cover(epoch, 6, 7, base, cutoff.Add(time.Minute))
+	requireWarning := func(label string) {
+		t.Helper()
+		if end := l.hold(); end == nil || !end.Equal(cutoff) || !unionMarked(w, w.sha) {
+			t.Errorf("%s: lane cutoff %v and warning %t, want cutoff %s and a warning", label, end, unionMarked(w, w.sha), cutoff)
+		}
+	}
+	requireWarning("receipt coverage with no absence proof")
+
+	l.insertProof(epoch+1, 6, 7, base, earlier)
+	l.cover(epoch+1, 6, 7, base, cutoff.Add(time.Minute))
+	requireWarning("proof in another epoch")
+
+	l.insertProof(epoch, 6, 6, base, earlier)
+	requireWarning("proof of only copy 6")
+
+	l.insertProof(epoch, 7, 7, base, earlier)
+	if end := l.hold(); end != nil || unionMarked(w, w.sha) {
+		t.Errorf("both copies proved absent and covered: lane cutoff %v and warning %t, want neither", end, unionMarked(w, w.sha))
+	}
+}
+
 // BND-1 (design r8 4.8), with this release's reading of the copy lane: a replaced durable's guarded
 // span ends at the stream's second read (ruleNow), taken after the durable's, also when the reading
 // proves loss from deliveries. The lane hold is ruleNow, a status of an open head known between the

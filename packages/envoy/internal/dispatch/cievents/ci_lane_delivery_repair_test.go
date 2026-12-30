@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -295,22 +293,9 @@ func TestAnUnprovedRangeWhoseGateFailsGetsNoStageOneRead(t *testing.T) {
 	}
 }
 
-// TestAProvedRangeWhoseCopyPositionIsShortReadsOnlyItsOwnReceiptsUntilTheGatePasses pins R-7a
-// (design r8 4.7, N9 in 2.5.4): a proved work range whose applied gate fails reads the receipts of
-// its own copies and nothing else, and never finishes. The work row (copy epoch, 11, 12, retained
-// through 30) is observed more than the receipt TTL ago and has a delivery proof of 11..12. The copy
-// stream holds copies 15..30 and loses none. The copy durable acknowledged every one (floor 30)
-// with its declared configuration and no delivery limit. The copy position of that durable has
-// last_applied_seq 29, so the gate fails. Debts at raw 5 and raw 12. Want: the first pass sends one
-// GitHub object read, claims the debt at 12 and not the one at 5, and leaves the row ready with
-// after_* at the start. A second pass, whose stage-1 page is empty past observed + TTL, reads
-// nothing and leaves the row ready. Once the position reaches 30, the gated scan from copy 1 reads
-// the debt at 5, and the next pass finishes the row.
-// Red on PR-α: no stage 1, so the first pass reads nothing.
-// Mutants: no stage 1 (0 reads; fails); the gate reads the floor alone, r7's "floor 30: scan" (the
-// first pass reads both debts; fails); stage 1 pages from copy 1, not c.first (the first pass also
-// reads the debt at 5; fails); stage 1 finishes a range by the gated scan's rule (the second pass
-// finishes it; fails).
+// A short applied position leaves the proved range open after its own receipt
+// is read. Once the position reaches its watermark, the ordinary scan can
+// finish the range. The older receipt needs its own work range in both cases.
 func TestAProvedRangeWhoseCopyPositionIsShortReadsOnlyItsOwnReceiptsUntilTheGatePasses(t *testing.T) {
 	t.Parallel()
 	rig := newLaneRepairRig(t)
@@ -347,36 +332,27 @@ func TestAProvedRangeWhoseCopyPositionIsShortReadsOnlyItsOwnReceiptsUntilTheGate
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the pass once the position reached 30: %v", err)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Errorf("once the position reached 30 the repair sent %d GitHub object reads in all, want 2: the gated scan reads the debt at 5", got)
+	if got := rig.reads.Load(); got != 1 {
+		t.Errorf("after the position reached 30, the repair sent %d object reads in all, want one", got)
 	}
-	if got := laneRepairClaimed(t, rig.pool, "early-5"); got == 0 {
-		t.Errorf("once the position reached 30 the gated scan left the debt at 5 unclaimed")
-	}
-	if r := rig.row(11, 12); r.phase != "ready" {
-		t.Errorf("after the gated scan that read the debt at 5 the work row is %+v, want ready: its page held a debt", r)
-	}
-	if err := rig.pass(t.Context()); err != nil {
-		t.Fatalf("the pass after the gated scan's read: %v", err)
+	if got := laneRepairClaimed(t, rig.pool, "early-5"); got != 0 {
+		t.Errorf("the ordinary scan claimed the receipt at 5 through %d, outside its range", got)
 	}
 	if r := rig.row(11, 12); r.phase != "finished" {
-		t.Errorf("the gated scan of an empty page past observed + TTL left the work row at %+v, want finished", r)
+		t.Errorf("the ordinary scan left the range at %+v, want finished", r)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Errorf("the repair sent %d GitHub object reads in all, want 2", got)
+
+	proofRepairWork(rig, 5, 5, 5, time.Now().UTC().Add(time.Hour))
+	if err := rig.pass(t.Context()); err != nil {
+		t.Fatalf("the pass with a work range for copy 5: %v", err)
+	}
+	if got := rig.reads.Load(); got != 2 || laneRepairClaimed(t, rig.pool, "early-5") == 0 {
+		t.Errorf("after a work range covered copy 5, the repair sent %d object reads in all, want two and a claim at 5", got)
 	}
 }
 
-// TestAProvedRangeWhoseCopyDurableHasADeliveryLimitReadsItsOwnReceiptsInStageOne pins R-7b
-// (design r8 4.7): the applied gate needs a copy durable with no delivery limit, so a proved range
-// whose durable has one takes stage 1 even when the floor and the position reach the watermark. As
-// in R-7a, but the copy position's last_applied_seq is 30 and the copy durable's MaxDeliver is 5.
-// The copy stream loses no copy. Want: the pass reads the debt at 12 once, not the one at 5, and
-// leaves the row ready with after_* at the start. Control: with the limit lifted, the next pass's
-// gated scan reads the debt at 5, so the limit alone held the gate.
-// Red on PR-α: no stage 1, so the pass reads nothing.
-// Mutants: no stage 1 (0 reads; fails); the gate ignores MaxDeliver (the first pass's gated scan
-// reads both debts; fails).
+// A delivery limit keeps an otherwise applied range on the proved scan. The
+// proved scan can read the range's receipt but cannot finish the range.
 func TestAProvedRangeWhoseCopyDurableHasADeliveryLimitReadsItsOwnReceiptsInStageOne(t *testing.T) {
 	t.Parallel()
 	rig := newLaneRepairRig(t)
@@ -386,7 +362,7 @@ func TestAProvedRangeWhoseCopyDurableHasADeliveryLimitReadsItsOwnReceiptsInStage
 	proofRepairPosition(rig, 30, durable.Created)
 	proofRepairMaxDeliver(rig, 5)
 	proofRepairProve(t, rig.pool, rig.epoch, 11, 12, rig.from)
-	proofRepairWork(rig, 11, 12, 30, time.Now().UTC().Add(time.Hour))
+	proofRepairWork(rig, 11, 12, 30, time.Now().UTC().Add(-contracts.GitHubCIReceiptTTL-time.Hour))
 
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the pass under a delivery limit: %v", err)
@@ -403,16 +379,22 @@ func TestAProvedRangeWhoseCopyDurableHasADeliveryLimitReadsItsOwnReceiptsInStage
 	if r := rig.row(11, 12); r.phase != "ready" || r.after != (lossPosition{}) {
 		t.Errorf("under a delivery limit the pass left the work row at %+v, want ready with after_* at the start", r)
 	}
+	if err := rig.pass(t.Context()); err != nil {
+		t.Fatalf("the second pass under a delivery limit: %v", err)
+	}
+	if r := rig.row(11, 12); r.phase != "ready" {
+		t.Errorf("the second pass under a delivery limit left the range at %+v, want ready", r)
+	}
 
 	proofRepairMaxDeliver(rig, -1)
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the pass with the limit lifted: %v", err)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Errorf("control: with the limit lifted the repair sent %d GitHub object reads in all, want 2 (the gated scan reads the debt at 5), or the fixture proves nothing", got)
+	if r := rig.row(11, 12); r.phase != "finished" {
+		t.Errorf("control: once the delivery limit lifted, the range was %+v, want finished", r)
 	}
-	if got := laneRepairClaimed(t, rig.pool, "early-5"); got == 0 {
-		t.Errorf("control: with the limit lifted the gated scan left the debt at 5 unclaimed")
+	if got := rig.reads.Load(); got != 1 || laneRepairClaimed(t, rig.pool, "early-5") != 0 {
+		t.Errorf("after the delivery limit lifted, the repair sent %d object reads in all or claimed copy 5, want one read and no claim at 5", got)
 	}
 }
 
@@ -665,86 +647,83 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 	})
 }
 
-// TestAProvedRangeTheStreamStillSpansWaitsUnderPRAlphaAndIsReadAfterRollForward pins X-2′ (design
-// r8 4.6, the D-2 restore path): a proved work range whose span the copy stream still covers
-// (stream.FirstSeq <= last) waits under PR-α's repair, and #14165′'s repair reads and finishes it.
-// The copy stream holds copies 15 and 18. Copies 16 and 17 left it by a purge of their own subject,
-// since the declared copy stream denies message deletes, so its first sequence stays 15. A delivery
-// proof of 16..17, the work row 16..17 (retained through 17) observed more than the receipt TTL
-// ago, and a debt at raw 16. Want: recoverPrefixes on the pending cursors with proved cleared,
-// which is PR-α's repair with no proved gate, reads nothing and leaves the row waiting with its
-// debt unclaimed. Then the real pass reads the debt at 16 once, and the next pass, whose page the
-// claim emptied, finishes the row: delayed, not wrong.
-// Red on PR-α: lossCursor has no proved field; PR-α's pass skips the range while the stream spans
-// it, so the real pass reads nothing.
-// Mutant: proved ranges wait for the stream's first copy too (`!c.proved &&` dropped: the real pass
-// reads nothing; fails).
-func TestAProvedRangeTheStreamStillSpansWaitsUnderPRAlphaAndIsReadAfterRollForward(t *testing.T) {
+// A delivery proof can narrow a repair to the proved range after the stream
+// passes it. It does not pay for a GitHub request while main would still wait.
+func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 	t.Parallel()
-	rig := newLaneRepairRig(t)
-	ctx := t.Context()
-	rig.receive(laneRepairDebt{checkRun: 96, delivery: "proved-16", rawSeq: 16})
-	rerequested := cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.check_run.rerequested"
-	for _, c := range []struct {
-		seq     uint64
-		subject string
-	}{{15, laneRepairCopyTopic}, {16, rerequested}, {17, rerequested}, {18, laneRepairCopyTopic}} {
-		if ack, err := rig.js.Publish(c.subject, []byte("copy")); err != nil || ack.Sequence != c.seq {
-			t.Fatalf("store copy %d: %v, %v", c.seq, ack, err)
-		}
-	}
-	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Subject: rerequested}); err != nil {
-		t.Fatalf("remove copies 16 and 17: %v", err)
-	}
-	stream, err := rig.client.CIStreamInfo(ctx, cievidence.CopiesStream)
-	if err != nil || stream.FirstSeq != 15 || stream.LastSeq != 18 {
-		t.Fatalf("the copy stream is at %+v (%v), want first sequence 15 and last 18", stream, err)
-	}
-	if info, err := rig.js.StreamInfo(cievidence.CopiesStream); err != nil || info.State.Msgs != 2 {
-		t.Fatalf("the copy stream holds %+v (%v), want copies 15 and 18 alone", info, err)
-	}
-	proofRepairProve(t, rig.pool, rig.epoch, 16, 17, rig.from)
-	proofRepairWork(rig, 16, 17, 17, time.Now().UTC().Add(-contracts.GitHubCIReceiptTTL-time.Hour))
+	for _, tc := range []struct {
+		name      string
+		watermark int64
+	}{
+		{"end_of_range", 17},
+		{"short_apply", 18},
+		{"short_stream", 19},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLaneRepairRig(t)
+			rig.receive(laneRepairDebt{checkRun: 96, delivery: "proved-16", rawSeq: 16})
+			rerequested := cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.check_run.rerequested"
+			for _, copy := range []struct {
+				seq     uint64
+				subject string
+			}{{15, laneRepairCopyTopic}, {16, rerequested}, {17, rerequested}, {18, laneRepairCopyTopic}} {
+				if ack, err := rig.js.Publish(copy.subject, []byte("copy")); err != nil || ack.Sequence != copy.seq {
+					t.Fatalf("store copy %d: %v, %v", copy.seq, ack, err)
+				}
+			}
+			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Subject: rerequested}); err != nil {
+				t.Fatalf("remove copies 16 and 17: %v", err)
+			}
+			stream, err := rig.client.CIStreamInfo(t.Context(), cievidence.CopiesStream)
+			if err != nil || stream.FirstSeq != 15 || stream.LastSeq != 18 {
+				t.Fatalf("copy stream = %+v (%v), want first 15 and last 18", stream, err)
+			}
+			info, err := rig.js.StreamInfo(cievidence.CopiesStream)
+			if err != nil || info.State.Msgs != 2 {
+				t.Fatalf("copy stream = %+v (%v), want copies 15 and 18 alone", info, err)
+			}
+			proofRepairProve(t, rig.pool, rig.epoch, 16, 17, rig.from)
+			proofRepairWork(rig, 16, 17, tc.watermark, time.Now().UTC().Add(time.Hour))
+			cursors := laneRepairCursors(t, rig.pool)
+			if len(cursors) != 1 || !cursors[0].proved {
+				t.Fatalf("work ranges = %+v, want the proved range 16..17", cursors)
+			}
+			if err := rig.pass(t.Context()); err != nil {
+				t.Fatalf("repair while copy 15 is retained: %v", err)
+			}
+			if got := rig.requests.Load(); got != 0 {
+				t.Errorf("repair with copy 15 still retained sent %d GitHub requests, want 0", got)
+			}
+			if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
+				t.Errorf("repair with copy 15 still retained claimed the debt through %d, want no claim", got)
+			}
+			if row := rig.row(16, 17); row.phase != "ready" || row.coveredEpoch != rig.receipts || row.covered == nil {
+				t.Errorf("proved range while copy 15 is retained = %+v, want recorded receipt coverage", row)
+			}
 
-	cursors := laneRepairCursors(t, rig.pool)
-	if len(cursors) != 1 || cursors[0].first != 16 || !cursors[0].proved {
-		t.Fatalf("the pending work rows are %+v, want the proved row 16..17", cursors)
-	}
-	cursors[0].proved = false
-	if err := rig.step.recoverPrefixes(githubreads.WithBudget(ctx, CIRepairReadsPerPass), cursors, stream, lossReceiptScanLimit,
-		rig.step.readsPerPass(), map[lanerepair.Object]bool{}, false); err != nil {
-		t.Fatalf("the repair with no proved gate: %v", err)
-	}
-	if got := rig.reads.Load(); got != 0 {
-		t.Errorf("the repair with no proved gate sent %d GitHub object reads while the stream spans the range, want none", got)
-	}
-	if r := rig.row(16, 17); r.phase != "waiting" || r.after != (lossPosition{}) {
-		t.Errorf("the repair with no proved gate left the work row at %+v, want it waiting at the start", r)
-	}
-	if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
-		t.Errorf("the repair with no proved gate claimed the debt at 16 through %d", got)
-	}
-
-	if err := rig.pass(ctx); err != nil {
-		t.Fatalf("the pass with the proved gate: %v", err)
-	}
-	if got := rig.reads.Load(); got != 1 {
-		t.Errorf("the pass with the proved gate sent %d GitHub object reads, want the one of the debt at 16", got)
-	}
-	if got := laneRepairClaimed(t, rig.pool, "proved-16"); got == 0 {
-		t.Errorf("the pass with the proved gate left the debt at 16 unclaimed")
-	}
-	if r := rig.row(16, 17); r.phase != "ready" {
-		t.Errorf("after the pass that read the debt at 16 the work row is %+v, want ready: its page held a debt", r)
-	}
-	if err := rig.pass(ctx); err != nil {
-		t.Fatalf("the pass after the read: %v", err)
-	}
-	if r := rig.row(16, 17); r.phase != "finished" {
-		t.Errorf("the pass of an empty page past observed + TTL left the work row at %+v, want finished", r)
-	}
-	if got := rig.reads.Load(); got != 1 {
-		t.Errorf("the repair sent %d GitHub object reads in all, want 1", got)
+			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 18}); err != nil {
+				t.Fatalf("remove copy 15: %v", err)
+			}
+			if tc.watermark == 19 {
+				if err := rig.pass(t.Context()); err != nil {
+					t.Fatalf("repair while the stream is short of the watermark: %v", err)
+				}
+				if got := rig.requests.Load(); got != 0 {
+					t.Errorf("repair with last copy 18 and watermark 19 sent %d GitHub requests, want 0", got)
+				}
+				if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
+					t.Errorf("repair before the watermark claimed the debt through %d, want no claim", got)
+				}
+				proofRepairStore(rig, 19, 19)
+			}
+			if err := rig.pass(t.Context()); err != nil {
+				t.Fatalf("repair after the stream passed the range: %v", err)
+			}
+			if got := rig.reads.Load(); got != 1 || laneRepairClaimed(t, rig.pool, "proved-16") == 0 {
+				t.Errorf("repair after the stream passed the range sent %d object reads, want one read and a claim", got)
+			}
+		})
 	}
 }
 
@@ -850,9 +829,8 @@ func TestAStageOneUpdateBehindAHeldRangeFailsAtTheRoleDefaultAndChangesNothing(t
 // durable holds the stream's copies 15..30 unacknowledged. Retained through the stream's last
 // sequence 30, as this release's intake writes a tail, the applied gate fails (the durable's floor
 // is below 30), so the pass sends no GitHub object read, claims no debt and does not finish the
-// row. The control is the same tail retained through its own end 12, as the parent wrote it: the
-// gate passes at once (retained_through <= last_seq) and the gated scan reads the debt at 5,
-// outside the range, while the copies are still unacknowledged.
+// row. The control keeps the same tail through its own end at 12. That range
+// can read its own receipt while the later copies are unacknowledged.
 // Red on the parent: none in this package, since the gate is PR-α's; the parent's intake wrote the
 // tail through 12, which TestOnlyADeliveryProofIsRetainedThroughItsOwnLastCopy pins.
 func TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate(t *testing.T) {
@@ -893,8 +871,8 @@ func TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate(t *tes
 			switch {
 			case !tc.reads && (reads != 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0 || laneRepairClaimed(t, rig.pool, "tail-12") != 0):
 				t.Errorf("the pass sent %d GitHub object reads or claimed a debt for a tail whose copies another reader holds, want none", reads)
-			case tc.reads && (reads == 0 || laneRepairClaimed(t, rig.pool, "early-5") == 0):
-				t.Errorf("control: the pass sent %d GitHub object reads and left the debt at 5 unclaimed, want the gated scan to read it, or this test reads nothing", reads)
+			case tc.reads && (reads != 1 || laneRepairClaimed(t, rig.pool, "tail-12") == 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0):
+				t.Errorf("control: the pass sent %d GitHub object reads, want one for copy 12 and no claim at copy 5", reads)
 			}
 			if r := rig.row(11, 12); !tc.reads && (r.phase != "ready" || r.after != (lossPosition{})) {
 				t.Errorf("the tail's work row is %+v after the pass, want it ready at the start: the gate stopped it", r)

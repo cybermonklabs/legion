@@ -112,13 +112,14 @@ Roll Dispatch before the listener: a Dispatch of an earlier release decodes `rec
 The gate compares the activation's database time with the copy stream's time of the range's earliest copy, so activate after the roll has finished, not while it runs.
 While the roll runs, a Dispatch process of an earlier release reads a status's freshness from its last message, so it could project a merge-window pass on a status GitHub created before a lane gap, at the same gap end this release reads; this release marks its own views (`lane_gap_rule`) and refuses an unmarked view while the head holds a status known before the live gap end, so no such pass is served and this release's views are never refused for it, at the cost of one re-read of a head for each earlier-release view of it that an earlier process wrote.
 A receipt stored in `ENVOY_CI_RECEIPTS` before an operator replaces that stream is gone, and a copy stored while `ENVOY_CI_COPIES` is replaced can land with only a receipt that names the stream it replaced, so turn the copies off and suspend the lane before replacing either stream, and activate it again afterwards ([CI lane](/legion/dispatch/server/ci-lane/), "The evidence record").
-A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
-a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
+When the lane releases a gap, a context with no receipt in it stops reading `status_before_lane_gap`.
+A context with an unanswered receipt reads `ci_copy_not_applied` until the repair answers it.
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
 A measured legacy gap with no recorded reason keeps its own `gap_to` until one covered range of its epoch contains the whole gap.
 For measured gaps with a recorded reason, covered ranges of the same stream epoch can jointly release their copies.
+A copy in `delivery_gap_absence_unconfirmed` also needs a durable proof of that copy in the same epoch. Receipt coverage alone leaves its warning open.
 The per-copy cutoff rule below applies only to those rows.
-Each held copy holds the lane until the earliest `gap_to` among the rows that name it, so a later observation of a copy with a later end does not move the lane gap later.
+Each held copy uses the earliest `gap_to` of the rows that still hold it.
 The intake records a gap's extent for each loss its copy durable's deliveries prove, each quiet tail and each jump's span, and the purge command records the extent of what it removes.
 A gap recorded for a stream re-created under the intake, for a replaced `dispatch-ci` that does not deliver from the stream's first copy, for a message left unworked past the stream's age limit that names no first unacknowledged copy, and every unmeasured gap row a build before this one wrote with none, has an unknown extent and holds the lane until a full backfill of each head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 A replaced `dispatch-ci` that delivers from the stream's first copy guards the copies after the fetched position: its gap clears once the covered ranges of its epoch hold that span, and at once when the span is empty.
@@ -135,15 +136,16 @@ It sends object requests one at a time under the existing reconcile lease.
 Before it reads or writes the copy lane, the pass takes the lane as its writer ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane"), and while a writer of a later release holds the lane the pass ends with an error and writes nothing.
 A pass takes at most 8 loss ranges, the least recently checked first, and moves each range it visits to the back of that order, also one it passes by because the stream still holds its copies or its receipts are not ready, so such ranges keep no later range out of a pass.
 The durable cursor of each range resumes unfinished work; it stays open for late receipts during the coverage window.
-A range of the copy stream waits until the stream holds none of its copies, unless the union of the durable's proofs contains it (`ci_loss_proved`): such a range names copies no consumer will apply.
-The pass reads a range's receipts from the stream's first sequence only once the copy intake has applied every copy after the range through its `retained_through`, or the stream holds none of them any more, as the copy durable and the stored position show ("What a covered range proves").
-Where that gate fails for a proved range, as for a range that an earlier observation recorded with a later `retained_through`, the pass reads only the receipts of the range's own copies, under the range's authority (stage 1).
+Before sending a GitHub request, the pass waits for the copy stream's first sequence to pass the range and for the last sequence to reach the range's `retained_through`.
+It can record receipt coverage for a proved range while those requests wait.
+The ordinary scan waits for the copy intake to apply through `retained_through`, or for the stream to pass that sequence too.
+While the applied position is short, a range wholly contained in the durable's proofs can read its own receipts in stage 1.
 Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
-Stage 1 never finishes a range and never moves the range's other cursor (`after_raw`, `after_receipt`, `after_guid`): only the read from the stream's first sequence, once the gate passes, finishes it.
+Only the ordinary scan can finish the range. It resumes at `after_raw`, `after_receipt`, and `after_guid`.
 A pass that paged a range before a later pass moved it back to `waiting` changes nothing of it, even where another pass made it ready again at the same cursor.
 Stage one saves its cursor under the copy-lane lock while its writer generation still matches.
-A claim of a receipt holds only while the range the pass paged it for is still ready under the bound the pass paged with: the claim takes that range's row for share, so a range moved back meanwhile makes the claim wait, and then claim nothing.
-On the dedicated copy stream, a range can claim a receipt that names a sequence below its first copy, since a receipt names only a lower bound of its copy's sequence.
+A claim holds only for a receipt inside the range that authorized it and while that range is ready under the bound the pass read.
+The claim takes the range's row for share. If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
 
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; a commit status whose receipt names its version from the first page of the commit's REST status list, and any other commit status, or one that page does not hold, by repository, commit and context through GraphQL.

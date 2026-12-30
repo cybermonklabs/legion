@@ -649,8 +649,7 @@ func TestTheRearmRaisesAPurgeCapturedInTheSamePass(t *testing.T) {
 // transaction; connection 1's claim of the aged debt at copy 12 under 10..14's authority waits on
 // connection 2's backend, and once the re-arm commits it claims nothing. The overlapping range
 // 12..20, still ready, does not authorize the claim made under 10..14; a claim under 12..20's own
-// authority takes the debt. On the dedicated copy stream a debt at copy 5, below 12..20's first
-// copy, is allowed under that authority too.
+// authority takes the debt. The same authority cannot claim the debt at copy 5.
 // Mutant: the authorizing range read without for share (the claim does not wait and claims under
 // a range the re-arm moved; fails).
 func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
@@ -727,11 +726,11 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 	if got := laneRepairClaimed(t, pool, "aged-12"); got != 20 {
 		t.Errorf("the debt at copy 12 is claimed through %d, want 20", got)
 	}
-	if answer := claim(step, below, 20, lossAuthority{id: overlapping, earliest: t0}); answer.err != nil || !answer.claimed {
-		t.Errorf("a claim of the debt at copy 5, below 12..20's first copy, on the dedicated copy stream answered %+v; want the claim", answer)
+	if answer := claim(step, below, 20, lossAuthority{id: overlapping, earliest: t0}); answer.err != nil || answer.claimed {
+		t.Errorf("a claim of the debt at copy 5 under the range 12..20 answered %+v, want no claim", answer)
 	}
-	if got := laneRepairClaimed(t, pool, "below-first-5"); got != 20 {
-		t.Errorf("the debt at copy 5 is claimed through %d, want 20", got)
+	if got := laneRepairClaimed(t, pool, "below-first-5"); got != 0 {
+		t.Errorf("the debt at copy 5 is claimed through %d, want no claim", got)
 	}
 }
 
