@@ -24,7 +24,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, MD_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -121,7 +121,9 @@ function setViewport(width: number): void {
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
+      matches:
+        (query === COMPACT_VIEWPORT_QUERY && width < 1280) ||
+        (query === MD_VIEWPORT_QUERY && width >= 768),
       media: query,
       onchange: null,
       removeEventListener: () => {},
@@ -271,6 +273,25 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     expect(crumb?.parentElement?.className).toContain("md:overflow-hidden");
     await user.click(search);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("the issue page beside the rail starts its header row with the project, not a Search control", async () => {
+  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const details = await screen.findByTestId("issue-details-control");
+    const row = details.parentElement;
+    expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
+    expect(row?.querySelector('[aria-label="Open navigation"]')).toBeNull();
+    expect(row?.firstElementChild?.textContent?.startsWith("CORE")).toBe(true);
   } finally {
     for (const read of outlineReads) read.mockRestore();
   }
