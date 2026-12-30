@@ -19,10 +19,11 @@ import (
 const (
 	repositoryBranchStaleAfter = time.Hour
 	repositoryBranchRetryAfter = 2 * WindowReconcileInterval
-	repositoryBranchPassLimit  = 45 * time.Second
+	repositoryBranchReadsLimit = 45 * time.Second
 	repositoryBranchReadLimit  = 25 * time.Second
 	repositoryBranchWriteLimit = 15 * time.Second
 	repositoryBranchDelayLimit = 5 * time.Second
+	repositoryCorrectionsLimit = 30 * time.Second
 )
 
 const repositoryBranchCorrectionBatch = 500
@@ -37,7 +38,7 @@ const repositoryBranchesQuery = `
 		union
 		select lower(repo) from delivery_pull_requests where issue_key is not null
 	)
-	select repositories.repo, read.due from repositories
+	select repositories.repo from repositories
 	cross join lateral (
 		select exists (
 			select from (select key, default_repo from projects union select project_key, repo from issues) n(project, repo)
@@ -46,71 +47,93 @@ const repositoryBranchesQuery = `
 	) id
 	left join repository_default_branches b using (repo)
 	left join repository_default_branch_read_retries retry using (repo)
-	cross join lateral (
-		select (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing)
-			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due
-	) read
-	where (read.due or b.corrections_after is not null)
+	where (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing)
+		and (retry.retry_at is null or retry.retry_at <= statement_timestamp())
 		and ($2::text = '' or repositories.repo = $2)
-	order by read.due desc, coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
+	order by coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
 
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
-// due a read, or whose finished pull requests are still owed the answer of a changed default branch.
-// It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
-// last wait that it stores. A repository with no recorded id goes first until it fails, and then the
-// one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read. A newer record of the branch by another process ends the wait of a failed
-// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
-// the pass is over, only its first repository stores that wait: the end of the pass says nothing
-// about a later one, which keeps its place, so no repository can be the first of every pass and none
-// loses its turn to the ones before it.
+// due a read, and then over those whose finished pull requests are still owed the answer of a changed
+// default branch.
 //
-// The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
-// its wait holds them back. Where one of them fails, the next pass tries it again.
+// The reads last at most repositoryBranchReadsLimit, and at most repositoryBranchDelayLimit more for
+// the last wait that they store. A repository with no recorded id goes first until it fails, and then
+// the one that has waited longest. One whose read fails, or the write of what that read answered,
+// waits before its next read. A newer record of the branch by another process ends the wait of a
+// failed read, since the App then sees the repository, and leaves that of a failed write. Where the
+// time of the reads is over, only their first repository stores that wait: the end of that time says
+// nothing about a later one, which keeps its place, so no repository can be the first of every pass
+// and none loses its turn to the ones before it.
+//
+// The corrections need no answer of GitHub and have repositoryCorrectionsLimit of their own, so
+// neither a failed read, nor its wait, nor reads that use up their time hold them back. Where one of
+// them fails, the next pass tries it again, and their order is random so that failing ones cannot
+// keep the others out.
 func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
 	return refreshRepositoryBranches(ctx, pool, broker, client, "")
 }
 
 func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
-	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
+	reads, cancel := context.WithTimeout(ctx, repositoryBranchReadsLimit)
 	defer cancel()
-	return refreshRepositoryBranchesIn(ctx, pass, pool, broker, client, repository)
+	return refreshRepositoryBranchesIn(ctx, reads, pool, broker, client, repository)
 }
 
-func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
-	pass = githubrate.WithCaller(pass, "repository_branches")
-	rows, err := pool.Query(pass, repositoryBranchesQuery, repositoryBranchStaleAfter, repository)
+func refreshRepositoryBranchesIn(ctx, reads context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
+	failed := readRepositoryBranches(ctx, githubrate.WithCaller(reads, "repository_branches"), pool, broker, client, repository)
+	corrections, cancel := context.WithTimeout(ctx, repositoryCorrectionsLimit)
+	defer cancel()
+	return errors.Join(failed, correctOwedRepositories(corrections, pool, broker, repository))
+}
+
+func readRepositoryBranches(ctx, reads context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
+	due, err := queryRepositories(reads, pool, repositoryBranchesQuery, repositoryBranchStaleAfter, repository)
 	if err != nil {
-		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
-	}
-	repositories, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
-		Repo    string
-		ReadDue bool
-	}])
-	if err != nil {
-		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
+		return fmt.Errorf("list the repositories whose default branch is due a read: %w", err)
 	}
 	var failures []error
-	for i, due := range repositories {
-		if err := pass.Err(); err != nil {
+	for i, repo := range due {
+		if err := reads.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if due.ReadDue {
-			retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, due.Repo)
-			if err != nil && !cannotSeeRepository(err) {
+		retry, err := recordRepositoryFromGitHub(reads, pool, broker, client, repo)
+		if err != nil && !cannotSeeRepository(err) {
+			failures = append(failures, err)
+		}
+		if err != nil && ctx.Err() == nil && (i == 0 || reads.Err() == nil) {
+			if err := delayRepositoryRead(ctx, pool, repo, retry); err != nil {
 				failures = append(failures, err)
 			}
-			if err != nil && ctx.Err() == nil && (i == 0 || pass.Err() == nil) {
-				if err := delayRepositoryRead(ctx, pool, due.Repo, retry); err != nil {
-					failures = append(failures, err)
-				}
-			}
-		}
-		if err := correctFinalizedPullRequests(pass, pool, broker, due.Repo); err != nil {
-			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func correctOwedRepositories(ctx context.Context, pool *store.Pool, broker *events.Broker, repository string) error {
+	if broker == nil {
+		return nil
+	}
+	owed, err := queryRepositories(ctx, pool, `select repo from repository_default_branches
+		where corrections_after is not null and ($1::text = '' or repo = $1) order by random()`, repository)
+	if err != nil {
+		return fmt.Errorf("list the repositories that owe corrections: %w", err)
+	}
+	var failures []error
+	for _, repo := range owed {
+		if ctx.Err() != nil {
+			break
+		}
+		failures = append(failures, correctFinalizedPullRequests(ctx, pool, broker, repo))
+	}
+	return errors.Join(failures...)
+}
+
+func queryRepositories(ctx context.Context, pool *store.Pool, query string, args ...any) ([]string, error) {
+	rows, err := pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 type repositoryRetry struct {
@@ -285,17 +308,9 @@ func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *even
 }
 
 func correctFinalizedPullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string) error {
-	if broker == nil {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(ctx, repositoryBranchWriteLimit)
 	defer cancel()
-	var owed bool
-	if err := pool.QueryRow(ctx, `select exists (select from repository_default_branches
-		where repo = lower($1) and corrections_after is not null)`, repo).Scan(&owed); err != nil {
-		return fmt.Errorf("read whether %s owes corrections: %w", repo, err)
-	}
-	for batches := 0; owed; batches++ {
+	for batches, owed := 0, true; owed; batches++ {
 		if err := inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) (corrected []model.Event, err error) {
 			corrected, owed, err = correctFinalizedBatch(ctx, tx, broker, repo)
 			return corrected, err
