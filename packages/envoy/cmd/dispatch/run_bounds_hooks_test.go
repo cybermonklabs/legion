@@ -47,6 +47,9 @@ const (
 	// for the agent: they act for each run the agent claims.
 	runBoundsAgentKeepEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_KEEP_PER_RUN"
 	runBoundsAgentHoldEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_HOLD_GOROUTINE"
+	// runBoundsAgentPanicEnv names words: the agent panics at the first decision of each run it
+	// claims whose words hold them, in the goroutine that works the run (c21's panics).
+	runBoundsAgentPanicEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_PANIC"
 )
 
 // The processes whose leak lines runBoundsLeakLine names.
@@ -79,9 +82,10 @@ func init() {
 func agentRunBoundsHooks() {
 	keep, _ := strconv.Atoi(parentSetting(runBoundsAgentKeepEnv))
 	hold := parentSetting(runBoundsAgentHoldEnv) == "1"
-	if keep > 0 || hold {
+	panicking := parentSetting(runBoundsAgentPanicEnv)
+	if keep > 0 || hold || panicking != "" {
 		wrapAgentWireForTest = func(wire goingagent.Wire) goingagent.Wire {
-			return claimHooks{Wire: wire, keep: keep, hold: hold}
+			return &claimHooks{Wire: wire, keep: keep, hold: hold, panicking: panicking, panics: map[string]bool{}}
 		}
 	}
 	if parentSetting(runBoundsLeaksEnv) == "1" {
@@ -90,19 +94,42 @@ func agentRunBoundsHooks() {
 }
 
 // claimHooks keeps bytes or holds a goroutine for each run the agent claims
-// (runBoundsAgentKeepEnv, runBoundsAgentHoldEnv).
+// (runBoundsAgentKeepEnv, runBoundsAgentHoldEnv), and panics at the first decision of each claimed
+// run whose words hold panicking (runBoundsAgentPanicEnv).
 type claimHooks struct {
 	goingagent.Wire
-	keep int
-	hold bool
+	keep      int
+	hold      bool
+	panicking string
+
+	mu     sync.Mutex
+	panics map[string]bool
 }
 
-func (w claimHooks) Claim(ctx context.Context, request agentwire.ClaimRequest) (agentwire.ClaimAnswer, error) {
+func (w *claimHooks) Claim(ctx context.Context, request agentwire.ClaimRequest) (agentwire.ClaimAnswer, error) {
 	answer, err := w.Wire.Claim(ctx, request)
 	if err == nil && answer.Run != nil {
 		keepForRun(w.keep, w.hold)
+		if w.panicking != "" && strings.Contains(answer.Run.Words, w.panicking) {
+			w.mu.Lock()
+			w.panics[answer.Run.ID] = true
+			w.mu.Unlock()
+		}
 	}
 	return answer, err
+}
+
+func (w *claimHooks) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+	if request.Kind == agentwire.KindDecision {
+		w.mu.Lock()
+		panics := w.panics[request.Run]
+		delete(w.panics, request.Run)
+		w.mu.Unlock()
+		if panics {
+			panic("run bounds test: the planned panic of run " + request.Run)
+		}
+	}
+	return w.Wire.Call(ctx, request)
 }
 
 // keepForRun keeps keep bytes for as long as the process lives, and with hold starts a goroutine

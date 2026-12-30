@@ -13,12 +13,13 @@ import (
 
 // The soak of c21.
 const (
-	// soakRuns is the runs of the soak, and soakWarm the runs before it that fill the caches the
-	// runs fill.
+	// soakRuns is the runs of the soak that end with a plan that waits, and soakWarm those of the
+	// runs before it that fill the caches the runs fill; the runs of the other cases go beside
+	// them (soakSchedule).
 	soakRuns = 1000
 	soakWarm = 40
-	// soakPerRun is the most the server's live heap may grow for each run of the soak, each of
-	// which leaves a plan waiting for its person.
+	// soakPerRun is the most the server's live heap may grow for each plan that waits at the
+	// soak's end, so for each run of the soak.
 	soakPerRun = 1 << 10
 	// soakAhead is the runs each person holds queued or working while the soak feeds the server:
 	// under the 20 a person may queue.
@@ -71,22 +72,31 @@ func soakControls(t *testing.T) []string {
 }
 
 // TestBackgroundRunsHoldNoMemory: finished runs and waiting plans stay within the heap and
-// goroutine bounds (check c21, in its form of version 85). The server's agent process plans 1,000
-// Deep runs of 4 people, its run places kept full (runServer.feed), and each run ends with a plan
-// that waits for its person. After 40 runs like them have filled the caches the runs fill, the
-// live heap of the server, and that of its agent, grows by less than 1 KiB for each run of the
-// soak, which is also less than 1 KiB for each of the 1,000 plans that wait at its end; and
-// goleak, run inside each of them against the goroutines it ran before the soak, finds none beyond
-// them, so the waiting plans hold no goroutine and the goroutines come back to their count at the
-// start. The agent is the one process the server started for the whole test, so no restart of it
-// gave back what the runs held.
+// goroutine bounds (check c21, in its form of version 85 with E7's cases). The server's agent
+// process works Deep runs of 4 people, its run places kept full (soakDriver), until 1,000 of them
+// end with a plan that waits for its person. Beside them, each person's runs go through the other
+// cases of soakSchedule: a plan the person approves, which writes its change and ends the run
+// done, then a follow-up of that run whose plan waits; a run the person stops while its first
+// decision is in flight; a run that spends the model calls of its level and stops at that bound
+// of R10; a run that reads a spec of about 1 MiB, the most one read answers; a run that loses its
+// lease, is claimed again and waits; and a run at whose first decision the agent panics, which
+// fails. Each run ends as its case says. After 40 plans of runs like them have filled the caches
+// the runs fill, the live heap of the server, and that of its agent, grows by less than 1 KiB for
+// each of the 1,000 plans that wait at the soak's end, so by less than 1 KiB for each run of it;
+// and goleak, run inside each of them against the goroutines it ran before the soak, finds none
+// beyond them, so the ended runs and waiting plans hold no goroutine and the goroutines come back
+// to their count at the start. The agent is the one process the server started for the whole
+// test, so no restart of it gave back what the runs held, and its panics did not end it.
 func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
-	env := append([]string{runBoundsLeaksEnv + "=1", "GODEBUG=memprofilerate=" + strconv.Itoa(soakProfileRate)}, soakControls(t)...)
+	env := append([]string{runBoundsLeaksEnv + "=1", "GODEBUG=memprofilerate=" + strconv.Itoa(soakProfileRate),
+		runBoundsAgentPanicEnv + "=" + soakPanicWords}, soakControls(t)...)
 	s := startRunServer(t, runSeed{issues: 300, targets: 8, spec: 8 << 10, comments: 60, roster: 15}, env...)
+	driver := newSoakDriver(t, s)
 	ctx := testwait.Context(t)
-	if _, err := s.feed(ctx, soakAhead, soakWarm, nil); err != nil {
+	if err := driver.drive(ctx, soakAhead, soakWarm); err != nil {
 		t.Fatalf("the runs that fill the caches: %v\n%s", err, s.outputTail())
 	}
+	warmRuns, warmPlans := driver.total(), driver.waiting()
 	s.settle(t)
 	serverStart, agentStart := s.signalLeaks(t, runBoundsServer), s.signalLeaks(t, runBoundsAgent)
 	for process, line := range map[string]leakLine{runBoundsServer: serverStart, runBoundsAgent: agentStart} {
@@ -98,11 +108,12 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	before := s.liveHeap(t)
 	sitesBefore := s.heapSites(t)
 	started := time.Now()
-	planned, err := s.feed(ctx, soakAhead, soakRuns, nil)
+	err := driver.drive(ctx, soakAhead, soakRuns)
 	soaked := time.Since(started)
 	if err != nil {
 		t.Fatalf("the soak: %v\n%s", err, s.outputTail())
 	}
+	ran, planned := driver.total()-warmRuns, driver.waiting()-warmPlans
 	s.settle(t)
 	after := s.liveHeap(t)
 	sitesAfter := s.heapSites(t)
@@ -112,21 +123,30 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	if err != nil {
 		t.Fatal(err)
 	}
-	serverPerRun := float64(after-before) / float64(planned)
-	agentPerRun := float64(agentEnd.live-agentStart.live) / float64(planned)
-	t.Logf("c21: %d runs planned in %v (%.1f a second), %d plans waiting at the end, %d agent processes started",
-		planned, soaked.Round(time.Second), float64(planned)/soaked.Seconds(), states.total("waiting"), agents)
-	t.Logf("c21: the server's live heap %d KiB before and %d KiB after, %+.0f bytes a run (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
+	serverPerRun := float64(after-before) / float64(max(1, planned))
+	agentPerRun := float64(agentEnd.live-agentStart.live) / float64(max(1, planned))
+	t.Logf("c21: %d runs ended in %v (%.1f a second), %d of them with a plan that waits; %d plans waiting at the end, %d agent processes started",
+		ran, soaked.Round(time.Second), float64(ran)/soaked.Seconds(), planned, states.total("waiting"), agents)
+	t.Logf("c21: the runs of the warming and the soak by case: %s", driver.words())
+	t.Logf("c21: the server's live heap %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
 		before>>10, after>>10, serverPerRun, soakPerRun, serverStart.goroutines, serverEnd.goroutines, serverEnd.verdict)
 	t.Logf("c21: the server's heap grew most at %s", heapGrowth(sitesBefore, sitesAfter, 12))
-	t.Logf("c21: the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a run (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
+	t.Logf("c21: the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
 		agentStart.live>>10, agentEnd.live>>10, agentPerRun, soakPerRun, agentStart.goroutines, agentEnd.goroutines, agentEnd.verdict)
 
 	if planned < soakRuns {
-		t.Errorf("%d runs planned, want %d", planned, soakRuns)
+		t.Errorf("%d runs of the soak ended with a plan that waits, want %d", planned, soakRuns)
 	}
-	if waiting := states.total("waiting"); waiting < soakWarm+soakRuns {
-		t.Errorf("%d plans wait at the end of the soak, want %d", waiting, soakWarm+soakRuns)
+	for _, kind := range soakSchedule {
+		if driver.ended[kind] == 0 {
+			t.Errorf("no run of the soak's case %s ended, want each case of the round", kind)
+		}
+	}
+	if driver.ended[soakFollow] == 0 {
+		t.Errorf("no run of the soak followed up an approved run")
+	}
+	if waiting := states.total("waiting"); waiting != driver.waiting() {
+		t.Errorf("%d plans wait at the end of the soak, want the %d of the runs whose case ends so", waiting, driver.waiting())
 	}
 	if agentAfter != agent || agents != 1 {
 		t.Errorf("the server started %d agent processes, the last %d where the soak began with %d, want the one agent for the whole test", agents, agentAfter, agent)
@@ -141,8 +161,8 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		{runBoundsAgent, agentPerRun, agentEnd.live - agentStart.live, agentStart, agentEnd},
 	} {
 		if bound.perRun >= soakPerRun {
-			t.Errorf("the %s's live heap grew %d KiB over %d runs, %.0f bytes a run, want under %d bytes a run",
-				bound.process, bound.grew>>10, planned, bound.perRun, soakPerRun)
+			t.Errorf("the %s's live heap grew %d KiB over %d runs with %d waiting plans, %.0f bytes a waiting plan, want under %d bytes",
+				bound.process, bound.grew>>10, ran, planned, bound.perRun, soakPerRun)
 		}
 		if bound.end.verdict != "none" {
 			t.Errorf("goleak found goroutines the %s did not run before the soak (%d then, %d now): %.4000s",

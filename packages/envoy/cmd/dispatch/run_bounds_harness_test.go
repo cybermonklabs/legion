@@ -87,9 +87,65 @@ type runModel struct {
 	quorum int
 	held   []chan struct{}
 	rounds []int
+	holds  map[string]*modelHold
 
 	calls   atomic.Int64
 	refusal atomic.Pointer[string]
+}
+
+// modelHold holds the first decision of the run whose words carry its token: arrived closes
+// when that decision comes, and the decision is answered once the test releases the hold, or
+// once the server gives up on it.
+type modelHold struct {
+	arrived, released chan struct{}
+	taken             bool
+	once              sync.Once
+}
+
+func (h *modelHold) release() { h.once.Do(func() { close(h.released) }) }
+
+// holdFirst holds the first decision of the run whose words carry token.
+func (m *runModel) holdFirst(token string) *modelHold {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.holds == nil {
+		m.holds = map[string]*modelHold{}
+	}
+	hold := &modelHold{arrived: make(chan struct{}), released: make(chan struct{})}
+	m.holds[token] = hold
+	return hold
+}
+
+// forget releases the hold of token and forgets it.
+func (m *runModel) forget(token string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if hold := m.holds[token]; hold != nil {
+		hold.release()
+		delete(m.holds, token)
+	}
+}
+
+// heldFor is the hold whose token words carry, the first time a decision carries it.
+func (m *runModel) heldFor(words string) *modelHold {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for token, hold := range m.holds {
+		if !hold.taken && strings.Contains(words, token) {
+			hold.taken = true
+			close(hold.arrived)
+			return hold
+		}
+	}
+	return nil
+}
+
+func (m *runModel) releaseAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, hold := range m.holds {
+		hold.release()
+	}
 }
 
 func newRunModel(t *testing.T) *runModel {
@@ -97,6 +153,7 @@ func newRunModel(t *testing.T) *runModel {
 	m := &runModel{}
 	server := httptest.NewTLSServer(http.HandlerFunc(m.serve))
 	t.Cleanup(server.Close)
+	t.Cleanup(m.releaseAll)
 	m.url = server.URL
 	dir := t.TempDir()
 	m.certFile = filepath.Join(dir, "decision-model.pem")
@@ -196,6 +253,17 @@ func (m *runModel) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.calls.Add(1)
+	var words struct {
+		Request string `json:"request"`
+	}
+	if json.Unmarshal(asked.State, &words) == nil {
+		if hold := m.heldFor(words.Request); hold != nil {
+			select {
+			case <-hold.released:
+			case <-r.Context().Done():
+			}
+		}
+	}
 	_, first := asked.Questions["described"]
 	m.wait(r.Context(), first)
 	answers, err := runBoundsAnswers(asked.State, asked.Questions)
@@ -432,23 +500,41 @@ func (s *runServer) settle(t *testing.T) {
 
 // queue queues a Deep run of login's naming key.
 func (s *runServer) queue(login, key string) error {
-	body, err := json.Marshal(map[string]string{"words": "set " + key + " and the issues about the harbour hull to P1",
-		"level": "deep", "line": "do"})
+	_, err := s.queueRun(login, runBoundsWords(key), "")
+	return err
+}
+
+// runBoundsWords are the words of a run that names key.
+func runBoundsWords(key string) string {
+	return "set " + key + " and the issues about the harbour hull to P1"
+}
+
+// queueRun queues a Deep run of login's with words, following up the run continues names where
+// it names one, and answers the run's ID.
+func (s *runServer) queueRun(login, words, continues string) (string, error) {
+	asked := map[string]string{"words": words, "level": "deep", "line": "do"}
+	if continues != "" {
+		asked["continues"] = continues
+	}
+	body, err := json.Marshal(asked)
 	if err != nil {
-		return err
+		return "", err
 	}
 	nonce := make([]byte, 8)
 	_, _ = rand.Read(nonce)
 	answer, err := s.trySend(http.MethodPost, "/api/v2/going-runs", "application/json", bytes.NewReader(body),
 		http.Header{"X-Dispatch-User": {login}, "Idempotency-Key": {"run-bounds-" + hex.EncodeToString(nonce)}})
 	if err != nil {
-		return err
+		return "", err
 	}
-	if answer.status != http.StatusCreated {
-		return fmt.Errorf("queue a run of %s: status %d body %.300s", login, answer.status, answer.body)
+	var started struct {
+		ID string `json:"id"`
+	}
+	if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &started) != nil || started.ID == "" {
+		return "", fmt.Errorf("queue a run of %s: status %d body %.300s", login, answer.status, answer.body)
 	}
 	s.queued.Add(1)
-	return nil
+	return started.ID, nil
 }
 
 // runStates is how many runs are in each state, for each person.
