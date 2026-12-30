@@ -185,7 +185,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
   `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
   A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
-  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
+  The task stops where it stands and its running step's worker stops.
+  The issue is held `task-stopped`, and the owner receives one `task-stopped` notice with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
   A root that waits on a person before its first step is stopped when it moves into a step of such a role.
   A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
   A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
@@ -526,7 +527,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.
-  The owner of a `default` issue can edit only the text of a running task; other `register_plan` calls and `stop_task` are answered `409 PLAN_NOT_TAKEN`.
+  The owner of a `default` issue can edit only the text of a running task.
+  Other `register_plan` calls receive `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
