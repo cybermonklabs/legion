@@ -229,6 +229,7 @@ test("checking: a 409 that names an issue below a closed child lists it as below
       "ACME-6 Open grandchild (below ACME-4, Todo)",
     ]);
     await waitFor(() => expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled"));
+    expect(choice("Move them with it")).toBeEnabled();
     expect(
       within(question()).queryByRole("button", { name: "Unlink them" })
     ).not.toBeInTheDocument();
@@ -464,6 +465,7 @@ test("asking: a choice's dry run answers, and the choice lists its changes and c
       "ACME-4: Done, no parent",
     ]);
     expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled");
+    expect(choice("Move them with it")).toBeEnabled();
   } finally {
     surface.unmount();
   }
@@ -792,6 +794,7 @@ test("writing: answered 409 PARENT_STATUS_CONFLICT with what changed, the questi
         .map((item) => item.textContent)
     ).toEqual(["ACME-10 Filed between two steps (child, Triage)"]);
     await waitFor(() => expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled"));
+    expect(choice("Move them with it")).toBeEnabled();
     expect(requests(statusChanges)).toEqual([
       "dry run of done with no option",
       "dry run of done with include_children",
@@ -847,6 +850,7 @@ test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 
     });
     expect(within(question()).getByText("ACME-5")).toBeInTheDocument();
     expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled");
+    expect(choice("Move them with it")).toBeEnabled();
     expect(pendingStatus()).toHaveTextContent("done");
     expect(requests(statusChanges)).toEqual([
       "dry run of done with include_children",
