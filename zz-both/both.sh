@@ -2,6 +2,7 @@
 # Times the edit "list-beside" of the shape "blocks" on two states of the repository in one pod, in turns.
 # A is the state of the first timed run (25dd918a), in zz-first-state; B is today's code (3bc1364d: main at b0f5b948 with #15743's 07970978 and every part of the edit time), in the root.
 # Both databases hold rows as they are stored before the background fill of the project columns: A has no such columns, and B's are emptied after the fill of the shape. No background fill runs.
+# Both databases are vacuumed and analysed after the fill of the shape, as B's always was after its columns were emptied. A's was not in the trial before this script's first run.
 #
 # Laid down before the run:
 #   - Eight calls in the order A B B A A B B A, three runs each, and no call is left out or repeated.
@@ -14,6 +15,9 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 processor=$1
 status=0 call=0
+for where in "$root" "$root/zz-first-state"; do
+  (cd "$where/packages/envoy" && go vet -tags testhooks ./internal/dispatch/api/tests/documents) || { echo "BAD: $where does not compile"; exit 5; }
+done
 for state in A B B A A B B A; do
   call=$((call + 1))
   where=$root; [[ $state == B ]] || where=$root/zz-first-state

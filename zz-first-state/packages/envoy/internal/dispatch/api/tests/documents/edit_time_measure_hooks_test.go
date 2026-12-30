@@ -545,6 +545,7 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server.replaceStored(t, document, server.stored(t, document))
 		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
 		server.stop()
+		analyseTheShape(t, database)
 		return nil
 	}}
 }
