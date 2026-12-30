@@ -522,12 +522,12 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
     const around = getComputedStyle(element.parentElement as Element).outlineStyle;
     return { around, foot, style: outlineStyle, width };
   });
-  expect(frame, "in forced colours the field has a focus frame of one colour").toMatchObject({
+  expect.soft(frame, "in forced colours the field has a focus frame of one colour").toMatchObject({
     around: "none",
     style: "solid",
     width: 2,
   });
-  expect(
+  expect.soft(
     frame.foot,
     "the frame goes no further than the edge of the button under it"
   ).toBeLessThanOrEqual(button);
