@@ -126,8 +126,13 @@ await runService(async () => {
 `
   );
   const service = await start(settings, { ...(await serviceEntry()), path: entryPath });
-  const get = async (path: string): Promise<[number, Answer]> => {
-    const response = await fetch(new URL(path, service.server.url), { headers });
+  const get = async (
+    route: "/api/points" | "/api/points-store",
+    query: string
+  ): Promise<[number, Answer]> => {
+    const url = new URL(route, service.server.url);
+    url.search = query;
+    const response = await fetch(url, { headers });
     return [response.status, await response.json()];
   };
   return {
@@ -150,7 +155,7 @@ processRow(
     try {
       await running.service.ready;
       const g1 = running.first.id;
-      expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
+      expect(await running.get("/api/points", `ids=${g1}`)).toEqual([
         200,
         {
           pid: expect.any(Number),
@@ -167,7 +172,7 @@ processRow(
       // restarted worker, which loads them when it opens, does not count.
       await until("a model-lane worker to load the new generation's points", async () => {
         const batch = await Promise.all(
-          [1, 2].map(() => running.get(`/api/points?ids=${g1},${g2}`))
+          [1, 2].map(() => running.get("/api/points", `ids=${g1},${g2}`))
         );
         for (const [status, answer] of batch) {
           expect(status).toBe(200);
@@ -209,7 +214,7 @@ processRow(
       await running.service.ready;
       const g1 = running.first.id;
       // A model-lane worker holds the generation's points; the store-lane worker does not.
-      expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
+      expect(await running.get("/api/points", `ids=${g1}`)).toEqual([
         200,
         {
           pid: expect.any(Number),
@@ -218,7 +223,7 @@ processRow(
           points: { [g1]: digest("a", oldCount) },
         },
       ]);
-      expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
+      expect(await running.get("/api/points-store", `ids=${g1}`)).toEqual([
         200,
         { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: null } },
       ]);

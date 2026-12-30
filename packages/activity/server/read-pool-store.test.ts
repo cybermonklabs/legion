@@ -5,7 +5,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler } from "./http";
 import { processRow } from "./process-row";
-import { recordedPool } from "./read-pool.fixture";
+import { type FixturePoolRoute, recordedPool } from "./read-pool.fixture";
 
 // The read pool's store lane: routes that wait on the transcript store. The rest of the pool's
 // rows are in read-pool.test.ts; the two files run as separate Bazel lanes.
@@ -135,9 +135,12 @@ processRow(
     const started = (prefix: string) =>
       readdirSync(directory).filter((name) => name.startsWith(prefix));
     try {
-      const handle = (deadlineMs: number, path: string) =>
-        createHandler(pool, { deadlineMs })(new Request(`http://localhost${path}`, { headers }));
-      const store = handle(10_000, "/api/fixture/store?id=a");
+      const handle = (deadlineMs: number, route: FixturePoolRoute, query = "") => {
+        const url = new URL(route, "http://localhost");
+        url.search = query;
+        return createHandler(pool, { deadlineMs })(new Request(url, { headers }));
+      };
+      const store = handle(10_000, "/api/fixture/store", "id=a");
       const storeMarker = await until("the store read to start", () => started("store-")[0]);
       const slow = handle(10_000, "/api/fixture/slow");
       const slowMarker = await until("the slow read to start", () => started("slow-")[0]);

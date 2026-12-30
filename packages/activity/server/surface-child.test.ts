@@ -83,7 +83,7 @@ await runService(async () => {
   },
   async (service) => {
     try {
-      const response = await service.get("/api/probe/ask?question=where");
+      const response = await service.get("/api/probe/ask", "question=where");
       expect(response.status).toBe(200);
       const answer = await response.json();
       expect(answer).toEqual({
@@ -120,7 +120,7 @@ processRow(
       } finally {
         worker.close();
       }
-      const response = await service.get("/api/probe/ask?question=points");
+      const response = await service.get("/api/probe/ask", "question=points");
       expect(response.status).toBe(200);
       expect((await response.json()).points).toBe(false);
     } finally {
@@ -136,7 +136,7 @@ processRowWithSetup(
   async (service) => {
     try {
       const caller = new AbortController();
-      const asked = service.get("/api/probe/ask?question=hang", caller.signal);
+      const asked = service.get("/api/probe/ask", "question=hang", caller.signal);
       const pid: number = await until(
         "the child to start",
         async () => (await (await service.get("/api/probe/running")).json())[0]

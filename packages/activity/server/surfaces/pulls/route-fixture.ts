@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ApiRoute } from "../../../shared/routes";
 import { type PullsDetail, type PullsList, pullsDetailSchema, pullsListSchema } from "./contract";
 import {
   type CreditRow,
@@ -41,7 +42,7 @@ export function fixture<T>(
   },
   use: (input: {
     generation: string;
-    get(path: string, params?: Record<string, string>): Promise<Response>;
+    get(path: ApiRoute, params?: Record<string, string>): Promise<Response>;
     republish(): Promise<string>;
   }) => Promise<T>
 ) {

@@ -5,7 +5,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { apiRoutes } from "../shared/routes";
+import { type ApiRoute, apiRoutes } from "../shared/routes";
 import { createHandler, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
@@ -14,6 +14,7 @@ import { processRow, processRowWithSetup } from "./process-row";
 import { restartDelayMs, startReadPool } from "./read-pool";
 import {
   type FixtureConfig,
+  type FixturePoolRoute,
   fixtureMainRoutes,
   fixtureReader,
   fixtureRoutes,
@@ -21,6 +22,7 @@ import {
 } from "./read-pool.fixture";
 import {
   childProcesses,
+  type ServiceRoute,
   serviceEntry,
   serviceEnvironment,
   serviceSettings,
@@ -218,15 +220,15 @@ processRowWithSetup(
   },
   async (service) => {
     try {
-      const request = (path: string) =>
-        service.get(path).then(async (response) => ({
+      const request = (route: ServiceRoute, query: string) =>
+        service.get(route, query).then(async (response) => ({
           status: response.status,
           body: await response.json(),
         }));
       const question = "which process";
       const child = await settled(
         "the probe child to answer",
-        request(`/api/probe/ask?question=${encodeURIComponent(question)}`)
+        request("/api/probe/ask", new URLSearchParams({ question }).toString())
       );
       expect(child.status).toBe(200);
       expect(child.body).toMatchObject({
@@ -239,7 +241,7 @@ processRowWithSetup(
       for (const project of ["DEMO", "OPEN"]) {
         const main = await settled(
           "the main route's response",
-          request(`/api/probe/main?project=${project}`)
+          request("/api/probe/main", `project=${project}`)
         );
         expect(main).toEqual({
           status: 200,
@@ -268,7 +270,7 @@ processRow(
       const eager = await service.get("/api/eager");
       expect(eager.status).toBe(200);
       expect(await eager.json()).toBe(1);
-      const main = await service.get("/api/probe/main?project=DEMO");
+      const main = await service.get("/api/probe/main", "project=DEMO");
       expect(main.status).toBe(200);
       const body = await main.json();
       expect(body.hasDispatchOrigin).toBe(true);
@@ -362,7 +364,8 @@ processRow(
     });
     try {
       const handle = createHandler(pool, { deadlineMs: 1_000, health: () => pool.health() });
-      const get = (path: string) => handle(new Request(`http://localhost${path}`, { headers }));
+      const get = (route: ApiRoute | FixturePoolRoute) =>
+        handle(new Request(`http://localhost${route}`, { headers }));
       const answer = async (response: Response) => [
         response.status,
         response.headers.get("Retry-After"),
@@ -1107,7 +1110,7 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
       ...(await serviceEntry()),
       path: entryPath,
     });
-    const get = (path: string) => fetch(new URL(path, service.server.url), { headers });
+    const get = (route: ServiceRoute) => fetch(new URL(route, service.server.url), { headers });
     try {
       const preview = await get(apiRoutes.preview);
       expect(preview.status).toBe(200);

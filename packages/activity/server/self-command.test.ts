@@ -62,7 +62,7 @@ processRow(
     const command = spyOn(self, "selfCommand");
     const service = await startService(await temp());
     try {
-      expect((await service.get("/api/probe/ask?question=where")).status).toBe(200);
+      expect((await service.get("/api/probe/ask", "question=where")).status).toBe(200);
       const modes = () => command.mock.calls.map(([, ...args]) => args.join(" "));
       await until("the writer to start", () => modes().includes("--refresh"));
       expect(new Set(modes())).toEqual(

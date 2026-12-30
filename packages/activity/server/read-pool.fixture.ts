@@ -20,6 +20,19 @@ export type FixtureConfig = {
   releaseReads?: string;
 };
 
+/** The paths of the fixture routes, so that a request helper can take only these. */
+export const fixturePoolRoutes = {
+  main: "/api/fixture/main",
+  slow: "/api/fixture/slow",
+  store: "/api/fixture/store",
+  fast: "/api/fixture/fast",
+  stuck: "/api/fixture/stuck",
+  exit: "/api/fixture/exit",
+  echo: "/api/fixture/echo",
+  generation: "/api/fixture/generation",
+} as const;
+export type FixturePoolRoute = (typeof fixturePoolRoutes)[keyof typeof fixturePoolRoutes];
+
 const echoSchema = z.strictObject({ changeAt: z.iso.datetime() });
 
 function block(ms: number): number {
@@ -38,7 +51,7 @@ export function fixtureMainRoutes(): Route[] {
   let calls = 0;
   return [
     defineRoute({
-      path: "/api/fixture/main",
+      path: fixturePoolRoutes.main,
       schema: z.strictObject({ pid: z.int(), calls: z.int() }),
       handle: () => ({ pid: process.pid, calls: ++calls }),
     }),
@@ -50,7 +63,7 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
   const model = database === undefined ? undefined : openReadModel(database);
   return [
     defineRoute({
-      path: "/api/fixture/slow",
+      path: fixturePoolRoutes.slow,
       schema: z.strictObject({ pid: z.int() }),
       async handle({ signal }) {
         writeFileSync(join(directory, `slow-${process.pid}`), "");
@@ -62,7 +75,7 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
     defineRoute({
       // Waits on the network as a transcript read does, without blocking its worker's event loop.
       // Its file holds its start and, once it ends, its end, in epoch milliseconds.
-      path: "/api/fixture/store",
+      path: fixturePoolRoutes.store,
       readsStore: true,
       parameters: [
         { name: "id", required: true, description: "Name of this read." },
@@ -90,7 +103,7 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
       },
     }),
     defineRoute({
-      path: "/api/fixture/fast",
+      path: fixturePoolRoutes.fast,
       schema: z.strictObject({ pid: z.int(), value: z.int() }),
       handle: () => ({
         pid: process.pid,
@@ -98,7 +111,7 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
       }),
     }),
     defineRoute({
-      path: "/api/fixture/stuck",
+      path: fixturePoolRoutes.stuck,
       schema: z.null(),
       handle() {
         writeFileSync(join(directory, `stuck-${process.pid}`), "");
@@ -111,14 +124,14 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
       },
     }),
     defineRoute({
-      path: "/api/fixture/exit",
+      path: fixturePoolRoutes.exit,
       schema: z.null(),
       handle(): null {
         process.exit(9);
       },
     }),
     defineRoute({
-      path: "/api/fixture/echo",
+      path: fixturePoolRoutes.echo,
       method: "POST",
       requestSchema: echoSchema,
       schema: z.strictObject({ body: echoSchema, header: z.string().nullable() }),
@@ -130,7 +143,7 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
       },
     }),
     defineRoute({
-      path: "/api/fixture/generation",
+      path: fixturePoolRoutes.generation,
       parameters: [{ name: "round", required: true, description: "Directory of the round." }],
       schema: z.strictObject({ pid: z.int(), generation: z.string().nullable() }),
       handle({ url }) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { errorSchema } from "../../shared/contract";
-import { apiRoutes } from "../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../shared/routes";
 import {
   markersSchema,
   rolesSchema,
@@ -417,7 +417,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       from: new Date(from).toISOString(),
       to: new Date(to).toISOString(),
     });
-    const get = (path: string, params: URLSearchParams) =>
+    const get = (path: ApiRoute, params: URLSearchParams) =>
       app(new Request(`http://localhost${path}?${params}`, { headers }));
     const response = await get(apiRoutes.timeline, selection);
     assert.equal(response.status, 200);

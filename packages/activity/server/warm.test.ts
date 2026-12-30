@@ -6,7 +6,12 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { start } from "./index";
 import { processRow } from "./process-row";
 import * as readPool from "./read-pool";
-import { childProcesses, serviceEntry, serviceSettings } from "./service.fixture";
+import {
+  childProcesses,
+  type ServiceRoute,
+  serviceEntry,
+  serviceSettings,
+} from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import * as warm from "./warm";
 
@@ -64,7 +69,7 @@ async function startWithStore(extra: Record<string, string> = {}) {
   return {
     settings,
     service,
-    get: (path: string) => fetch(new URL(path, service.server.url), { headers }),
+    get: (route: ServiceRoute) => fetch(new URL(route, service.server.url), { headers }),
     async stop() {
       await service.stop();
       await store.stop(true);

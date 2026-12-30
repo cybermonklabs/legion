@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
+import type { ApiRoute } from "../shared/routes";
 import { defineRoute } from "./http";
 import { isServiceEntry, runService, type ServiceEntry, start } from "./index";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -44,13 +45,30 @@ export function childProcesses(pid: number): string {
     .join("\n");
 }
 
+/** The paths of the routes this file's surfaces add, so that a request helper can take only these. */
+export const fixtureServiceRoutes = {
+  eager: "/api/eager",
+  probeAsk: "/api/probe/ask",
+  probeKeep: "/api/probe/keep",
+  probeRunning: "/api/probe/running",
+  probeMain: "/api/probe/main",
+} as const;
+/** A path that the service started by `startService` serves. */
+export type ServiceRoute =
+  | ApiRoute
+  | (typeof fixtureServiceRoutes)[keyof typeof fixtureServiceRoutes];
+
 /** Reads its read model while it builds its routes, as a surface that prepares statements does. */
 const eager: SurfaceModule = {
   routes({ model }) {
     const { db } = model;
     const one = db.query<{ one: number }, []>("SELECT 1 AS one");
     return [
-      defineRoute({ path: "/api/eager", schema: z.int(), handle: () => one.get()?.one ?? 0 }),
+      defineRoute({
+        path: fixtureServiceRoutes.eager,
+        schema: z.int(),
+        handle: () => one.get()?.one ?? 0,
+      }),
     ];
   },
 };
@@ -97,7 +115,7 @@ const probe: SurfaceModule = {
     }
     return [
       defineRoute({
-        path: "/api/probe/ask",
+        path: fixtureServiceRoutes.probeAsk,
         parameters: [{ name: "question", required: true, description: "Question for the child." }],
         schema: answerSchema,
         async handle({ url, signal }) {
@@ -112,7 +130,7 @@ const probe: SurfaceModule = {
         },
       }),
       defineRoute({
-        path: "/api/probe/keep",
+        path: fixtureServiceRoutes.probeKeep,
         schema: z.int(),
         async handle() {
           const { child, ready } = spawn("hang");
@@ -122,12 +140,12 @@ const probe: SurfaceModule = {
         },
       }),
       defineRoute({
-        path: "/api/probe/running",
+        path: fixtureServiceRoutes.probeRunning,
         schema: z.array(z.int()),
         handle: () => [...running],
       }),
       defineRoute({
-        path: "/api/probe/main",
+        path: fixtureServiceRoutes.probeMain,
         parameters: [{ name: "project", required: true, description: "Project to check." }],
         schema: z.strictObject({
           pid: z.int(),
@@ -237,11 +255,11 @@ export async function startService(
     await settled("the fixture service to start serving", started.ready);
     return {
       settings,
-      get: (path: string, signal?: AbortSignal) =>
-        fetch(new URL(path, started.server.url), {
-          headers: { "Tailscale-User-Login": "operator@example.com" },
-          signal,
-        }),
+      get: (route: ServiceRoute, query = "", signal?: AbortSignal) => {
+        const url = new URL(route, started.server.url);
+        url.search = query;
+        return fetch(url, { headers: { "Tailscale-User-Login": "operator@example.com" }, signal });
+      },
       stop,
     };
   } catch (cause) {
