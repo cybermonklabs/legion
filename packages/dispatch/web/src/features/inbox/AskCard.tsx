@@ -439,12 +439,14 @@ export const AskCard = memo(function AskCard({
     ) : (
       <>
         {documentFailure === undefined ? null : (
-          <QueryError
-            error={documentFailure.error}
-            message={documentFailure.reason}
-            onRetry={documentFailure.retry}
-            retrying={documentFailure.retrying}
-          />
+          <div className="mb-3 max-md:mb-5">
+            <QueryError
+              error={documentFailure.error}
+              message={documentFailure.reason}
+              onRetry={documentFailure.retry}
+              retrying={documentFailure.retrying}
+            />
+          </div>
         )}
         {questionReads}
         {body}
