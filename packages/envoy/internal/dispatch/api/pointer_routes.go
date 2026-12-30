@@ -56,7 +56,6 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	return findEndUnderIssue(ctx, q, who, key, address)
 }
 
-// ARTIFACT_DELETED (refuseDeletedStandingDocument). A far end is no node the write writes on, so
 func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	var input pointerInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -97,8 +96,9 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	var unlocked core.UnlockedDocuments
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != core.PointerRetract {
-		if err := core.LockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
+		if unlocked, err = core.LockReasoningOwners(ctx, tx, reader, key, []string{input.To}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = core.NodeNotFound(key, r.PathValue("id"))
 			}
@@ -114,6 +114,10 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	node, nodeEnd, err := findWrittenNode(ctx, tx, reader, key, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if unlocked.Hold(input.To) {
+		s.WriteHandlerError(w, r, core.NodeNotFound(key, input.To))
 		return
 	}
 	to, toEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, input.To)

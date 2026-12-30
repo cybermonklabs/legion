@@ -353,8 +353,8 @@ type premortemPrevention struct {
 	checks   []premortemCheck
 }
 
-func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document core.Premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
-	checks, owed, err := premortemChecks(ctx, q, who, entries)
+func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document core.Premortem, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[int]premortemPrevention, error) {
+	checks, owed, err := premortemChecks(ctx, q, who, entries, unlocked)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +402,7 @@ func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, do
 	return resolved, nil
 }
 
-func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, map[string]error, error) {
+func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
 	for _, entry := range entries {
@@ -411,7 +411,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 				continue
 			}
 			kind, id, ok := core.DecodeNodeAddress(address)
-			if !ok || kind != refs.BlockNodeKind {
+			if !ok || kind != refs.BlockNodeKind || unlocked.Hold(address) {
 				continue
 			}
 			target := refs.Target{Kind: kind, ID: id}
@@ -484,7 +484,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	err := core.LockReasoningOwners(ctx, tx, key, checks)
+	unlocked, err := core.LockReasoningOwners(ctx, tx, reader, key, checks)
 	if err == nil {
 		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	}
@@ -524,7 +524,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
+	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries, unlocked)
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
