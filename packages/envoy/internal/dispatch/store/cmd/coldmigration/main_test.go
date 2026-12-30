@@ -26,7 +26,7 @@ func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T
 		}},
 		{"a block above it", bound + 1, false, [2]string{
 			"cold migration: 412 migrations of Dispatch's set hit or read 900001 blocks on an empty database; a new baseline is due at 700000, the 12 s figure, and the bound is 900000",
-			"cold migration: OVER THE BOUND: 900001 blocks is above 900000. A new baseline makes room: from the root of a checkout, run `" + calibration.CutCommand + "`, and do what it prints",
+			"cold migration: OVER THE BOUND: 900001 blocks is above 900000. A new baseline makes room: " + calibration.HowToCut,
 		}},
 	} {
 		within, lines := verdict(412, row.blocks, 700_000, bound)

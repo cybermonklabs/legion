@@ -25,6 +25,9 @@ const Path = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibrati
 // a checkout. With no flag it prints what it needs next.
 const CutCommand = "go run ./packages/envoy/internal/dispatch/store/cmd/baseline cut"
 
+// HowToCut says where to run CutCommand and what it does, for each test that asks for a cut.
+const HowToCut = "from the root of a checkout, run `" + CutCommand + "`, and do what it prints. If the checkout holds a cut that an earlier session started, the command goes on with it"
+
 //go:embed calibration.json
 var inForce []byte
 
@@ -76,7 +79,7 @@ func (r Record) Measures(set []pgmigrate.Migration) error {
 	case !ok:
 		return errors.New("the set holds no baseline")
 	case newest.Name != r.Baseline:
-		return fmt.Errorf("the set's newest baseline %s has no calibration of its own: %s measured %s; from the root of a checkout, run `%s`, and do what it prints", newest.Name, Path, r.Baseline, CutCommand)
+		return fmt.Errorf("the set's newest baseline %s has no calibration of its own: %s measured %s; %s", newest.Name, Path, r.Baseline, HowToCut)
 	}
 	return nil
 }

@@ -147,7 +147,7 @@ func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {
 	if blocks <= bound {
 		return true, [2]string{measured, "cold migration: ok"}
 	}
-	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: from the root of a checkout, run `%s`, and do what it prints", blocks, bound, calibration.CutCommand)}
+	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: %s", blocks, bound, calibration.HowToCut)}
 }
 
 func migrate(ctx context.Context, databaseURL string, apply func(*store.Store) error) (time.Duration, error) {

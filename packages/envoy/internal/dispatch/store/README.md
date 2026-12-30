@@ -183,7 +183,7 @@ A calibration times the migration in three CI jobs, each on a runner of its own,
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
 A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
-A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: a count above the bound fails each change that reaches the store, and a cut can have to wait for a deploy.
+A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: above the bound, `coldmigration_test` fails in `main`'s own run (`.github/workflows/main-cache.yaml`) for each change that reaches the store, and a cut can have to wait for a deploy.
 A baseline takes many blocks of its own, a large part of them for its grants, one for each column, so a cut gains little until many files stand after the newest baseline.
 
 **An empty database starts from the newest baseline.**

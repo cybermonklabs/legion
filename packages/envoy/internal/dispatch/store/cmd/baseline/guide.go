@@ -13,14 +13,10 @@ import (
 const recordedQuery = "COPY (SELECT version, name, checksum, applied_checksum FROM schema_migrations ORDER BY version) TO STDOUT"
 
 const (
-	needsMain = `The checkout does not hold the commits of main. Get them:
-     git fetch origin +main:refs/remotes/origin/main
-   If the checkout holds a cut that an earlier session started, do only this step. Then run this command again.
-   The cut then goes on, and it does not need the rest of this list.`
-	needsHistory = `The checkout holds only a part of the history of main. The cut reads all of it. Get the rest, with the release tags:
-     git fetch --unshallow --tags origin +main:refs/remotes/origin/main`
+	fetchMain = "git fetch --tags origin +main:refs/remotes/origin/main"
 	needsTags = `The history of main holds no release tag (` + releaseTags + `). The proof starts an upgrade from a release. Get the tags:
-     git fetch --tags origin main`
+     ` + fetchMain
+	notPrivate  = "so do not name a private server, a login or a private storage bucket"
 	needsBranch = `The checkout is not on a branch for the pull request, and the steps use the name of that branch. If you made the branch before, go to it with git switch. If not, make it now:
      git switch --create next-baseline`
 	workflowPath   = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml"
@@ -47,6 +43,20 @@ Test your change with the same server:
 Commit it on the branch of the cut. Then run this command again.`
 )
 
+func needsHistory(shallow, mainIsUnknown bool) string {
+	line := fetchMain
+	if shallow {
+		line = strings.Replace(fetchMain, "git fetch", "git fetch --unshallow", 1)
+	}
+	need := "The checkout does not hold the whole history of main. The cut reads all of it. Get it, with the release tags:\n     " + line
+	if mainIsUnknown {
+		need += `
+   If the checkout holds a cut that an earlier session started, do only this step. Then run this command again.
+   The cut then goes on, and it does not need the rest of this list.`
+	}
+	return need
+}
+
 func because(problem string) string {
 	if problem == "" {
 		return ""
@@ -57,8 +67,8 @@ func because(problem string) string {
 func needsCheckoutOfMain(stale []string) string {
 	return fmt.Sprintf(`The checkout does not hold the migrations of main. The number of absent or different files is %d. The first is %s.
    Start a branch at the tip of main:
-     git fetch origin main
-     git switch --create next-baseline origin/main`, len(stale), stale[0])
+     %s
+     git switch --create next-baseline origin/main`, len(stale), stale[0], fetchMain)
 }
 
 func needsServer(problem string) string {
@@ -87,19 +97,15 @@ func needsRecorded(problem string) string {
      mkdir -p "$rows"
    To run the query with psql, run this line for each database, with a file of its own. In place of <URL>, put the URL of a login that can read:
      psql "<URL>" --no-psqlrc -c "%[2]s" > "$rows/production.tsv"
-   Give each file with a name that you choose:
+   Give each file with a name that you choose. The names go into a commit that is public, `+notPrivate+`:
      --recorded production="$rows/production.tsv" --recorded staging="$rows/staging.tsv"
    Name each database. The command cannot find one that you do not name, and that one can lack a file that the baseline covers.
    Write down how you found each database and when you read it. The commit of the cut must give both.`, because(problem), recordedQuery, rowsDir)
 }
 
 func (c *nextCut) needs(needs []string) int {
-	var text strings.Builder
-	_, _ = fmt.Fprintln(&text, "cut: this run needs more, and it changed no file.")
-	for i, need := range needs {
-		_, _ = fmt.Fprintf(&text, "\n%d. %s\n", i+1, need)
-	}
-	_, _ = fmt.Fprintf(&text, `
+	c.printNeeds(needs)
+	_, _ = fmt.Fprintf(c.stderr, `
 Then run this command from the root of the checkout, with one --recorded for each database:
      %[1]s %[2]s <URL> --recorded <name>=<file>
 In a Legion pod, a cut takes 4 to 11 minutes.
@@ -107,8 +113,27 @@ In a Legion pod, a cut takes 4 to 11 minutes.
 To calibrate the newest baseline again, without a new cut:
      %[1]s --calibrate
 `, calibration.CutCommand, urlFlag)
-	_, _ = fmt.Fprint(c.stderr, text.String())
 	return exitNoAnswer
+}
+
+func (c *nextCut) needsOnly(need string) int {
+	again := calibration.CutCommand
+	if c.calibrate {
+		again += " --calibrate"
+	}
+	if c.calibration != "" {
+		again += fmt.Sprintf(" --calibration %q", c.calibration)
+	}
+	c.printNeeds([]string{need})
+	_, _ = fmt.Fprintf(c.stderr, "\nThen run this command again:\n     %s\n", again)
+	return exitNoAnswer
+}
+
+func (c *nextCut) printNeeds(needs []string) {
+	_, _ = fmt.Fprintln(c.stderr, "cut: this run needs more, and it changed no file.")
+	for i, need := range needs {
+		_, _ = fmt.Fprintf(c.stderr, "\n%d. %s\n", i+1, need)
+	}
 }
 
 func steps(text string) *template.Template {
@@ -162,7 +187,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 {{if not .goesOn}}1. Commit the change that needs the calibration, if it is not in a commit.
 {{- else if .committed}}1. This step is done. A commit holds the new files.
-{{- else}}1. Commit the new files. In place of <reads>, put how you found each deployed database and when you read it. The body of the pull request needs them:
+{{- else}}1. Commit the new files. In place of <reads>, put how you found each deployed database and when you read it. The body of the pull request needs them. The commit is public, ` + notPrivate + `:
      git add {{.migrations}}/{{.name}} {{.pins}}
      git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "The databases: {{with .databases}}{{.}}. {{end}}<reads>"
 {{- end}}
@@ -175,7 +200,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git worktree add --detach "$scratch" HEAD
      cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml"
      git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml
-     git -C "$scratch" commit -m "ci: calibrate the cold migration of {{.name}} at $(git rev-parse --short=12 HEAD)"
+     git -C "$scratch" commit -m "ci: calibrate $(git rev-parse --short=12 HEAD) with {{.name}}"
      git -C "$scratch" push --force origin HEAD:refs/heads/{{.scratch}} &&
        git worktree remove --force "$scratch"
 
@@ -264,9 +289,11 @@ In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bo
 The calibration of main is of {{.name}}. In it, a cold migration took {{.blocks}} blocks. Its bound is {{.bound}} blocks, and its 12 s figure is {{.twelve}} blocks.
 {{- end}}
 {{- if .full}}
-The count is not below the 12 s figure, so this cut leaves too little room before the bound.
-Undo the cut. Wait for a deploy that runs more files of main. Then make a new cut.
-{{- end}}
+The count is not below the 12 s figure, so this cut leaves too little room before the bound. Do not finish it. Undo it:
+{{.undo}}
+If a pull request holds the cut, close it.
+Wait for a deploy that runs more files of main. Then make a new cut.
+{{- else}}
 Do these steps from the root of the checkout. Run the lines of one step in one shell.
 {{- if not .onBranch}}
 ` + needsBranch + `
@@ -279,12 +306,13 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 {{- end}}
 
 2. Merge the tip of main:
-     git fetch origin main
+     {{.fetch}}
      git merge origin/main
    If the merge prints "Already up to date.", the result below holds.
    If not, main can have a change to a file that the baseline covers. Run this command again, and read the result that it prints in this place:
      {{.command}}
    The calibration stays valid after the merge.
+   The result compares the source commit with origin/main at {{.mainCommit}}. If your origin/main is another commit, run this command again.
 {{- if .statements}}
    The result: after the source commit, main changed a statement in these files, and the new baseline covers them:
 {{- range .statements}}
@@ -315,7 +343,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 4. Open the pull request as a draft. First see if it is open:
      gh pr list --head "$(git branch --show-current)"
    If the answer holds a pull request, this step is done. Go to step 5.
-   If it holds none, write the body in a file. The body must give:
+   If it holds none, write the body in a file. The pull request is public, ` + notPrivate + `. The body must give:
      - each database, how you found it, and when you read it. The commit of the cut gives them:
          git log -1 --diff-filter=A --format=%b -- {{.migrations}}/{{.name}}
      - the source commit: {{.from}}
@@ -345,7 +373,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" $(printf -- '--bazel %s ' "$@")
    If a test fails, correct the cause and commit the correction. Then push the branch and run the tests again.
    If a store test that reads the whole set of migrations fails, correct that test. It must leave out the baselines. A baseline is a migration whose Baseline is not nil.
-   When all tests pass, write that on the pull request. The pull request is public, so do not name a private server or a private storage bucket. Put the name of the run and the count of its tests in place of <result>:
+   When all tests pass, write that on the pull request. The pull request is public, ` + notPrivate + `. Put the name of the run and the count of its tests in place of <result>:
      gh pr comment --body "The tests of the new baseline passed at $(git rev-parse HEAD): <result>"
 
 6. Mark the pull request ready for review:
@@ -353,6 +381,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 To undo this cut:
 {{.undo}}
+{{- end}}
 `)
 
 const storeTest = "//packages/envoy/internal/dispatch/store:store_test"
@@ -370,10 +399,12 @@ var testsOfACut = []string{
 	storeTest,
 }
 
-func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, statements []string, comments, shards int) string {
+func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, mainCommit string, statements []string, comments, shards int) string {
 	values := figuresOf(record)
 	maps.Copy(values, map[string]any{
 		"onBranch":        done.branch,
+		"fetch":           fetchMain,
+		"mainCommit":      mainCommit,
 		"recordCommitted": done.record,
 		"entry":           done.entry,
 		"entries":         entriesPath,

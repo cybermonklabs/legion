@@ -71,13 +71,11 @@ func (c *nextCut) run(args []string) int {
 		return c.refuse(err)
 	}
 	main, history := "", ""
-	if found, err := gitLines(ctx, c.repo, "rev-parse", "--verify", "--quiet", mainRef+"^{commit}"); err != nil {
-		history = needsMain
-	} else {
+	if found, err := gitLines(ctx, c.repo, "rev-parse", "--verify", "--quiet", mainRef+"^{commit}"); err == nil {
 		main = found[0]
 	}
-	if shallow[0] == "true" {
-		history = needsHistory
+	if isShallow := shallow[0] == "true"; isShallow || main == "" {
+		history = needsHistory(isShallow, main == "")
 	}
 	head, err := directoryHead(filepath.Join(c.repo, filepath.FromSlash(migrationsPath)))
 	if err != nil {
@@ -93,7 +91,7 @@ func (c *nextCut) run(args []string) int {
 		goesOn = len(held) == 0
 	}
 	if history != "" && (goesOn || c.calibrate || c.calibration != "") {
-		return c.needs([]string{history})
+		return c.needsOnly(history)
 	}
 	if goesOn {
 		return c.goOn(ctx, main, newest)
@@ -191,7 +189,7 @@ func (c *nextCut) cut(ctx context.Context, main, history string, head headSet) i
 	if newest, ok := pgmigrate.NewestBaseline(set); ok {
 		c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-len(newest.Baseline.Covers), len(newest.Baseline.Covers))
 	}
-	c.printf("cut: %d files of main stay outside the new baseline, because a named database did not run them\n", chosen.filesOfMain-chosen.files)
+	c.printf("cut: %d files of main stay outside the new baseline, because they came to main after the source commit\n", chosen.filesOfMain-chosen.files)
 	for _, row := range chosen.refused {
 		c.printf("cut: the new baseline does not count this row as a file that ran: %s\n", row)
 	}
@@ -477,7 +475,11 @@ func (c *nextCut) goOn(ctx context.Context, main string, newest pgmigrate.Migrat
 	if err != nil {
 		return c.refuse(err)
 	}
-	c.printf("%s", lastSteps(newest, record, done, statements, comments, shards))
+	compared, err := gitLines(ctx, c.repo, "log", "-1", "--abbrev=12", "--format=%h of %cI", main)
+	if err != nil {
+		return c.refuse(err)
+	}
+	c.printf("%s", lastSteps(newest, record, done, compared[0], statements, comments, shards))
 	return exitDone
 }
 
