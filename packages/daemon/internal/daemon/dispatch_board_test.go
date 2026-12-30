@@ -1362,7 +1362,7 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 	return stored, fmt.Sprintf("dispatch-%d", id)
 }
 
-func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (stored json.RawMessage, eventID string) {
+func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (seq int64, stored json.RawMessage, eventID string) {
 	b.t.Helper()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1377,7 +1377,7 @@ func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]
 		b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, issue.listedSeq, err)
 	}
 	b.putEvent(key, id, stored)
-	return stored, fmt.Sprintf("dispatch-%d", id)
+	return issue.listedSeq, stored, fmt.Sprintf("dispatch-%d", id)
 }
 
 func (b *liveDispatch) skipEventID() int64 {
