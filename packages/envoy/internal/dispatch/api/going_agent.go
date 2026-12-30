@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -496,11 +497,13 @@ var goingEndWords = map[string]string{
 	goingAgentKilled:               "the work on this run stopped",
 }
 
+var goingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded}
+
 func goingEndReason(code string) (string, bool) {
-	switch code {
-	case "":
+	switch {
+	case code == "":
 		return "", true
-	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded:
+	case slices.Contains(goingGrantEndCodes, code):
 		return goingGrantEnded{Reason: code}.Error(), true
 	}
 	words, known := goingEndWords[code]
@@ -508,6 +511,18 @@ func goingEndReason(code string) (string, bool) {
 		return "", false
 	}
 	return code + ": " + words, true
+}
+
+func goingReasonDispatchWrote(reason string) bool {
+	if reason == goingEndUnknown || reason == goingStoppedByPerson || goingrun.DispatchReason(reason) {
+		return true
+	}
+	for _, code := range slices.Concat(goingGrantEndCodes, slices.Collect(maps.Keys(goingEndWords))) {
+		if words, _ := goingEndReason(code); words == reason {
+			return true
+		}
+	}
+	return false
 }
 
 func goingFrames(frames []agentwire.Frame) []goingrun.Frame {
