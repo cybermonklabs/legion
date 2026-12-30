@@ -905,21 +905,6 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
       hours: { rows: null, reason: noHourReason },
       open_ms: { value: null, reason: noHourReason },
       ...splitOf(null, noHourReason),
-/**
- * The other sessions' tool time by class, exact to the nanosecond, with its starts, in the pieces
- * the reader counted for the project (`otherSessionPeriods`).
- */
-function readOtherTools(db: Database, read: ExperimentRead): ToolRow[] {
-  return db
-    .query<{ class: string; ns: string; starts: number }, Bindings>(
-      // The sum is read as text: a float could not hold a long, much overlapped class total.
-      `SELECT class, CAST(sum(ns) AS TEXT) AS ns, sum(calls) AS starts
-       FROM (${toolRowsSql({ periods: otherSessionPeriods })}) GROUP BY class`
-    )
-    .all({ from: read.from, to: read.to, ...(read.trims ?? { fromTrimNs: 0, toTrimNs: 0 }) })
-    .map((row) => ({ class: row.class, ns: BigInt(row.ns), starts: row.starts }));
-}
-
       states: {},
       ...toolList(null, noHourReason),
       calls: { reason: noHourReason },
@@ -934,6 +919,21 @@ function readOtherTools(db: Database, read: ExperimentRead): ToolRow[] {
     cut: undefined,
     unpublished: { unmeasured: row.unmeasured === 1 },
   }));
+}
+
+/**
+ * The other sessions' tool time by class, exact to the nanosecond, with its starts, in the pieces
+ * the reader counted for the project (`otherSessionPeriods`).
+ */
+function readOtherTools(db: Database, read: ExperimentRead): ToolRow[] {
+  return db
+    .query<{ class: string; ns: string; starts: number }, Bindings>(
+      // The sum is read as text: a float could not hold a long, much overlapped class total.
+      `SELECT class, CAST(sum(ns) AS TEXT) AS ns, sum(calls) AS starts
+       FROM (${toolRowsSql({ periods: otherSessionPeriods })}) GROUP BY class`
+    )
+    .all({ from: read.from, to: read.to, ...(read.trims ?? { fromTrimNs: 0, toTrimNs: 0 }) })
+    .map((row) => ({ class: row.class, ns: BigInt(row.ns), starts: row.starts }));
 }
 
 const kindOf = (kind: "proof" | "proofChange" | "other" | "unknown") =>

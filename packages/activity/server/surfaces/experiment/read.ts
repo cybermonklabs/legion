@@ -421,13 +421,6 @@ export function labelTieInWindowSql(m: string) {
     ) ELSE ${m}.started_at < $to AND coalesce(${m}.ended_at, $to) > $from END`;
 }
 
-/**
- * The selected experiments' delivered proofs beside their agents' time. A session's role and
- * issue come from its Legion membership; a session with none keeps the role its transcript names.
- * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
- * the amount used by the item and the exact micro-dollars available to server consumers.
- * `sessions: "prepared"` reads the population a caller built for a window holding this one,
- * instead of building it again: a comparison reads one selection over five windows.
 /** Each other session's time that counts for the project, as the read's last others read left it. */
 export const otherSessionPeriods =
   "SELECT host, session_id, from_at, to_at FROM temp.experiment_read_others WHERE NOT shared";
@@ -581,6 +574,13 @@ function readOtherSessions(
   };
 }
 
+/**
+ * The selected experiments' delivered proofs beside their agents' time. A session's role and
+ * issue come from its Legion membership; a session with none keeps the role its transcript names.
+ * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
+ * the amount used by the item and the exact micro-dollars available to server consumers.
+ * `sessions: "prepared"` reads the population a caller built for a window holding this one,
+ * instead of building it again: a comparison reads one selection over five windows.
  */
 export function readExperimentWithCost(
   db: Database,
