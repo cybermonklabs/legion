@@ -50,6 +50,9 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // texts, and no other. It copies the newest of copySchemas.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
+	if copyReservedKindsHere(t) {
+		return
+	}
 	database := openStepOrderSchema(t)
 	ctx := context.Background()
 	handler, stop := newStoppableCopyTestServer(t, database)
@@ -330,15 +333,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple:        3,
-		PrivateProjects: []string{"PRIVFLG"},
-		OutDir:          t.TempDir(),
-		SkipMigrate:     true,
-		RecoveryPoint:   time.Now().UTC(),
-	})
+	outDir := t.TempDir()
+	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 3, PrivateProjects: []string{"PRIVFLG"}, OutDir: outDir})
+	rec, err := readCopyRecordFile(outDir)
 	if err != nil {
-		t.Fatalf("copyDatabase: %v", err)
+		t.Fatalf("read the copy's record: %v", err)
 	}
 	if len(rec.PrivateProjects) != 2 {
 		t.Fatalf("copyRecord.PrivateProjects = %v, want the two private projects", rec.PrivateProjects)
