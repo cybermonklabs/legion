@@ -1,0 +1,15 @@
+# service-end-hold-deadline-forgotten: a check of a person's hold that got no answer leaves their calls alone past the deadline they are served to
+# package: ./internal/cipher/proxy/
+# must fail: TestAPersonsHoldDeadlineEndsAnOpenCallThatLostContact/by_the_answer_that_admitted_it
+# must fail: TestAPersonsHoldDeadlineEndsAnOpenCallThatLostContact/by_the_answer_of_a_later_read
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1215,7 +1215,7 @@
+ 		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
+ 		// — leaves the calls to the checks after it, logged as a read that failed is.
+ 		s.logHoldUnread(ctx, operator, v.Err)
+-		if !until.IsZero() && !s.clock.Now().Before(until) {
++		if until.IsZero() && !s.clock.Now().Before(until) {
+ 			status, code, words := hold.Verdict{Kind: hold.DeadlinePassed, Person: operator}.Refusal()
+ 			return nil, &cutCall{status, code, words}
+ 		}

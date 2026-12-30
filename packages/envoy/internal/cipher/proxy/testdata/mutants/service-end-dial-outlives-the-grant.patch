@@ -1,0 +1,14 @@
+# service-end-dial-outlives-the-grant: a tunnel's dial goes on after its grant has ended
+# package: ./internal/cipher/proxy/
+# must fail: TestACallThatHasNoAnswerYetIsRefusedWhenItsGrantEnds/a_tunnel
+--- a/packages/envoy/internal/cipher/proxy/connect.go
++++ b/packages/envoy/internal/cipher/proxy/connect.go
+@@ -227,7 +227,7 @@
+ 	tunnel := &tunnelCut{}
+ 	joined := s.watchCarried(info.grant, admitted, admitted, &carriedCall{
+ 		info: info, r: r, id: answerOf(w).ID(), message: cutMessage,
+-		end: func(why *cutCall) { stop(why); tunnel.end() },
++		end: func(*cutCall) { tunnel.end() },
+ 	})
+ 	opened := false
+ 	defer func() {

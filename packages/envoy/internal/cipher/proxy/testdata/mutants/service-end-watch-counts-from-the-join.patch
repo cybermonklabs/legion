@@ -1,0 +1,14 @@
+# service-end-watch-counts-from-the-join: the first watch read of a call counts from when the call joined and not from the read that admitted it
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestThatWaitedReadsItsGrantAgainAsItsCallOpens/a_call_that_opens_within_the_interval_is_read_one_interval_after_its_admission
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -308,7 +308,7 @@
+ 	g, ok := w.watches[grantID]
+ 	if !ok {
+ 		ctx, stop := context.WithCancel(context.Background())
+-		due := admitted.began.Add(s.watch)
++		due := now.Add(s.watch)
+ 		g = &grantWatch{
+ 			grant:       grantID,
+ 			placeholder: placeholder,
