@@ -60,7 +60,7 @@ async function withLedger(run: (directory: string, ledger: string) => Promise<vo
 
 async function invoke(args: string[], directory: string) {
   const child = Bun.spawn([process.execPath, ...args], {
-    env: { ...process.env, XDG_STATE_HOME: directory },
+    env: { ...process.env, XDG_STATE_HOME: directory, XDG_CONFIG_HOME: directory },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -95,10 +95,26 @@ test("a resumed judge reads a ledger with a follow-through decision before testi
   await withLedger(async (directory, ledger) => {
     const job = join(directory, "legion", "owner-proxy", "judges", session);
     await mkdir(job, { recursive: true });
+    const configPath = join(directory, "owner-proxy.yaml");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.org", github: "example-owner" },
+        model: "fixture/model",
+        ledger,
+        kinds: {
+          approvals: "off",
+          questions: "shadow",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
     await writeFile(
       join(job, "job.json"),
       JSON.stringify({
         session,
+        configPath,
         ledger,
         started: at,
         work: {
