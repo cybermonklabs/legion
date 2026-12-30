@@ -384,6 +384,17 @@ git -C "$moves" checkout -q --detach "$side"
 move_check
 check "a move only in the second parent stays refused" "$(is "$status:$checked" '1:0')"
 
+: > "$moves/bazel/test-size-exceptions.tsv"
+: > "$moves/bazel/slow-tests.tsv"
+move_row first middle
+move_base=$(move_commit cycle-base)
+away=$(git -C "$moves" commit-tree "$middle^{tree}" -p "$move_base" -m away)
+back=$(git -C "$moves" commit-tree "$move_base^{tree}" -p "$away" -m back)
+git -C "$moves" checkout -q --detach "$back"
+move_check
+check "a transfer cycle with identical endpoints stops the comparison" "$(is "$status:$checked" '1:0')"
+check "the diagnostic names the cycle" "$(contains "$output" '//pkg:first -> //pkg:middle -> //pkg:first')"
+
 echo "case: only the reviewed moved-shard checker may replace the old one in both replays"
 shard_replay() {
   sed -e "s/^  shard_base=.*/  shard_base=$1/" -e "s/^  shard_change=.*/  shard_change=$2/" \
