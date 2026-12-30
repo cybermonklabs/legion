@@ -417,6 +417,9 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if err := lockUnfoundItemSources(ctx, tx, repos, numbers); err != nil {
 		return err
 	}
+	if err := lockCarriedHeads(ctx, tx, repos, numbers); err != nil {
+		return err
+	}
 	readAt := map[pullRequestKey]time.Time{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
@@ -630,6 +633,20 @@ func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numb
 	}
 	if err := store.ExecLockWait(ctx, tx, `select public.lock_unfound_item_sources($1::text[], $2::bigint[])`, repos, numbers); err != nil {
 		return fmt.Errorf("lock the issues and links that %d pull requests name before they are stored: %w", len(numbers), err)
+	}
+	return nil
+}
+
+const carriedHeadsAheadOfDeliveries = `select 1 from workflow_task_carried_heads c join (` + movedPullRequests + `) moved
+	on lower(c.repository) = any(array[case when right(moved.repo, 4) <> '.git' then moved.repo end, moved.repo || '.git']) and c.pull_request = moved.number
+	order by c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha for no key update of c`
+
+func lockCarriedHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	if len(numbers) < 2 {
+		return nil
+	}
+	if err := store.ExecLockWait(ctx, tx, carriedHeadsAheadOfDeliveries, repos, numbers); err != nil {
+		return fmt.Errorf("lock the heads that workflows carry of %d pull requests: %w", len(numbers), err)
 	}
 	return nil
 }
