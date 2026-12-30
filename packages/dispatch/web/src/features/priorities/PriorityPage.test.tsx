@@ -912,6 +912,37 @@ test("a whole read of the work that fails ends the notice of the rest, and Retry
   await description();
 });
 
+test("a list of the work that Dispatch refuses to read again takes its keys out of the links above it, and a read that succeeds brings them back", async () => {
+  const user = userEvent.setup();
+  let refused = false;
+  const gate = async () => {
+    if (refused) throw refusal();
+  };
+  const { client, description } = page(
+    "rocq-lean",
+    manyIssues(450),
+    true,
+    "",
+    gate,
+    appQueryClient
+  );
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  const line = linksLine(work);
+  await within(line).findByRole("link", { name: "Open in CORE" });
+  refused = true;
+  await act(() =>
+    client.refetchQueries({
+      queryKey: advancesIssuesQuery({ advances: "rocq-lean" }, true).queryKey,
+    })
+  );
+  expect((await within(work).findByRole("alert")).textContent).toContain("Could not load issues.");
+  expect(within(line).queryAllByRole("link")).toHaveLength(0);
+  refused = false;
+  await user.click(within(work).getByRole("button", { name: "Retry loading issues" }));
+  expect(await within(line).findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  await description();
+});
+
 const statusCounts = (work: HTMLElement) =>
   within(within(work).getByRole("group", { name: "Issues by status" }))
     .getAllByRole("button")

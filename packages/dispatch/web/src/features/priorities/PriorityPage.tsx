@@ -68,7 +68,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useListingRead(listing, true, id !== "");
   useKeymapScope("project");
-  const workRows = work.allIn ? work.data : undefined;
+  const workRows = work.allIn && !work.replaced ? work.data : undefined;
   const byProject = useMemo(() => {
     if (workRows === undefined) return undefined;
     const grouped = new Map<string, string[]>();
