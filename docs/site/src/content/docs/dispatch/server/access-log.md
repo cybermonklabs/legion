@@ -21,7 +21,7 @@ The line must never hold a token, a cookie, the raw query string, a request body
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
-A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
+A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
@@ -38,7 +38,7 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 ## Access writer
 
 A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.
-Both use bounded queues with writer goroutines, rather than starting a goroutine for each line.
+Both use bounded queues with writer goroutines.
 The serving diagnostic queue and the stop-report queue each hold at most 4,096 lines or 8 MiB of queued data.
 The access queue has the same limits.
 Queued data is not the whole buffer allocation: a writer also holds its in-flight line and small buffers for reuse.
@@ -47,15 +47,15 @@ Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buf
 A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
 Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
 Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
-Scheduled architecture passes use the diagnostic queue, so a held pipe does not delay the pass or the release of its lease.
+A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
 
-Shutdown gives application requests and documents their existing drain budgets before closing the access writer.
+Shutdown gives application requests and documents their drain budgets before closing the access writer.
 It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
 That endpoint stays available until the process exits, without waiting for a scraper.
 A SIGKILL or an out-of-memory kill loses queued lines and counts none.
 At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
-Exit joins its writes only after access-line accounting, within the existing exit budget.
+Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
 Neither the drain nor the possible metrics response waits for those pipe writes.
 

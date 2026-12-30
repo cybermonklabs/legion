@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -168,24 +169,15 @@ func TestMetricsListenerDuplicateKeepsAcceptNonblocking(t *testing.T) {
 
 func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	github := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(github.Close)
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("make Dispatch's standard-error pipe: %v", err)
-	}
-	t.Cleanup(func() { _ = read.Close() })
-	filler, err := syscall.Open(fmt.Sprintf("/proc/self/fd/%d", write.Fd()), syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		_ = write.Close()
-		t.Fatalf("open Dispatch's standard-error pipe to fill it: %v", err)
-	}
+	read, write, filler := fillableStandardError(t)
 	t.Cleanup(func() {
 		if filler >= 0 {
 			_ = syscall.Close(filler)
 		}
 	})
+	database := storetest.Open(t)
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
 		Env: githubAppEnv(t, github.URL), SettleDelay: stagedPastTheRun, Stderr: write,
 	})
@@ -290,6 +282,24 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 			t.Errorf("Dispatch's standard error lacks %s", line)
 		}
 	}
+}
+
+func fillableStandardError(t *testing.T) (read, write *os.File, filler int) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the test fills Dispatch's standard error through /proc/self/fd")
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("make Dispatch's standard-error pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = read.Close() })
+	filler, err = syscall.Open(fmt.Sprintf("/proc/self/fd/%d", write.Fd()), syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		_ = write.Close()
+		t.Fatalf("open Dispatch's standard-error pipe to fill it: %v", err)
+	}
+	return read, write, filler
 }
 
 func copyStandardError(p *dispatchProcess, read *os.File) <-chan struct{} {

@@ -12,8 +12,9 @@ import (
 // outcome: LineWritten, LineDropped, LineFailed or LineAbandoned.
 const LinesMetric = "envoy_dispatch_access_lines_total"
 
-// DiagnosticLinesMetric counts, by the same outcomes, the process's other log lines, which
-// cmd/dispatch writes through Lines of their own.
+// DiagnosticLinesMetric counts, by the same outcomes, the log lines that go through cmd/dispatch's
+// diagnostic queue and its stop-report queue, each a Lines of its own. Lines offered in one Write
+// count once.
 const DiagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
 
 // The outcomes of LinesMetric and DiagnosticLinesMetric: the label values of their `outcome`.

@@ -4,6 +4,7 @@ body: |-
   abandoned access lines while its existing HTTP metrics endpoint can still serve their count,
   without waiting for a scraper or extending the shutdown deadline.
   Scheduled architecture passes also release their leases while that pipe is blocked.
+  A search coverage report reaches the log whole or not at all.
   Shutdown responses retire their HTTP connections.
   GitHub receipt streams keep close as their final record even when an outstanding request
   answers or its GraphQL body is priced later.

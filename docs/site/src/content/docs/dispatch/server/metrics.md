@@ -9,9 +9,11 @@ A counter or a histogram can show its labels and bucket bounds only from its fir
 So a series with no sample can be idle, not missing: a process that has taken no GitHub webhook shows no sample of `envoy_dispatch_webhook_projection_seconds`.
 No label holds an issue key, a session id or a person.
 The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
-`envoy_dispatch_diagnostic_lines_total` counts request diagnostics and stop reports separately from access lines, under the same `written`, `dropped`, `failed` and `abandoned` outcomes.
+`envoy_dispatch_diagnostic_lines_total` counts the lines that go through the diagnostic queue and the stop-report queue, those of background jobs among them, separately from access lines, under the same `written`, `dropped`, `failed` and `abandoned` outcomes.
 Its fixed outcome series start at zero and restart with the process.
 It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
+A search coverage report enters its queue in one write, so all its lines count as one.
+The GitHub rate reading and the event log write to standard error by themselves, so neither count holds their lines.
 
 ### Combining replicas
 

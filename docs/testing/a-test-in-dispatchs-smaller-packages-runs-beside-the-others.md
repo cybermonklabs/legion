@@ -46,7 +46,7 @@ The held-lines stop tests of `log_exit_test.go` run beside no other test, each i
 The rows of the failed-serve test run beside each other.
 Their held-lines builds pass a full, unread pipe onto actual standard error before the event Log starts.
 The event Log keeps its normal handler and pipe-write path; only these builds send queued diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
-The signalled-stop test observes the return from `runDispatch`, after its deferred cleanup and before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
+The signalled-stop test observes the end of `runDispatch`'s deferred cleanup, all but the emptying of the diagnostic and stop-report queues, before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
 Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.

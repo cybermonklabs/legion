@@ -1,10 +1,12 @@
 package embedqueue
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"time"
 
@@ -61,7 +63,9 @@ func (w CoverageWindow) seconds(items int64) int64 {
 }
 
 // ReportDeps are what the coverage report runs with. Identity is the configured embedder's, empty
-// when there is none. A nil Clock is the real one, and a nil Logger the default one.
+// when there is none. Log takes the lines of a round in one Write, so a log that can lose a write
+// loses all of them or none, and the last line never vouches for a line that is gone. Logger takes
+// the lines of the leased loop. A nil Clock is the real one, and a nil Logger the default one.
 type ReportDeps struct {
 	Store    *store.Store
 	Leases   duty.Leases
@@ -69,6 +73,7 @@ type ReportDeps struct {
 	Window   CoverageWindow
 	Interval time.Duration
 	Clock    clock.Clock
+	Log      io.Writer
 	Logger   *slog.Logger
 }
 
@@ -90,12 +95,8 @@ func (d ReportDeps) round(ctx context.Context) {
 	bounded, cancel := d.Clock.WithTimeout(ctx, reportTimeout)
 	defer cancel()
 	report, err := d.read(bounded)
-	switch {
-	case ctx.Err() != nil:
-	case err != nil:
-		d.fail(ctx, err)
-	default:
-		d.write(ctx, report)
+	if ctx.Err() == nil {
+		d.write(ctx, report, err)
 	}
 }
 
@@ -110,10 +111,25 @@ func (d ReportDeps) read(ctx context.Context) (model.SearchCoverage, error) {
 	return Coverage(ctx, d.Store, d.Identity)
 }
 
-func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {
+func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage, err error) {
+	var lines bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&lines, nil))
 	window := d.Window.seconds(report.Total.Items)
+	if err == nil {
+		err = logKinds(ctx, log, report, window)
+	}
+	if err != nil {
+		logFailure(ctx, log, err)
+	} else {
+		log.Info(reportDoneLine, "items", report.Total.Items, "current", report.Total.Current,
+			"lacking", report.Total.Lacking, "failed", report.Total.Failed, "window_seconds", window)
+	}
+	_, _ = d.Log.Write(lines.Bytes())
+}
+
+func logKinds(ctx context.Context, log *slog.Logger, report model.SearchCoverage, window int64) error {
 	kinds := countsByKind(&report.Kinds)
-	withoutAge := false
+	var withoutAge error
 	for _, kind := range coverageKinds {
 		counts := kinds[kind]
 		var oldest slog.Attr
@@ -122,26 +138,21 @@ func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {
 			oldest = slog.Int64("oldest_lacking_seconds", *age)
 			over = *age > window
 		} else if counts.Lacking > 0 {
-			withoutAge = true
+			withoutAge = errKindWithoutAge
 		}
 		level := slog.LevelInfo
 		if over || counts.Failed > 0 {
 			level = slog.LevelError
 		}
-		d.Logger.LogAttrs(ctx, level, reportKindLine,
+		log.LogAttrs(ctx, level, reportKindLine,
 			slog.String("kind", kind), slog.Int64("items", counts.Items), slog.Int64("current", counts.Current),
 			slog.Int64("lacking", counts.Lacking), slog.Int64("failed", counts.Failed), oldest,
 			slog.Int64("window_seconds", window), slog.Bool("over_window", over))
 	}
-	if withoutAge {
-		d.fail(ctx, errKindWithoutAge)
-		return
-	}
-	d.Logger.Info(reportDoneLine, "items", report.Total.Items, "current", report.Total.Current,
-		"lacking", report.Total.Lacking, "failed", report.Total.Failed, "window_seconds", window)
+	return withoutAge
 }
 
-func (d ReportDeps) fail(ctx context.Context, err error) {
+func logFailure(ctx context.Context, log *slog.Logger, err error) {
 	cause := failureCause(err)
 	attrs := []slog.Attr{slog.String("cause", cause)}
 	if database := store.ReadSQLState(err).PgError(); database != nil {
@@ -150,7 +161,7 @@ func (d ReportDeps) fail(ctx context.Context, err error) {
 	if cause == causeOther {
 		attrs = append(attrs, slog.Any("types", errorTypes(err)))
 	}
-	d.Logger.LogAttrs(ctx, slog.LevelError, reportFailedLine, attrs...)
+	log.LogAttrs(ctx, slog.LevelError, reportFailedLine, attrs...)
 }
 
 func failureCause(err error) string {

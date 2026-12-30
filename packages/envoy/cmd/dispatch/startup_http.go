@@ -285,6 +285,7 @@ func (state *startupState) serve() {
 		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
 			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
 			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+			Log: &state.log,
 		})
 	})
 	runner.startJob(jobRegistryPrune, func() {

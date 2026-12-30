@@ -80,10 +80,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
-  Scheduled architecture diagnostics use the diagnostic queue too, so a held log pipe cannot retain the pass's lease.
+  A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held log pipe cannot retain the lease.
+  A full queue drops each write by itself, and a stop moves later writes to another queue, so log lines of which one vouches for the others go to the queue in one write.
   The bound covers queued payload and retained line-buffer capacities, including recycled buffers, so a burst of large lines cannot leave an unbounded allocation behind.
-  The application drain keeps the existing metrics endpoint available through access-line abandonment accounting, without waiting for a scraper or promising that a final scrape is collected.
-  At stop entry, captured default loggers switch to a separate bounded reporter, whose pipe writes are joined after that accounting within the existing exit budget.
+  The application drain keeps the metrics endpoint available through access-line abandonment accounting, without waiting for a scraper or promising that a final scrape is collected.
+  At stop entry, captured default loggers switch to a separate bounded reporter, whose pipe writes are joined after that accounting within the exit budget.
   GitHub receipt records stay on one diagnostic queue to preserve their sequence, and its close record precedes that queue's drain.
 
 - Each module's dependency fields, server state and test fixtures live in files its component note claims, so changes of different modules edit different files.

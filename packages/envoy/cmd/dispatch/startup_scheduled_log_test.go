@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"syscall"
 	"testing"
@@ -19,20 +18,11 @@ import (
 
 func TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld(t *testing.T) {
 	t.Parallel()
+	read, write, filler := fillableStandardError(t)
+	t.Cleanup(func() { _ = syscall.Close(filler) })
 	database := storetest.Open(t)
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("make Dispatch's standard-error pipe: %v", err)
-	}
-	t.Cleanup(func() { _ = read.Close() })
-	filler, err := syscall.Open(fmt.Sprintf("/proc/self/fd/%d", write.Fd()), syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		_ = write.Close()
-		t.Fatalf("open Dispatch's standard-error pipe to fill it: %v", err)
-	}
-	t.Cleanup(func() { _ = syscall.Close(filler) })
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env, Stderr: write})
