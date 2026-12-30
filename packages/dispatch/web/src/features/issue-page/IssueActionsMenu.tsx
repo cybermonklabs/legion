@@ -79,7 +79,6 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
         >
           {actions.map((action) => (
             <button
-              aria-pressed={action.pressed}
               data-issue-action={action.id}
               className={`flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium min-[1280px]:min-h-0 ${pageRowHoverBg} ${pageInkText} ${secondaryButtonDisabledText}`}
               disabled={action.disabled}
@@ -105,7 +104,6 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
 export interface IssueAction {
   readonly disabled?: boolean;
   readonly id: "pin" | "close" | "reopen" | "parent";
-  readonly pressed?: boolean;
   readonly run: () => void;
   readonly text: string;
 }

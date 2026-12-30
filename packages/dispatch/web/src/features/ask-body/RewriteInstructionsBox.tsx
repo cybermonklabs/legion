@@ -122,7 +122,7 @@ export function RewriteInstructionsBox({
           value={text}
         />
       </PaletteScope>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-3">
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}

@@ -1,6 +1,7 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export { Chip, type ChipProps, type ChipTone } from "./Chip";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -33,7 +34,7 @@ export {
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
-export { CONTROL_ROW } from "./control-size";
+export { type BarSize, CONTROL_ROW } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -70,7 +71,7 @@ export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
-export { ICON_NAMES, type IconName } from "./icons";
+export { ICON_NAMES, type IconName, SOLID_ICONS } from "./icons";
 export { Kbd } from "./Kbd";
 export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
@@ -132,6 +133,8 @@ export {
 } from "./panel-scroll";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
+export { SearchField, type SearchFieldProps } from "./SearchField";
+export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,
   SelectGroup,
@@ -161,12 +164,13 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export { ToggleIconButton, type ToggleIconButtonProps } from "./ToggleIconButton";
 export {
   ToolbarButton,
   type ToolbarButtonProps,
-  type ToolbarButtonSize,
   type ToolbarButtonTone,
   ToolbarGlyph,
+  type ToolbarGlyphCount,
   type ToolbarGlyphValue,
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";

@@ -333,7 +333,7 @@ async function withOlderRead(
       fail: () => act(async () => older.reject(new Error("offline"))),
       land: (...rows) => act(async () => older.resolve([...rows])),
       pinOf: (seq) =>
-        document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`),
+        document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-label="Pin"]`),
       user,
     });
   } finally {

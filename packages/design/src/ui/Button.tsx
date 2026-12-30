@@ -1,6 +1,7 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
+import { heldEnter } from "./held-enter";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
@@ -90,7 +91,7 @@ export function PressButton({
         }}
         onKeyDown={(event) => {
           onKeyDown?.(event);
-          if (event.repeat && event.key === "Enter") event.preventDefault();
+          if (heldEnter(event)) event.preventDefault();
         }}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}

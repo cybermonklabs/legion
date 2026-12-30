@@ -53,10 +53,15 @@ test("a held toolbar button stays reachable and hands each press to its caller",
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-test("a glyph of a short word and its count is one hidden text; no glyph draws nothing", () => {
-  const { container, rerender } = render(<ToolbarGlyph glyph={{ count: 3, text: "You" }} />);
-  expect(container.textContent).toBe("You 3");
-  expect(container.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+test("a word with its count is one hidden text, drawn the same while the count is unknown", () => {
+  const { container, rerender } = render(<ToolbarGlyph glyph={{ count: 3, words: "You" }} />);
+  const glyph = container.firstElementChild;
+  expect(glyph?.textContent).toBe("You 3");
+  expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+  expect(glyph?.className).toBe("text-xs tabular-nums");
+  rerender(<ToolbarGlyph glyph={{ count: "unknown", words: "You" }} />);
+  expect(container.firstElementChild?.textContent).toBe("You");
+  expect(container.firstElementChild?.className).toBe("text-xs tabular-nums");
   rerender(<ToolbarGlyph glyph={undefined} />);
   expect(container.childNodes.length).toBe(0);
 });
