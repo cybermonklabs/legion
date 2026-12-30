@@ -558,6 +558,7 @@ go_test(
         "schema_install_reads_test.go",
         "schema_install_replay_test.go",
         "schema_install_settlement_test.go",
+        "schema_install_steps_test.go",
         "schema_install_writes_test.go",
         "schema_repair_hooks_test.go",
         "schema_repair_test.go",

@@ -70,8 +70,13 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 
 	var snapshot *pmdoc.Node
 	var rendered *layoutRendering
+	var moved error
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
+		if moved = schemaMovedFrom(schema); moved != nil {
+			cache.mu.Unlock()
+			return
+		}
 		read, flight = cache.entry, cache.flight
 		if read != nil && read.schema != schema {
 			read = nil
@@ -94,6 +99,9 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		r.paths.residentReadBuilds.Add(1)
 		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 	})
+	if moved != nil {
+		return nil, nil, moved
+	}
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
 			return read, nil, nil
@@ -119,11 +127,6 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 			return flight.read, flight.tree, flight.err
 		}
 	}
-	if r.hooks != nil {
-		if hook := r.hooks.beforeResidentBuildPublish.Load(); hook != nil {
-			(*hook)(r.room)
-		}
-	}
 	valid, validErr := validOwnedTree(snapshot, err)
 	if validErr != nil {
 		if moved := schemaMovedFrom(schema); moved != nil {
@@ -144,6 +147,11 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 	if err != nil {
 		flightTree = valid.Node()
 		return nil, flightTree, nil
+	}
+	if r.hooks != nil {
+		if hook := r.hooks.beforeResidentBuildPublish.Load(); hook != nil {
+			(*hook)(r.room)
+		}
 	}
 	read.schema = schema
 	if read.holdsAsk {

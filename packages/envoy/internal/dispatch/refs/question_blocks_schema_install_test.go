@@ -29,3 +29,18 @@ func TestAQuestionBlocksCacheAnswersNoScanFromBeforeAWaitingTypesInstall(t *test
 		t.Errorf("after the install the cache answers %d versions' question blocks it scanned under the previous schema, want none", len(cached))
 	}
 }
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAScanThatAnInstallOvertookReplacesNoScanUnderTheInstalledSchema(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	earlier := pmdoc.ServedSchema()
+	if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
+		t.Fatalf("install the schema in which poll and not ask waits: %v", err)
+	}
+	cache := NewQuestionBlocksCache()
+	cache.keep("doc", 1, 1, pmdoc.ServedSchema(), nil)
+	cache.keep("doc", 1, 1, earlier, []pmdoc.QuestionBlock{{ID: "q1"}})
+	if _, _, held := cache.snapshot("doc", pmdoc.ServedSchema()); len(held) != 1 || len(held[1].blocks) != 0 {
+		t.Errorf("after a late scan under the earlier schema the cache answers %+v, want the installed schema's empty scan", held)
+	}
+}

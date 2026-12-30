@@ -176,6 +176,9 @@ func (r *documentReads) get(artifactID string, stamp DocumentStamp, schema pmdoc
 func (r *documentReads) put(read *documentRead) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if pmdoc.ServedSchema() != read.schema {
+		return
+	}
 	if element, ok := r.entries[read.artifactID]; ok {
 		r.removeLocked(element)
 	}

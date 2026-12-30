@@ -94,7 +94,7 @@ func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int6
 		c.recordParse()
 		schema := pmdoc.ServedSchema()
 		blocks := pmdoc.QuestionBlocks(*markdown)
-		if keep && pmdoc.ServedSchema() == schema {
+		if keep {
 			c.keep(doc, number, stamp, schema, blocks)
 		}
 		return blocks, nil
@@ -110,6 +110,9 @@ func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, schema
 	size := estimateQuestionBlocksBytes(blocks)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if pmdoc.ServedSchema() != schema {
+		return
+	}
 	vers := c.docs[doc]
 	if vers == nil {
 		vers = map[int32]cachedVersionBlocks{}
