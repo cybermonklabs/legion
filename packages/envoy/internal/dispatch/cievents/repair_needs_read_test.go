@@ -32,6 +32,8 @@ type needAnswer struct {
 	next   int
 }
 
+const needsRigLimit = 15000
+
 type needsRig struct {
 	*world
 	step    *RepairStep
@@ -46,11 +48,12 @@ type needsRig struct {
 	now     time.Time
 	answers map[string][]needAnswer
 	asked   []string
+	used    int
 }
 
 func newNeedsRig(t *testing.T) *needsRig {
 	t.Helper()
-	rig := &needsRig{world: newWorld(t), logs: &logtest.Buffer{}, metrics: metrics.New(), answers: map[string][]needAnswer{}}
+	rig := &needsRig{world: newWorld(t), logs: &logtest.Buffer{}, metrics: metrics.New(), answers: map[string][]needAnswer{}, used: 1}
 	client, js, epoch := needsLane(t)
 	rig.js, rig.epoch = js, epoch
 	rig.position(0, time.Now(), time.Now())
@@ -93,7 +96,8 @@ func (rig *needsRig) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case key == "GET /rate_limit":
 		reset := time.Now().Add(time.Hour).Unix()
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`,
+			needsRigLimit, rig.used, needsRigLimit-rig.used, reset, reset)
 		return
 	case r.URL.Path == "/graphql":
 		var query struct {

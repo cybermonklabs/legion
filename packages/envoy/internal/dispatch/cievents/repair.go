@@ -138,11 +138,15 @@ func (s *RepairStep) log() *slog.Logger {
 // The objects that the record proves incomplete go first, so a long recovery cannot starve them. They
 // take at most NeedReadsPerPass of an installation's requests in the pass, NeedGraphQLReadsPerPass of
 // them GraphQL (needRoom), and the recovery gets what they leave. Those never read go before those
-// read before, the earliest due first, and the first that the requests left cannot hold ends them. The
+// read before, the earliest due first. A list of a suite's runs that takes several requests goes only
+// where the pass and the limit have room for all of them, and the objects after it go in its place. The
 // pass reads none while the intake is stuck, and none whose proof is newer than the oldest copy that the
-// intake has not applied, since that copy may complete the object. An object whose receipt the recovery
-// reads, or has claimed, is left to it. An answer is published on the lane at once and not stored in
-// ci_repair_outbox: a read whose answer is not published or not usable leaves its object owed.
+// intake has not applied, since that copy may complete the object. While the recovery owes a receipt at
+// a head, or its answer may still be on its way to the record, the objects there wait, so that the two
+// read none twice. The pass decides all this before it publishes the stored answers, or an object could
+// be read while the recovery's answer has just left the table. An answer is published on the lane at
+// once and not stored in ci_repair_outbox: a read whose answer is not published or not usable leaves its
+// object owed.
 //
 // Each installation's reads run apart from the others'. A request goes to GitHub only where
 // repairRoom leaves room for it: at most CIRepairReadsPerPass a pass for the installation, REST and
@@ -225,6 +229,10 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	start := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	needs, err := s.listNeeds(ctx)
+	if err != nil {
+		s.log().Error("dispatch ci repair: list the owed objects", "error", err)
+	}
 	if err := s.publishOutbox(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
 	}
@@ -235,9 +243,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.noteGaveUp(ctx, s.now()); err != nil {
 		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
 	}
-	if err := s.readNeeds(ctx, pass); err != nil {
-		s.log().Error("dispatch ci repair: read the owed objects", "error", err)
-	}
+	s.readNeeds(ctx, pass, needs)
 	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}

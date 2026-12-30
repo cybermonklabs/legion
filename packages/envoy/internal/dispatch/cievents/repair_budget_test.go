@@ -604,10 +604,13 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 			return
 		}
-		ended := time.Now().UTC().Format(time.RFC3339)
+		ended, head := time.Now().UTC().Format(time.RFC3339), readerSHA
+		if n, err := strconv.Atoi(id); err == nil && n >= firstNeed {
+			head = needsSHA
+		}
 		fmt.Fprintf(w, `{"id":%s,"name":"job %s","head_sha":%q,"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,`+
 			`"html_url":"https://github.com/acme/app/runs/%s","app":{"id":%d,"slug":"app"},"check_suite":{"id":1}}`,
-			answerID, answerID, readerSHA, ended, ended, answerID, otherApp)
+			answerID, answerID, head, ended, ended, answerID, otherApp)
 	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "graphql":
 		var query struct {
 			Variables struct {
@@ -906,11 +909,30 @@ func needsLane(t *testing.T) (client *envoybustest.Client, js natsgo.JetStreamCo
 
 func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
-	info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+	ackPending(t, js, cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+}
+
+func addAnswersDurable(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	owner, repo, _ := strings.Cut(testRepo, "/")
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{Durable: cievidence.NotificationsDurable,
+		FilterSubject: contracts.GithubCIRepairSubject(owner, repo), AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ackAnswers(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	ackPending(t, js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+}
+
+func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string) {
+	t.Helper()
+	info, err := js.ConsumerInfo(stream, durable)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(cievidence.CopiesStream, envoybustest.DispatchCIDurable))
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(stream, durable))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,6 +949,19 @@ func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
 
 func applyAnswers(t *testing.T, js natsgo.JetStreamContext, pool *store.Pool, after uint64) (last uint64, answers []contracts.CIRepair) {
 	t.Helper()
+	last, msgs := answersAfter(t, js, after)
+	for _, msg := range msgs {
+		if msg.Repair.Need == receiptNeed {
+			continue
+		}
+		applyEach(t, pool, msg)
+		answers = append(answers, *msg.Repair)
+	}
+	return last, answers
+}
+
+func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last uint64, answers []Message) {
+	t.Helper()
 	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
@@ -941,12 +976,8 @@ func applyAnswers(t *testing.T, js natsgo.JetStreamContext, pool *store.Pool, af
 		if err != nil {
 			t.Fatalf("decode message %d: %v", seq, err)
 		}
-		if msg.Repair.Need == receiptNeed {
-			continue
-		}
 		msg.PublishedAt = msg.Repair.ReadAt
-		applyEach(t, pool, msg)
-		answers = append(answers, *msg.Repair)
+		answers = append(answers, msg)
 	}
 	return info.State.LastSeq, answers
 }

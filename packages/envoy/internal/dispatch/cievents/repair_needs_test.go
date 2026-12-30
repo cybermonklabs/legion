@@ -788,8 +788,8 @@ func TestARunThatKeepsChangingIsReadOnceForEachDeliveryThatUnsettlesIt(t *testin
 // and a listing's pages, never-read needs first, in due order, and the first read that does not fit ends
 // them. The lookup, the token, a short suite's listing of 3 pages, never read and due first, and 33 of
 // 99 unresolved runs never read take 38. Another listing of 3 pages is next and does not fit in the 2
-// that are left, so it waits, with the runs due after it and 3 unresolved runs read before, due earlier
-// than any of them. Mutants: a listing counted as one request, with 2 requests left, is started and
+// that are left, so it waits, and the two runs due after it take them. The other runs wait, with 3
+// unresolved runs read before, due earlier than any of them. Mutants: a listing counted as one request, with 2 requests left, is started and
 // cut (fails); needs read before put first (fails).
 func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 	t.Parallel()
@@ -816,7 +816,7 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 	}
 	for i := 1; i <= 99; i++ {
 		rig.run(failed(int64(9100+i), 10+i))
-		if i <= 33 {
+		if i <= 35 {
 			want = append(want, runRead(int64(9100+i)))
 		}
 	}
@@ -827,7 +827,7 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 	}
 	got := rig.passAt(mins(300), time.Minute)
 	if !slices.Equal(got, want) {
-		t.Errorf("the pass read\n%s\nwant the listing's 3 pages and the first 33 runs, and not the listing of 3 pages that follows with 2 requests left:\n%s",
+		t.Errorf("the pass read\n%s\nwant the listing's 3 pages and the first 35 runs, and not the listing of 3 pages that comes when 2 requests are left:\n%s",
 			strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	sent := 0
@@ -836,7 +836,7 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 			sent++
 		}
 	}
-	if sent != 38 {
-		t.Errorf("the pass sent %d requests, want the lookup, the token, 3 pages and 33 runs", sent)
+	if sent != NeedReadsPerPass {
+		t.Errorf("the pass sent %d requests, want the lookup, the token, 3 pages and 35 runs", sent)
 	}
 }

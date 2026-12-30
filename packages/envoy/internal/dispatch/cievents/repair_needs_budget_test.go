@@ -2,28 +2,35 @@ package cievents
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const firstNeed = 90000
+
+var needsSHA = headSHA(700)
 
 func (rig *budgetRig) seedNeeds(statuses, runs int) *world {
 	rig.t.Helper()
 	ackCopies(rig.t, rig.jetStream())
 	activatedLongAgo(rig.t, rig.pool)
 	w := &world{t: rig.t, pool: rig.pool}
-	w.openHead("acme/app", 1, readerSHA)
+	w.openHead("acme/app", 1, needsSHA)
 	began := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	for i := range statuses {
 		w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
 			last_message_at, stream_seq, stream_epoch, delivery) values ('acme/app', $1, $2, $3, true, $4, $4, $4, 1, $5, 'marker')`,
-			testRepoID, readerSHA, "ci/"+strconv.Itoa(firstNeed+i), began.Add(time.Duration(i)*time.Second), testEpoch)
+			testRepoID, needsSHA, "ci/"+strconv.Itoa(firstNeed+i), began.Add(time.Duration(i)*time.Second), testEpoch)
 	}
 	for i := range runs {
 		w.unresolvedRun(int64(firstNeed+statuses+i), began.Add(time.Hour+time.Duration(i)*time.Second))
@@ -33,7 +40,7 @@ func (rig *budgetRig) seedNeeds(statuses, runs int) *world {
 
 func (w *world) unresolvedRun(id int64, at time.Time) {
 	w.t.Helper()
-	w.run(runRow{ID: id, Repo: "acme/app", HeadSHA: readerSHA, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
+	w.run(runRow{ID: id, Repo: "acme/app", HeadSHA: needsSHA, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
 		Conclusion: "failure", CompletedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at, Unresolved: true, UnresolvedAt: &at})
 }
 
@@ -183,47 +190,307 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 	})
 }
 
-// The needs leave an object to the loss recovery where that will read it, so one pass never asks for it
-// twice, and where only that may: a receipt that nothing covers for 12 hours. Four unresolved runs are
-// owed. The first has a receipt in the lost range, stored a moment before the run fell due; its read is
-// the recovery's, once. The second has a receipt of 13 hours whose copy the stream holds: nobody reads
-// it. Controls: the same with a receipt of 11 hours, and a run with no receipt, are read as needs. The
-// range is a proven loss in one row, and in the other a purge that no pass has captured. Mutant: the
-// exclusion names no lost range (the first run is read twice; fails).
-func TestTheNeedsLeaveALostReceiptsObjectToTheRecovery(t *testing.T) {
+func (rig *needsRig) loseCopies(n int) {
+	rig.t.Helper()
+	for range n + 1 {
+		if _, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("copy")); err != nil {
+			rig.t.Fatal(err)
+		}
+	}
+	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: uint64(n + 1)}); err != nil {
+		rig.t.Fatal(err)
+	}
+	ackCopies(rig.t, rig.js)
+	rig.exec(`update ci_event_positions set last_applied_seq = $1 where durable = $2`, n+1, copyPositionKey(cievidence.CopiesStream))
+	if _, err := rig.js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{Durable: cievidence.ReceiptsDurable,
+		FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+		rig.t.Fatal(err)
+	}
+	hub := rig.step.Publisher.Bus
+	stream, err := hub.CIStreamInfo(rig.t.Context(), cievidence.ReceiptsStream)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	consumer, err := hub.CIConsumerInfoOn(rig.t.Context(), cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	rig.exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at,
+			consumer_created) values ($1, 0, $2, 0, $3, $3, $4)`, cievidence.ReceiptsDurable, stream.Epoch, stream.Now, consumer.Created)
+	rig.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
+		values ($1, 1, $2::bigint, $2::bigint + 1, $3, $3, 'waiting')`, rig.epoch, n, stream.Now)
+}
+
+func (rig *needsRig) receipt(seq int, sha, kind string, id int64, context string, attempt int) {
+	rig.t.Helper()
+	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+			raw_seq, received_at, receipt_seq, raw_stream)
+		values ($1, $2, $3, $4, $5, $6, $7, 'lost-' || $8::bigint, $9, $8::bigint, $10, $8::bigint, $11)`,
+		testRepo, testRepoID, sha, kind, id, context, attempt, seq, rig.epoch, mins(15), cievidence.CopiesStream)
+}
+
+func (rig *needsRig) applyWithReceipts() {
+	rig.t.Helper()
+	last, msgs := answersAfter(rig.t, rig.js, rig.applied)
+	rig.applied = last
+	for _, msg := range msgs {
+		applyEach(rig.t, rig.pool, msg)
+		if err := pgx.BeginFunc(rig.t.Context(), rig.pool, func(tx pgx.Tx) error {
+			return finishReceipt(rig.t.Context(), tx, msg, []Applied{{Repo: testRepo, SHA: msg.Repair.HeadSHA}})
+		}); err != nil {
+			rig.t.Fatal(err)
+		}
+	}
+}
+
+func (w *world) unsettledRun(id, suite int64, sha string, at time.Time) {
+	w.t.Helper()
+	w.run(runRow{ID: id, HeadSHA: sha, runState: runState{AppID: testApp, CheckSuiteID: suite, Status: "completed", Conclusion: "failure",
+		CompletedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at, Unresolved: true, UnresolvedAt: &at})
+}
+
+// While the loss recovery owes a receipt at a head, the needs there wait, so that the two read no object
+// twice: each need while a receipt of anything but a status is owed, and a status while its own context
+// is. That holds whenever the receipt came, for a suite's runs and for a workflow run without an attempt,
+// which no receipt names as the need does, and while a claim has no answer. The first pass comes nine
+// minutes after the newest proof and the next ones five minutes apart; each row names what every pass
+// asks GitHub for, and the answers are applied between them. Mutants, each with the row that fails: the
+// need waits only where its proof is older than the receipt ("a run whose suite completed later"); only
+// for its own object ("the runs of a suite", "a workflow run without an attempt"); not for a claim ("a
+// read that failed"); not for a purge that no pass has captured (the purge); for any status, or for each
+// status of the head ("a status").
+func TestANeedWaitsWhileTheRecoveryOwesAReceiptAtItsHead(t *testing.T) {
 	t.Parallel()
-	for _, purge := range []bool{false, true} {
-		t.Run(fmt.Sprintf("purge=%t", purge), func(t *testing.T) {
+	sha := headSHA(701)
+	const failed = "a read that failed"
+	const attemptRead = "GET /repos/" + testRepo + "/actions/runs/7777/attempts/1"
+	done := func(id, suite int64) needAnswer {
+		return needAnswer{status: http.StatusOK, body: runJSON(id, suite, testApp, sha, "completed", "success", mins(18))}
+	}
+	completedLater := func(rig *needsRig) {
+		rig.openRun(1, 101, sha, testApp, mins(10))
+		rig.oneAttempt(101, sha, 1)
+		rig.receipt(1, sha, contracts.GithubCheckRun, 1, "", 0)
+		rig.set(runRead(1), done(1, 101))
+	}
+	for _, row := range []struct {
+		name   string
+		seed   func(t *testing.T, rig *needsRig)
+		passes [][]string
+	}{
+		{"a run whose suite completed later", func(_ *testing.T, rig *needsRig) { completedLater(rig) }, [][]string{{runRead(1)}, nil}},
+		{"a run whose suite completed later, lost in a purge", func(_ *testing.T, rig *needsRig) {
+			completedLater(rig)
+			rig.exec(`with lost as (delete from ci_loss_recovery returning *)
+				insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+				select stream_epoch, first_seq, last_seq, earliest_at, observed_at, observed_at, true from lost`)
+		}, [][]string{{runRead(1)}, nil}},
+		{"the runs of a suite", func(_ *testing.T, rig *needsRig) {
+			rig.doneRun(1, 101, sha, testApp, mins(15))
+			rig.oneAttempt(101, sha, 2)
+			rig.receipt(1, sha, contracts.GithubCheckRun, 2, "", 0)
+			rig.set(runRead(2), done(2, 101))
+		}, [][]string{{runRead(2)}, nil}},
+		{"a workflow run without an attempt", func(t *testing.T, rig *needsRig) {
+			rig.run(runRow{ID: 1, HeadSHA: sha, runState: runState{AppID: testApp, CheckSuiteID: 101, Status: "completed", Conclusion: "success",
+				HTMLURL: "https://github.com/" + testRepo + "/actions/runs/7777/job/1"}, FirstDeliveryAt: new(mins(10)), LastDeliveryAt: new(mins(10))})
+			rig.doneSuite(101, sha, 1, 1, mins(20))
+			rig.receipt(1, sha, contracts.GithubWorkflowRun, 7777, "", 1)
+			rig.set(attemptRead, needAnswer{status: http.StatusOK, body: string(mustJSON(t, newTestAttempt(7777, 1, 101, sha, mins(10)).object(t)))})
+		}, [][]string{{attemptRead}, nil}},
+		{failed, func(_ *testing.T, rig *needsRig) {
+			completedLater(rig)
+			rig.set(runRead(1), needAnswer{status: http.StatusBadGateway, body: `{"message":"Server Error"}`}, done(1, 101))
+		}, [][]string{{runRead(1)}, nil}},
+		{"a status", func(_ *testing.T, rig *needsRig) {
+			for _, context := range []string{"ci/lost", "ci/marked"} {
+				rig.statusMarker(sha, context, mins(20))
+				rig.set(statusRead(sha, context), needAnswer{status: http.StatusOK, body: statusContextAnswer(context)})
+			}
+			rig.unsettledRun(1, 101, sha, mins(20))
+			rig.doneSuite(101, sha, 1, 1, mins(20))
+			rig.set(runRead(1), done(1, 101))
+			rig.receipt(1, sha, contracts.GithubStatusKind, 0, "ci/lost", 0)
+		}, [][]string{{runRead(1), statusRead(sha, "ci/lost"), statusRead(sha, "ci/marked")}, nil}},
+		{"a status at the head of a lost run", func(_ *testing.T, rig *needsRig) {
+			rig.statusMarker(sha, "ci/marked", mins(20))
+			rig.set(statusRead(sha, "ci/marked"), needAnswer{status: http.StatusOK, body: statusContextAnswer("ci/marked")})
+			rig.receipt(1, sha, contracts.GithubCheckRun, 2, "", 0)
+			rig.set(runRead(2), done(2, 101))
+		}, [][]string{{runRead(2)}, {statusRead(sha, "ci/marked")}, nil}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
-			rig := newBudgetRig(t, budgetSetup{}, acme)
-			rig.step.ReadPace = time.Millisecond
-			w := rig.seedNeeds(0, 0)
-			if purge {
-				w.exec(`with lost as (delete from ci_loss_recovery returning *)
-					insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
-					select stream_epoch, first_seq, last_seq, earliest_at, observed_at, observed_at, true from lost`)
-			}
-			now := time.Now().UTC()
-			w.unresolvedRun(70000, now)
-			for id, hours := range map[int64]int{firstNeed: 13, firstNeed + 1: 11} {
-				w.unresolvedRun(id, now.Add(-time.Duration(hours+1)*time.Hour))
-				w.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-						stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
-					values ('acme/app', 1, $1, 'check_run', $2::bigint, '', 0, 'held-' || $2::bigint, $3, 2, $4, 2, $5)`,
-					readerSHA, id, rig.epoch, now.Add(-time.Duration(hours)*time.Hour), cievidence.CopiesStream)
-			}
-			w.unresolvedRun(firstNeed+2, now.Add(-time.Hour))
-			rig.pass(t.Context())
-			got := rig.github.reads()
-			want := map[string]int{"70000": 1, "90000": 0, "90001": 1, "90002": 1}
-			for id, n := range want {
-				if got[id] != n {
-					t.Errorf("one pass read %s %d times, want %d", id, got[id], n)
+			rig := newNeedsRig(t)
+			rig.loseCopies(1)
+			rig.openHead(testRepo, 701, sha)
+			row.seed(t, rig)
+			for i, want := range row.passes {
+				got := rig.passAt(mins(29+5*i), time.Minute)
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("pass %d read %q, want %q\n%s", i+1, got, want, rig.logs)
+				}
+				rig.applyWithReceipts()
+				if row.name == failed {
+					rig.exec(`update ci_receipt_debts set answer_after = $1`, mins(20))
 				}
 			}
-			if t.Failed() {
-				t.Logf("%s", rig.logs)
+			if row.name != failed {
+				return
+			}
+			rig.exec(`update ci_receipt_debts set claimed_at = claimed_at - $1::bigint * interval '1 microsecond',
+				answer_after = answer_after - $1::bigint * interval '1 microsecond'`, (CIRepairClaimLease + time.Minute).Microseconds())
+			if got := rig.passAt(mins(39), time.Minute); !slices.Equal(got, []string{runRead(1)}) {
+				t.Errorf("once the claim lapsed the pass read %q, want the run once more\n%s", got, rig.logs)
+			}
+		})
+	}
+}
+
+// A receipt that the recovery will never read holds no need back, whatever its age. Six unresolved runs,
+// each at a head of its own, have a receipt that came after the run fell due: one that is marked checked,
+// one whose copy is parked, one in a range that is given up, one whose read ended Waits.W ago without an
+// answer that settles it, one in no lost range, and one of a replaced stream in a purge. One pass reads each run once, as a need. Mutant: the recovery's condition loses one of its parts,
+// each part in turn (the run with that receipt waits).
+func TestAReceiptThatTheRecoveryNeverReadsHoldsNoNeedBack(t *testing.T) {
+	t.Parallel()
+	rig := newNeedsRig(t)
+	rig.loseCopies(5)
+	rig.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
+		select stream_epoch, 3, 3, retained_through, earliest_at, observed_at, 'unknown', 'receipt_window_incomplete' from ci_loss_recovery`)
+	rig.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
+		select stream_epoch, 4, 4, retained_through, earliest_at, observed_at, phase from ci_loss_recovery where phase = 'waiting'`)
+	rig.exec(`update ci_loss_recovery set last_seq = 2 where first_seq = 1`)
+	const replaced = 1
+	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+		values ($1, 6, 6, $2, $2, $2, true)`, replaced, mins(5))
+	what := []string{"checked", "parked", "in a range that is given up", "read long ago without an answer that settles it", "in no lost range",
+		"of a replaced stream"}
+	var want []string
+	for i := range what {
+		seq, sha := i+1, headSHA(710+i)
+		id := int64(seq)
+		rig.openHead(testRepo, 710+i, sha)
+		rig.unsettledRun(id, 100+id, sha, mins(10))
+		rig.set(runRead(id), needAnswer{status: http.StatusOK, body: runJSON(id, 100+id, testApp, sha, "completed", "success", mins(18))})
+		rig.receipt(seq, sha, contracts.GithubCheckRun, id, "", 0)
+		want = append(want, runRead(id))
+	}
+	rig.exec(`update ci_receipt_debts set recovery_checked = true where raw_seq = 1`)
+	rig.exec(`insert into ci_event_parked (stream_epoch, stream_seq, kind, subject, delivery, reason, payload, published_at)
+		values ($1, 2, 'check_run', 'copies', 'lost-2', 'no_handler', '{}', $2)`, rig.epoch, mins(15))
+	rig.exec(`update ci_receipt_debts set claimed_through = raw_seq, lease_through = raw_seq, claimed_at = 'infinity', answer_after = $1
+		where raw_seq = 4`, mins(1))
+	rig.exec(`update ci_receipt_debts set stream_epoch = $1 where raw_seq = 6`, replaced)
+	got := rig.passAt(mins(12), time.Minute)
+	slices.Sort(got)
+	for i, read := range want {
+		if n := len(slices.DeleteFunc(slices.Clone(got), func(r string) bool { return r != read })); n != 1 {
+			t.Errorf("the run whose receipt is %s was read %d times, want once", what[i], n)
+		}
+	}
+	if len(got) != len(want) || t.Failed() {
+		t.Errorf("the pass read %q, want each run once\n%s", got, rig.logs)
+	}
+}
+
+// The record is old until the intake has applied the recovery's answer, so the needs at its head wait that
+// long too. GitHub answers a lost run with 404, which settles no receipt, so here the wait ends only once
+// Waits.W has passed since the read began and the intake has taken every answer of that time. Another run
+// of the head is unresolved. The second pass reads nothing: while the answer is in the table of the stored
+// answers, which that pass publishes itself; while the intake has not fetched it; while a fetched answer
+// is still open; and inside Waits.W. With all answers taken the next pass reads the unresolved run.
+// Mutants: the pass decides after it published the stored answers, or the table does not count (the first
+// row); the intake's place does not count (the second and third); Waits.W does not count (the last); an
+// empty queue does not count as taken (every row, in the third pass).
+func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
+	t.Parallel()
+	const wait = 10
+	for _, row := range []struct {
+		name          string
+		refused       bool
+		taken         bool
+		second        int
+		fetched, open int
+	}{
+		{name: "in the table of the stored answers", refused: true, second: wait + 5, fetched: wait + 4},
+		{name: "not fetched", second: wait + 5, fetched: -1},
+		{name: "fetched and open", taken: true, second: wait + 5, fetched: wait + 4, open: 1},
+		{name: "inside the wait", taken: true, second: wait - 5, fetched: wait - 6},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNeedsRig(t)
+			addAnswersDurable(t, rig.js)
+			start, sha := time.Now().UTC().Truncate(time.Second), headSHA(730)
+			at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+			loop := func(fetched int, open *time.Time) {
+				rig.exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at,
+						last_commit_at, fetched_published_at, oldest_open_published_at) values ($1, 0, $2, 0, $3, $3, $3, $4)
+					on conflict (durable, worker) do update set fetched_published_at = excluded.fetched_published_at,
+						oldest_open_published_at = excluded.oldest_open_published_at`, cievidence.NotificationsDurable, rig.epoch, at(fetched), open)
+			}
+			rig.loseCopies(1)
+			rig.openHead(testRepo, 730, sha)
+			rig.unsettledRun(1, 101, sha, at(-60))
+			rig.doneSuite(101, sha, 1, 1, at(-60))
+			rig.set(runRead(1), needAnswer{status: http.StatusOK, body: runJSON(1, 101, testApp, sha, "completed", "success", at(-60))})
+			rig.receipt(1, sha, contracts.GithubCheckRun, 2, "", 0)
+			pass := func(what string, minute int, want ...string) {
+				t.Helper()
+				if got := rig.passAt(at(minute), time.Minute); !slices.Equal(got, want) {
+					t.Fatalf("%s read %q, want %q\n%s", what, got, want, rig.logs)
+				}
+			}
+			if row.refused {
+				rig.step.publishRefused = func() error { return errors.New("the broker takes no message") }
+			}
+			pass("the recovery's pass", 0, runRead(2))
+			rig.step.publishRefused = nil
+			if row.taken {
+				ackAnswers(t, rig.js)
+			}
+			var open *time.Time
+			if row.open != 0 {
+				open = new(at(row.open))
+			}
+			loop(row.fetched, open)
+			pass("the pass before the intake has the answer", row.second)
+			ackAnswers(t, rig.js)
+			loop(row.fetched, nil)
+			pass("the pass after it", wait+10, runRead(1))
+		})
+	}
+}
+
+// A list of a suite's runs takes a request for each of its pages, so it starts only where the pass and
+// GitHub's limit have room for all of them, and until then the needs behind it go. A suite of 300 runs is
+// due first and an unresolved run after it, with room for one request: in the pass, and under 60% of the
+// REST limit. Each time the pass reads the run alone. Mutants: the list ends the needs of the pass (both
+// rows fail); the list goes whatever room the pass has (the first row); whatever room the limit has (the
+// second).
+func TestAListThatDoesNotFitLeavesItsPlaceToTheNextNeed(t *testing.T) {
+	t.Parallel()
+	const lookupAndToken = 2
+	for _, row := range []struct {
+		room string
+		set  func(rig *needsRig)
+	}{
+		{"in the pass", func(rig *needsRig) { rig.step.ReadsPerPass = lookupAndToken + 1 }},
+		{"under the limit", func(rig *needsRig) { rig.used = usedCeiling(needsRigLimit) - 1 }},
+	} {
+		t.Run(row.room, func(t *testing.T) {
+			t.Parallel()
+			rig := newNeedsRig(t)
+			sha := headSHA(720)
+			rig.openHead(testRepo, 720, sha)
+			rig.doneRun(1, 101, sha, otherApp, mins(0))
+			rig.doneSuite(101, sha, 300, 1, mins(0))
+			rig.unsettledRun(2, 102, sha, mins(20))
+			row.set(rig)
+			if got, want := rig.passAt(mins(29), time.Minute), []string{runRead(2)}; !slices.Equal(got, want) {
+				t.Errorf("with room for one request %s the pass read %q, want %q\n%s", row.room, got, want, rig.logs)
 			}
 		})
 	}

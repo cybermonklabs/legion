@@ -11,10 +11,10 @@ import (
 )
 
 // CIRepairPassesPerHour is how many passes that sent GitHub a request may have begun in the last
-// CIRepairPassWindow before the next one sends none. At CIRepairReadsPerPass each, they are at most
-// 1,700 requests for one installation in any hour. A CIRepairPassWindow touches at most 16 periods of
-// the delivery reconcile's lease, so a pass that a deploy cut short, whose period is run again, still
-// sends.
+// CIRepairPassWindow before the next one sends none. Each sends an installation CIRepairReadsPerPass
+// requests at most, so the two bound what it gets in any hour. A CIRepairPassWindow touches at most 16
+// periods of the delivery reconcile's lease, so a pass that a deploy cut short, whose period is run
+// again, still sends.
 const CIRepairPassesPerHour = 17
 
 // NeedReadsPerPass is how many of an installation's CIRepairReadsPerPass may read the objects that the

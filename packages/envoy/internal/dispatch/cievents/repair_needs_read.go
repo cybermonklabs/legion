@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
@@ -18,20 +19,32 @@ const stuckAfter = 2 * time.Minute
 
 var reasons = map[int]string{3: contracts.RepairSuiteShort, 4: contracts.RepairUnresolved, 5: contracts.RepairBodyOmitted}
 
-func (s *RepairStep) readNeeds(ctx context.Context, p *repairPass) error {
+func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 	now := s.now()
 	cutoff, ok, err := s.cutoff(ctx, now)
 	if err != nil {
-		return fmt.Errorf("read the intake's position: %w", err)
+		return nil, fmt.Errorf("read the intake's position: %w", err)
 	}
 	if !ok {
 		s.log().Warn("dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass")
-		return nil
+		return nil, nil
 	}
-	due, err := s.dueNeeds(ctx, cutoff, now)
+	pending, err := s.Publisher.AnswersPending(ctx)
 	if err != nil {
-		return fmt.Errorf("read the needs: %w", err)
+		return nil, err
 	}
+	answersThrough, _, err := s.appliedThrough(ctx, cievidence.NotificationsDurable, pending, now)
+	if err != nil {
+		return nil, fmt.Errorf("read the position of the repair's answers: %w", err)
+	}
+	due, err := s.dueNeeds(ctx, cutoff, answersThrough, now)
+	if err != nil {
+		return nil, fmt.Errorf("read the needs: %w", err)
+	}
+	return due, nil
+}
+
+func (s *RepairStep) readNeeds(ctx context.Context, p *repairPass, due []owed) {
 	accounts := map[string][]owed{}
 	for _, n := range choose(due) {
 		account, _, _ := strings.Cut(strings.ToLower(n.object.Repo), "/")
@@ -45,20 +58,42 @@ func (s *RepairStep) readNeeds(ctx context.Context, p *repairPass) error {
 		wg.Go(func() { s.readAccountNeeds(ctx, p, r, needs) })
 	}
 	wg.Wait()
-	return nil
+}
+
+type needQueue struct {
+	needs []owed
+	next  int
+}
+
+func (s *RepairStep) nextNeed(ctx context.Context, p *repairPass, r *installationReads, q *needQueue) (owed, bool) {
+	for q.next < len(q.needs) {
+		n := q.needs[q.next]
+		state, deferred := s.readable(ctx, p, r, n.object)
+		if deferred || r.halted() || ctx.Err() != nil || state == repoReadable && r.left() == 0 {
+			break
+		}
+		q.next++
+		if state == repoReadable && s.fits(r, n) {
+			return n, true
+		}
+	}
+	return owed{}, false
+}
+
+func (s *RepairStep) fits(r *installationReads, n owed) bool {
+	if n.requests == 1 {
+		return true
+	}
+	window, charges, known := s.Publisher.GitHub.RateRepairCount(r.installation, limitOf(n.object.Kind))
+	return r.left() >= n.requests &&
+		(!known || repairRoom(repairMoment{window: window, counted: true, outstanding: charges}) >= n.requests)
 }
 
 func (s *RepairStep) readAccountNeeds(ctx context.Context, p *repairPass, r *installationReads, needs []owed) {
-	read := 0
-	for _, n := range needs {
-		state, deferred := s.readable(ctx, p, r, n.object)
-		if deferred || r.halted() || ctx.Err() != nil {
-			break
-		}
-		if state != repoReadable {
-			continue
-		}
-		if r.left() < n.requests {
+	read, queue := 0, &needQueue{needs: needs}
+	for {
+		n, ok := s.nextNeed(ctx, p, r, queue)
+		if !ok {
 			break
 		}
 		err := s.readNeed(r.ctx, n)
@@ -110,27 +145,30 @@ func (s *RepairStep) cutoff(ctx context.Context, now time.Time) (time.Time, bool
 	if err != nil || !exists {
 		return time.Time{}, false, err
 	}
-	var lastCommit, oldestOpen, fetched *time.Time
-	if err := s.Pool.QueryRow(ctx, `select max(last_commit_at), min(oldest_open_published_at),
-			max(fetched_published_at) filter (where worker = 0)
-		from ci_event_positions where durable = $1`, copyPositionKey(s.Publisher.CopyStream())).
-		Scan(&lastCommit, &oldestOpen, &fetched); err != nil {
+	through, lastCommit, err := s.appliedThrough(ctx, copyPositionKey(s.Publisher.CopyStream()), pending, now)
+	if err != nil || pending > 0 && (lastCommit == nil || now.Sub(*lastCommit) > stuckAfter) {
 		return time.Time{}, false, err
 	}
-	if pending > 0 && (lastCommit == nil || now.Sub(*lastCommit) > stuckAfter) {
-		return time.Time{}, false, nil
+	return through, !through.IsZero(), nil
+}
+
+func (s *RepairStep) appliedThrough(ctx context.Context, position string, pending uint64, now time.Time) (through time.Time,
+	lastCommit *time.Time, err error) {
+	var oldestOpen, fetched *time.Time
+	if err := s.Pool.QueryRow(ctx, `select max(last_commit_at), min(oldest_open_published_at),
+			max(fetched_published_at) filter (where worker = 0)
+		from ci_event_positions where durable = $1`, position).Scan(&lastCommit, &oldestOpen, &fetched); err != nil {
+		return time.Time{}, nil, err
 	}
-	if pending == 0 && oldestOpen == nil {
-		return now, true, nil
+	switch {
+	case pending == 0 && oldestOpen == nil:
+		through = now
+	case oldestOpen != nil && (fetched == nil || oldestOpen.Before(*fetched)):
+		through = oldestOpen.UTC()
+	case fetched != nil:
+		through = fetched.UTC()
 	}
-	cutoff := oldestOpen
-	if fetched != nil && (cutoff == nil || fetched.Before(*cutoff)) {
-		cutoff = fetched
-	}
-	if cutoff == nil {
-		return time.Time{}, false, nil
-	}
-	return cutoff.UTC(), true, nil
+	return through, lastCommit, nil
 }
 
 type listedRun struct {

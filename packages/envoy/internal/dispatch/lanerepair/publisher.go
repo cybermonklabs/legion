@@ -58,6 +58,16 @@ func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, e
 	return state.NumPending, state.Exists, nil
 }
 
+// AnswersPending is how many published answers the intake has not fetched yet: the num_pending of its
+// durable on the notification stream (cievidence.NotificationsDurable), 0 where the hub holds none.
+func (p *Publisher) AnswersPending(ctx context.Context) (uint64, error) {
+	state, err := p.Bus.CIConsumerInfo(ctx, cievidence.NotificationsDurable)
+	if err != nil {
+		return 0, fmt.Errorf("lanerepair: read %s: %w", cievidence.NotificationsDurable, err)
+	}
+	return state.NumPending, nil
+}
+
 var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // Read reads o once, its calls to GitHub counted under callerKind (githubrate.WithCaller): it

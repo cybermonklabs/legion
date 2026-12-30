@@ -184,7 +184,7 @@ func (w *world) step() *RepairStep {
 
 func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
-	needs, err := w.step().dueNeeds(w.t.Context(), cutoff, cutoff)
+	needs, err := w.step().dueNeeds(w.t.Context(), cutoff, cutoff, cutoff)
 	if err != nil {
 		w.t.Fatal(err)
 	}
