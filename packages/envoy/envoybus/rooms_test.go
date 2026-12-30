@@ -162,7 +162,8 @@ func dialRooms(t *testing.T, name, url, tokenFile string) *envoybus.Rooms {
 
 func dialRoomsWithKeys(t *testing.T, name, url, tokenFile string, keys [][]byte) *envoybus.Rooms {
 	t.Helper()
-	r, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, roomEnvironment(tokenFile), keys)
+	r, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) { return "", false },
+		natscred.Credential{ServiceTokenFile: tokenFile, ServiceTokenFileSet: tokenFile != ""}, keys)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r
@@ -1470,7 +1471,7 @@ func (h roomHub) invalidKeys(t *testing.T) {
 		{[][]byte{roomKeys[0], make([]byte, 31)}, "key 1"},
 		{[][]byte{make([]byte, 33)}, "key 0"},
 	} {
-		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, row.keys)
+		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, natscred.Credential{}, row.keys)
 		if rooms != nil {
 			t.Cleanup(func() { _ = rooms.Close() })
 		}

@@ -593,121 +593,124 @@ async function documentTokenAnswers(
 
 // SLOW(>=2s): the lock is held for more than five seconds by design.
 // If this test fails because it is brittle, delete it.
-testWithAAlone(`a page of ${builds.a} syncs writable while a writer holds the document's lock, and its saved rows are applied`, async ({
-  browserWithAAlone: { admission, browser },
-}) => {
-  const onA = { process: "a" } as const;
-  await createProject({ key: "XBL", name: "Cross build lock" }, onA);
-  const issue = await createIssue(
-    { project: "XBL", spec: "# Locked\n\nWritten before the lock.\n", title: "A held lock" },
-    onA
-  );
-  const artifactId = issue.primary_artifact_id;
+testWithAAlone(
+  `a page of ${builds.a} syncs writable while a writer holds the document's lock, and its saved rows are applied`,
+  async ({ browserWithAAlone: { admission, browser } }) => {
+    const onA = { process: "a" } as const;
+    await createProject({ key: "XBL", name: "Cross build lock" }, onA);
+    const issue = await createIssue(
+      { project: "XBL", spec: "# Locked\n\nWritten before the lock.\n", title: "A held lock" },
+      onA
+    );
+    const artifactId = issue.primary_artifact_id;
 
-  const resident = await splitContext(browser, "a", "a");
-  const tab = await splitContext(browser, "a", "a");
-  let gate: StoreGate | undefined;
-  try {
-    const residentPage = await resident.newPage();
-    const residentAnswers = await documentTokenAnswers(residentPage, artifactId);
-    await residentPage.goto(`/issues/${issue.key}/spec`);
-    await expect(documentEditor(residentPage)).toContainText("Written before the lock.");
-    await expect(connectedDot(residentPage)).toHaveText("connected");
-    await expect
-      .poll(
-        () => residentAnswers.map(({ scope }) => scope),
-        `the resident socket authenticates writable: ${admission}`
-      )
-      .toEqual(["read-write"]);
-
-    const hidden = savedRow(artifactId, 0x5eed01, (tree) => {
-      const paragraph = new Y.XmlElement("paragraph");
-      paragraph.insert(0, [new Y.XmlText("A hidden saved row.")]);
-      tree.insert(0, [paragraph]);
-      tree.delete(0, 1);
-    });
-    const visible = savedRow(artifactId, 0x5eed02, (tree) => {
-      const paragraph = new Y.XmlElement("paragraph");
-      paragraph.insert(0, [new Y.XmlText("A visible saved row.")]);
-      tree.insert(0, [paragraph]);
-    });
-    const page = await tab.newPage();
-    await page.goto(`/projects/XBL/issues`);
-    await seedRows(page, [hidden, visible]);
-    const tokenAnswers = await documentTokenAnswers(page, artifactId);
-    const docSockets: { opened: number; closed?: number }[] = [];
-    page.on("websocket", (socket) => {
-      if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
-      const record: { opened: number; closed?: number } = { opened: Date.now() };
-      docSockets.push(record);
-      socket.on("close", () => {
-        record.closed = Date.now();
-      });
-    });
-
-    const held = await holdDocumentLock(artifactId, Date.now() + 90_000);
-    gate = held;
+    const resident = await splitContext(browser, "a", "a");
+    const tab = await splitContext(browser, "a", "a");
+    let gate: StoreGate | undefined;
     try {
-      await page.goto(`/issues/${issue.key}/spec`);
+      const residentPage = await resident.newPage();
+      const residentAnswers = await documentTokenAnswers(residentPage, artifactId);
+      await residentPage.goto(`/issues/${issue.key}/spec`);
+      await expect(documentEditor(residentPage)).toContainText("Written before the lock.");
+      await expect(connectedDot(residentPage)).toHaveText("connected");
       await expect
         .poll(
-          () => tokenAnswers.map(({ scope }) => scope),
-          `the held-lock socket authenticates writable: ${admission}`
+          () => residentAnswers.map(({ scope }) => scope),
+          `the resident socket authenticates writable: ${admission}`
         )
         .toEqual(["read-write"]);
-      for (const { elapsedMs, scope } of tokenAnswers) {
-        console.log(`held-lock authentication reply: ${JSON.stringify({ elapsedMs, scope })}`);
-        expect(elapsedMs, "the token answer arrives in under 100 ms with the lock held")
-          .toBeLessThan(100);
-      }
-      await expect
-        .soft(
-          documentEditor(page),
-          "the tab's editor, drawn once its socket syncs, while the lock is held"
-        )
-        .toBeVisible({ timeout: 15_000 });
-      await expect
-        .soft(connectedDot(page), "the tab's document socket, connected while the lock is held")
-        .toHaveText("connected", { timeout: 1_000 });
-      expect
-        .soft(
-          await page.locator('.dispatch-doc[data-read-only="true"]').count(),
-          "read-only editors"
-        )
-        .toBe(0);
-      const opened = docSockets[0]?.opened ?? Date.now();
-      await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
-      expect(held.events.at(-1)?.what, "the document's lock, held through the checks").toBe(
-        "acquired"
-      );
-      expect
-        .soft(
-          docSockets.map((socket) => (socket.closed === undefined ? "open" : "closed")),
-          "the tab's document sockets, past five seconds of the held lock"
-        )
-        .toEqual(["open"]);
-    } finally {
-      await held.commit();
-    }
 
-    await expect
-      .poll(async () => (await storedClients(artifactId)).has(0x5eed01), {
-        message: "the hidden saved row's items in the stored updates",
-        timeout: 30_000,
-      })
-      .toBe(true);
-    await expect
-      .poll(async () => (await getIssueArtifactText(issue.key, "spec", onA)).markdown, {
-        message: "the visible saved row's text in the stored document",
-        timeout: 30_000,
-      })
-      .toContain("A visible saved row.");
-  } finally {
-    await gate?.close();
-    await tab.close();
-    await resident.close();
+      const hidden = savedRow(artifactId, 0x5eed01, (tree) => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText("A hidden saved row.")]);
+        tree.insert(0, [paragraph]);
+        tree.delete(0, 1);
+      });
+      const visible = savedRow(artifactId, 0x5eed02, (tree) => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText("A visible saved row.")]);
+        tree.insert(0, [paragraph]);
+      });
+      const page = await tab.newPage();
+      await page.goto(`/projects/XBL/issues`);
+      await seedRows(page, [hidden, visible]);
+      const tokenAnswers = await documentTokenAnswers(page, artifactId);
+      const docSockets: { opened: number; closed?: number }[] = [];
+      page.on("websocket", (socket) => {
+        if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
+        const record: { opened: number; closed?: number } = { opened: Date.now() };
+        docSockets.push(record);
+        socket.on("close", () => {
+          record.closed = Date.now();
+        });
+      });
+
+      const held = await holdDocumentLock(artifactId, Date.now() + 90_000);
+      gate = held;
+      try {
+        await page.goto(`/issues/${issue.key}/spec`);
+        await expect
+          .poll(
+            () => tokenAnswers.map(({ scope }) => scope),
+            `the held-lock socket authenticates writable: ${admission}`
+          )
+          .toEqual(["read-write"]);
+        for (const { elapsedMs, scope } of tokenAnswers) {
+          console.log(`held-lock authentication reply: ${JSON.stringify({ elapsedMs, scope })}`);
+          expect(
+            elapsedMs,
+            "the token answer arrives in under 100 ms with the lock held"
+          ).toBeLessThan(100);
+        }
+        await expect
+          .soft(
+            documentEditor(page),
+            "the tab's editor, drawn once its socket syncs, while the lock is held"
+          )
+          .toBeVisible({ timeout: 15_000 });
+        await expect
+          .soft(connectedDot(page), "the tab's document socket, connected while the lock is held")
+          .toHaveText("connected", { timeout: 1_000 });
+        expect
+          .soft(
+            await page.locator('.dispatch-doc[data-read-only="true"]').count(),
+            "read-only editors"
+          )
+          .toBe(0);
+        const opened = docSockets[0]?.opened ?? Date.now();
+        await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
+        expect(held.events.at(-1)?.what, "the document's lock, held through the checks").toBe(
+          "acquired"
+        );
+        expect
+          .soft(
+            docSockets.map((socket) => (socket.closed === undefined ? "open" : "closed")),
+            "the tab's document sockets, past five seconds of the held lock"
+          )
+          .toEqual(["open"]);
+      } finally {
+        await held.commit();
+      }
+
+      await expect
+        .poll(async () => (await storedClients(artifactId)).has(0x5eed01), {
+          message: "the hidden saved row's items in the stored updates",
+          timeout: 30_000,
+        })
+        .toBe(true);
+      await expect
+        .poll(async () => (await getIssueArtifactText(issue.key, "spec", onA)).markdown, {
+          message: "the visible saved row's text in the stored document",
+          timeout: 30_000,
+        })
+        .toContain("A visible saved row.");
+    } finally {
+      await gate?.close();
+      await tab.close();
+      await resident.close();
+    }
   }
-});
+);
 
 for (const pageProcess of ["b", "a"] as const) {
   const other: DispatchProcess = pageProcess === "a" ? "b" : "a";
@@ -1493,7 +1496,10 @@ async function crossProcessDocument(title: string): Promise<string> {
   return artifact.id;
 }
 
-function schemaNumbers(schema: BlockSchema, source: string): { version: number; creatable: number } {
+function schemaNumbers(
+  schema: BlockSchema,
+  source: string
+): { version: number; creatable: number } {
   const creatable = schemaCreatable(schema);
   if (
     !Number.isSafeInteger(schema.version) ||
@@ -1743,13 +1749,23 @@ async function expectReadOnlyUpdateRefused(
 }
 
 async function closeStoreProbes(gate: StoreGate | undefined, opened: readonly RoomProbe[]) {
+  let gateFailure: { error: unknown } | undefined;
   try {
     await gate?.close();
-  } finally {
-    const closes = await Promise.allSettled(opened.map((probe) => probe.close()));
-    const failures = closes.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-    if (failures.length > 0) throw new AggregateError(failures, "closing the raw store probes");
+  } catch (error) {
+    gateFailure = { error };
   }
+  const closes = await Promise.allSettled(opened.map((probe) => probe.close()));
+  const failures = closes.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : []
+  );
+  if (failures.length > 0) {
+    throw new AggregateError(
+      gateFailure === undefined ? failures : [gateFailure.error, ...failures],
+      "closing the raw store probes"
+    );
+  }
+  if (gateFailure !== undefined) throw gateFailure.error;
 }
 
 // SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait
@@ -2010,86 +2026,89 @@ function answered(answers: readonly { status: number; code?: string }[]): string
 }
 
 // SLOW(>=2s): stop and restore the second server and wait for both count-1 writes to be stored.
-testWithAAlone(`safe delete: flag and capability: other callers: a page of ${builds.a} and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0`, async ({
-  browserWithAAlone: { admission, browser },
-}) => {
-  const document = await savedEditDocument("A restored document", "Restored notes");
-  const editsPath = `/api/v1/artifacts/${document.id}/edits`;
-  await deleteDocument({ process: "a" }, document.id);
-  await restoreDocument({ process: "a" }, document.id);
-  const written = {
-    pageAt0: `Page at count 0 ${randomUUID()}`,
-    pageAt1: `Page at count 1 ${randomUUID().slice(0, 8)}`,
-    requestAt0: `Request at count 0 ${randomUUID()}`,
-    requestAt1: `Request at count 1 ${randomUUID()}`,
-  };
-  const context = await splitContext(browser, "a", "a");
-  try {
-    const page = await context.newPage();
-    const pageEdits = await watchRoutedAnswers(page, "POST", editsPath);
-    const held = await outage(page, `**${editsPath}`, "POST");
-    const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
-    const tokenAnswers = await documentTokenAnswers(page, document.id);
-    await page.goto(document.path);
-    await expect(documentEditor(page)).toContainText(document.shows);
-    await expect(connectedDot(page)).toHaveText("connected");
-    await expect
-      .poll(
-        () => tokenAnswers.map(({ scope }) => scope),
-        `A's page socket authenticates writable: ${admission}`
-      )
-      .toEqual(["read-write"]);
-    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
-    await typeAtEnd(page, written.pageAt1);
-    await expect
-      .poll(() => storedText(document.id), {
-        message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
-        timeout: 30_000,
-      })
-      .toContain(written.pageAt1);
-    held.end();
-    await expect
-      .poll(() => answered(pageEdits), {
-        message: `${builds.a}'s queued edit made at count 0`,
-        timeout: 60_000,
-      })
-      .toContain("409 DOCUMENT_DELETED_SINCE_READ");
-    expect((await keptWriteOf(page, key))?.state.status, "the page keeps its refused edit").toBe(
-      "refused"
-    );
-
-    const asAlice = {
-      ...(await userHeaders("alice", "a")),
-      ...pinnedTo("a"),
-      "Content-Type": "application/json",
+testWithAAlone(
+  `safe delete: flag and capability: other callers: a page of ${builds.a} and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0`,
+  async ({ browserWithAAlone: { admission, browser } }) => {
+    const document = await savedEditDocument("A restored document", "Restored notes");
+    const editsPath = `/api/v1/artifacts/${document.id}/edits`;
+    await deleteDocument({ process: "a" }, document.id);
+    await restoreDocument({ process: "a" }, document.id);
+    const written = {
+      pageAt0: `Page at count 0 ${randomUUID()}`,
+      pageAt1: `Page at count 1 ${randomUUID().slice(0, 8)}`,
+      requestAt0: `Request at count 0 ${randomUUID()}`,
+      requestAt1: `Request at count 1 ${randomUUID()}`,
     };
-    const requested: string[] = [];
-    for (const [text, count] of [
-      [written.requestAt1, 1],
-      [written.requestAt0, 0],
-    ] as const) {
-      const answer = await fetch(new URL(editsPath, baseUrl), {
-        body: JSON.stringify(editBatch(text, count)),
-        headers: asAlice,
-        method: "POST",
-      });
-      const body = (await answer.json().catch(() => ({}))) as { readonly code?: string };
-      requested.push(answered([{ code: body.code, status: answer.status }])[0] ?? "");
+    const context = await splitContext(browser, "a", "a");
+    try {
+      const page = await context.newPage();
+      const pageEdits = await watchRoutedAnswers(page, "POST", editsPath);
+      const held = await outage(page, `**${editsPath}`, "POST");
+      const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
+      const tokenAnswers = await documentTokenAnswers(page, document.id);
+      await page.goto(document.path);
+      await expect(documentEditor(page)).toContainText(document.shows);
+      await expect(connectedDot(page)).toHaveText("connected");
+      await expect
+        .poll(
+          () => tokenAnswers.map(({ scope }) => scope),
+          `A's page socket authenticates writable: ${admission}`
+        )
+        .toEqual(["read-write"]);
+      await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+      await typeAtEnd(page, written.pageAt1);
+      await expect
+        .poll(() => storedText(document.id), {
+          message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
+          timeout: 30_000,
+        })
+        .toContain(written.pageAt1);
+      held.end();
+      await expect
+        .poll(() => answered(pageEdits), {
+          message: `${builds.a}'s queued edit made at count 0`,
+          timeout: 60_000,
+        })
+        .toContain("409 DOCUMENT_DELETED_SINCE_READ");
+      expect((await keptWriteOf(page, key))?.state.status, "the page keeps its refused edit").toBe(
+        "refused"
+      );
+
+      const asAlice = {
+        ...(await userHeaders("alice", "a")),
+        ...pinnedTo("a"),
+        "Content-Type": "application/json",
+      };
+      const requested: string[] = [];
+      for (const [text, count] of [
+        [written.requestAt1, 1],
+        [written.requestAt0, 0],
+      ] as const) {
+        const answer = await fetch(new URL(editsPath, baseUrl), {
+          body: JSON.stringify(editBatch(text, count)),
+          headers: asAlice,
+          method: "POST",
+        });
+        const body = (await answer.json().catch(() => ({}))) as { readonly code?: string };
+        requested.push(answered([{ code: body.code, status: answer.status }])[0] ?? "");
+      }
+      expect(requested, "the request with no page build at count 1, then at count 0").toEqual([
+        "200 (no code)",
+        "409 DOCUMENT_DELETED_SINCE_READ",
+      ]);
+      const stored = await storedText(document.id);
+      expect(stored, "doc_updates holds the request's edit at count 1").toContain(
+        written.requestAt1
+      );
+      expect(stored, "doc_updates holds the page's edit at count 0").not.toContain(written.pageAt0);
+      expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
+        written.requestAt0
+      );
+    } finally {
+      await context.close();
     }
-    expect(requested, "the request with no page build at count 1, then at count 0").toEqual([
-      "200 (no code)",
-      "409 DOCUMENT_DELETED_SINCE_READ",
-    ]);
-    const stored = await storedText(document.id);
-    expect(stored, "doc_updates holds the request's edit at count 1").toContain(written.requestAt1);
-    expect(stored, "doc_updates holds the page's edit at count 0").not.toContain(written.pageAt0);
-    expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
-      written.requestAt0
-    );
-  } finally {
-    await context.close();
   }
-});
+);
 
 test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError", async ({
   browser,

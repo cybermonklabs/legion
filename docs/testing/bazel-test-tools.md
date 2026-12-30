@@ -68,7 +68,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
   A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
 
-- `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`, unless the target also names `go_stdlib` without `go` or `go_module_graph`: the wrapper then sets `CGO_ENABLED=0`.
+- `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`, unless the target also names `go_stdlib` without `go`: the wrapper then sets `CGO_ENABLED=0`.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
@@ -77,7 +77,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
   The declared go's caches are the test's own, so each run compiles what it builds from nothing, except the entries a `go_stdlib` or `go_stdlib_cgo` seed holds whose cache keys match.
 
-  The NATS configuration reloader and the Dispatch document comparison each build from one module.
+  The NATS configuration reloader, `go-jsonschema` and the Dispatch document comparison each build from one module.
   `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies just that module's `go.mod` and `go.sum` dependencies during Bazel repository loading.
   The build reads only the proxy extracted by the sandboxed action.
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
@@ -87,25 +87,26 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   Bazel 8.9 assigns those names in declaration order.
   Moving the comparison proxy ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
-- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that runs `go` with it sets `GOCACHE` and `GOPATH` under `TEST_TMPDIR`.
-  A check that reads only import lines names it and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
+- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that runs `go` with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
+  Without them, `ci` hands the test the runner's own caches.
+  A check that reads only import lines, and tolerates an import that Go cannot resolve, names `go_sdk` alone and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
 
-- `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
-  It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
+- `@go_module_proxy_graph//:proxy` is no tool: it holds what Go's module commands make of the workspace files, for `//bazel/go:check_go_work_sum` alone.
+  Its action runs `go mod download all` at the root, in the worker image's workspace and in each module by itself, then `go mod tidy -diff` in each module that has a `go.sum` and `go work sync` over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
-  The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
-  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  The action declares the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
+  `bazel test //bazel/go:check_go_work_sum` compares the results with the committed files: the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
   An edit below a file's imports does not invalidate its result.
-  A target names one source for Go modules.
 
 - `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
   The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.
   The tree holds what `go list -deps` of `./cmd/legion` and `./cmd/legiond` in `packages/daemon` reads on each platform in `.github/go-release-targets.json`.
   One build action makes it over `@go_module_proxy//:proxy` and `//packages/daemon/cmd/legion:release_import_skeleton`, so an edit below a file's imports leaves it as it was, and the action fails unless each listing over the kept tree, read-only and with `GOPROXY=off`, prints what it printed over the full module cache.
   `legion_dependencies_<os>_<arch>_test` and `legiond_test` name it.
-  A target that names it alongside `go` or `go_module_graph` fails analysis because both tools set the same module input variable.
+  A target that names it alongside `go` fails analysis because both tools set the same module input variable.
   A sandbox links each file of the tree into the test, and go embeds no link (`cannot embed irregular file`), so the wrapper sets `GOMODCACHE` to the directory that the tree's `legion-module-cache` file resolves to, which holds Bazel's own files; a tree without that file fails the test at once.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
@@ -114,7 +115,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `go_stdlib`'s action also gives go a fixed `GOROOT`, `/proc/self/fd/9`, and sets the sources' modification times to 0, because go's package index is keyed by both, so two builds write the same files.
   `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to its declared consumers, including `//packages/pi-legion:__pkg__`, and `go_stdlib_cgo`'s to the packages under `tools/models`; `bazel/go/internal/seedcache/BUILD.bazel` grants the corresponding access to `seedcache`.
   A test in another package first widens both visibility lists.
-  `go_stdlib`'s action runs `go build` on the packages that `//bazel/tools:go_stdlib_cache` names and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  `go_stdlib`'s action runs `go build` on the packages that `//bazel/tools:go_stdlib_cache` names and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without `go`, which sets the module proxy, also gets `CGO_ENABLED=0` and `GOPROXY=off`.
   It also runs `go test -c` once on a standard package: the first `go test` of a fixture builds the packages of the test's own main program and vets every dependency, which took over 5 s on CI's four cores.
   A test compiles each other standard package that its temporary module imports: when a new fixture imports an expensive one, add its import path to that target.
   The action also builds `crypto/sha256`, `encoding/json` and `go/parser` with `-trimpath`, since go keeps such builds under cache keys of their own: where a new fixture builds with that flag, add its import to that line instead.

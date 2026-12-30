@@ -200,7 +200,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 	_, err = waiter.Exec(ctx, plainLock, session)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
-		t.Fatalf("a plain Exec of the session's moves lock behind its holder answered %v, want SQLSTATE 57014 at the role's default of %s", err, storetest.LockWaitRoleDefault)
+		t.Fatalf("a plain Exec of the session's moves lock behind its holder answered %v, want SQLSTATE %s at the role's default of %s", err, pgerrcode.QueryCanceled, storetest.LockWaitRoleDefault)
 	}
 }
 
@@ -246,9 +246,9 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		elapsed := time.Since(began)
 		logText := logged.String()
 		if response.Code != http.StatusInternalServerError ||
-			!strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
-			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE 57014 at its own %s bound:\n%s",
-				response.Code, response.Body.String(), elapsed, shortBound, logText)
+			!strings.Contains(logText, "error.sqlstate="+pgerrcode.QueryCanceled) || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
+			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE %s at its own %s bound:\n%s",
+				response.Code, response.Body.String(), elapsed, pgerrcode.QueryCanceled, shortBound, logText)
 		}
 		if elapsed < shortBound {
 			t.Fatalf("mark-all failed after %s, before its own %s bound:\n%s", elapsed, shortBound, logText)

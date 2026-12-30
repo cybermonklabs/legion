@@ -56,6 +56,9 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -101,6 +104,7 @@ go_library(
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@org_golang_x_net//http/httpguts",
         "@org_golang_x_net//idna",
     ],
 )
@@ -146,6 +150,7 @@ go_test(
         "dispatch_admission_test.go",
         "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
+        "dispatch_config_check_test.go",
         "dispatch_connection_budget_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
@@ -209,11 +214,19 @@ go_test(
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        }],
+        "command": "envoy-dispatch",
+    })},  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [

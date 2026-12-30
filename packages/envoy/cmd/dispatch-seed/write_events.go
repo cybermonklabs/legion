@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -153,8 +154,8 @@ func (r *seedRun) askEventIDEnd() int64 {
 	return r.askEventIDBase() + int64(len(r.plan.asks))
 }
 
-func askOpenedPayload(ask model.Ask, scope string) (string, error) {
-	encoded, err := json.Marshal(model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope))
+func askOpenedPayload(ask asks.Ask, scope string) (string, error) {
+	encoded, err := json.Marshal(model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scope))
 	if err != nil {
 		return "", fmt.Errorf("encode the opening event of ask %s: %w", ask.ID, err)
 	}
@@ -343,14 +344,14 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 			rows := make([][]any, 0, to-from)
 			for index := from; index < to; index++ {
 				event := events[index]
-				var issueKey, projectKey, artifactID any
+				var issueKey, projectKey, artifactID *string
 				switch event.owner {
 				case "issue":
-					issueKey = r.plan.issues[event.index].Key
+					issueKey = &r.plan.issues[event.index].Key
 				case "artifact":
-					artifactID = r.plan.documents[event.index].ID
+					artifactID = &r.plan.documents[event.index].ID
 				default:
-					projectKey = r.plan.projects[event.index].Key
+					projectKey = &r.plan.projects[event.index].Key
 				}
 				actor := fillerActor(index, sessions)
 				if legionActor, named := r.legion.actor(r.plan, index, event); named {

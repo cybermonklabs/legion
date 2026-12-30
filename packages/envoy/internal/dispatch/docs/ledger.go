@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -42,7 +43,7 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	owedSettlements []string
 	announced       []ledgerAnnouncement
-	roomSyncSends   map[string]int
+	signals         []roombus.Signal
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
@@ -64,8 +65,6 @@ type Ledger struct {
 	closing      []preparedClose
 	owners       map[string]artifactOwner
 	lockedOwners map[string]lockedOwner
-	// kept for one release: stored-ask-state
-	membersAhead map[string]roomMembersRead
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -507,23 +506,34 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
-	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
-	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
-	return writeExec(ctx, l.tx, writeRoomStateWhat+" of the documents the transaction appended to", `
-		with announced as (
-			select room, head, position
-			from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
-		), state as (
-			insert into doc_room_state (artifact_id, head)
-			select room::uuid, head from announced
-			on conflict (artifact_id) do update set head = excluded.head
-			returning artifact_id, generation, head
-		)
-		select `+announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation")+`
-		from announced join state on state.artifact_id = announced.room::uuid
-		order by announced.position
-	`, rooms, heads, l.service.processID)
+	return write(ctx, l.tx, func(b *store.WriteBatch) error {
+		b.Queue(writeRoomStateWhat+" of the documents the transaction appended to", announceAppendsStatement,
+			rooms, heads, l.service.processID).Query(func(rows pgx.Rows) error {
+			var room string
+			var generation, head int64
+			_, err := pgx.ForEachRow(rows, []any{nil, nil, &room, &generation, &head}, func() error {
+				l.signals = append(l.signals, headSignal(room, generation, head))
+				return nil
+			})
+			return err
+		})
+		return nil
+	})
 }
+
+var announceAppendsStatement = `
+	with announced as (
+		select room, head, position
+		from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
+	), state as (
+		insert into doc_room_state (artifact_id, head)
+		select room::uuid, head from announced
+		on conflict (artifact_id) do update set head = excluded.head
+		returning artifact_id, generation, head
+	)
+	select ` + announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation") + `, announced.room, state.generation, state.head
+	from announced join state on state.artifact_id = announced.room::uuid
+	order by announced.position`
 
 type ledgerVersion struct {
 	artifactID string
@@ -603,6 +613,7 @@ func (l *Ledger) Commit(ctx context.Context) error {
 
 // CommitReading is Commit with a last read of the written transaction before it commits.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	defer store.HoldTurn(l.tx)()
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
@@ -675,7 +686,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		}
 	}
 	l.noteAppended()
-	l.countRoomSyncSends()
+	l.publishSignals()
 	l.flushes = nil
 	l.creditRooms()
 	for _, prepared := range l.closing {
@@ -695,13 +706,6 @@ func (l *Ledger) noteAppended() {
 			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
 		}
 	}
-}
-
-func (l *Ledger) countRoomSyncSends() {
-	for channel, sent := range l.roomSyncSends {
-		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
-	}
-	l.roomSyncSends = nil
 }
 
 func (l *Ledger) takeRoomCursors() {
@@ -821,8 +825,8 @@ func (l *Ledger) release() {
 	l.lockedRooms = nil
 	l.owners = nil
 	l.lockedOwners = nil
-	l.membersAhead = nil
 	l.events = nil
+	l.signals = nil
 	l.endRebuilds()
 }
 
@@ -966,8 +970,6 @@ func (l *Ledger) creditRooms() {
 		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
-		state.lastActor = new(seed.actor)
-		state.unsettled = true
 		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
@@ -978,8 +980,6 @@ func (l *Ledger) creditRooms() {
 		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
-		state.lastActor = write.actor
-		state.unsettled = true
 		if write.actor != nil {
 			state.registerCarriedAskAuthors(write.carriedAskAuthors)
 			state.registerAskAuthors(write.addedAskBlockIDs, *write.actor)
