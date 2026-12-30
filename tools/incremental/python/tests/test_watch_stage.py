@@ -739,7 +739,7 @@ FOUND = {
     "os.path.exists('no'); another_link('no')": {},
     "os.path.exists('words.txt/below')": {},
     "os.access('no', os.R_OK)": {"no": None},
-    "os.access('notes', os.R_OK)": {},
+    "os.access('notes', os.R_OK)": {"notes": "directory"},  # nobody changed it since
     "os.readlink('no')": {"no": None},
     "os.path.getsize('no')": {"no": None},
     "os.path.getsize('words.txt')": {},
