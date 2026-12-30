@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,19 +27,13 @@ func listedDefaultRepository(t *testing.T, handler http.Handler, project string)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list projects: status=%d body=%s", response.Code, response.Body.String())
 	}
-	for _, row := range apitest.DecodeBody[[]map[string]json.RawMessage](t, response) {
-		var key string
-		if err := json.Unmarshal(row["key"], &key); err != nil {
-			t.Fatalf("decode a listed project's key %s: %v", row["key"], err)
-		}
-		if key != project {
-			continue
-		}
-		raw, present := row["default_repo"]
-		return string(raw), present
+	projects := apitest.DecodeBody[[]model.Project](t, response)
+	at := slices.IndexFunc(projects, func(row model.Project) bool { return row.Key == project })
+	if at < 0 {
+		t.Fatalf("project %s is not in the list: %s", project, response.Body.String())
 	}
-	t.Fatalf("project %s is not in the list: %s", project, response.Body.String())
-	return "", false
+	_, present := apitest.DecodeBody[[]map[string]json.RawMessage](t, response)[at]["default_repo"]
+	return core.DerefForTest(projects[at].DefaultRepo), present
 }
 
 // A project's default repository is set, read back off the project list, written again with the
@@ -56,7 +51,7 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 		answer.Repo == nil || *answer.Repo != "acme/widgets" {
 		t.Fatalf("the set answered %+v, want CORE holding acme/widgets", answer)
 	}
-	if listed, present := listedDefaultRepository(t, handler, "CORE"); !present || listed != `"acme/widgets"` {
+	if listed, present := listedDefaultRepository(t, handler, "CORE"); !present || listed != "acme/widgets" {
 		t.Fatalf("CORE lists default_repo %s (present %v), want \"acme/widgets\"", listed, present)
 	}
 	if listed, present := listedDefaultRepository(t, handler, "BARE"); present {
@@ -123,7 +118,7 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s, want 400 INVALID_PROJECT", name, response.Code, response.Body.String())
 		}
 	}
-	if listed, present := listedDefaultRepository(t, handler, "CORE"); !present || listed != `"acme/widgets"` {
+	if listed, present := listedDefaultRepository(t, handler, "CORE"); !present || listed != "acme/widgets" {
 		t.Fatalf("CORE lists default_repo %s (present %v) after the refusals, want \"acme/widgets\"", listed, present)
 	}
 	if updates := apitest.ProjectUpdates(t, database, "CORE"); updates != 1 {
@@ -178,7 +173,7 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	if deployment.Code != http.StatusOK {
 		t.Fatalf("a settings-scoped token: status=%d body=%s, want 200", deployment.Code, deployment.Body.String())
 	}
-	if listed, _ := listedDefaultRepository(t, rig.Handler, apitest.BrokerTestProject); listed != `"acme/gadgets"` {
+	if listed, _ := listedDefaultRepository(t, rig.Handler, apitest.BrokerTestProject); listed != "acme/gadgets" {
 		t.Fatalf("after the deployment's write the project lists default_repo %s, want \"acme/gadgets\"", listed)
 	}
 	var actor string

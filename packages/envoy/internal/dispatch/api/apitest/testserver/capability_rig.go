@@ -6,12 +6,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -382,6 +382,11 @@ func (rig CapabilityRig) Send(t *testing.T, class apitest.CredentialClass, body 
 	return answered
 }
 
+var callRefusals struct {
+	mu       sync.Mutex
+	contract *TourContract
+}
+
 func (rig CapabilityRig) MakeCall(t *testing.T, class apitest.CredentialClass, command string, arguments, added map[string]any) apitest.CallResult {
 	t.Helper()
 	call, err := GoingCallOf(api.ServerGoingV2ForTest(rig.Call.Served), command, arguments, class.Session)
@@ -396,9 +401,13 @@ func (rig CapabilityRig) MakeCall(t *testing.T, class apitest.CredentialClass, c
 	response := rig.Call.Serve(request)
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
-		var refusal apitest.RefusalAnswer
-		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-		result.Code = refusal.Code
+		result.Code = apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code
+		callRefusals.mu.Lock()
+		defer callRefusals.mu.Unlock()
+		if callRefusals.contract == nil {
+			callRefusals.contract = NewTourContract(t)
+		}
+		callRefusals.contract.HoldStatusOrDefault(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: call.Route.Method, Pattern: call.Route.Pattern}}, response)
 	}
 	return result
 }

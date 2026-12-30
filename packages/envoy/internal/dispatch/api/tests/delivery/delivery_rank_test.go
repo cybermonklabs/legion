@@ -285,10 +285,24 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
 	a, b, c := keys[0], keys[1], keys[2]
 	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/projects/{key}/rank-order")
+	requireRead := func(what string, keys ...string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the rank order after %s: %d %s", what, response.Code, response.Body.String())
+		}
+		contract.Hold(t, route, response)
+		if read := apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, response); read.Project != "CORE" || !slices.Equal(read.Keys, keys) {
+			t.Errorf("after %s, the rank-order read answered %+v, want CORE with keys %v", what, read, keys)
+		}
+	}
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
 	testserver.RequirePublishedOrder(t, handler, database, "the move of "+c+" to todo", "CORE", 1, a, b, c)
+	requireRead("the move of "+c+" to todo", a, b, c)
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"rank": map[string]string{"before": a}})
 	testserver.RequirePublishedOrder(t, handler, database, "the board move of "+c+" above "+a, "CORE", 2, c, a, b)
+	requireRead("the board move of "+c+" above "+a, c, a, b)
 	own := apitest.RecordedProject(t, database, "CORE", map[string]any{"rank_order.keys": []string{c, a, b}})
 	own["rank_order.revision"] = own["rank_revision"]
 	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"project.updated-writer.json", own)

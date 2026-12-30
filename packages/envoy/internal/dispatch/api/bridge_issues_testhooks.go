@@ -319,7 +319,13 @@ var PrioritySummaryQueryForTest = prioritySummaryQuery
 
 type ProjectControllerRecordForTest = projectControllerRecord
 
+type ProjectDefaultAssigneeForTest = projectDefaultAssignee
+
+type ProjectGatedStepsForTest = projectGatedSteps
+
 var ProjectListQueryForTest = projectListQuery
+
+type ProjectV2ForTest = projectV2
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 

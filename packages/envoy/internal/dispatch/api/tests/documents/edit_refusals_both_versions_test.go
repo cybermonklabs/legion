@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
@@ -81,7 +85,10 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 				"ops":          []map[string]string{{"op": "delete", "find": "- Parent"}},
 				"precondition": map[string]any{"blocks": []map[string]string{{"id": parent.ID, "token": parent.Token}}},
 			})
-			if !refusedUnguarded(t, response, before.Token, nested) {
+			conflict := apitest.DecodeBody[core.EditPreconditionError](t, response)
+			if response.Code != http.StatusConflict || conflict.Code != "PRECONDITION_FAILED" || conflict.Current.Document != before.Token || len(conflict.Mismatches) != 0 ||
+				!slices.Equal(conflict.UnguardedBlocks, []model.EditBlockPrecondition{{ID: nested.ID, Token: nested.Token}}) ||
+				!strings.Contains(conflict.Error, strconv.Quote(nested.ID)) {
 				t.Fatalf("a marker delete guarded on the item's paragraph alone: status=%d body=%s, want 409 PRECONDITION_FAILED naming the nested list %s at its token %s",
 					response.Code, response.Body.String(), nested.ID, nested.Token)
 			}
