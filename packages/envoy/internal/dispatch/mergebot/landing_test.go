@@ -26,43 +26,44 @@ import (
 
 type landingGitHub struct {
 	*stagingReads
-	mu            sync.Mutex
-	main          string
-	commits       map[string]mergebot.Commit
-	pulls         map[int]*landingPull
-	stacks        map[int][]int
-	checks        map[string]string
-	calls         []string
-	requests      map[string]*stackRequest
-	members       int
-	wrongTree     bool
-	applied       []int
-	commitN       int
-	pending       int
-	refuse        map[int]string
-	baseOf        map[int]string
-	fail, lose    map[int]bool
-	notApplied    map[int]bool
-	failPostFor   map[string]bool
-	failPostAt    map[string]bool
-	onMerge       func()
-	failStack     bool
-	loseStack     bool
-	stackMessage  func(int, string) string
-	workflows     []bool
-	autoMerge     map[int]bool
-	onPost        func(githubapp.CheckRunPost)
-	onPullRead    func(number int)
-	checkReadFail map[string]bool
-	checkReads    []string
-	unpaged       map[string]bool
-	listFail      bool
-	prepares      []int
-	prepared      []bool
-	failPrepare   bool
-	texts         map[string]string
-	messages      []string
-	runs          map[postedRun]int64
+	mu             sync.Mutex
+	main           string
+	commits        map[string]mergebot.Commit
+	pulls          map[int]*landingPull
+	stacks         map[int][]int
+	checks         map[string]string
+	calls          []string
+	requests       map[string]*stackRequest
+	members        int
+	wrongTree      bool
+	applied        []int
+	commitN        int
+	pending        int
+	refuse         map[int]string
+	baseOf         map[int]string
+	fail, lose     map[int]bool
+	notApplied     map[int]bool
+	failPostFor    map[string]bool
+	failPostAt     map[string]bool
+	onMerge        func()
+	onStackRefused func()
+	failStack      bool
+	loseStack      bool
+	stackMessage   func(int, string) string
+	workflows      []bool
+	autoMerge      map[int]bool
+	onPost         func(githubapp.CheckRunPost)
+	onPullRead     func(number int)
+	checkReadFail  map[string]bool
+	checkReads     []string
+	unpaged        map[string]bool
+	listFail       bool
+	prepares       []int
+	prepared       []bool
+	failPrepare    bool
+	texts          map[string]string
+	messages       []string
+	runs           map[postedRun]int64
 }
 
 type postedRun struct{ head, externalID, conclusion string }
@@ -336,6 +337,9 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, m
 		return "", &mergebot.MergeRefusal{Reason: "the top layer is not at the tested head of an open stack"}
 	}
 	if g.refuse[top] != "" {
+		if g.onStackRefused != nil {
+			g.onStackRefused()
+		}
 		return "", &mergebot.MergeRefusal{Reason: g.refuse[top]}
 	}
 	if g.notApplied[top] {

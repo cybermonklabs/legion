@@ -2,10 +2,13 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -118,6 +121,34 @@ func (s departureWrites) RecordLandingDepartures(ctx context.Context, left []mer
 	return s.landingStore.RecordLandingDepartures(ctx, left)
 }
 
+type callEndThenStop struct {
+	landingStore
+	stop *bool
+}
+
+func (s callEndThenStop) RecordMergeCallEnd(ctx context.Context, id int64) error {
+	*s.stop = true
+	return s.landingStore.RecordMergeCallEnd(ctx, id)
+}
+
+func (s callEndThenStop) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.MergeAction, error) {
+	if *s.stop {
+		*s.stop = false
+		return nil, errors.New("the server stopped after the merge call ended")
+	}
+	return s.landingStore.Merges(ctx, repo, staging)
+}
+
+func stepUntilLanded(t *testing.T, r *stagingRig, steps int) {
+	t.Helper()
+	for range steps {
+		if landed(t, r) {
+			return
+		}
+		r.step(t)
+	}
+}
+
 func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 	t.Parallel()
 	all := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
@@ -187,13 +218,80 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		}
 	})
 	t.Run("refused_member_leaves_with_layers_above", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3, 4)
+		withLandingGit(r, g, nil)
+		g.stacks[3], g.stacks[2] = []int{2, 3}, []int{2}
+		g.refuse[4], g.refuse[3] = "Approval withdrawn", "Approval withdrawn"
+		stepUntilLanded(t, r, 4)
+		requireLanded(t, r, g, "merge #1 head-1", "merge-async #4 head-4", "merge-async #3 head-3", "merge-async #2 head-2")
+		requireDeparture(t, r, 4, mergebot.LeftRefused, "Approval withdrawn")
+		requireDeparture(t, r, 3, mergebot.LeftRefused, "Approval withdrawn")
+		if d := departures(t, r, r.first(t).ID); len(d) != 2 {
+			t.Fatalf("departures = %+v; want #3 and the layer above it, and #2 below them merged", d)
+		}
+	})
+	t.Run("stack_merged_in_part_refused_layer_leaves_with_layers_above", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3, 4)
+		withLandingGit(r, g, nil)
+		g.refuse[4] = "Approval withdrawn"
+		g.onStackRefused = func() { g.onStackRefused = nil; g.apply(2) }
+		stepUntilLanded(t, r, 3)
+		requireDeparture(t, r, 3, mergebot.LeftRefused, "Approval withdrawn")
+		requireDeparture(t, r, 4, mergebot.LeftLayerBelow, "#3")
+		if d := departures(t, r, r.first(t).ID); len(d) != 2 {
+			t.Fatalf("departures = %+v; want #3 and the layer above it, and #2, which merged, not told as a departure", d)
+		}
+	})
+	t.Run("pending_stack_request_sent_once_after_a_refusal", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		withLandingGit(r, g, nil)
-		g.refuse[3] = "Approval withdrawn"
+		g.refuse[1] = "Approval withdrawn"
+		g.pending = 2
 		r.step(t)
-		requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4")
-		requireDeparture(t, r, 2, mergebot.LeftRefused, "Approval withdrawn")
-		requireDeparture(t, r, 3, mergebot.LeftLayerBelow, "#2")
+		want := []string{"merge #1 head-1", "merge-async #3 head-3"}
+		if got := g.merges(); !slices.Equal(got, want) {
+			t.Fatalf("merges = %v; want #1's refused call and one call for the stack while its request is pending", got)
+		}
+		stepUntilLanded(t, r, 4)
+		requireLanded(t, r, g, append(want, "merge #4 head-4")...)
+		requireDeparture(t, r, 1, mergebot.LeftRefused, "Approval withdrawn")
+	})
+	t.Run("refused_call_then_found_merged_at_tested_head_counts", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.refuse[2] = "Approval withdrawn"
+		reads := 0
+		g.onPullRead = func(number int) {
+			if number != 2 || g.pulls[2].merged || !slices.Contains(g.calls, "merge #2 head-2") {
+				return
+			}
+			if reads++; reads == 2 {
+				g.apply(2)
+			}
+		}
+		stepUntilLanded(t, r, 3)
+		requireLanded(t, r, g, all...)
+		if d, left := departures(t, r, r.first(t).ID)[2]; left {
+			t.Fatalf("#2 departure = %+v; want #2, found merged at its tested head, counted as merged", d)
+		}
+	})
+	t.Run("merged_into_another_branch_is_not_the_bots", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.lose[2] = true
+		g.onMerge = func() {
+			if g.applied[len(g.applied)-1] == 2 {
+				g.onMerge = nil
+				g.pulls[2].base = "release"
+			}
+		}
+		stepUntilLanded(t, r, 3)
+		requireLanded(t, r, g, all...)
+		requireDeparture(t, r, 2, mergebot.LeftNotReady, "#2 merged into release, not main")
+		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || slices.ContainsFunc(actions, func(a mergebot.MergeAction) bool { return a.Layers[0].Number == 2 && !a.ConfirmedAt.IsZero() }) {
+			t.Fatalf("journal = %+v, %v; want no merge into another branch counted as the bot's", actions, err)
+		}
 	})
 	t.Run("github_fault_read_then_retried", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -216,18 +314,18 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		if slices.Contains(g.calls[from:], "read #2") {
 			t.Fatalf("calls = %v; want no read of #2 while its wait runs", g.calls[from:])
 		}
-		moveMergeCallsBack(t, r, 16)
+		moveMergeCallEndsBack(t, r, 16)
 		g.fail[2] = true
 		r.step(t)
 		if got := g.merges(); !slices.Equal(got, []string{all[0], all[1], all[1]}) {
 			t.Fatalf("merges = %v; want #2 called again after the first wait", got)
 		}
-		moveMergeCallsBack(t, r, 16)
+		moveMergeCallEndsBack(t, r, 16)
 		r.step(t)
 		if got := g.merges(); len(got) != 3 {
 			t.Fatalf("merges = %v; want the second wait to be longer than the first", got)
 		}
-		moveMergeCallsBack(t, r, 16)
+		moveMergeCallEndsBack(t, r, 16)
 		r.step(t)
 		requireLanded(t, r, g, all[0], all[1], all[1], all[1], all[2], all[3])
 	})
@@ -256,6 +354,22 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		moveMergeCallsBack(t, r, 16)
 		r.step(t)
 		r.step(t)
+		requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge-async #3 head-3", "merge #4 head-4")
+	})
+	t.Run("stack_call_github_did_not_act_on_survives_a_stop_before_its_reads", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		withLandingGit(r, g, nil)
+		var stop bool
+		r.b.Stagings = callEndThenStop{landingStore: r.s, stop: &stop}
+		g.notApplied = map[int]bool{3: true}
+		r.step(t)
+		r.step(t)
+		want := []string{"merge #1 head-1", "merge-async #3 head-3"}
+		if got, failure := g.merges(), landingFailure(t, r); !slices.Equal(got, want) || failure != "" {
+			t.Fatalf("merges = %v, landing failure %q; want the stack's call, no new call before its wait, and no landing ended in doubt", got, failure)
+		}
+		moveMergeCallEndsBack(t, r, 16)
+		stepUntilLanded(t, r, 3)
 		requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge-async #3 head-3", "merge #4 head-4")
 	})
 	t.Run("unknown_answer_settled_before_next_merge", func(t *testing.T) {
