@@ -728,3 +728,34 @@ func TestProjectReleaseDeletesAPodWhoseHoldingRoleExits(t *testing.T) {
 		t.Error("the pod's Sandbox is still there")
 	}
 }
+
+func TestProjectReleaseDeletesAPodWhoseRoleTopicNoSessionHolds(t *testing.T) {
+	t.Parallel()
+	rig := newIdleWakeRig(t, map[string]idleRigPlan{
+		"unheld": {TakeTurn: true, Background: []string{"subagent"}, WithholdRole: true},
+	}, "unheld")
+	unheld := rig.issue("unheld")
+
+	rig.startRelease("15s")
+	idleRigEventually(t, "the release holding the pod for the role's background work", func() bool {
+		release, ok := rig.releaseNow()
+		if !ok {
+			return false
+		}
+		line, listed := releaseLineNow(release, unheld.pod)
+		return listed && line.Outcome == api.ReleaseWaiting
+	})
+	release, _ := rig.awaitReleaseFinished()
+	if line := releaseLine(t, release, unheld.pod); line.Outcome != api.ReleaseDeleted {
+		t.Fatalf("the pod's line is %s, want it deleted with no session on the role's topic", lineJSON(line))
+	}
+	if rig.kube.sandbox(unheld.pod) != nil {
+		t.Fatalf("the exact Sandbox %s is still there", unheld.pod)
+	}
+	if release.FinishedAt.Before(release.BoundAt) {
+		t.Fatalf("the release finished at %s before its bound %s, want the running background work to hold the pod until the bound", release.FinishedAt, release.BoundAt)
+	}
+	if asks := rig.releaseAsks(unheld.key, unheld.role); len(asks) != 0 {
+		t.Errorf("the pod's role received %d release asks, want none", len(asks))
+	}
+}

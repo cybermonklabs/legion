@@ -218,7 +218,7 @@ func (r consumerRun) dropFailedEvent(ctx context.Context, tx pgx.Tx, message jet
 	pg.OnCommit(ctx, func() {
 		r.remade.forget(failing.Consumer, failing.StreamSeq)
 		logMessage(r.spec.Logger, slog.LevelWarn, droppedFailedEventLine, message, append([]any{
-			"event_id", failing.EventID, "delivered", deliveredCount(metadata), "error", why,
+			"event_id", failing.EventID, "delivered", metadata.NumDelivered, "error", why,
 		}, attributes...)...)
 	})
 	return nil
