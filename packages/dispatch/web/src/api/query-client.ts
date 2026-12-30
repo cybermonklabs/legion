@@ -22,6 +22,7 @@ import {
   type Updater,
 } from "@tanstack/react-query";
 
+import { referencedByOwners } from "../features/refs/referenced-by-owners";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
@@ -453,15 +454,9 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
   }
 }
 
-const readerReadRemovers = new Set<(client: QueryClient) => void>();
-
-export function onRemoveReaderReads(remove: (client: QueryClient) => void): void {
-  readerReadRemovers.add(remove);
-}
-
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-  for (const remove of readerReadRemovers) remove(client);
+  referencedByOwners.get(client)?.clear();
 }
 
 export function replaceQueryData<T>(

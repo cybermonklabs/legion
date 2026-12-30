@@ -30,7 +30,7 @@ import { referenceTriggerProps } from "./reference-trigger";
 import { blockItem, edgesBySource, referencedByRowKey } from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
 import type { SourceSize } from "./referenced-by-pages";
-import type { DispatchReferenceRoute } from "./routes";
+import type { DispatchReferenceRoute, ItemReference } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { EMPTY_CUT } from "./task-comments";
 import { excerptSource, type TextSource } from "./text-references";
@@ -252,10 +252,13 @@ export function ReferencedByToggle({
 
 export type RowAt = (index: number) => Element | null | undefined;
 
-export interface ReferencedByProps {
+export interface ListPlace {
   className?: string;
-  reference: string;
   toggle?: { id: string };
+}
+
+interface ReferencedByProps extends ListPlace {
+  reference: ItemReference;
 }
 
 export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): ReactNode {
@@ -345,7 +348,7 @@ export function ListDrawing({
   toggle,
   under,
   unavailable,
-}: Pick<ReferencedByProps, "className" | "toggle"> & {
+}: ListPlace & {
   drawn?: number;
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
@@ -508,7 +511,9 @@ export function BlockReferences({ reference }: { reference: string }): ReactNode
         expanded={open}
         onToggle={() => setOpen((shown) => !shown)}
       />
-      {open ? <ReferencedBy reference={reference} toggle={{ id: panelId }} /> : null}
+      {open ? (
+        <ReferencedBy reference={reference as ItemReference} toggle={{ id: panelId }} />
+      ) : null}
     </div>
   );
 }

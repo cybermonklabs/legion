@@ -13,9 +13,9 @@ import {
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
-import { onRemoveReaderReads } from "../../api/query-client";
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
+import { referencedByOwners } from "./referenced-by-owners";
 
 export type ReferencedBySurface = "details" | "header";
 
@@ -346,7 +346,7 @@ interface Ask {
   readonly resolve: (covered: boolean) => void;
 }
 
-class ReferencedByReads implements ReferencedByRead {
+export class ReferencedByReads implements ReferencedByRead {
   readonly #client: QueryClient;
   readonly #reference: string;
   readonly #surface: ReferencedBySurface;
@@ -736,16 +736,12 @@ class ReferencedByReads implements ReferencedByRead {
   }
 }
 
-const owners = new WeakMap<QueryClient, Map<string, ReferencedByReads>>();
-
-onRemoveReaderReads((client) => owners.get(client)?.clear());
-
 function ownerOf(
   client: QueryClient,
   reference: string,
   surface: ReferencedBySurface
 ): ReferencedByReads {
-  let byQuery = owners.get(client);
+  let byQuery = referencedByOwners.get(client);
   if (byQuery === undefined) {
     const made = new Map<string, ReferencedByReads>();
     client.getQueryCache().subscribe((event) => {
@@ -755,7 +751,7 @@ function ownerOf(
         for (const hash of owner.hashes) made.delete(hash);
       }
     });
-    owners.set(client, made);
+    referencedByOwners.set(client, made);
     byQuery = made;
   }
   const hash = hashKey(referencedByPagesQuery(reference, surface).queryKey);

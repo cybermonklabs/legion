@@ -3,7 +3,7 @@ import { type ComponentProps, type ReactNode, useRef } from "react";
 
 import type { ListMoreValue } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
-import { ListDrawing, type ReferencedByProps, type RowAt } from "./ReferencedBy";
+import { ListDrawing, type ListPlace, type RowAt } from "./ReferencedBy";
 import { useNewIssuePageFreshness } from "./reference-target";
 import { referencedByDrawing } from "./referenced-by-drawing";
 import {
@@ -16,13 +16,14 @@ import {
 } from "./referenced-by-pages";
 
 interface IssueReferencedByProps
-  extends ReferencedByProps,
+  extends ListPlace,
     Pick<ComponentProps<typeof ListDrawing>, "retried" | "retryRef"> {
   page?: boolean;
   pages?: {
     readonly window: ReferencedByWindow;
     readonly words: ListMoreValue["words"];
   };
+  reference: string;
 }
 
 export function IssueReferencedBy({
