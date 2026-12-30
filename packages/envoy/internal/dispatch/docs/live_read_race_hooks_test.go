@@ -96,6 +96,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 	for _, test := range reads {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID, serverURL := newPeeredService(t, seeded)
 			service.markWait = 10 * time.Millisecond
 			headingID := firstBlockID(t, service, artifactID)
@@ -112,6 +113,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 
 	t.Run("version capture", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		var peer atomic.Value
 		var held atomic.Uint64
@@ -141,6 +143,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
@@ -151,6 +154,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("published edit", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		ctx := context.Background()
@@ -185,6 +189,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("settlement", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		var peer atomic.Value
 		var locked, read atomic.Uint64
