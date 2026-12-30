@@ -5,7 +5,11 @@ import { createHandler } from "../../../../server/http";
 import type { Model } from "../../../../server/model";
 import type { SurfaceDependencies } from "../../../../server/surface-modules";
 import { routes } from "../../../../server/surfaces/experiment/index";
-import { day, experimentModel } from "../../../../server/surfaces/experiment/read.fixture";
+import {
+  day,
+  experimentModel,
+  provedExperimentModel,
+} from "../../../../server/surfaces/experiment/read.fixture";
 import type { Selection } from "../../../../shared/contract";
 import {
   experimentCollectionSchema,
@@ -1204,7 +1208,7 @@ function launched(model: Model) {
 const iso = (ms: number) => new Date(ms).toISOString();
 
 test("the page shows each summary figure of the server's own v2 answer, and each unknown one with the server's reason, also for a window the server does not cover", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   const id = launched(model);
   using served = serveModel(model);
   /** Each summary figure as the page shows it beside the number and reason the answer sends. */
