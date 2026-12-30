@@ -395,11 +395,21 @@ func TestIssueProjectionPreservesTheCallersRelationshipSlices(t *testing.T) {
 
 func TestPinnedListsLeaveOutAnIssueItsReaderMayNoLongerRead(t *testing.T) {
 	t.Parallel()
+	t.Run("a reader of one project", func(t *testing.T) { checkPinnedListsAfterALoss(t) })
+	t.Run("a reader of several projects", func(t *testing.T) { checkPinnedListsAfterALoss(t, "UNPINNED") })
+}
+
+func checkPinnedListsAfterALoss(t *testing.T, alsoSees ...string) {
+	t.Helper()
+	t.Parallel()
 	roster := &apitest.FakeRoster{}
 	roster.Set("reviewer-session", "reviewer")
 	handler, database := testserver.RouteStatusServer(t, roster)
 	lost := apitest.CreateListedIssues(t, handler, "REVOKED", 1)[0]
 	kept := apitest.CreateListedIssues(t, handler, "VISIBLE", 1)[0]
+	for _, project := range alsoSees {
+		apitest.CreateListedIssues(t, handler, project, 1)
+	}
 	send := func(method, path string, body any, login string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, method, path, body, login), want)
