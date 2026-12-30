@@ -424,6 +424,7 @@ func (p *parentWaitsTree) requestedWork(tree *orderTree) {
 	testwait.Eventually(p.t, fmt.Sprintf("row %d: %s back in its work after the person's todo", tree.order.row, tree.child), func() bool {
 		return p.recorded(tree.child).Generation == 2 && p.board.statusOf(tree.child) == "in_progress" || len(settled()) > 1
 	})
+	p.diagReopen(tree.child, "after back-in-work wait")
 	var broken string
 	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
 		if closes := settled(); len(closes) != 1 {
@@ -435,6 +436,7 @@ func (p *parentWaitsTree) requestedWork(tree *orderTree) {
 		}
 		return broken != ""
 	}) {
+		p.diagReopen(tree.child, "at hold failure")
 		p.t.Fatal(broken)
 	}
 	recorded := p.recorded(tree.child)
@@ -483,6 +485,33 @@ func (p *parentWaitsTree) requestedWork(tree *orderTree) {
 	p.noBlanketWait(tree.root)
 	p.note("read back: row %d's daemon took %s's requested task once at revision %d and asked its close again at revision %d, after that task passed, and %s kept its slot",
 		tree.order.row, tree.child, takes[0].Revision, closes[1].Expected, tree.root)
+}
+
+func (p *parentWaitsTree) diagReopen(child, when string) {
+	r := p.recorded(child)
+	p.t.Logf("DIAG %s %s record: gen=%d status=%s phase=%s dispatch=%s closedOnChecks=%v readmittedGen=%d readmittedSeq=%d lastSeq=%d tree=%s parent=%v todoMove=%d stopped=%q",
+		when, child, r.Generation, r.Status, r.Phase, r.DispatchStatus, r.ClosedOnChecksAt, r.ReadmittedGeneration, r.ReadmittedSeq, r.LastDispatchSeq, r.Tree, r.Parent, r.TodoMoveSeq, r.StoppedBy)
+	for _, q := range []string{
+		`select concat_ws(' ', id::text, kind::text, generation::text, coalesce(carried_by::text, '-'), (withdrawn_at is null)::text, (merged_at is null)::text, coalesce(role::text, ''), coalesce(person::text, ''), coalesce(text, '')) from defects where issue = $1 order by id`,
+		`select concat_ws(' ', task_key, readiness_revision::text, (attempt is not null)::text, refused::text) from task_take_requests where issue = $1`,
+	} {
+		rows, err := p.st.Pool().Query(context.Background(), q, child)
+		if err != nil {
+			p.t.Logf("DIAG %s query error: %v", child, err)
+			continue
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				p.t.Logf("DIAG scan: %v", err)
+			}
+			p.t.Logf("DIAG %s %s row: %s", when, child, line)
+		}
+		if err := rows.Err(); err != nil {
+			p.t.Logf("DIAG rows: %v", err)
+		}
+		rows.Close()
+	}
 }
 
 // TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 to 3 of the order table in
