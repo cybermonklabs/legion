@@ -17,6 +17,7 @@ import {
   isFree,
   isKept,
   newBench,
+  runTo,
 } from "../../test/native/role-cases";
 
 const UNAVAILABLE = '{"protocol":1,"result":"unavailable","retry_after_ms":60000}';
@@ -463,4 +464,91 @@ describe("the end", () => {
       expect(bench.asked()).toEqual([`release reviewer ${mode} ${epochOf(bench)}`]);
     }
   });
+
+  for (const within of [1, 5, 60]) {
+    const ending = async (bench: Bench) => {
+      const from = bench.now;
+      let endedAt = Number.POSITIVE_INFINITY;
+      void bench.program.mail.close(within * 1_000).then(() => {
+        endedAt = bench.now;
+      });
+      await runTo(bench, 80);
+      expect(endedAt - from).toBeLessThanOrEqual(within);
+      expect(bench.askedAt("end").length).toBeGreaterThan(0);
+      if (within === 60) expect(isFree(bench)).toBe(true);
+      else expect(endedAt - from).toBeGreaterThan(within / 2);
+    };
+
+    test(`E5: two reads of the end overtake each other, and one names the first of two claims, with ${within} seconds`, async () => {
+      const bench = newBench();
+      bench.service.plan(
+        "claim",
+        { answer: "lost" },
+        { request: { lateBy: 9_500 }, answer: "lost" }
+      );
+      bench.service.isSilentTo = (text) => text.startsWith("read");
+      bench.start();
+      await runTo(bench, 7);
+      void bench.program.mail.release(REVIEWER, "release");
+      await runTo(bench, 11.04);
+      expect(bench.asked("claim")).toHaveLength(2);
+      bench.service.isSilentTo = () => false;
+      const pause = Math.min(1_000, within * 250);
+      bench.service.plan("read", { request: { lateBy: pause + 50 } }, { answer: { lateBy: 80 } });
+      const asked = bench.asked("read").length + 2;
+      const over = ending(bench);
+      while (bench.asked("read").length < asked) await bench.run(0.005);
+      const first = epochOf(bench);
+      bench.service.loseLeases();
+      await over;
+      expect(bench.asked("release")[0]).toBe(`release reviewer release ${first}`);
+    });
+
+    test(`E5: the read of the end names the first of two claims, with ${within} seconds`, async () => {
+      const bench = newBench();
+      bench.service.plan(
+        "claim",
+        { answer: "lost" },
+        { request: { lateBy: 9_500 }, answer: "lost" }
+      );
+      bench.service.isSilentTo = (text) => text.startsWith("read");
+      bench.start();
+      await runTo(bench, 7);
+      const first = epochOf(bench);
+      void bench.program.mail.release(REVIEWER, "release");
+      await runTo(bench, 11.04);
+      expect(bench.asked("claim")).toHaveLength(2);
+      bench.service.isSilentTo = () => false;
+      await ending(bench);
+      expect(bench.asked("release")[0]).toBe(`release reviewer release ${first}`);
+    });
+
+    for (const isAsked of [true, false]) {
+      test(`E5: a look ${isAsked ? "goes" : "does not go"} five seconds after the first of two claims, and a later one names its epoch, with ${within} seconds`, async () => {
+        const bench = newBench();
+        bench.random = 0.5;
+        bench.service.plan(
+          "claim",
+          { request: { lateBy: 9_000 }, answer: "lost" },
+          { request: { lateBy: 9_500 }, answer: "lost" }
+        );
+        bench.start();
+        await runTo(bench, 5.05);
+        if (isAsked) void bench.program.mail.holder(REVIEWER);
+        await runTo(bench, 7);
+        void bench.program.mail.release(REVIEWER, "release");
+        await runTo(bench, 10.5);
+        void bench.program.mail.holder(REVIEWER);
+        await runTo(bench, 11.5);
+        expect(bench.asked("claim", "read", "release")).toEqual([
+          "claim reviewer soft",
+          ...(isAsked ? ["read reviewer"] : []),
+          "claim reviewer soft",
+          "read reviewer",
+          `release reviewer release ${epochOf(bench)}`,
+        ]);
+        await ending(bench);
+      });
+    }
+  }
 });

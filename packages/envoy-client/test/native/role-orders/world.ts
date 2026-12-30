@@ -55,6 +55,8 @@ const OTHER_EVENTS = [
   "claim told to wait long",
   "old claim arrives",
   "old claim answers",
+  "claim newest arrives",
+  "read newest arrives",
   "claim arrives again",
   "pages are slow",
   "a page comes",
@@ -416,6 +418,14 @@ export class OrderWorld {
         this.#deliver(flight);
         return true;
       }
+      case "claim newest arrives":
+      case "read newest arrives": {
+        const verb = event === "claim newest arrives" ? "claim" : "read";
+        const flight = calls.newest(verb);
+        if (flight === undefined || flight.isServed || flight === calls.first(verb)) return false;
+        this.#serve(flight);
+        return true;
+      }
       case "claim arrives again": {
         const flight = calls.of("claim").find((claim) => claim.isServed && !claim.isPutOff);
         if (flight === undefined || service.ours !== undefined) return false;
@@ -441,12 +451,8 @@ export class OrderWorld {
   #playCall(event: string): boolean {
     const verb = VERBS.find((name) => event.startsWith(`${name} `));
     if (verb === undefined) throw new Error(`no event is ${event}`);
-    const flight = event.endsWith(" newest served")
-      ? this.calls
-          .of(verb)
-          .filter((one) => this.calls.isHere(one) && !one.isLost)
-          .at(-1)
-      : this.calls.first(verb);
+    const isNewest = event.endsWith(" newest served");
+    const flight = isNewest ? this.calls.newest(verb) : this.calls.first(verb);
     if (flight === undefined) return false;
     switch (event.slice(verb.length + 1)) {
       case "arrives":
