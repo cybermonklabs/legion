@@ -307,7 +307,8 @@ func classifyIndex(index *pgquery.IndexStmt) (migration, error) {
 }
 
 // classifyCreatedTable hands each foreign key to the replay, which reads the previous schema and
-// the previous release's writes of the referenced table.
+// the previous release's writes of the referenced table. A self-referencing key goes there too:
+// the replay accepts it only when the previous release cannot reach the new table.
 func classifyCreatedTable(create *pgquery.CreateStmt) (migration, error) {
 	if create.GetPartbound() != nil || len(create.GetInhRelations()) != 0 {
 		return migration{}, errUnclassified
@@ -320,9 +321,6 @@ func classifyCreatedTable(create *pgquery.CreateStmt) (migration, error) {
 			return
 		}
 		parent := constraint.GetPktable()
-		if tableOf(parent) == tableOf(child) {
-			return
-		}
 		fk := foreignKeyCheck{Schema: child.GetSchemaname(), Table: child.GetRelname(), ParentSchema: parent.GetSchemaname(), ParentTable: parent.GetRelname()}
 		for _, name := range constraint.GetPkAttrs() {
 			fk.ParentColumns = append(fk.ParentColumns, name.GetString_().GetSval())

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	pgquery "github.com/pganalyze/pg_query_go/v6"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -24,12 +26,30 @@ type replayCatalog struct {
 	Names       []previousName
 }
 
-// newTableFacts is what the previous schema and release say about a table a migration creates.
+// newTableFacts is what the previous schema and release say about a table a migration creates:
+// whether the previous schema has it, the relations of its name in other schemas, the places the
+// previous release's SQL names it, and that SQL's writes the check cannot read.
 type newTableFacts struct {
 	Exists  bool
 	Shadows []string
 	Named   []previousName
 	Unknown []previousWrite
+}
+
+// problems are the ways the previous release can reach the new table name: through a relation of
+// that name, by naming it, or by SQL that can write any table.
+func (table newTableFacts) problems(name column) []string {
+	var problems []string
+	for _, shadow := range table.Shadows {
+		problems = append(problems, fmt.Sprintf("the previous catalog's %s shares the name %s, which an unqualified older statement can reach", shadow, name.table))
+	}
+	for _, found := range table.Named {
+		problems = append(problems, fmt.Sprintf("the previous release names %s at %s", found, found.At))
+	}
+	for _, write := range table.Unknown {
+		problems = append(problems, fmt.Sprintf("the previous release runs %s at %s, which can write any table", write.description(), write.At))
+	}
+	return problems
 }
 
 // cascadeSource is a table the parent references in the previous schema, directly or through
@@ -40,59 +60,110 @@ type cascadeSource struct {
 	Table    string
 	Cascades bool
 	Keys     []string
+	oid      int64
 }
 
-// parentFacts is what the previous schema says about the table a new foreign key references.
+// beforeTrigger is a BEFORE UPDATE row trigger on the parent or on a cascade source. Change says
+// how its function can change a referenced or cascading key, or is empty when it cannot.
+type beforeTrigger struct {
+	Name     string
+	Table    string
+	Function string
+	Change   string
+}
+
+// parentFacts is what the previous schema says about the table a new foreign key references:
+// the table, its referenced columns and cascade sources, what else can reach their rows
+// (Blockers), and their BEFORE UPDATE triggers. New holds the facts of a parent the previous
+// schema lacks, which is not the new table itself.
 type parentFacts struct {
-	Exists  bool
-	Schema  string
-	Table   string
-	Columns []string
-	Sources []cascadeSource
+	Exists   bool
+	Schema   string
+	Table    string
+	Columns  []string
+	Sources  []cascadeSource
+	Blockers []string
+	Triggers []beforeTrigger
+	New      newTableFacts
 }
 
-// judgeTrigger accepts a trigger only on a table the previous schema lacks, which the previous
-// daemon never writes.
+// judgeTrigger accepts a trigger only on a table the previous release cannot reach: its schema
+// has no relation of the table's name, its SQL never names the table, and it runs no SQL whose
+// writes the check cannot read.
 func judgeTrigger(trigger triggerCheck, table newTableFacts) (string, error) {
 	if table.Exists {
 		return "", trigger.refusal(fmt.Sprintf("the previous release has %s, and its writes there would fire the trigger", trigger.table()))
 	}
-	return fmt.Sprintf("%strigger %s on %s (%s): the previous release's schema has no %s",
-		replayAccepted, trigger.Name, trigger.table(), trigger.Migration, trigger.table()), nil
+	if problems := table.problems(trigger.table()); len(problems) > 0 {
+		return "", trigger.refusal(strings.Join(problems, "; "))
+	}
+	return fmt.Sprintf("%strigger %s on %s (%s): the previous release's schema has no relation named %s; "+
+		"the previous release's SQL never names it and runs no SQL whose writes the check cannot read",
+		replayAccepted, trigger.Name, trigger.table(), trigger.Migration, trigger.table().table), nil
 }
 
 // judgeForeignKey accepts a foreign key from a new table only when no write of the previous
 // release reaches it: no DELETE, TRUNCATE or MERGE on the referenced table or on a table that
-// cascades into it, and no UPDATE of a referenced or cascading key. The constraint then refuses
-// no previous write, and nothing cascades into the new table to fire its triggers.
+// cascades into it, no UPDATE of a referenced or cascading key, by the release's SQL or by a
+// BEFORE UPDATE trigger, and no view, rule, partition or inheritance that reaches those rows under
+// another name. The constraint then refuses no previous write, and nothing cascades into the new
+// table to fire its triggers.
 func judgeForeignKey(fk foreignKeyCheck, child newTableFacts, parent parentFacts, writes []previousWrite) (string, error) {
 	if child.Exists {
 		return "", fk.refusal(fmt.Sprintf("the previous release has %s", fk.child()))
 	}
+	problems := child.problems(fk.child())
 	if !parent.Exists {
-		return fmt.Sprintf("%sthe foreign key from %s to %s (%s): the previous release's schema has neither table",
+		problems = append(problems, parent.New.problems(fk.parent())...)
+		if len(problems) > 0 {
+			return "", fk.refusal(strings.Join(problems, "; "))
+		}
+		return fmt.Sprintf("%sthe foreign key from %s to %s (%s): the previous release's schema has neither table; "+
+			"the previous release's SQL never names them and runs no SQL whose writes the check cannot read",
 			replayAccepted, fk.child(), fk.parent(), fk.Migration), nil
 	}
 	target := column{relation: named(parent.Schema, parent.Table)}
 	if len(parent.Columns) == 0 {
 		return "", fk.refusal(fmt.Sprintf("cannot name the columns of %s it references in the previous release", target))
 	}
-	var problems []string
+	problems = append(problems, parent.Blockers...)
+	var kept []string
+	for _, trigger := range parent.Triggers {
+		if trigger.Change != "" {
+			problems = append(problems, fmt.Sprintf("BEFORE UPDATE trigger %s on %s runs %s, %s", trigger.Name, trigger.Table, trigger.Function, trigger.Change))
+		} else {
+			kept = append(kept, fmt.Sprintf("%s on %s", trigger.Name, trigger.Table))
+		}
+	}
+	var harmless []string
+	keep := func(write previousWrite) {
+		if text := write.description() + " at " + write.At; write.Catalog && !slices.Contains(harmless, text) {
+			harmless = append(harmless, text)
+		}
+	}
 	for _, write := range writes {
-		if write.relation() == target.relation {
-			if write.Kind != "UPDATE" || slices.Contains(parent.Columns, write.Column) {
-				problems = append(problems, fmt.Sprintf("the previous release runs %s at %s", write.description(), write.At))
-			}
+		if write.Unknown != "" {
+			// The new table's own facts refuse SQL that can write any table.
 			continue
 		}
+		if write.reaches(target.relation) {
+			if write.Kind != "UPDATE" || slices.Contains(parent.Columns, write.Column) {
+				problems = append(problems, "the previous release runs "+write.place(target.relation))
+			} else {
+				keep(write)
+			}
+		}
 		for _, source := range parent.Sources {
-			if write.relation() != named(source.Schema, source.Table) {
+			from := named(source.Schema, source.Table)
+			if !write.reaches(from) {
 				continue
 			}
 			// TRUNCATE ... CASCADE reaches the parent through any foreign key.
 			if write.Kind == "TRUNCATE" || source.Cascades && write.Kind != "UPDATE" ||
 				write.Kind == "UPDATE" && slices.Contains(source.Keys, write.Column) {
-				problems = append(problems, fmt.Sprintf("the previous release runs %s at %s, which cascades into %s", write.description(), write.At, target))
+				problems = append(problems, fmt.Sprintf("the previous release runs %s, which cascades into %s", write.place(from), target))
+			} else {
+				keep(write)
 			}
 		}
 	}
@@ -103,17 +174,35 @@ func judgeForeignKey(fk foreignKeyCheck, child newTableFacts, parent parentFacts
 	for i, name := range parent.Columns {
 		referenced[i] = column{relation: target.relation, name: name}.String()
 	}
-	sources := fmt.Sprintf("no foreign key of %s cascades from another table", target)
-	if len(parent.Sources) > 0 {
-		names := make([]string, len(parent.Sources))
-		for i, source := range parent.Sources {
-			names[i] = column{relation: named(source.Schema, source.Table)}.String()
-		}
-		sources = fmt.Sprintf("nor writes that cascade into it from %s", strings.Join(names, ", "))
+	parts := []string{
+		fmt.Sprintf("the previous release's schema has no relation named %s", fk.child().table),
+		fmt.Sprintf("the previous release's SQL never names it, runs no SQL whose writes the check cannot read, and runs no DELETE, TRUNCATE or MERGE on %s and no UPDATE of %s",
+			target, strings.Join(referenced, ", ")),
 	}
-	return fmt.Sprintf("%sthe foreign key from %s to %s (%s): the previous release's schema has no %s; "+
-		"the previous release's SQL runs no DELETE, TRUNCATE or MERGE on %s and no UPDATE of %s; %s",
-		replayAccepted, fk.child(), target, fk.Migration, fk.child(), target, strings.Join(referenced, ", "), sources), nil
+	var cascading, other []string
+	for _, source := range parent.Sources {
+		if name := (column{relation: named(source.Schema, source.Table)}).String(); source.Cascades {
+			cascading = append(cascading, name)
+		} else {
+			other = append(other, name)
+		}
+	}
+	if len(cascading) > 0 {
+		parts = append(parts, fmt.Sprintf("nor writes that cascade into it from %s", strings.Join(cascading, ", ")))
+	} else {
+		parts = append(parts, fmt.Sprintf("no foreign key of %s cascades from another table", target))
+	}
+	if len(other) > 0 {
+		parts = append(parts, fmt.Sprintf("no TRUNCATE on %s, which it references without a cascade", strings.Join(other, ", ")))
+	}
+	parts = append(parts, fmt.Sprintf("no view, rule, partition or inheritance reaches %s or a table that cascades into it", target))
+	if len(kept) > 0 {
+		parts = append(parts, "these BEFORE UPDATE triggers leave every referenced and cascading key: "+strings.Join(kept, ", "))
+	}
+	if len(harmless) > 0 {
+		parts = append(parts, "these writes of the previous schema's functions and rules change only other columns: "+strings.Join(harmless, ", "))
+	}
+	return fmt.Sprintf("%sthe foreign key from %s to %s (%s): %s", replayAccepted, fk.child(), target, fk.Migration, strings.Join(parts, "; ")), nil
 }
 
 type previousTable struct {
@@ -140,16 +229,206 @@ func previousRelation(ctx context.Context, tx pg.Tx, schema, table string) (prev
 	return found, err
 }
 
-func checkReplayTrigger(ctx context.Context, tx pg.Tx, trigger triggerCheck) (string, error) {
-	table, err := previousRelation(ctx, tx, trigger.Schema, trigger.Table)
+// previousRelease is what the previous release runs that the replay judges new tables against:
+// the writes and table names of its Go SQL and of its schema's functions and rules.
+type previousRelease struct {
+	writes    []previousWrite
+	names     []previousName
+	functions int
+	rules     int
+}
+
+// readPreviousRelease adds the writes and table names of the previous schema's functions and
+// rules to those of the previous release's Go SQL. It reads every function outside PostgreSQL's
+// own schemas and extensions: PL/pgSQL with PostgreSQL's PL/pgSQL parser, and SQL functions
+// statement by statement. A function in any other language can write any table.
+func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (previousRelease, error) {
+	release := previousRelease{}
+	reader := newSQLReader(true)
+	rows, err := tx.Query(ctx, pg.Read(`
+		select p.oid::regprocedure::text, l.lanname::text,
+		       case when l.lanname in ('plpgsql', 'sql') then pg_catalog.pg_get_functiondef(p.oid) else '' end
+		from pg_catalog.pg_proc p
+		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+		join pg_catalog.pg_language l on l.oid = p.prolang
+		where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
+		  and p.prokind <> 'a'
+		  and not exists (
+			select from pg_catalog.pg_depend d
+			where d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass and d.objid = p.oid and d.deptype = 'e')
+		order by 1
+	`))
+	if err != nil {
+		return release, err
+	}
+	type function struct{ signature, language, definition string }
+	var functions []function
+	for rows.Next() {
+		var f function
+		if err := rows.Scan(&f.signature, &f.language, &f.definition); err != nil {
+			rows.Close()
+			return release, err
+		}
+		functions = append(functions, f)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return release, err
+	}
+	for _, f := range functions {
+		at := "function " + f.signature
+		switch f.language {
+		case "plpgsql":
+			reader.plpgsql(f.definition, at)
+		case "sql":
+			reader.sqlFunction(f.definition, at)
+		default:
+			reader.unknown(fmt.Sprintf("a function in language %s", f.language), at)
+		}
+	}
+	rows, err = tx.Query(ctx, pg.Read(`
+		select pg_catalog.format('rule %I on %I.%I', r.rulename, n.nspname, c.relname), pg_catalog.pg_get_ruledef(r.oid)
+		from pg_catalog.pg_rewrite r
+		join pg_catalog.pg_class c on c.oid = r.ev_class
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where r.rulename <> '_RETURN' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
+		order by 1
+	`))
+	if err != nil {
+		return release, err
+	}
+	type rule struct{ at, definition string }
+	var rules []rule
+	for rows.Next() {
+		var r rule
+		if err := rows.Scan(&r.at, &r.definition); err != nil {
+			rows.Close()
+			return release, err
+		}
+		rules = append(rules, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return release, err
+	}
+	for _, r := range rules {
+		parsed, err := pgquery.Parse(r.definition)
+		if err != nil {
+			reader.unknown("a rule the check cannot parse", r.at)
+			continue
+		}
+		for _, statement := range parsed.GetStmts() {
+			reader.statement(statement.GetStmt().ProtoReflect(), r.at)
+		}
+	}
+	release.functions, release.rules = len(functions), len(rules)
+	release.writes = append(slices.Clone(catalog.Writes), reader.use.Writes...)
+	release.names = append(slices.Clone(catalog.Names), reader.use.Names...)
+	return release, nil
+}
+
+// sqlFunction reads a SQL function: the statements of a BEGIN ATOMIC body, and those of each
+// string body.
+func (reader *sqlReader) sqlFunction(definition, at string) {
+	parsed, err := pgquery.Parse(definition)
+	if err != nil {
+		reader.unknown("a SQL function the check cannot parse", at)
+		return
+	}
+	for _, statement := range parsed.GetStmts() {
+		create := statement.GetStmt().GetCreateFunctionStmt()
+		if create == nil {
+			reader.unknown("a SQL function the check cannot parse", at)
+			continue
+		}
+		reader.statement(create.ProtoReflect(), at)
+		for _, option := range create.GetOptions() {
+			if option.GetDefElem().GetDefname() != "as" {
+				continue
+			}
+			for _, item := range option.GetDefElem().GetArg().GetList().GetItems() {
+				body, err := pgquery.Parse(item.GetString_().GetSval())
+				if err != nil {
+					reader.unknown("a SQL function body the check cannot parse", at)
+					continue
+				}
+				for _, inner := range body.GetStmts() {
+					reader.statement(inner.GetStmt().ProtoReflect(), at)
+				}
+			}
+		}
+	}
+}
+
+// unknown lists the previous release's SQL whose writes the check cannot read.
+func (release previousRelease) unknown() []previousWrite {
+	var unknown []previousWrite
+	for _, write := range release.writes {
+		if write.Unknown != "" {
+			unknown = append(unknown, write)
+		}
+	}
+	return unknown
+}
+
+// read says what the replay read of the previous release, for its acceptance lines.
+func (release previousRelease) read() string {
+	return fmt.Sprintf(" (read %d distinct writes and %d table names in the previous release's Go SQL and the previous schema's %d functions and %d rules)",
+		len(release.writes), len(release.names), release.functions, release.rules)
+}
+
+// newTable reads what the previous schema and release say about a table a migration creates.
+func newTable(ctx context.Context, tx pg.Tx, schema, table string, release previousRelease) (newTableFacts, error) {
+	found, err := previousRelation(ctx, tx, schema, table)
+	if err != nil {
+		return newTableFacts{}, err
+	}
+	facts := newTableFacts{Exists: found.oid != 0, Unknown: release.unknown()}
+	rows, err := tx.Query(ctx, pg.Read(`
+		select pg_catalog.format('%I.%I', n.nspname, c.relname)
+		from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relname = $1::text and c.oid <> $2::bigint::oid and c.relkind in ('r', 'p', 'v', 'm', 'f')
+		order by 1
+	`, table, found.oid))
+	if err != nil {
+		return newTableFacts{}, err
+	}
+	for rows.Next() {
+		var shadow string
+		if err := rows.Scan(&shadow); err != nil {
+			rows.Close()
+			return newTableFacts{}, err
+		}
+		facts.Shadows = append(facts.Shadows, shadow)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return newTableFacts{}, err
+	}
+	target := named(schema, table)
+	for _, name := range release.names {
+		if name.reaches(target) {
+			facts.Named = append(facts.Named, name)
+		}
+	}
+	return facts, nil
+}
+
+func checkReplayTrigger(ctx context.Context, tx pg.Tx, trigger triggerCheck, release previousRelease) (string, error) {
+	table, err := newTable(ctx, tx, trigger.Schema, trigger.Table, release)
 	if err != nil {
 		return "", trigger.refusal(fmt.Sprintf("could not read the previous schema: %v", err))
 	}
-	return judgeTrigger(trigger, newTableFacts{Exists: table.oid != 0})
+	line, err := judgeTrigger(trigger, table)
+	if err != nil {
+		return "", err
+	}
+	return line + release.read(), nil
 }
 
-func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, writes []previousWrite) (string, error) {
-	child, err := previousRelation(ctx, tx, fk.Schema, fk.Table)
+func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, release previousRelease) (string, error) {
+	child, err := newTable(ctx, tx, fk.Schema, fk.Table, release)
 	if err != nil {
 		return "", fk.refusal(fmt.Sprintf("could not read the previous schema: %v", err))
 	}
@@ -158,7 +437,15 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, wr
 		return "", fk.refusal(fmt.Sprintf("could not read the previous schema: %v", err))
 	}
 	facts := parentFacts{Exists: parent.oid != 0, Schema: parent.schema, Table: parent.table, Columns: fk.ParentColumns}
-	if facts.Exists {
+	if !facts.Exists {
+		if fk.parent() != fk.child() {
+			if facts.New, err = newTable(ctx, tx, fk.ParentSchema, fk.ParentTable, release); err != nil {
+				return "", fk.refusal(fmt.Sprintf("could not read the previous schema: %v", err))
+			}
+			// The child's facts refuse the SQL the check cannot read.
+			facts.New.Unknown = nil
+		}
+	} else {
 		if len(facts.Columns) == 0 {
 			err := tx.QueryRow(ctx, pg.Read(`
 				select coalesce(pg_catalog.array_agg(a.attname::text order by u.n), '{}')
@@ -174,8 +461,144 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, wr
 		if facts.Sources, err = previousCascadeSources(ctx, tx, parent.oid); err != nil {
 			return "", fk.refusal(fmt.Sprintf("could not read the foreign keys of %s in the previous release: %v", fk.parent(), err))
 		}
+		// The parent's own keys are its referenced columns; a source's are those whose updates
+		// cascade into the parent.
+		reached := append([]cascadeSource{{Schema: parent.schema, Table: parent.table, Keys: facts.Columns, oid: parent.oid}}, facts.Sources...)
+		for _, table := range reached {
+			name := column{relation: named(table.Schema, table.Table)}
+			blockers, err := previousBlockers(ctx, tx, table.oid, name)
+			if err != nil {
+				return "", fk.refusal(fmt.Sprintf("could not read the views, rules and inheritance of %s in the previous release: %v", name, err))
+			}
+			facts.Blockers = append(facts.Blockers, blockers...)
+			if len(table.Keys) == 0 {
+				continue
+			}
+			triggers, err := previousBeforeTriggers(ctx, tx, table.oid, table.Keys)
+			if err != nil {
+				return "", fk.refusal(fmt.Sprintf("could not read the BEFORE UPDATE triggers of %s in the previous release: %v", name, err))
+			}
+			facts.Triggers = append(facts.Triggers, triggers...)
+		}
 	}
-	return judgeForeignKey(fk, newTableFacts{Exists: child.oid != 0}, facts, writes)
+	line, err := judgeForeignKey(fk, child, facts, release.writes)
+	if err != nil {
+		return "", err
+	}
+	return line + release.read(), nil
+}
+
+// previousBlockers lists what reaches a table's rows under another name in the previous schema:
+// a view over it, a rule on it, its partitions and the tables it inherits or that inherit it.
+func previousBlockers(ctx context.Context, tx pg.Tx, oid int64, table column) ([]string, error) {
+	rows, err := tx.Query(ctx, pg.Read(`
+		select 1, pg_catalog.format('%I.%I', vn.nspname, v.relname), v.relkind = 'm'
+		from pg_catalog.pg_depend d
+		join pg_catalog.pg_rewrite r on r.oid = d.objid
+		join pg_catalog.pg_class v on v.oid = r.ev_class
+		join pg_catalog.pg_namespace vn on vn.oid = v.relnamespace
+		where d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass and d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
+		  and d.refobjid = $1::bigint::oid and r.rulename = '_RETURN' and v.oid <> $1::bigint::oid
+		union
+		select 2, r.rulename::text, false
+		from pg_catalog.pg_rewrite r
+		where r.ev_class = $1::bigint::oid and r.rulename <> '_RETURN'
+		union
+		select 3, '', false
+		from pg_catalog.pg_class c
+		where c.oid = $1::bigint::oid and c.relkind = 'p'
+		union
+		select 4, pg_catalog.format('%I.%I', n.nspname, p.relname), c.relispartition
+		from pg_catalog.pg_inherits i
+		join pg_catalog.pg_class c on c.oid = i.inhrelid
+		join pg_catalog.pg_class p on p.oid = i.inhparent
+		join pg_catalog.pg_namespace n on n.oid = p.relnamespace
+		where i.inhrelid = $1::bigint::oid
+		union
+		select 5, pg_catalog.format('%I.%I', n.nspname, c.relname), c.relispartition
+		from pg_catalog.pg_inherits i
+		join pg_catalog.pg_class c on c.oid = i.inhrelid
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where i.inhparent = $1::bigint::oid
+		order by 1, 2
+	`, oid))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var blockers []string
+	for rows.Next() {
+		var kind int
+		var name string
+		var flag bool
+		if err := rows.Scan(&kind, &name, &flag); err != nil {
+			return nil, err
+		}
+		switch {
+		case kind == 1 && flag:
+			blockers = append(blockers, fmt.Sprintf("the previous catalog has %s, a materialized view over %s", name, table))
+		case kind == 1:
+			blockers = append(blockers, fmt.Sprintf("the previous catalog has %s, a view over %s", name, table))
+		case kind == 2:
+			blockers = append(blockers, fmt.Sprintf("the previous catalog has rule %s on %s", name, table))
+		case kind == 3:
+			blockers = append(blockers, fmt.Sprintf("%s is partitioned", table))
+		case kind == 4 && flag:
+			blockers = append(blockers, fmt.Sprintf("%s is a partition of %s", table, name))
+		case kind == 4:
+			blockers = append(blockers, fmt.Sprintf("%s inherits from %s", table, name))
+		case kind == 5 && flag:
+			blockers = append(blockers, fmt.Sprintf("%s is a partition of %s", name, table))
+		case kind == 5:
+			blockers = append(blockers, fmt.Sprintf("%s inherits from %s", name, table))
+		}
+	}
+	return blockers, rows.Err()
+}
+
+// previousBeforeTriggers reads each BEFORE UPDATE row trigger on a table, and how its function
+// can change one of keys in the row PostgreSQL writes. A function in a language other than
+// PL/pgSQL, or one the check cannot read, can change any column.
+func previousBeforeTriggers(ctx context.Context, tx pg.Tx, oid int64, keys []string) ([]beforeTrigger, error) {
+	rows, err := tx.Query(ctx, pg.Read(`
+		select t.tgname::text, pg_catalog.format('%I.%I', n.nspname, c.relname), p.oid::regprocedure::text, l.lanname::text,
+		       case when l.lanname = 'plpgsql' then pg_catalog.pg_get_functiondef(p.oid) else '' end
+		from pg_catalog.pg_trigger t
+		join pg_catalog.pg_class c on c.oid = t.tgrelid
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		join pg_catalog.pg_proc p on p.oid = t.tgfoid
+		join pg_catalog.pg_language l on l.oid = p.prolang
+		where t.tgrelid = $1::bigint::oid and not t.tgisinternal and t.tgtype::integer & 19 = 19
+		order by 1
+	`, oid))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var triggers []beforeTrigger
+	for rows.Next() {
+		var trigger beforeTrigger
+		var language, definition string
+		if err := rows.Scan(&trigger.Name, &trigger.Table, &trigger.Function, &language, &definition); err != nil {
+			return nil, err
+		}
+		switch {
+		case language != "plpgsql":
+			article := "a"
+			if strings.ContainsRune("aeiou", rune(language[0])) {
+				article = "an"
+			}
+			trigger.Change = fmt.Sprintf("%s %s function", article, language)
+		default:
+			change, err := keyChange(definition, keys)
+			if err != nil {
+				change = fmt.Sprintf("whose body the check cannot read: %v", err)
+			}
+			trigger.Change = change
+		}
+		triggers = append(triggers, trigger)
+	}
+	return triggers, rows.Err()
 }
 
 // previousCascadeSources walks the previous schema's foreign keys up from the parent. A table is
@@ -223,7 +646,7 @@ func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]casc
 			if !known {
 				i = len(sources)
 				position[oid] = i
-				sources = append(sources, cascadeSource{Schema: schema, Table: table})
+				sources = append(sources, cascadeSource{Schema: schema, Table: table, oid: oid})
 			}
 			cascading := current.cascading && (deletes || updates)
 			sources[i].Cascades = sources[i].Cascades || cascading
