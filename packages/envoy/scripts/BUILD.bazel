@@ -336,8 +336,8 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
 with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
-    command_case = True,
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
+    command_case = True,
     data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",
     tools = ["jq"],
@@ -745,8 +745,8 @@ lastseqfault_tests(
     with_tools_test(
         name = "hooked_copy_path_%s_test" % group,
         size = "small",
-        command_case = True,
         args = ["$(rootpath :%s_binaries)" % group],
+        command_case = True,
         data = [":%s_binaries" % group],
         test = ":hooked-copy-path.test.sh",
         tools = ["go_sdk"],

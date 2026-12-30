@@ -327,7 +327,6 @@ go_vet(
 with_tools_test(
     name = "pack_envoy_binaries",
     size = "medium",
-    command_case = True,
     args = [
         "--in",
         "packages/envoy",
@@ -336,6 +335,7 @@ with_tools_test(
         "scripts/pack-envoy-binaries.sh",
         "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
     ],
+    command_case = True,
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
@@ -422,11 +422,11 @@ sh_binary(
 with_tools_test(
     name = "squawk_migrations",
     size = "small",
-    command_case = True,
     args = [
         "packages/envoy/scripts/squawk-migrations.sh",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
+    command_case = True,
     data = [
         "//:bazel_pins",
         "@envoy_migrations_base//:base",
@@ -456,12 +456,12 @@ sh_binary(
 with_tools_test(
     name = "edited_migrations",
     size = "small",
-    command_case = True,
     args = [
         "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
         "--base-state",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
+    command_case = True,
     data = [
         "//:bazel_pins",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",

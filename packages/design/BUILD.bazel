@@ -95,13 +95,13 @@ _CONSUMER_SHARDS = [
     bun_script_test(
         name = "consumer_browser_shard_%d" % target,
         size = "small",
-        command_case = False,
         command = [
             "scripts/consumer-browser.sh",
             "%d" % target,
             project,
             shard,
         ],
+        command_case = False,
         data = glob(
             [
                 "consumer/**",

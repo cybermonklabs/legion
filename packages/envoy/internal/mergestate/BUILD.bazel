@@ -167,7 +167,6 @@ go_test(
 with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
     size = "medium",
-    command_case = True,
     args = [
         "--",
         "bash",
@@ -176,6 +175,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/quint",
     ],
+    command_case = True,
     data = [
         "//tests/models:model_reads",
         "//tools/models/cmd/models",

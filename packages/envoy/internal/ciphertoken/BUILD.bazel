@@ -121,7 +121,6 @@ go_srcs(
 with_tools_test(
     name = "formal_model_revocation",
     size = "small",
-    command_case = True,
     args = [
         "--",
         "bash",
@@ -130,6 +129,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "revocation/quint",
     ],
+    command_case = True,
     data = [
         "//tests/models:revocation_model_reads",
         "//tools/models/cmd/models",

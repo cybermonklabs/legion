@@ -70,11 +70,11 @@ deadline_test(
     name = "case_cap_clock_test",
     size = "small",
     src = "case-cap-clock.test.sh",
-    command_case = True,
     args = [
         "$(rlocationpath :case_cap_clock_test_inner)",
         "$(rlocationpath //bazel/casecap:check)",
     ],
+    command_case = True,
     data = [
         ":case_cap_clock_test_inner",
         "//:bazel_pins",

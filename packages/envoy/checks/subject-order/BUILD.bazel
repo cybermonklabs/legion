@@ -7,7 +7,6 @@ all_files()
 [with_tools_test(
     name = name,
     size = "small",
-    command_case = True,
     args = [
         "--in",
         "packages/envoy",
@@ -40,6 +39,7 @@ all_files()
         "./poolguard/...",
         "./steprecord/...",
     ] + flags,
+    command_case = True,
     data = [
         "depguard.yml",
         "//packages/envoy:go.mod",

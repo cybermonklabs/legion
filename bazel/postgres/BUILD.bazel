@@ -193,8 +193,8 @@ deadline_test(
     name = "dispatch_snapshot_bytes_test",
     size = "small",
     src = "dispatch_snapshot_bytes.test.sh",
-    command_case = True,
     args = ["$(rootpath %s)" % file for file in [":dispatch_snapshot"] + _DISPATCH_SNAPSHOT_INPUTS],
+    command_case = True,
     data = _DISPATCH_SNAPSHOT_INPUTS + [
         "bin/locale",
         ":dispatch_snapshot",
@@ -207,13 +207,13 @@ deadline_test(
     name = "pg_server_other_libc_test",
     size = "small",
     src = "pg_server_other_libc.test.sh",
-    command_case = True,
     args = ["$(rootpath %s)" % file for file in [
         "pg_server.sh",
         ":bin_postgres",
         ":locale_ctype",
         "@bsd_tar_toolchains//:resolved_target_toolchain",
     ]],
+    command_case = True,
     data = [
         "bin/locale",
         "pg_server.sh",

@@ -34,7 +34,6 @@ _REPLAY = model_go_case_cap(
     with_tools_test(
         name = "formal_model_" + model.replace("-", "_"),
         size = "medium",
-        command_case = True,
         args = [
             "--",
             "bash",
@@ -43,6 +42,7 @@ _REPLAY = model_go_case_cap(
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
         ],
+        command_case = True,
         data = [
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",

@@ -102,7 +102,6 @@ filegroup(
 with_tools_test(
     name = "formal_models_validate",
     size = "small",
-    command_case = True,
     args = [
         "--",
         "bash",
@@ -111,6 +110,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
+    command_case = True,
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -132,7 +132,6 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
     with_tools_test(
         name = "formal_model_" + leg.replace("-", "_").replace("/", "_"),
         size = "small",
-        command_case = True,
         args = [
             "--",
             "bash",
@@ -141,6 +140,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             leg,
         ],
+        command_case = True,
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
         tags = [
@@ -177,7 +177,6 @@ exports_files(
     with_tools_test(
         name = "formal_model_" + model.replace("-", "_") + "_typecheck",
         size = "small",
-        command_case = True,
         args = [
             "--",
             "quint",
@@ -187,6 +186,7 @@ exports_files(
                 model.replace("-", "_"),
             ),
         ],
+        command_case = True,
         data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
         deadline = 60,
         tags = ["block-network"],
@@ -236,7 +236,6 @@ sh_binary(
 with_tools_test(
     name = "formal_model_notice_delivery",
     size = "small",
-    command_case = True,
     args = [
         "--",
         "env",
@@ -252,6 +251,7 @@ with_tools_test(
         "--report=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models.jsonl",
         "--summary=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models-summary.md",
     ],
+    command_case = True,
     data = _CATALOG_VALIDATION_READS + [
         ":notice_delivery_inputs",
     ],

@@ -43,8 +43,8 @@ bun_test(
         "no-test-sleep.grit",
         "plugin.json",
     ],
-    script = None,
     directory = "",
+    script = None,
     tools = ["node"],
 )
 

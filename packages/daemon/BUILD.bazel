@@ -55,8 +55,8 @@ deadline_test(
     name = "untagged_sources_test",
     size = "small",
     src = "untagged-sources.test.sh",
-    command_case = True,
     args = ["$(rootpath untagged-sources.sh)"],
+    command_case = True,
     data = ["untagged-sources.sh"],
 )
 
