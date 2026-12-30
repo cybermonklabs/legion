@@ -28,7 +28,7 @@ const USAGE = `Make the table of Dispatch's GitHub requests in one hour at ten t
     --events holds what the hours held, each count with the source that it was read from:
       {"installations": {"A": {
          "limits": {"rest": 15000, "graphql": 10000, "search": 30, "source": "..."},
-         "rest": {"open": 1650,
+         "rest": {"open": 1650, "open_in_all": 2700,
                   "events": {"base_pushes": {"count": 9, "source": "..."},
                              "window_passes": {"count": 10, "most": 30, "source": "..."}},
                   "counts": {"merge_window_evaluator": {"count": 174, "source": "..."},
@@ -37,6 +37,9 @@ const USAGE = `Make the table of Dispatch's GitHub requests in one hour at ten t
                   "off": {"merge_bot_open_pull_requests": "the setting's name"}},
          "graphql": {the same for the hour of GraphQL}}},
        "measured": {"a_census_row": [{"test": "TestX", "caller": "c", "unit": "event", "times": "base_pushes"}]}}
+    "open" is the open pull requests of the installation's largest repository, and "open_in_all" those
+    of all its repositories. A row that reads every repository in one pass is taken from the lines
+    that hold "open_in_all", each other row from the lines that hold "open".
     "events" holds each event or pass that a measured row names, and any other to print beside them.
     An event is taken ten times. A pass is taken "most" times, or "count" times where it has no
     "most". "counts" holds production's own count of a row that shares its caller with others. It is
@@ -126,7 +129,7 @@ const MEASURED_ROWS: Record<string, readonly Measurement[]> = {
       test: "TestAPushsIntakeCallsAtTenTimes/to_a_pull_request",
       caller: "webhook_intake",
       unit: "event",
-      times: "pull_request_pushes",
+      times: "pull_request_pushes_without_issue",
     },
   ],
   delivery_reconcile: [
@@ -197,6 +200,8 @@ export const CENSUS_ROWS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const SHARED_COUNT: Record<string, string> = { merge_window_list: "merge_window" };
+
+const READS_EVERY_REPOSITORY: readonly string[] = ["delivery_reconcile", "parent_pull_requests"];
 
 const BOUNDED_FILE_LISTS = ["merge_window_files_aged", "merge_window_files_after_base_move"];
 const FILE_LISTS = [...BOUNDED_FILE_LISTS, "merge_window_files_by_event"];
@@ -305,6 +310,7 @@ type Counted = {
 };
 type Facts = {
   open: number;
+  openInAll: number;
   events: Record<string, Counted>;
   counts: Record<string, Counted>;
   off: Record<string, string>;
@@ -331,6 +337,7 @@ function factsOf(value: unknown, where: string): Facts {
   const facts = fields(value, where);
   return {
     open: count(facts.open, `${where}.open`),
+    openInAll: count(facts.open_in_all, `${where}.open_in_all`),
     events: mapped(facts.events, `${where}.events`, countedOf),
     counts: mapped(facts.counts, `${where}.counts`, countedOf),
     off: mapped(facts.off, `${where}.off`, text),
@@ -451,7 +458,11 @@ type Calls = { open: number; rest: number; graphql: number };
 
 function measurementsOf(
   log: string
-): (measurement: Measurement, row: string) => { today: Calls; tenTimes: Calls } {
+): (
+  measurement: Measurement,
+  row: string,
+  least: { open: number; of: string }
+) => { today: Calls; tenTimes: Calls } {
   const { said, passed } = testOutput(log);
   const lines = said.flatMap(({ test, line }) => {
     const json = /(\{"caller":.*\})\s*$/.exec(line)?.[1];
@@ -476,7 +487,7 @@ function measurementsOf(
       },
     ];
   });
-  return ({ test, caller, unit }, row) => {
+  return ({ test, caller, unit }, row, least) => {
     const calls = lines
       .filter(
         (line) =>
@@ -486,13 +497,12 @@ function measurementsOf(
       )
       .map((line) => line.calls)
       .sort((one, other) => one.open - other.open);
-    const [today, tenTimes] = calls;
-    if (
-      today === undefined ||
-      tenTimes === undefined ||
-      calls.length !== 2 ||
-      tenTimes.open !== TIMES * today.open
-    ) {
+    const sizes = calls.flatMap((today) => {
+      const tenTimes = calls.find(({ open }) => open === TIMES * today.open);
+      return tenTimes === undefined ? [] : [{ today, tenTimes }];
+    });
+    const largest = sizes.at(-1);
+    if (largest === undefined || calls.length !== 2 * sizes.length) {
       return fail(
         `the census row ${row} needs two lines of ${test} for ${caller} by ${unit}, at N and ${TIMES} N open pull requests; the log holds ${calls.length}: ${JSON.stringify(calls)}`
       );
@@ -500,7 +510,12 @@ function measurementsOf(
     const topLevel = test.split("/")[0] ?? test;
     if (!passed.has(topLevel))
       return fail(`${topLevel}, which counts the census row ${row}, did not pass in the log`);
-    return { today, tenTimes };
+    return (
+      sizes.find(({ today }) => today.open >= least.open) ??
+      fail(
+        `${test} counted ${largest.today.open} open pull requests, under the ${least.open} of ${least.of}`
+      )
+    );
   };
 }
 
@@ -640,11 +655,10 @@ function callerLines(caller: string, given: Counting): { lines: Line[]; ratio: n
           fail(
             `${where}.events.${measurement.times} is missing: the census row ${of.row} is counted by it`
           );
-        const calls = measure(measurement, of.row);
-        if (calls.today.open < facts.open)
-          fail(
-            `${measurement.test} counted ${calls.today.open} open pull requests, under the ${facts.open} of ${where}`
-          );
+        const calls = measure(measurement, of.row, {
+          open: READS_EVERY_REPOSITORY.includes(of.row) ? facts.openInAll : facts.open,
+          of: where,
+        });
         const isEvent = measurement.unit === "event";
         const today = times.count * calls.today[budget];
         measuredToday += today;
@@ -655,7 +669,7 @@ function callerLines(caller: string, given: Counting): { lines: Line[]; ratio: n
           today,
           tenTimes:
             (isEvent ? TIMES * times.count : (times.most ?? times.count)) * calls.tenTimes[budget],
-          how: `${isEvent ? `${TIMES} x ${times.count}` : (times.most ?? times.count)} ${measurement.times} x ${calls.tenTimes[budget]} calls`,
+          how: `${isEvent ? `${TIMES} x ${times.count}` : (times.most ?? times.count)} ${measurement.times} (${times.source}) x ${calls.tenTimes[budget]} calls`,
         });
       }
     } else if (counted !== undefined) {
@@ -866,7 +880,7 @@ function makeTable({ hour, events, measure, census, prices, bounds, kept }: Tabl
       const judged = judge(budget, final, points);
       said.push(
         `### ${name}, ${BUDGET_TITLES[budget]}`,
-        `The hour from ${at}, with ${number(facts.open)} open pull requests.`,
+        `The hour from ${at}, with ${number(facts.open)} open pull requests in the largest repository and ${number(facts.openInAll)} in all.`,
         markdown(
           [
             "Caller",

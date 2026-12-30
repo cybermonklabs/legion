@@ -97,18 +97,18 @@ const MEASURED: readonly Measured[] = [
   },
 ];
 
-function linesLog(measured: readonly Measured[] = MEASURED): string {
+function linesLog(measured: readonly Measured[] = MEASURED, open = 1707): string {
   const tests = [...new Set(measured.map(({ test }) => test))];
   return tests
     .flatMap((test) => [
       `=== RUN   ${test}`,
       ...[0, 1].flatMap((size) => [
-        `=== NAME  ${test}/${size === 0 ? 1707 : 17070}_open`,
+        `=== NAME  ${test}/${size === 0 ? open : 10 * open}_open`,
         ...measured
           .filter((line) => line.test === test)
           .map(
             (line) =>
-              `    calls_at_ten_times_test.go:9: ${JSON.stringify({ caller: line.caller, unit: line.unit, open: size === 0 ? 1707 : 17070, rest: line.rest[size], graphql: line.graphql[size] })}`
+              `    calls_at_ten_times_test.go:9: ${JSON.stringify({ caller: line.caller, unit: line.unit, open: size === 0 ? open : 10 * open, rest: line.rest[size], graphql: line.graphql[size] })}`
           ),
       ]),
       `--- PASS: ${test.split("/")[0]} (0.10s)`,
@@ -163,7 +163,7 @@ function fileLists(aged: number, afterBaseMove: number, byEvent: number) {
 
 const EVENTS = {
   base_pushes: counted(5),
-  pull_request_pushes: counted(20),
+  pull_request_pushes_without_issue: counted(20),
   process_starts: counted(1),
   window_passes: counted(10),
   readiness_sweeps: counted(11),
@@ -207,6 +207,7 @@ function inputs() {
           limits: { rest: 15000, graphql: 10000, search: 30, source: "GET /rate_limit" },
           rest: {
             open: 1600,
+            open_in_all: 1650,
             events: structuredClone(EVENTS) as Record<string, Count>,
             counts: {
               merge_window_refresh: counted(0),
@@ -217,6 +218,7 @@ function inputs() {
           },
           graphql: {
             open: 1600,
+            open_in_all: 1650,
             events: structuredClone(EVENTS) as Record<string, Count>,
             counts: {
               merge_window_refresh: counted(40),
@@ -335,6 +337,47 @@ describe("the table", () => {
         "github_intake (TestAPushsIntakeCallsAtTenTimes/to_a_pull_request)"
       ).slice(2, 4)
     ).toEqual(["30", "300"]);
+  });
+
+  test("counts a row that reads every repository at their open pull requests together", async () => {
+    const everyRepository = ["delivery_reconcile", "parent_pull_requests"];
+    const { stdout } = await table((given) => {
+      given.events.installations.A.rest.open_in_all = 2800;
+      const larger = MEASURED.filter(({ caller }) => everyRepository.includes(caller));
+      given.lines += `\n${linesLog(
+        larger.map((line) => ({ ...line, rest: [7, 70] })),
+        2824
+      )}`;
+    });
+    for (const name of everyRepository)
+      expect(row(stdout, "A", "REST", name).slice(2, 4)).toEqual(["84", "840"]);
+    expect(row(stdout, "A", "GraphQL", "merge_window_list")[2]).toBe("180");
+    expect(stdout).toContain("1,600 open pull requests in the largest repository and 2,800 in all");
+  });
+
+  test("fails where no line of a row holds as many open pull requests as it reads", async () => {
+    const all = await table((given) => {
+      given.events.installations.A.rest.open_in_all = 2800;
+    });
+    expect(all.code).toBe(2);
+    expect(all.stderr).toContain("counted 1707 open pull requests, under the 2800");
+    const largest = await table((given) => {
+      Object.assign(given.events.installations.A.graphql, { open: 1800, open_in_all: 1800 });
+    });
+    expect(largest.code).toBe(2);
+    expect(largest.stderr).toContain("counted 1707 open pull requests, under the 1800");
+  });
+
+  test("says in a measured row where the count of its events was read", async () => {
+    const { stdout } = await table((given) => {
+      given.events.installations.A.rest.events.pull_request_pushes_without_issue = counted(11, {
+        source: "the pushes to pull requests that name no issue",
+      });
+    });
+    const intake = "github_intake (TestAPushsIntakeCallsAtTenTimes/to_a_pull_request)";
+    expect(row(stdout, "A", "REST", intake).at(-1)).toContain(
+      "10 x 11 pull_request_pushes_without_issue (the pushes to pull requests that name no issue) x 1 calls"
+    );
   });
 
   test("keeps the file lists after a base move out of the events' ten times and out of the ratio", async () => {
