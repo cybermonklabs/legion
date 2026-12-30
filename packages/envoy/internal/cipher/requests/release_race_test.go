@@ -928,20 +928,24 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 		lockForNoKeyUpdate := `select 1 from grants where id=$1 for no key update`
 		cases := []struct {
 			name, route, companion, statement, lock string
-			enrollment                              bool
+			enrollment, rollback                    bool
 		}{
-			{"direct revoke", "direct", "REVOKED_DIRECT_LOGIN", revoke, "", false},
-			{"direct expiry", "direct", "EXPIRED_DIRECT_LOGIN", expire, "", false},
-			{"cache revoke", "cache", "REVOKED_CACHE_LOGIN", revoke, "", false},
-			{"cache expiry", "cache", "EXPIRED_CACHE_LOGIN", expire, "", false},
-			{"direct enrollment revoke", "direct", "REVOKED_ENROLLMENT_DIRECT_LOGIN", revokeEnrollment, "", true},
-			{"direct lease lapse", "direct", "LAPSED_LEASE_DIRECT_LOGIN", lapseLease, "", true},
-			{"cache enrollment revoke", "cache", "REVOKED_ENROLLMENT_CACHE_LOGIN", revokeEnrollment, "", true},
-			{"cache lease lapse", "cache", "LAPSED_LEASE_CACHE_LOGIN", lapseLease, "", true},
-			{"direct revoke in flight", "direct", "INFLIGHT_REVOKE_DIRECT_LOGIN", revoke, lockForUpdate, false},
-			{"cache revoke in flight", "cache", "INFLIGHT_REVOKE_CACHE_LOGIN", revoke, lockForUpdate, false},
-			{"direct enrollment end in flight", "direct", "INFLIGHT_ENROLLMENT_END_DIRECT_LOGIN", revokeEnrollment, lockForNoKeyUpdate, true},
-			{"cache enrollment end in flight", "cache", "INFLIGHT_ENROLLMENT_END_CACHE_LOGIN", revokeEnrollment, lockForNoKeyUpdate, true},
+			{"direct revoke", "direct", "REVOKED_DIRECT_LOGIN", revoke, "", false, false},
+			{"direct expiry", "direct", "EXPIRED_DIRECT_LOGIN", expire, "", false, false},
+			{"cache revoke", "cache", "REVOKED_CACHE_LOGIN", revoke, "", false, false},
+			{"cache expiry", "cache", "EXPIRED_CACHE_LOGIN", expire, "", false, false},
+			{"direct enrollment revoke", "direct", "REVOKED_ENROLLMENT_DIRECT_LOGIN", revokeEnrollment, "", true, false},
+			{"direct lease lapse", "direct", "LAPSED_LEASE_DIRECT_LOGIN", lapseLease, "", true, false},
+			{"cache enrollment revoke", "cache", "REVOKED_ENROLLMENT_CACHE_LOGIN", revokeEnrollment, "", true, false},
+			{"cache lease lapse", "cache", "LAPSED_LEASE_CACHE_LOGIN", lapseLease, "", true, false},
+			{"direct revoke in flight", "direct", "INFLIGHT_REVOKE_DIRECT_LOGIN", revoke, lockForUpdate, false, false},
+			{"cache revoke in flight", "cache", "INFLIGHT_REVOKE_CACHE_LOGIN", revoke, lockForUpdate, false, false},
+			{"direct enrollment end in flight", "direct", "INFLIGHT_ENROLLMENT_END_DIRECT_LOGIN", revokeEnrollment, lockForNoKeyUpdate, true, false},
+			{"cache enrollment end in flight", "cache", "INFLIGHT_ENROLLMENT_END_CACHE_LOGIN", revokeEnrollment, lockForNoKeyUpdate, true, false},
+			{"direct revoke rolled back", "direct", "ROLLBACK_REVOKE_DIRECT_LOGIN", revoke, lockForUpdate, false, true},
+			{"cache revoke rolled back", "cache", "ROLLBACK_REVOKE_CACHE_LOGIN", revoke, lockForUpdate, false, true},
+			{"direct enrollment end rolled back", "direct", "ROLLBACK_ENROLLMENT_END_DIRECT_LOGIN", revokeEnrollment, lockForNoKeyUpdate, true, true},
+			{"cache enrollment end rolled back", "cache", "ROLLBACK_ENROLLMENT_END_CACHE_LOGIN", revokeEnrollment, lockForNoKeyUpdate, true, true},
 		}
 		retag(t, m,
 			policytest.TypeSecret(name, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
@@ -957,6 +961,10 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 			policytest.TypeSecret("INFLIGHT_REVOKE_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 			policytest.TypeSecret("INFLIGHT_ENROLLMENT_END_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 			policytest.TypeSecret("INFLIGHT_ENROLLMENT_END_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("ROLLBACK_REVOKE_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("ROLLBACK_REVOKE_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("ROLLBACK_ENROLLMENT_END_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("ROLLBACK_ENROLLMENT_END_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 		)
 		minters, giveBacks := m.Minters[policy.TypeGoogleLogin], m.GiveBacks
 		t.Cleanup(func() { m.Minters[policy.TypeGoogleLogin], m.GiveBacks = minters, giveBacks })
@@ -1049,7 +1057,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 				case tx := <-held:
 					pid := tx.Conn().PgConn().PID()
 					var early *answer
-					testwait.Until(t, "the release to wait behind the open writer, or answer", func() (bool, bool) {
+					waited := testwait.Until(t, "the release to wait behind the open writer, or answer", func() (bool, bool) {
 						select {
 						case a := <-done:
 							early = &a
@@ -1058,8 +1066,15 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 						}
 						return true, len(storetest.LockWaitersBehind(t, m.Store.Pool, pid)) > 0
 					})
-					if err := tx.Commit(t.Context()); err != nil {
-						t.Fatalf("commit the open writer: %v", err)
+					if !waited {
+						t.Errorf("release after the %s answered %v before it waited behind the open writer; want it to wait until the writer commits", tc.name, early.err)
+					}
+					finish := tx.Commit
+					if tc.rollback {
+						finish = tx.Rollback
+					}
+					if err := finish(t.Context()); err != nil {
+						t.Fatalf("end the open writer: %v", err)
 					}
 					if early != nil {
 						got = *early
@@ -1071,6 +1086,34 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 				m.WaitGiveBacks()
 				if !ended.Load() {
 					t.Fatalf("the second recipient read after the mint never came: %v", got.err)
+				}
+				if tc.rollback {
+					if reads.Load() != finalRead.Load()+1 {
+						t.Errorf("the release read the Pod %d times after the writer it waited for rolled back; want one fresh recipient check", reads.Load()-finalRead.Load())
+					}
+					if tc.route == "cache" {
+						if got.err != nil || len(got.cache) != 1 || got.cache[name].Slots[SlotValue] != token || got.version == "" {
+							t.Errorf("cache fill after the %s returned %v, %d cache values, version=%t; want the minted value and its policy version", tc.name, got.err, len(got.cache), got.version != "")
+						}
+					} else if got.err != nil || len(got.release.Values) != 1 || got.release.Values[tc.companion] != token || got.release.Airlock == nil {
+						t.Errorf("release after the %s returned %v, %d direct values, placeholders=%t; want the minted value and the Airlock placeholder", tc.name, got.err, len(got.release.Values), got.release.Airlock != nil)
+					}
+					if minted.Load() != 1 || givenBack.Load() != 0 {
+						t.Errorf("release after the %s minted %d values and gave back %d; want one mint and no give-back", tc.name, minted.Load(), givenBack.Load())
+					}
+					if rows := len(grantUsedDetails(t, m, ending)); rows != 1 {
+						t.Errorf("release after the %s wrote %d grant.used rows; want one", tc.name, rows)
+					}
+					released := 0
+					for _, record := range releasedRecords(t, capture) {
+						if record["grant"] == ending {
+							released++
+						}
+					}
+					if released != 1 {
+						t.Errorf("release after the %s logged %d %q lines; want one", tc.name, released, ReleasedMessage)
+					}
+					return
 				}
 				if reads.Load() != finalRead.Load() {
 					t.Errorf("the release read the Pod %d more times after the read that ended the grant; want that read to be its last", reads.Load()-finalRead.Load())
