@@ -156,7 +156,7 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 	}
 }
 
-func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (string, *core.ApiError) {
+func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (string, *apicode.Refused) {
 	switch {
 	case !named && fence == 0:
 		return checkOutcomeUnfenced, nil

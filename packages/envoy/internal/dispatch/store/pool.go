@@ -678,8 +678,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     include api.
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), on a
 //     caller of its own in a process whose roles include worker.
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
-//     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
+//     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -185,7 +186,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message: DocSocketCredentialRefusal, SocketGate: (*Server).refuseDocumentSocketCredential}
 	case CallerThePersonForAPI:
 		return CallerKindFacts{Name: "callerThePerson", Auth: "any", Scopes: V2PersonScope, IntoAnotherSession: true, code: apicode.PersonPodToken,
-			Message: PersonPodDecisionRefusal("this route makes the person's own decision"),
+			Message: apiform.PersonPodRefusal("this route makes the person's own decision"),
 			Refuses: refusesAPersonsPod}
 	case CallerPersonalCredentialForAPI:
 		return CallerKindFacts{Name: "callerPersonalCredential", Auth: "any", code: apicode.RunNeedsPersonCredential,
