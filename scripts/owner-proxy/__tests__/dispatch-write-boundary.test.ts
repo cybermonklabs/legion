@@ -6,10 +6,6 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
   .pathname;
-const wakeLimit = new URL(
-  "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts",
-  import.meta.url
-).pathname;
 
 async function fixture(isolated: boolean, capped = false, updateOrigin = false, wrapped = false) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-boundary-"));
@@ -31,7 +27,7 @@ async function fixture(isolated: boolean, capped = false, updateOrigin = false, 
     writeFileSync(
       script,
       `import { captureCommand } from ${JSON.stringify(commands)};
-import { withWakeReportLimit } from ${JSON.stringify(wakeLimit)};
+Date.now = () => 1800000001000;
 ${updateOrigin ? 'process.env.DISPATCH_URL = "http://127.0.0.1:32111";' : ""}
 const execute = (cmd) => captureCommand(cmd, {timeoutMs: 1000});
 const run = async () => {
@@ -47,7 +43,7 @@ for (const command of [
 ]) results.push((await execute(command)).code);
 return results;
 };
-console.log(JSON.stringify(${capped ? "await withWakeReportLimit(run)" : "await run()"}));
+console.log(JSON.stringify(await run()));
 `
     );
     const origin = isolated ? "http://127.0.0.1:32111" : "https://dispatch.example.invalid";
@@ -106,11 +102,14 @@ test("the same command boundary permits the explicit isolated comment and ask", 
   ]);
 });
 
-test("all person-visible command paths share one attempted-post cap in a wake", async () => {
+test("all person-visible command paths share one attempted-post cap in a fixed window", async () => {
   const { calls, codes, refusals } = await fixture(true, true);
   expect(codes).toEqual([0, 0, 0, 0, 0, 78, 78]);
   expect(calls).toHaveLength(5);
-  expect(refusals).toMatchObject([{ type: "report_posts_omitted", count: 2 }]);
+  expect(refusals).toMatchObject([
+    { type: "report_post_refused", destination: "dispatch://PROBE-2" },
+    { type: "report_post_refused", destination: "dispatch://PROBE-3" },
+  ]);
 });
 
 test("the subprocess uses the same updated origin that passed admission", async () => {

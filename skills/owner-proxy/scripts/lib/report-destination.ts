@@ -37,6 +37,14 @@ function launchOrigin(path: string | undefined): string | undefined {
   }
 }
 
+export function isolatedReportOrigin(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): string | undefined {
+  const dispatch = loopbackOrigin(env.DISPATCH_URL);
+  if (dispatch && dispatch === launchOrigin(env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION))
+    return dispatch;
+}
+
 export function assertReportDestination(
   config: Pick<ProxyConfig, "report_to" | "report_project">,
   env: Readonly<Record<string, string | undefined>> = process.env
@@ -44,8 +52,7 @@ export function assertReportDestination(
   const destination =
     config.report_to ?? (config.report_project && `dispatch://${config.report_project}`);
   if (!destination) return;
-  const dispatch = loopbackOrigin(env.DISPATCH_URL);
-  if (dispatch && dispatch === launchOrigin(env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION)) return;
+  if (isolatedReportOrigin(env)) return;
   throw new Error(
     `Report destination ${destination} requires the attested isolated Dispatch origin. Reports remain in the local file.`
   );
