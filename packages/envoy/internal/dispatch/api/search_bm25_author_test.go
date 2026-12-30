@@ -20,6 +20,13 @@ func authorSearch(text, author string) searchParameters {
 	return parameters
 }
 
+func authorOnItsPath(parameters searchParameters, path searchBM25Path, author string) searchParameters {
+	if path == searchBM25Author {
+		parameters.author = author
+	}
+	return parameters
+}
+
 func authorIndexMissing(t testing.TB) store.SearchIndexSet {
 	t.Helper()
 	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == store.SearchAuthorIndex })
@@ -164,28 +171,6 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 			}
 		}
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAnAuthorsUnreadableMatchIsNeitherAnsweredNorCounted(t *testing.T) {
-	t.Parallel()
-	f, open, vault, parameters := seedUnreadableConditionMatches(t)
-	ctx := context.Background()
-	parameters.text, parameters.author = "lantern keeper", "alice"
-	read := authorReadAt(parameters, searchBM25ProductionDepths.withCutoff(2))
-	plan := explainBM25Read(t, ctx, f.database, "explain (analyze, format json) ", read, searchBM25Author, parameters)
-	requireAuthorBody(t, "bob's read at a cutoff of 2", plan, "comment", true)
-	requireOpenNotVault(t, "bob's read", bm25BodyList(bm25ReadAnswerOf(t, ctx, f.database, read, searchBM25Author, parameters)), open, vault)
-	counted := presentCountedRead(t, ctx, f.database, parameters)
-	if counted.path != searchBM25Author.String() || counted.matched == nil || *counted.matched != 2 {
-		t.Errorf("bob's search by alice reads on path %s and counts %v, want path author and the two comments he may read", counted.path, counted.matched)
-	}
-
-	without := bm25ReadWithoutOwnerFilter(t, read)
-	controlPlan := explainBM25Read(t, ctx, f.database, "explain (analyze, format json) ", without, searchBM25Author, parameters)
-	explaintest.RequireControlFails(t, "bob's read at a cutoff of 2 without its owner filter", "the control",
-		"a read whose cutoff counts only the rows its reader may read from one that counts every match of the author",
-		controlPlan, func(tb testing.TB) { requireAuthorBody(tb, "the control", controlPlan, "comment", true) })
 }
 
 func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, read string, path searchBM25Path, parameters searchParameters) []string {

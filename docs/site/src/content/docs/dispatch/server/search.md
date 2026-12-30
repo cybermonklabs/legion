@@ -13,6 +13,7 @@ The separate `/api/v1/search/results` path makes a build older than that route r
 
 Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that reach their bound or that an administrator cancels.
 Their search records do not distinguish that timed-out retry from a retry that found nothing.
+A search by an author runs its capped count before each read, inside the retry's time, so a count that ends the retry leaves the first, empty answer, where a count that runs out after the read ends the search in a 503.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
 In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.

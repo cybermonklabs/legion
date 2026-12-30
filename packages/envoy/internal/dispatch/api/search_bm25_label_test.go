@@ -55,6 +55,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	for path := range searchBM25Paths {
+		parameters := authorOnItsPath(parameters, path, "alice")
 		probes := func(read string) float64 {
 			var loops float64
 			for _, node := range explaintest.Nodes(t, explainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
@@ -93,8 +94,8 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	} {
 		for path := range searchBM25Paths {
 			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
-				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
-					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+				parameters := authorOnItsPath(searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
+					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, path, "alice")
 				read := bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
 				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
@@ -126,6 +127,7 @@ func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
 	}
 	for path := range searchBM25Paths {
+		parameters := authorOnItsPath(parameters, path, "alice")
 		read := bm25ReadOn(parameters, path)
 		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
 			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))

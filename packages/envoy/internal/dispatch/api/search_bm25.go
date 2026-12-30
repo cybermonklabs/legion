@@ -304,16 +304,18 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 }
 
 func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, depths searchBM25Depths) (condition, scan string) {
-	name := "condition_" + kind
 	gate := searchBM25ConditionGate(must, depths.candidates)
-	condition = fmt.Sprintf(`%[1]s as materialized (
+	return searchBM25MatchesFirst("condition_"+kind, gate, gate+"\n     and "+searchBM25CandidatesOf(kind), kind, anyWord, filters, ordered, depths.cutoff)
+}
+
+func searchBM25MatchesFirst(name, gate, chosen, kind, anyWord, filters, ordered string, cutoff int) (matches, scan string) {
+	matches = fmt.Sprintf(`%[1]s as materialized (
   select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, null::float8 as score
     from search_items s
    where %[2]s
-     and %[3]s
-     and (s.kind = %[4]s) is true and %[5]s%[6]s
-   limit %[7]d)`, name, gate, searchBM25CandidatesOf(kind), store.QuoteLiteral(kind), anyWord, filters, depths.cutoff+1)
-	answered := fmt.Sprintf(`%[1]s and (select count(*) from %[2]s) <= %[3]d`, gate, name, depths.cutoff)
+     and (s.kind = %[3]s) is true and %[4]s%[5]s
+   limit %[6]d)`, name, chosen, store.QuoteLiteral(kind), anyWord, filters, cutoff+1)
+	answered := fmt.Sprintf(`%[1]s and (select count(*) from %[2]s) <= %[3]d`, gate, name, cutoff)
 	scan = fmt.Sprintf(`(select matched.kind, matched.id, matched.written_at, matched.item, matched.name, matched.body, matched.score
    from %[1]s matched
   where %[2]s)
@@ -321,7 +323,7 @@ union all
 (select ordered.kind, ordered.id, ordered.written_at, ordered.item, ordered.name, ordered.body, ordered.score
    from %[3]s ordered
   where not (%[2]s))`, name, answered, ordered)
-	return condition, scan
+	return matches, scan
 }
 
 const searchBM25ConditionCandidatesName = "condition_candidates"

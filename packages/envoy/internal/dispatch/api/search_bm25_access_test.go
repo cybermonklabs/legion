@@ -44,7 +44,7 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, documen
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	parameters := authorOnItsPath(searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}, path, "alice")
 	statement := parameters.kinds.statements().bm25Read[path]
 	if rankedTitle {
 		statement = rankedTitleScansAlone(t, statement, parameters)
@@ -104,7 +104,7 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	for _, query := range []string{projectAccessWord, "the -ferryboat"} {
 		for path := range searchBM25Paths {
 			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
-				parameters := searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+				parameters := authorOnItsPath(searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}, path, "alice")
 				statement := parameters.kinds.statements().bm25Read[path]
 				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
 			})
