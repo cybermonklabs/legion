@@ -12,8 +12,8 @@
 -- abandoned, so nothing recorded which names the other claims had recorded before: this table
 -- does, one row per project, kind and name, written when a claim first records the name
 -- (supervise's holdRecorded, through Store.HoldSessions), and deleted only by an operator's release
--- of its own claim (`legion claims release-names`), so a retired, failed or
--- suspended claim keeps every name it recorded. A registration, a resume or an enrollment under a
+-- of its own claim (`legion claims release-names`), so a retired or
+-- failed claim keeps every name it recorded. A registration, a resume or an enrollment under a
 -- name another claim of the project holds is refused.
 --
 -- A name is each key a resume path or the broker finds a session by (supervise.HoldKind):
@@ -43,27 +43,26 @@
 -- is this hole already used, or a bug, and nothing recorded which claim took it first. Such a name
 -- is held for neither: its claim is the empty string, which no claim's token is, so every claim is
 -- refused every registration, resume and enrollment under it. The daemon logs each such name at boot
--- at Error, naming every claim whose current session records it, suspends each it can, and names at
--- Warn each it leaves as it was, being queued, launching uncertainly, failed or retired
--- (internal/daemon's suspendSessionConflicts). An operator records the rightful holder by hand:
+-- at Error, naming every claim whose current session records it, and fails each that runs, in a
+-- turn or not; a queued or failed one stays as it is, and one the failure does not reach is named
+-- at Warn (internal/daemon's failSessionConflicts). An operator records the rightful holder by hand:
 --   update claim_sessions set claim = '<token>'
 --     where project = E'<project>' and kind = E'<kind>' and name = E'<name>' and claim = ''
 --       and '<token>' in (<the line's claims>);
 -- (the line writes each value as an escape string literal, which reads the same whatever
 -- standard_conforming_strings the operator's session sets)
--- and gives every other claim the line's `claims` names a new session with `legion claims
--- forget-session`, as its state allows: a suspended one is then resumed (`legion claims resume`), a
--- queued one launches by itself, a failed one is retried (`legion claims retry`) unless it is the
--- controller, which the controller keeper retries, and a retired one gets the forget alone. A claim
--- under a held suspension, or launching uncertainly, waits until that settles. A claim named only
--- in the line's `abandoned` needs nothing: a name only an abandoned session records suspends
+-- and gives every other claim the line's `claims` names a new session with `legion claims retry
+-- --claim <token> --fresh-session`, which leaves the recorded session behind and launches the
+-- agent again; a claim in a turn refuses it until the turn ends. The controller keeper does this
+-- for the controller. For any other refusal, stop and ask the Legion owner. A claim named only
+-- in the line's `abandoned` needs nothing: a name only an abandoned session records fails
 -- nothing, since nothing resumes or enrolls an abandoned session, so the boot logs it at Warn alone.
 -- Before you record a holder or give a claim a new session as above, stop and ask the Legion owner.
 --
 -- A daemon rolled back to a release before this one runs on this table without writing it, so the
 -- claims it registers record names no row holds. This backfill runs once, so the daemon runs its
 -- rule again at every boot (store.HoldRecordedSessions), holding each name no row holds for the one
--- claim recording it or for none, and suspends every claim whose current session records a name
+-- claim recording it or for none, and fails as above each claim whose current session records a name
 -- another claim, or none, holds (store.SessionConflicts). After a rollback, each such claim is a
 -- claim that took another's name while the rolled-back daemon ran: the operator gives it a new
 -- session as above, and records a holder for each name held for none.

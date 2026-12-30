@@ -186,10 +186,11 @@ itself reads GitHub with the implement App too, for a launch's role file and ski
 rate reading below. It reads no merge state, no merge queue, no conflict of a pull request and no
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
-The daemon rechecks that head on demand after a branch push or after 30 minutes without a check.
+A push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
-A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer fails the launch, which the daemon retries.
+A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
+If the second read answers the same, or fails before GitHub answers or with an HTTP error other than a 404, the launch carries the daemon's last answer for that repository, branch and role, the file or that there is none, and the daemon logs a warning; with no earlier answer, the launch fails and counts against the claim's launch failure budget.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 The GitHub API use messages below run each minute and make no GitHub requests.
@@ -676,17 +677,18 @@ The public image contains no Chrome browser.
 The first real `chromium` launch downloads the pinned archive from Google, verifies its SHA-256,
 removes Widevine and installs it atomically in the pod's reusable cache; later calls reuse it.
 `chromium --version` and the image's browser capability probe download nothing.
-`legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`). A digest
-is published in the summary of each run that pushes the worker image and in the body of each `legion-v<version>`
-GitHub release; for a `sha-` or release-version worker-image tag,
-`docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest. Worker-image
-tags are `sha-<the commit's first 12 hex digits>` for every build that pushes and `<legion version>` for a
-release. The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
-earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a
-worker-image digest. A tag does not say
-which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
-that pushes, except a release build on `main` that links a plugin version which did not reach npm,
-carries a GitHub artifact attestation.
+`legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`).
+The body of each `legion-v<version>` GitHub release gives the digest of its worker image.
+The run that publishes a test image gives the digest in its summary, and a production run's summary links to the attestation it makes.
+For any worker-image tag, `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest.
+A Release Packages run for a push to `main` that publishes the worker image tags it `sha-<the commit's first 12 hex digits>`, and a release also tags it `<legion version>`.
+A test build is a Release Packages run that someone starts by hand from `main`.
+Use `source_commit` to select the full commit, including a commit on a branch.
+When that run passes, a second workflow tags its worker image `test-<the full commit SHA>`.
+The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a worker-image digest.
+A tag does not say which build published it.
+The production workflow needs a GitHub artifact attestation of the digest before it adds a `sha-` or `<legion version>` tag.
+Publishing a `test-` tag makes no attestation.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash
@@ -1580,9 +1582,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake`,
-  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
-  shell. Make one long random string in a file only you can read:
+  `legion project` and `legion intake` from an operator's shell.
+  Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -1905,9 +1906,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    pod keeps the image it started with until it is replaced.
    A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
    The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor. The daemon keeps each
-   pod below it, so have the roles of those issues push, move the issues to `backlog` before you take
-   the release and to `todo` once it runs and their old pods are gone. At a release that moves the
+   A release whose daemon can no longer serve an older pod raises the floor.
+   A pod below it is kept until a role waits for a new pod or the issue has left its repository.
+   Then an update round replaces it once its roles answer and their turns and background work end, or at its bound; a project pause holds the replacement until the resume.
+   Or move the issue to `backlog`, and to `todo` once the release runs and its old pod is gone.
+   Either way, have the roles of those issues push before you take the release.
+   At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
    and that relaunch replaces the controller's pod when the pod runs another image. `legion config
@@ -2509,21 +2513,18 @@ The exceptions are a root that Dispatch closed as verified, where a person's `to
 
 ## Confirm the release of a pod no reader can read
 
-These two commands read the records of an issue pod whose workspace no reader can read, and
-record a person's confirmation that its workspace may go.
-[A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
-says how to find such a pod.
+Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
+The two `legion issue` commands that read a pod's release records and recorded that confirmation are removed, and `legion issue` has no command left under it.
+Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key (daemon API contract entry `20261228072956_round-and-close-read-nothing`).
 
-```sh
-legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
-legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
-  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
-  --config legion.yaml --operator-token-file operator-token
-```
-
-`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
-without it the record names `operator`. `--source` is the reference to that word, such as the
-answered ask.
+The daemon keeps no pod because no reader can read its workspace.
+It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
+When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod unless a hold stands, such as a paused project or a role in a turn.
+That close ends the issue's sessions and deletes the issue's Sandbox, and the pod and its disk go with it.
+`legion project release` still reads each pod, and it also deletes a pod whose read failed or could not be made (`deleted_read_refused` or `deleted_unread`).
+So work that only the pod's disk holds goes with the pod.
+If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow.
+[A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
 
 ## A pod `legion project release` left
 

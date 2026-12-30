@@ -6,9 +6,10 @@ body: |-
   850 of their visits started after the hand-offs that should have ended them and stayed open. Two
   `Stage started` comments of one launch and one session now make one visit. Migration
   `20261227063300_stage_visits_phase_session_end`, which Dispatch applies at boot and which also
-  makes a phase visit the earlier visit of its sessions, makes `events.stage_visits` again; the
-  stored rows of the issues holding a recovery post are computed again once, by the statement in
-  the telemetry REFERENCE.md.
+  makes a phase visit the earlier visit of its sessions, makes `events.stage_visits` again. It
+  does not compute again the stored rows of the issues holding a recovery post, and the statement
+  in the telemetry REFERENCE.md that would mark them is held until the refresh's cursor is
+  repaired: do not run it.
 time: 2026-12-26T07:00:00Z
 custom:
   Issue: INFRA-979
