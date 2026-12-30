@@ -291,6 +291,35 @@ func TestAReleaseRestartYieldsToNativeCustodyWhilePaced(t *testing.T) {
 	}
 }
 
+func TestAReleaseRestartThatFindsNativeCustodyQueuesTheClaimForTheRoster(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	var held atomic.Bool
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+		return token == h.token && held.Load(), nil
+	}
+	var due atomic.Int32
+	h.deps.TaskStartDue = func(c Claim) {
+		if c.Token == h.token && c.State == StateQueued && c.ProjectReleased() {
+			due.Add(1)
+		}
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+	held.Store(true)
+	start := ReleaseStart{Generation: released.Generation, Row: 12}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &start})
+	h.wantStarts(h.token, 1)
+	if stored := h.store.load(h.token); !stored.ProjectReleased() || stored.Generation != released.Generation ||
+		stored.Session != released.Session || stored.LastStartRow != released.LastStartRow || stored.BootRelaunchOwed ||
+		due.Load() != 1 {
+		t.Fatalf("the release restart did not hand the kept architect native custody holds to the task roster: %+v, task wakes=%d",
+			stored, due.Load())
+	}
+}
+
 func TestAReleaseRestartKeepsItsMarkUntilTheProcessCheck(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
