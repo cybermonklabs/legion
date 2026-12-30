@@ -2,8 +2,9 @@ package core
 
 import (
 	"net/http"
-
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func (s RouteShape) HasRequestBody() bool {
@@ -18,7 +19,9 @@ func (route ApiRoute) RichRefusals(shape RouteShape) []StatusBody {
 // body of its own. Most /api/v1 routes give that refusal and do not declare it, so the /api/v1 document would
 // name the body on a few of them only.
 func (route ApiRoute) AnswersDeletedDocument() bool {
-	return route.Version == ApiV2 && slices.Contains(route.Refusals, DocumentDeletedRefusal)
+	return route.Version == ApiV2 && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
+		return refusal.Code == apicode.ArtifactDeleted
+	})
 }
 
 func WithLayerRefusals(refusals []StatusBody, decoded, ambiguousID, deletedDocument bool) []StatusBody {

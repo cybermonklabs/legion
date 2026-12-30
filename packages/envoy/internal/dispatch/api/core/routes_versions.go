@@ -215,11 +215,12 @@ type RouteRow struct {
 	Position     PositionFieldForAPI
 	CrossProject bool
 
-	Query    any
-	Body     RequestBodyForAPI
-	Shape    RouteShape
-	Refusals []apicode.Refusal
-	List     ListBoundsForAPI
+	Query       any
+	Body        RequestBodyForAPI
+	Shape       RouteShape
+	Refusals    []apicode.Refusal
+	RefusalForm RefusalForm
+	List        ListBoundsForAPI
 
 	Authorities             []AuthorityRuleForAPI
 	CreatesCredential       bool

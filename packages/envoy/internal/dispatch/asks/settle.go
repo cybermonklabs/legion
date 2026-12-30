@@ -65,26 +65,26 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 // Settle is how the server changes a state.
 //
 // kept for one release: decisions-step
-func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.Ask, error) {
+func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (Ask, error) {
 	held, err := readHeldAnswer(ctx, tx, askID, true)
 	if err != nil {
-		return model.Ask{}, err
+		return Ask{}, err
 	}
 	if change.From != "" && held.state != change.From {
-		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, errStateMoved)
+		return Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, errStateMoved)
 	}
 	settled, err := planSettle(askID, change, held)
 	if err != nil {
-		return model.Ask{}, err
+		return Ask{}, err
 	}
 	if err := store.RunWrite(ctx, tx, settled.queue); err != nil {
-		return model.Ask{}, err
+		return Ask{}, err
 	}
 	return settled.Ask, nil
 }
 
 type settlement struct {
-	Ask        model.Ask
+	Ask        Ask
 	Held       graphstore.Uncaused
 	askID      string
 	change     Change
@@ -126,7 +126,7 @@ func (r *heldAnswerRead) planSettle(change Change) (settlement, error) {
 
 func planSettle(askID string, change Change, held heldAnswer) (settlement, error) {
 	settled := settlement{
-		Ask:    model.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
+		Ask:    Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
 		askID:  askID,
 		change: change,
 	}
@@ -166,7 +166,7 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 	return settled, nil
 }
 
-func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswer {
+func leftBy(held heldAnswer, ask Ask, tuples []graphstore.Tuple) heldAnswer {
 	left := heldAnswer{
 		marked: held.marked, state: ask.State, answer: ask.Answer, resolution: ask.Resolution,
 		values:    make(map[string]string, len(held.values)),
@@ -457,7 +457,7 @@ func (n *NodeAnswer) Read(kind, value string) error {
 	return nil
 }
 
-func (n NodeAnswer) ApplyTo(ask *model.Ask) {
+func (n NodeAnswer) ApplyTo(ask *Ask) {
 	if !n.Named {
 		return
 	}

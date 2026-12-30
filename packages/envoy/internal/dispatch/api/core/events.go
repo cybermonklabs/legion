@@ -493,9 +493,9 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		}
 		stored = append(stored, storedAskEvent{event: event, ask: ask, members: members})
 	}
-	described := make([]*model.Ask, len(stored))
+	described := make([]*asks.Ask, len(stored))
 	for index, one := range stored {
-		described[index] = &model.Ask{ID: one.ask.ID, Options: one.ask.Options, Answer: one.ask.Answer}
+		described[index] = &asks.Ask{ID: one.ask.ID, Options: one.ask.Options, Answer: one.ask.Answer}
 	}
 	if err := s.AskReads().Describe(ctx, who, described); err != nil {
 		return err
@@ -548,7 +548,7 @@ func setAnswerMember(members map[string]json.RawMessage, answer, name string, va
 	return model.SetStoredMember(members, answer, fields)
 }
 
-func attachAskEventPartIDs(members map[string]json.RawMessage, ask model.Ask) error {
+func attachAskEventPartIDs(members map[string]json.RawMessage, ask asks.Ask) error {
 	if ask.Revision > 0 {
 		if err := model.SetStoredMember(members, "revision", ask.Revision); err != nil {
 			return err

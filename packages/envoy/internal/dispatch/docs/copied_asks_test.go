@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +39,7 @@ func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			issue := "DOC-1"
-			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
+			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []asks.Ask{{BlockID: &id}}})
 			if err != nil {
 				t.Fatalf("copiesOf: %v", err)
 			}
@@ -229,7 +228,7 @@ func TestAReadOfAnAsksPastNamesTheEventThatDoesNotDecode(t *testing.T) {
 		t.Fatalf("insert an ask event that does not decode: %v", err)
 	}
 	_, history := askHistories(t.Context(), tx, []string{"a-1"})
-	_, prior := asks.BeforeRemovalUnchecked(t.Context(), tx, "a-1")
+	_, _, prior := asks.BeforeRemovalUnchecked(t.Context(), tx, "a-1")
 	for read, err := range map[string]error{"the histories of copied asks": history, "the ask before its block's removal": prior} {
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("event %d (ask.opened)", event)) {
 			t.Errorf("%s: %v, want an error that names event %d and its type", read, err, event)

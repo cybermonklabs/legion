@@ -406,7 +406,10 @@ func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 
 func TestParentApprovalOpenAPIDescribesItsRequiredShape(t *testing.T) {
 	t.Parallel()
-	schema := testserver.NewTourContract(t).SchemaAt(t, "components", "schemas", "ParentApprovalInput")
+	schema, err := testserver.NewTourContract(t).CompileAt("components", "schemas", "ParentApprovalInput")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		body string
 		want bool

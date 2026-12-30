@@ -32,7 +32,7 @@ type askBlock struct {
 type settlementReconciliation struct {
 	repairs          []blockRepair
 	events           []settlementEvent
-	retracted        []model.Ask
+	retracted        []asks.Ask
 	answeredGone     bool
 	owedCopies       []string
 	copied           []copiedBlock
@@ -344,7 +344,7 @@ func (e *ErrInvalidAskBlock) Unwrap() error { return e.Reason }
 
 var SettlementActor = model.Actor{Kind: "system", ID: "document-settlement"}
 
-func settlementRetracted(ask model.Ask) bool {
+func settlementRetracted(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && settlementRetraction(*ask.Resolution)
 }
 
@@ -353,11 +353,11 @@ func settlementRetraction(resolution model.AskResolution) bool {
 		(resolution.Actor.SameAs(SettlementActor) || strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason))
 }
 
-func closeWithdrawn(ask model.Ask) bool {
+func closeWithdrawn(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionWithdrawn
 }
 
-func deleteWithdrawn(ask model.Ask) bool {
+func deleteWithdrawn(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDocumentDeleted
 }
 
@@ -522,7 +522,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 
 		reworded := false
 		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
-		if previous := model.NewAskEditPrevious(ask); !block.asks(previous) && decided {
+		if previous := ask.Previous(); !block.asks(previous) && decided {
 			changed, err := writeDecidedWording(block.node, ask)
 			switch {
 			case err != nil:
@@ -828,7 +828,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
 }
 
-func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
+func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]asks.Ask, error) {
 	blocks, err := asks.InBlocksUnchecked(ctx, tx, artifactID, nil)
 	if err != nil {
 		return nil, err
