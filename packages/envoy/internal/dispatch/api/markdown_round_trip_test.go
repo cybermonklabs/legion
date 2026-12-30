@@ -412,11 +412,9 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 	for index, test := range roundTripRefusals(t) {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			stored := sync.OnceValue(func() string { return storedMarkdown(test.text) })
 			for _, kind := range test.sent {
 				t.Run(kind, func(t *testing.T) {
-					t.Parallel()
 					roundTrip := roundTripOf(t, handler, kind, test.text, true)
 					var uploaded *httptest.ResponseRecorder
 					if kind == "file" {
@@ -474,9 +472,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	within := strings.Repeat("* a\n", 9_000)
 	want := strings.Repeat("- a\n", 9_000)
 	t.Run("text within both limits", func(t *testing.T) {
-		t.Parallel()
 		t.Run("round trips", func(t *testing.T) {
-			t.Parallel()
 			for _, newDocument := range []bool{false, true} {
 				answered := roundTripOf(t, handler, "inline", within, newDocument)
 				if answered.Code != http.StatusOK {
@@ -489,7 +485,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 			}
 		})
 		t.Run("upload", func(t *testing.T) {
-			t.Parallel()
 			uploaded := dispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
 				"name": "within.md", "content": within,
 			}, "alice")
