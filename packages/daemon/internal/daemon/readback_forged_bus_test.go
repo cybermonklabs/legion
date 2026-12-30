@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
@@ -64,11 +63,12 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("%s's recorded sequence = %d, want 1: Dispatch stores no event of id %d at sequence 50", sequenced, root.LastDispatchSeq, delivered.ID)
 		}
 		dropped(t, delivered)
-		next := r.storeNext(sequenced, func(seq int64) busEvent { return r.issueUpdated(sequenced, "in_progress", seq) })
+		r.board.show(sequenced, "backlog")
+		next := r.storeNext(sequenced, func(seq int64) busEvent { return r.issueUpdated(sequenced, "backlog", seq) })
 		r.handled(r.publish(next))
-		testwait.Eventually(t, sequenced+"'s recorded sequence after its next real event to reach 2", func() bool {
-			return r.recorded(sequenced).LastDispatchSeq == 2
-		})
+		if root := r.recorded(sequenced); root.LastDispatchSeq != 2 || root.StoppedBy != sequenced {
+			t.Fatalf("%s after its next real event = sequence %d stopped by %q, want 2 and stopped by itself", sequenced, root.LastDispatchSeq, root.StoppedBy)
+		}
 	})
 
 	t.Run("a copy of a stored event's payload under an id not stored yet", func(t *testing.T) {
@@ -94,7 +94,8 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 
 	t.Run("an id stored for another issue", func(t *testing.T) {
 		r.board.feed(stored, 1)
-		own := r.storeNext(stored, func(seq int64) busEvent { return r.issueUpdated(stored, "in_progress", seq) })
+		r.board.show(stored, "backlog")
+		own := r.storeNext(stored, func(seq int64) busEvent { return r.issueUpdated(stored, "backlog", seq) })
 		onOther := r.issueUpdated(other, "in_progress", 9)
 		onOther.ID = own.ID
 		forged(t, onOther)
@@ -104,9 +105,9 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		}
 		dropped(t, onOther)
 		r.handled(r.publish(own))
-		testwait.Eventually(t, stored+"'s recorded sequence after its own envelope to reach 2", func() bool {
-			return r.recorded(stored).LastDispatchSeq == 2
-		})
+		if root := r.recorded(stored); root.LastDispatchSeq != 2 || root.StoppedBy != stored {
+			t.Fatalf("%s after its own envelope of dispatch-%d = sequence %d stopped by %q, want 2 and stopped by itself", stored, own.ID, root.LastDispatchSeq, root.StoppedBy)
+		}
 		if reads := r.board.idReadsOf(own.ID); len(reads) != 2 || reads[1] != (liveDispatchIDRead{Issue: stored, ID: own.ID}) {
 			t.Fatalf("the fake's reads of event %d = %v, want the other root's and then %s's", own.ID, reads, stored)
 		}
