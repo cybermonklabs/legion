@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `merge-window` check reports `action_required` when Dispatch cannot judge a pull request.
+  The check summary tells readers how to see earlier settlements at the same commit.
+  Complete repository reads reuse the mergeability answers they already received to clear matching repair requests.
+  The reconciler schedules a complete read before an unresolved repair backlog makes the repository's observations expire.
+time: 2026-12-30T02:19:18Z
+custom:
+  Issue: INFRA-10371

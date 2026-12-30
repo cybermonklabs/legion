@@ -172,7 +172,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: whether #40 holds it; the Dispatch issue of #40"; got != want {
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "action_required Not judged: whether #40 holds it; the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 after the attribution changed: %q, want %q", got, want)
 	}
 	if err := r.Refresh(ctx); err != nil {
@@ -981,8 +981,8 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	const (
 		q, p        = "head-20", "head-30"
 		qURL        = "https://github.com/acme/widgets/pull/20"
-		pending     = "failure Not judged: the Dispatch issue of #20"
-		peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
+		pending     = "action_required Not judged: the Dispatch issue of #20"
+		peerPending = "action_required Not judged: whether #20 holds it; the Dispatch issue of #20"
 	)
 	for _, row := range []struct {
 		name              string
@@ -1075,8 +1075,8 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireVerdicts(t, "with #20 dequeued and its link's read still owed", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-20": "failure Not judged: the Dispatch issue of #20",
-			"head-30": "failure Not judged: whether #20 holds it; the Dispatch issue of #20"})
+		map[string]string{"head-20": "action_required Not judged: the Dispatch issue of #20",
+			"head-30": "action_required Not judged: whether #20 holds it; the Dispatch issue of #20"})
 }
 
 func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) {
@@ -1260,8 +1260,8 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 	t.Parallel()
 	const (
 		q, p        = "head-20", "head-30"
-		pending     = "failure Not judged: the Dispatch issue of #20"
-		peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
+		pending     = "action_required Not judged: the Dispatch issue of #20"
+		peerPending = "action_required Not judged: whether #20 holds it; the Dispatch issue of #20"
 	)
 	for _, row := range []struct {
 		name    string
@@ -1346,7 +1346,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	fake.restForbidden = true
 	fake.mu.Unlock()
 
-	const want = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
+	const want = "action_required Not judged: whether #20 holds it; the Dispatch issue of #20"
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
@@ -1417,8 +1417,8 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	if reads := commitReads.Load(); reads != githubPageAttempts {
 		t.Fatalf("#20's commit messages were requested %d times, want %d: one read GitHub did not answer, in its attempts", reads, githubPageAttempts)
 	}
-	const pending = "failure Not judged: the Dispatch issue of #20"
-	const peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
+	const pending = "action_required Not judged: the Dispatch issue of #20"
+	const peerPending = "action_required Not judged: whether #20 holds it; the Dispatch issue of #20"
 	requireVerdicts(t, "when the only remaining attribution read is refused", windowVerdicts(t, ctx, r.pool), map[string]string{q: pending, p: peerPending})
 
 	refused.Store(false)

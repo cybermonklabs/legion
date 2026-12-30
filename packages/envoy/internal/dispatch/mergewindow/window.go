@@ -19,17 +19,15 @@ import (
 // check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
 // none), which with RequiredChecks decides the repository's approval source
 // (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed since read_at, which a
-// complete read and some partial reads renew (BuildSnapshot, GiveWayUnreadSince): every subject not
-// queued then gives way (GivesWay).
-// Published is, of the heads of the pull requests whose queue move waits for a read, those at
-// which a merge-window run is published (merge_window_verdicts), which a keep needs
-// (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
-// branch's rules found beside the names they require. Private is whether that read found the
-// repository private: false where it found it public or no read recorded it, so the check run
-// writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
-// the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
-// is one for the whole read, so a repository with no pull request, or none whose facts were read,
+// whole ("" when they can). GiveWay marks a repository past GitHubReadBound
+// (BuildSnapshot, GiveWayUnreadSince): every subject outside the queue then gives way.
+// Published lists the heads whose queue place waits for a read and whose existing run the queue cap
+// can keep (keptAsRecorded). The evaluator leaves out earlier successes that reported no judgement.
+// Rules holds the default branch's review requirements beside its required checks. Private records
+// whether GitHub said the repository is private. It is false for a public or unread repository,
+// so the check run writes rank text for every reader of a public repository (rankText).
+// EventCIEvidence records whether the repository used event serving mode (ci_lane_serving) for CI
+// evidence. The mode applies to the whole read, so a repository with no pull request whose facts were read
 // carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
 // (BotView.Facts), nil for any other; the evaluator fills it too.
 type Snapshot struct {
@@ -95,8 +93,7 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
-	// GivesWay: GitHubReadBound has passed since the repository's read_at (Snapshot.GiveWay).
-	// The verdict is a success that holds no head.
+	// GivesWay: the repository's observation has expired (Snapshot.GiveWay).
 	GivesWay
 	// WaitsForCap: every other rule frees it, and the merge queue has no place for it at its
 	// rank under the repository's queue cap.
@@ -136,6 +133,10 @@ type PullRequestVerdict struct {
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
 	judgedNotJudged bool
+}
+
+func (v PullRequestVerdict) hasConfirmedHold() bool {
+	return v.Kind == Held || len(v.confirmed) > 0
 }
 
 // CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on when judged.
@@ -1451,11 +1452,6 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 	return headJudgement{head: head, members: members, judged: judged, shared: shared, ownRun: ownRunKept, tops: tops, queued: queued, baseSettled: baseSettled}
 }
 
-// render is the check run of a judged head: its conclusion, its title and each subject's line of
-// its summary, and whether the run published there is kept as it is (kept). It publishes a
-// base-settled member that is Not judged as a conflict with the default branch: GitHub holds that
-// run until the default branch is merged in, whatever the unread fact says. Only the published
-// verdict changes; the head's judgement, the replay and the queue cap's admissions keep Not judged.
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
@@ -1464,12 +1460,16 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
-		verdict.PullRequests[k].judgedNotJudged = published
-		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
-		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
-		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
+		p := &verdict.PullRequests[k]
+		*p = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
+		p.judgedNotJudged = published
+		p.peerReadOnly = j.peerReadOnly
+		p.ConflictReadPending = j.conflictReadOnly
+		switch {
+		case p.hasConfirmedHold() || p.Kind == WaitsForCap || p.Kind == WaitsForLayer:
 			verdict.Conclusion = "failure"
+		case (published || p.Kind == NotJudged || p.Kind == GivesWay) && verdict.Conclusion == "success":
+			verdict.Conclusion = unreadConclusion
 		}
 	}
 	topNumbers := make([]int, len(h.tops))

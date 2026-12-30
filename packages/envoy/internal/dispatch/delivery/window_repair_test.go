@@ -38,17 +38,17 @@ func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	r.WithEventFeed(caughtUpFeed())
 	run := startWindowRun(t, r, nil)
 	hour := windowTestStart.Add(time.Hour)
-	passes := 1
+	attempts := 1
 	for {
-		at := run.next(t, "the loop's wait for its next period")
+		at := run.next(t, "the loop's wait for its next attempt")
 		if at.After(hour) {
 			break
 		}
 		run.clock.Set(at)
-		passes++
+		attempts++
 	}
-	if passes != 13 {
-		t.Fatalf("control: Run made %d attempts in the hour, want its first and one each of the twelve periods", passes)
+	if attempts != 24 {
+		t.Fatalf("Run made %d attempts in the hour, want 13 scheduled passes and 11 refreshes", attempts)
 	}
 	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 2, queues: 13}); got != want {
 		t.Errorf("over the hour the window read %+v of GitHub, want %+v: the cold start's complete read and the slow reconcile's an hour later, one queue read a period, and no named read since nothing owes one", got, want)
@@ -122,7 +122,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			before := windowGitHubReadsOf(fake)
 
 			run.clock.Set(second)
-			third := run.next(t, "the loop's wait after the repair pass")
+			refresh := run.next(t, "the loop's wait after the repair pass")
 			if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct + 1}); got != want {
 				t.Errorf("the repair pass read %+v of GitHub in all, want %+v: its one read of the merge queue, one direct read of #7 and no list", got, want)
 			}
@@ -131,6 +131,11 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			}
 
 			repaired := windowGitHubReadsOf(fake)
+			run.clock.Set(refresh)
+			third := run.next(t, "the loop's wait after the refresh")
+			if got := windowGitHubReadsOf(fake); got != repaired {
+				t.Fatalf("the refresh after the repair changed GitHub reads from %+v to %+v with nothing owed", repaired, got)
+			}
 			run.clock.Set(third)
 			run.next(t, "the loop's wait after the period after the repair")
 			if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: repaired.lists, queues: repaired.queues + 1, direct: repaired.direct}); got != want {

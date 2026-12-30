@@ -84,6 +84,8 @@ The window keys its own `mergeable` answers by head and base branch name, not by
 GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
 Where many are unanswered, a complete read takes fewer queries than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
+A complete pass can end a mergeability-only repair when GitHub answers for the current head and base branch and the answer is stored.
+If another bounded pass could finish after the repository's last observation expires, the reconciler reads the repository completely before trying another bounded pass.
 One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
@@ -130,6 +132,13 @@ This does no harm: no admission reads the mark, and the next sweep reads the pul
 
 ### The `merge-window` check run
 
+Dispatch reports `success` when it clears a pull request and `failure` when it finds a reason to hold it.
+When a settlement says that Dispatch could not judge, its conclusion is `action_required`.
+This includes a repository whose GitHub observations have fallen behind by more than 15 minutes.
+GitHub blocks a merge on `action_required` when that check is required.
+To see all settlements posted at a commit, request `/repos/OWNER/REPO/commits/HEAD/check-runs?check_name=merge-window&filter=all` in GitHub's REST API.
+With `check_name=merge-window` alone, GitHub returns the latest result.
+
 For readiness in review approval mode, a standing approval counts at later heads as GitHub counts it under rules that neither dismiss stale approvals nor require approval of the last push.
 To have priority outside the queue, a pull request must be ready, belong to no issue in Backlog, and in review mode an approval of it must be at the head, or at an earlier commit from which only merges of the default branch lead to it.
 Where a rule requires reviews, GitHub holds a writer's request for changes until that writer approves or someone who may dismiss reviews dismisses it.
@@ -147,7 +156,7 @@ A queue cap alone does not make a pull request wait whose queue move waits for a
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
 While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
-So a posted `Not judged` means that no pass saw one of the facts it names read for 15 minutes, or that a ruleset requires the check.
+A posted `Not judged` means a fact it names stayed unread for 15 minutes, or a ruleset requires the check.
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
@@ -156,14 +165,14 @@ A hold is posted at once, also while another fact of the verdict is missing, whe
 That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
 Any other hold waits with the missing facts.
-A posted failure stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
+A posted nonpassing result stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
 Where a ruleset requires the window's check nothing waits, because GitHub could merge on the success that a wait leaves standing; the window reads no branch protection rule, so require the check by a ruleset.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
 
-GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved, whatever the window has not read about other pull requests.
-So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or the ready pull request of the highest rank at its head passes.
-Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
+GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved.
+When the window confirms that conflict but still lacks facts about a peer, it can describe the base conflict in the check title.
+The check reports `action_required` for the unread judgment, which the queue cap and the replay of unread facts also treat as unread.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 Where a pull request is not judged because the window could not tell whether another pull request holds it, both the title and the line say so: the title reads `Not judged: whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
@@ -182,7 +191,7 @@ One of the snapshot's moves the input when its read works, and the pull request'
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
-An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
+An evaluator must run and reach its database and GitHub to replace an existing conclusion.
 While all Dispatch processes are down, the existing check stays.
 No event marks the moment the window gives way, so a pass that sees it coming sooner than the next pass schedules one for it.
 
@@ -200,8 +209,8 @@ A change of the title or summary alone makes no new run where the posted run is 
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
-A failure that revokes a recorded pass is ordered before its repository's first success, to keep GitHub from showing as passing both a pull request just freed and one that the same change holds.
-A failed post of that failure can leave the old success standing until a later pass.
+A verdict that revokes a recorded pass is ordered before its repository's first success, so GitHub does not show two conflicting pull requests as passing.
+A refused write can leave the old success visible until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
 The mint at the give-way bound is recorded before it is tried, so a refused mint counts as that gap's one try outside the stored retry time.

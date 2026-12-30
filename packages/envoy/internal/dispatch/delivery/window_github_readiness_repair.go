@@ -16,6 +16,8 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
+const windowReadinessRepairReads = 40
+
 const windowReadinessLandingMembers = `select (member->>'number')::int as number, member->>'head' as head
 	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
 	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
@@ -91,7 +93,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 				or l.number is not null and h.base_ref = w.default_branch and (
 					f.github_readiness->>'base' is distinct from w.base_sha
 					or f.github_readiness->>'conflict' = 'UNKNOWN'))
-			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowRepairReads+1)
+			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowReadinessRepairReads+1)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -105,11 +107,11 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			errs = append(errs, err)
 			continue
 		}
-		n := min(len(due), windowRepairReads)
+		n := min(len(due), windowReadinessRepairReads)
 		if n == 0 {
 			continue
 		}
-		var numbers [windowRepairReads]int
+		var numbers [windowReadinessRepairReads]int
 		for i, p := range due[:n] {
 			numbers[i] = p.number
 		}

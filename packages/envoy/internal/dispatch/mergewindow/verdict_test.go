@@ -333,7 +333,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
 			case "expired", "worker_crosses_bound":
-				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+				if after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
 			case "subject_refused":

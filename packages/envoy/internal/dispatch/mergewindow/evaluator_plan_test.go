@@ -34,7 +34,7 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		group,
 		verdict("c-10", "success", plannedRank("ACME", 10)),
 		verdict("d-held", "failure", plannedRank("ACME", 30)),
-		verdict("e-unread", "failure", DeliveryRank{Unread: "the Dispatch issue of #5"}),
+		verdict("e-unread", "action_required", DeliveryRank{Unread: "the Dispatch issue of #5"}),
 		verdict("f-20-patch", "success", plannedRank("ACME", 20)),
 		verdict("g-20", "success", plannedRank("OTHER", 20)),
 		verdict("h-30", "success", plannedRank("ACME", 30)),
@@ -43,7 +43,7 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		verdict("k-stay-unposted", "success", plannedRank("ACME", 10)),
 		verdict("l-posted", "success", plannedRank("ACME", 10)),
 		verdict("m-failure-patch", "failure", plannedRank("ACME", 40)),
-		verdict("n-revoked", "failure", plannedRank("ACME", 50)),
+		verdict("n-revoked", "action_required", plannedRank("ACME", 50)),
 	}
 	at := func(head string) HeadVerdict {
 		k := slices.IndexFunc(verdicts, func(v HeadVerdict) bool { return v.Head == head })
@@ -68,14 +68,14 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.create.verdict.Head)
 	}
 	want := []string{
-		"create failure n-revoked",
+		"create action_required n-revoked",
 		"create success b-group",
 		"create success c-10",
 		"create success g-20",
 		"create success h-30",
 		"create success a-40",
 		"create failure d-held",
-		"create failure e-unread",
+		"create action_required e-unread",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the creates are\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
@@ -266,9 +266,9 @@ func TestEvaluatorPostOrderKeepsCompareRank(t *testing.T) {
 
 func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	t.Parallel()
-	const since = gaveWayPrefix + "GitHub not read since 2026-12-20T10:29:59Z"
+	const since = "GitHub not read since 2026-12-20T10:29:59Z"
 	givesWay := func(head string) HeadVerdict {
-		return HeadVerdict{Head: head, Conclusion: "success", Title: since, Summary: "the questions of " + head + " the window could not ask now",
+		return HeadVerdict{Head: head, Conclusion: "action_required", Title: since, Summary: "the questions of " + head + " the window could not ask now",
 			PullRequests: []PullRequestVerdict{{Number: 1, Kind: GivesWay}}}
 	}
 	held := HeadVerdict{Head: "held-summary", Conclusion: "failure", Title: "Held by #2", Summary: "the files #2 conflicts in now",
@@ -279,7 +279,7 @@ func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	}
 	rows := map[string]verdictRow{
 		"give-way-summary": row(verdicts[0], since, summarySHA("the questions it could not ask before")),
-		"give-way-title":   row(verdicts[1], gaveWayPrefix+"GitHub not read since 2026-12-20T09:00:00Z", summarySHA("the questions it could not ask before")),
+		"give-way-title":   row(verdicts[1], "GitHub not read since 2026-12-20T09:00:00Z", summarySHA("the questions it could not ask before")),
 		"give-way-unknown": row(verdicts[2], since, ""),
 		"give-way-same":    row(verdicts[3], since, summarySHA(verdicts[3].Summary)),
 		"held-summary":     row(held, held.Title, summarySHA("the files #2 conflicted in before")),
@@ -295,5 +295,59 @@ func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	}
 	if want := []string{"give-way-title", "give-way-unknown", "held-summary"}; !slices.Equal(got, want) {
 		t.Fatalf("the plan patches %q, want %q", got, want)
+	}
+}
+
+func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T) {
+	t.Parallel()
+	const oldTitle = "Could not judge, holds nothing: GitHub not read since 2026-12-20T10:29:59Z"
+	for _, tc := range []struct {
+		name, previousTitle, current, want string
+		kind                               VerdictKind
+		stay, kept, waits                  bool
+	}{
+		{name: "queue_stay", previousTitle: oldTitle, current: "success", kind: Free, stay: true, want: "action_required"},
+		{name: "cap_keep", previousTitle: oldTitle, current: "success", kind: Free, kept: true, want: "action_required"},
+		{name: "peer_wait", previousTitle: oldTitle, current: "action_required", kind: NotJudged, waits: true, want: "action_required"},
+		{name: "same_head_confirmed_queued", previousTitle: oldTitle, current: "success", kind: Queued, stay: true, want: "success"},
+		{name: "real_queue_stay", previousTitle: "In the merge queue: #1 lands", current: "action_required", kind: NotJudged, stay: true},
+		{name: "real_peer_wait", previousTitle: "No ready pull request of higher delivery rank conflicts with #1", current: "action_required", kind: NotJudged, waits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := HeadVerdict{Head: "head", Conclusion: tc.current, Title: "the current verdict", Kept: tc.kept,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: tc.kind}}}
+			if tc.waits {
+				v.waitsFor = []string{"the checks of #2"}
+			}
+			stays := map[string][]int{}
+			if tc.stay {
+				stays[v.Head] = []int{2}
+			}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: "success", title: tc.previousTitle, confirmed: true}}
+			creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, stays)
+			if tc.want == "" {
+				if len(creates) != 0 {
+					t.Fatalf("created %+v while keeping %q", creates, tc.previousTitle)
+				}
+				return
+			}
+			got := creates
+			if tc.want == "success" {
+				got = patches
+			}
+			if len(got) != 1 || got[0].verdict.Conclusion != tc.want || tc.want == "action_required" && !got[0].revokes {
+				t.Fatalf("creates=%+v patches=%+v, want %s to replace %q", creates, patches, tc.want, tc.previousTitle)
+			}
+		})
+	}
+}
+
+func TestQueueStaySummaryKeepsTheHistoryNoticeAtTheBound(t *testing.T) {
+	t.Parallel()
+	v := HeadVerdict{Summary: summary([]PullRequestVerdict{{Line: strings.Repeat("界", MaxSummaryBytes)}})}
+	got := queueStaySummary(v, []int{1, 2})
+	if len(got) > MaxSummaryBytes || strings.Count(got, "filter=all") != 1 ||
+		!strings.Contains(got, "check_name=merge-window") || !strings.Contains(got, "#1 and #2") {
+		t.Fatalf("the queue stay's %d-byte summary must keep the queue explanation and one history notice", len(got))
 	}
 }

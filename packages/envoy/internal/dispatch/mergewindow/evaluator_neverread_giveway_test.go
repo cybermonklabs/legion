@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 			RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck}, PullRequests: g.prs}, now), nil
 	}
 	h.Pass()
-	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" failure")
+	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" action_required")
 	bound := g.start.Add(mergewindow.GitHubReadBound + time.Nanosecond)
 	h.Clock.Set(bound.Add(-2 * time.Second))
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
@@ -44,5 +45,5 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 	}
 	h.Clock.Set(bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.start.Format(time.RFC3339)))
+	requireReadGapWrites(t, g.w, "the recovered pass at the bound", http.MethodPatch, g.start, g.held)
 }

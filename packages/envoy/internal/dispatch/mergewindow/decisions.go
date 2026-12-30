@@ -152,12 +152,12 @@ func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now t
 }
 
 func (h HeadVerdict) onlyLacks() []string {
-	if h.Conclusion != "failure" {
+	if h.Conclusion == "success" {
 		return nil
 	}
 	var facts []string
 	for _, p := range h.PullRequests {
-		if p.Kind == Held || len(p.confirmed) > 0 {
+		if p.hasConfirmedHold() {
 			return nil
 		}
 		if p.Kind == NotJudged {

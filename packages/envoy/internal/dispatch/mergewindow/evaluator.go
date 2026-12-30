@@ -43,7 +43,7 @@ const (
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
 	verdictRowLife        = 7 * 24 * time.Hour
-	verdictRules          = 23
+	verdictRules          = 24
 )
 
 // GitHubClockSkew is the allowance when comparing local and GitHub timestamps.
@@ -1031,7 +1031,11 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	if len(heads) == 0 {
 		return nil, nil
 	}
-	rows, err := lease.Query(ctx, `select head_sha from merge_window_verdicts where repo = $1 and head_sha = any($2::text[]) order by head_sha`, repo, heads)
+	rows, err := lease.Query(ctx, `
+		select head_sha from merge_window_verdicts
+		where repo = $1 and head_sha = any($2::text[])
+			and not (conclusion = 'success' and starts_with(title, $3))
+		order by head_sha`, repo, heads, legacyGiveWayPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -1044,6 +1048,12 @@ type verdictRow struct {
 	confirmed                  bool
 	revision, appID            int64
 	postedAt                   time.Time
+}
+
+const legacyGiveWayPrefix = "Could not judge, holds nothing: "
+
+func (r verdictRow) legacyGiveWay() bool {
+	return r.conclusion == "success" && strings.HasPrefix(r.title, legacyGiveWayPrefix)
 }
 
 type change struct {
@@ -1115,7 +1125,7 @@ func failureFirst(a, b change) int {
 }
 
 func (c change) holds() bool {
-	return c.verdict.Conclusion == "failure"
+	return c.verdict.Conclusion != "success"
 }
 
 func (v HeadVerdict) givesWay() bool {
@@ -1146,7 +1156,9 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
 		numbers := stays[v.Head]
-		if v.Kept || len(numbers) > 0 {
+		retain := v.Kept || len(numbers) > 0
+		legacy := row.legacyGiveWay()
+		if retain && !legacy {
 			if !ok {
 				withheld++
 				continue
@@ -1161,18 +1173,25 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
-		if len(v.waitsFor) > 0 {
+		if retain && legacy && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
+			return r.Kind == Queued || r.Kind == MergeGroup
+		}) {
+			v.Conclusion = unreadConclusion
+			v.Title = notJudgedPrefix + "the merge queue"
+			v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
+		}
+		if len(v.waitsFor) > 0 && !legacy {
 			waiting++
 			continue
 		}
-		if unread[v.Head] && v.Conclusion != "failure" {
+		if unread[v.Head] && v.Conclusion == "success" {
 			continue
 		}
 		sum := summarySHA(v.Summary)
 		switch reason := createReason(row, ok, v.Conclusion); {
 		case reason != "":
 			c := change{verdict: v, summary: sum, create: true, reason: reason, row: row}
-			c.revokes = (ok || unread[v.Head]) && c.holds()
+			c.revokes = (row.conclusion == "success" || unread[v.Head]) && c.holds()
 			creates = append(creates, c)
 		case patchDue(row, v, sum):
 			capWait := slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind == WaitsForCap })

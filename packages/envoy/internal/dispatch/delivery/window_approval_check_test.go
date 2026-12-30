@@ -468,19 +468,35 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.directReads
 	}
+	requireFreshRepair := func(t *testing.T, r *WindowReconcile) {
+		t.Helper()
+		ctx := t.Context()
+		before, complete := windowReadAt(t, ctx, r.pool)
+		r.WithEventFeed(caughtUpFeed())
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("bounded repair: %v", err)
+		}
+		after, stillComplete := windowReadAt(t, ctx, r.pool)
+		if !after.After(before) || !stillComplete.Equal(complete) {
+			t.Errorf("bounded repair recorded read_at=%v complete_read_at=%v, want read_at after %v with complete_read_at still %v",
+				after, stillComplete, before, complete)
+		}
+	}
 
 	t.Run("a run of another App the head's checks named before the first read", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
 		deliverApprovalRun(t, r, 7, "head-7", 702, 9999, "success")
+		pull := answer(approvalCheckRun(701, "success"))
 		fake.mu.Lock()
-		fake.pulls = []map[string]any{answer(approvalCheckRun(701, "success"))}
+		fake.pulls, fake.direct[7] = []map[string]any{pull}, pull
 		fake.mu.Unlock()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("Pass: %v", err)
 		}
 		requireApprovalCheck(t, "after the pass", r, 7, passed, ready)
+		requireFreshRepair(t, r)
 	})
 
 	t.Run("a settlement asks one direct read of each new run", func(t *testing.T) {
@@ -760,18 +776,18 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 
 	t.Run("review mode reads none of it", func(t *testing.T) {
 		t.Parallel()
-		r, fake := newApprovalCheckReconcile(t)
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		r.WithApprovalCheck(check)
+		cieventstest.ActivateLongAgo(t, r.pool)
 		ctx := t.Context()
 		pull := windowTestPull(7, "main")
 		pull["commits"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", approvalCheckRun(701, "success")))
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{pull}
+		fake.direct[7] = windowTestPull(7, "main")
 		fake.mu.Unlock()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("Pass: %v", err)
-		}
-		if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = '{CodeQL,ci-ok}' where repo = 'acme/widgets'`); err != nil {
-			t.Fatal(err)
 		}
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set unread = array_append(unread, $1) where repo = 'acme/widgets' and number = 7`,
 			mergewindow.UnreadApprovalCheck); err != nil {
@@ -790,6 +806,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		}
 		requireVerdicts(t, "review mode with an approval check", windowVerdictsBy(t, ctx, r.pool, windowAttributor().WithApprovalCheck(check)),
 			windowVerdictsBy(t, ctx, r.pool, windowAttributor()))
+		requireFreshRepair(t, r)
 	})
 }
 
