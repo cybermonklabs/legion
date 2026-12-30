@@ -145,8 +145,6 @@ export function createDocumentConnection({
   let readmitOnAnswer: WebSocket | undefined;
   let answerTimeoutMs = SILENCE_TIMEOUT_MS;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
-    #gaveUp = false;
-
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
@@ -161,16 +159,6 @@ export function createDocumentConnection({
           websocket.shouldConnect = false;
         }
       });
-    }
-
-    override close(code?: number, reason?: string): void {
-      const { lastMessageReceived, webSocket } = websocket;
-      const silent = lastMessageReceived > 0 && Date.now() - lastMessageReceived > answerTimeoutMs;
-      if (silent && webSocket === this && !provider.isSynced && !this.#gaveUp) {
-        this.#gaveUp = true;
-        answerTimeoutMs = Math.min(2 * answerTimeoutMs, LONGEST_ANSWER_TIMEOUT_MS);
-      }
-      super.close(code, reason);
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
@@ -275,6 +263,14 @@ export function createDocumentConnection({
         console.error("The document server's refusal message names no update", payload);
       }
       sync?.refusalSeen(seed);
+    },
+    onDisconnect: () => {
+      const { lastMessageReceived } = websocket;
+      const silent = lastMessageReceived > 0 && Date.now() - lastMessageReceived > answerTimeoutMs;
+      if (silent && !provider.isSynced) {
+        answerTimeoutMs = Math.min(2 * answerTimeoutMs, LONGEST_ANSWER_TIMEOUT_MS);
+      }
+      provider.synced = false;
     },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
     onSynced: ({ state }) => {

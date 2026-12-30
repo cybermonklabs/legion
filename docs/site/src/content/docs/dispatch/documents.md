@@ -142,11 +142,11 @@ version** for the one you want. Then choose **Upload** under the message, pick t
 | Part | Afterwards |
 | --- | --- |
 | The text of the chosen version | There |
-| Words typed after it, also in a page that was offline | Lost |
+| Words typed after it | Lost. What somebody typed in a page that was offline can come back when that page connects, so look through the document then |
 | Comments, their replies, and questions asked on a selection | There with their quotes, but no longer placed in the text |
 | Suggestions | There, but they can no longer be accepted |
 | Ask blocks, open and answered | There, in their places |
-| A person's approval | Kept where the text is exactly the approved version |
+| A person's approval | Kept where the text is exactly the approved version and the approval is still the newest decision (see [Approvals](#approvals)) |
 | An approval by the architect of the parent issue | Lost, also with the same text |
 | Links to a block | A link works where the Markdown names the block's id, as it does for an ask. Other blocks get new ids, so a link to one finds nothing |
 | The version history | There, with one version more |

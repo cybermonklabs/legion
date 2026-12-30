@@ -142,7 +142,8 @@ const admission = (artifact: string) =>
 const wholeAnswer = (artifact: string) =>
   serverFrame(artifact, MessageType.Sync, (encoder) => writeSyncStep2(encoder, new Y.Doc()));
 
-test("a page that waits for its document gives each next connection twice the time, and 30 seconds once it has it", async () => {
+for (const goodbye of [true, false]) {
+  test(`a page that waits for its document gives each next connection twice the time, and 30 seconds once it has it, where a dead one ends ${goodbye ? "with" : "without"} a close event`, async () => {
   const checks: (() => void)[] = [];
   const timer = spyOn(globalThis, "setInterval").mockImplementation(((check: () => void) => {
     checks.push(check);
@@ -169,8 +170,21 @@ test("a page that waits for its document gives each next connection twice the ti
   };
   const end = (socket: SilentSocket) =>
     socket.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+  const die = (socket: SilentSocket) => {
+    if (goodbye) {
+      end(socket);
+      return;
+    }
+    pass(3000);
+    pass(3000);
+  };
   try {
-    let index = 0;
+    const first = await opened(0);
+    first.dispatchEvent(wholeAnswer(artifact));
+    pass(31_000);
+    die(first);
+
+    let index = 1;
     for (const seconds of [30, "dropped", 60, 120, 240, 300, 300] as const) {
       const socket = await opened(index);
       index += 1;
@@ -183,20 +197,19 @@ test("a page that waits for its document gives each next connection twice the ti
       expect(socket.readyState, `connection ${index} at ${seconds} s`).toBe(SilentSocket.OPEN);
       pass(1000);
       expect(socket.readyState, `connection ${index} past ${seconds} s`).toBe(SilentSocket.CLOSED);
-      pass(1000);
-      end(socket);
+      die(socket);
     }
 
-    const answered = await opened(7);
+    const answered = await opened(8);
     pass(299_000);
     answered.dispatchEvent(wholeAnswer(artifact));
     pass(30_000);
     expect(answered.readyState, "30 s after the answer").toBe(SilentSocket.OPEN);
     pass(1000);
     expect(answered.readyState, "past 30 s after the answer").toBe(SilentSocket.CLOSED);
-    end(answered);
+    die(answered);
 
-    const next = await opened(8);
+    const next = await opened(9);
     pass(31_000);
     expect(next.readyState, "the connection after an answered one, past 30 s").toBe(
       SilentSocket.CLOSED
@@ -206,3 +219,4 @@ test("a page that waits for its document gives each next connection twice the ti
     setSystemTime();
   }
 });
+}
