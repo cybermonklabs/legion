@@ -303,7 +303,7 @@
 #                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
 #                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
 #                 load's stack, and pairs.md counts the round trips of each list.
-#   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
+#   check-stream  c-stream. Builds the D/api/tests/issues test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
@@ -339,11 +339,11 @@
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
 #   scale-tests   the issue list's scale tests: the test binaries of
-#                 internal/dispatch/api, internal/dispatch/store/storetest/issuelistseed and
+#                 internal/dispatch/api/tests/issues, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
 #                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
-#                 the tests named under test_membership/issue_list_scale/, the seed binary
+#                 the tests named under its package's test_membership/issue_list_scale/, the seed binary
 #                 TestTheProductionProfileHoldsProductionsShape and
 #                 TestTheScaleProfileHoldsOneProjectOfItsSize, and the loadtest binary
 #                 TestTheIssueListSeedWritesProductionsShape and
@@ -540,6 +540,7 @@ seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProf
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
+api_test_rel=$api_rel/tests/issues
 seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
 dispatch_rel=packages/envoy/cmd/dispatch
@@ -1032,7 +1033,7 @@ EOF
 
 
 
-build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
+build_api_test() { build_test_binary "$1" "$api_test_rel" "$2" "$3"; }
 
 build_test_binary() {
   (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
@@ -1131,8 +1132,8 @@ measure_block() {
       heap=$(verdict_of head-heap "$heap_test")
       heap_log=$out/head-heap.test.log
     else
-      test_block=$b run_tests "$bin" "$src/$api_rel" "head-b$b-first-row" "$first_row_test"
-      test_block=$b run_tests "$bin" "$src/$api_rel" "head-b$b-heap" "$heap_test"
+      test_block=$b run_tests "$bin" "$src/$api_test_rel" "head-b$b-first-row" "$first_row_test"
+      test_block=$b run_tests "$bin" "$src/$api_test_rel" "head-b$b-heap" "$heap_test"
       first=$(verdict_of "head-b$b-first-row" "$first_row_test")
       heap=$(verdict_of "head-b$b-heap" "$heap_test")
       heap_log=$out/head-b$b-heap.test.log
@@ -1171,7 +1172,7 @@ run_check_stream() {
   local t got rule block_default block_cap rows=() failed=() skipped=()
   local group=()
   mapfile -t group < <(api_test_group issue_list_stream)
-  ((${#group[@]} > 0)) || fail "$api_rel/test_membership/issue_list_stream names no test at $head_commit"
+  ((${#group[@]} > 0)) || fail "$api_test_rel/test_membership/issue_list_stream names no test at $head_commit"
   for t in "${group[@]}"; do
     [ "$t" = "$heap_test" ] || stream_tests+=("$t")
   done
@@ -1183,10 +1184,10 @@ run_check_stream() {
   [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
   block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
   [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
-  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api test binary did not build at $head_commit (head-api.build.log)"
-  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-stream "${stream_tests[@]}"
-  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-heap "$heap_test"
-  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-harness "${harness_tests[@]}"
+  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issues test binary did not build at $head_commit (head-api.build.log)"
+  run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-stream "${stream_tests[@]}"
+  run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-heap "$heap_test"
+  run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-harness "${harness_tests[@]}"
   measure_block "$work/bin/api-head.test"
   rule=$(block_rule)
   for t in "${stream_tests[@]}" "$heap_test" "${harness_tests[@]}"; do
@@ -1306,7 +1307,7 @@ run_v1_same() {
 }
 
 api_test_group() {
-  local dir=$src/$api_rel/test_membership/$1
+  local dir=$src/$api_test_rel/test_membership/$1
   [ -d "$dir" ] || return 0
   LC_ALL=C find "$dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort
 }
@@ -1316,13 +1317,13 @@ run_scale_tests() {
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   mapfile -t api_tests < <(api_test_group issue_list_scale)
-  ((${#api_tests[@]} > 0)) || fail "$api_rel/test_membership/issue_list_scale names no test at $head_commit"
+  ((${#api_tests[@]} > 0)) || fail "$api_test_rel/test_membership/issue_list_scale names no test at $head_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
-  build_test_binary "$src" "$api_rel" "$work/bin/api.test" api || fail "the D/api test binary did not build at $head_commit (api.build.log)"
+  build_api_test "$src" "$work/bin/api.test" api || fail "the D/api/tests/issues test binary did not build at $head_commit (api.build.log)"
   build_test_binary "$src" "$seed_rel" "$work/bin/seed.test" seed || fail "the issuelistseed test binary did not build at $head_commit (seed.build.log)"
   build_test_binary "$src" "$loadtest_rel" "$work/bin/loadtest.test" loadtest || fail "the loadtest test binary did not build at $head_commit (loadtest.build.log)"
-  run_tests "$work/bin/api.test" "$src/$api_rel" api "${api_tests[@]}"
+  run_tests "$work/bin/api.test" "$src/$api_test_rel" api "${api_tests[@]}"
   run_tests "$work/bin/seed.test" "$src/$seed_rel" seed "${seed_scale_tests[@]}"
   run_tests "$work/bin/loadtest.test" "$src/$loadtest_rel" loadtest "${loadtest_scale_tests[@]}"
   while IFS=$'\t' read -r name t got; do

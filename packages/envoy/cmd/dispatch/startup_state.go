@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -78,7 +79,7 @@ type startupState struct {
 	outboxLaneWindow int
 	presence         *streamPresence
 	agentStream      agentstream.Source
-	agentPublisher   api.AgentPublisher
+	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -100,7 +101,7 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	documentService        *docs.Service
-	specForm               api.SpecForm
+	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
