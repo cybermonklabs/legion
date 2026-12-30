@@ -367,6 +367,9 @@ type Config struct {
 	// command that is gone; a short bound costs a long-polling client its connection, which it
 	// opens again.
 	AirlockIdleSeconds int
+	// BROKER_GITHUB_ACTIONS_CACHE: set to true to let Airlock serve eligible GitHub Actions state
+	// reads from a recent response for the same enrollment and installation credential.
+	// Defaults to false. Each broker instance keeps up to 16 MiB of responses for up to 60 seconds.
 	GitHubActionsCache bool
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list

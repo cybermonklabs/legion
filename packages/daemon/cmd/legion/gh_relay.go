@@ -22,6 +22,7 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -271,6 +272,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
+	upstream.Header.Del(cipheraddr.GitHubRelayValidatorHeader)
 	if err := ghRelayReplayable(upstream); err != nil {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
@@ -281,6 +283,10 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
+	if cache != nil && cache.entry != nil && r.quota.viaAirlock && ghQuotaAPI(upstream) &&
+		cipheraddr.IsGitHubActionsStatePath(upstream.URL.EscapedPath()) {
+		upstream.Header.Set(cipheraddr.GitHubRelayValidatorHeader, "true")
+	}
 	if upstream.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
 	}

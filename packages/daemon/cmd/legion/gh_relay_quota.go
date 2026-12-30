@@ -58,9 +58,13 @@ func (q ghRelayQuota) installationOf(header http.Header) string {
 	return q.installation
 }
 
+func ghQuotaAPI(request *http.Request) bool {
+	return strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443")
+}
+
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.upstream().RoundTrip(request)
-	githubAPI := strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443")
+	githubAPI := ghQuotaAPI(request)
 	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.viaAirlock && githubAPI {
 		at := time.Now()
 		if call := r.owner.call; call.logSink() != nil {

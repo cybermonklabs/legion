@@ -777,14 +777,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
-		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value, grant: info.grant.GrantID}
+		conditional := &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value, grant: info.grant.GrantID}
+		transport = conditional
 		actionsInstallation := cmp.Or(installation, account.Installation)
 		if s.githubActionsCache != nil && holdsPlaceholder && actionsInstallation != 0 && info.grant.EnrollmentID != "" &&
-			githubActionsStatePath.MatchString(request.RawPath) && (proxyrules.PathUnder("/repos", request) || proxyrules.PathUnder("/repositories", request)) {
+			cipheraddr.IsGitHubActionsStatePath(request.RawPath) && (proxyrules.PathUnder("/repos", request) || proxyrules.PathUnder("/repositories", request)) {
 			transport = &githubActionsTransport{
-				base: transport, cache: s.githubActionsCache, clock: s.clock, result: result,
+				base: conditional, cache: s.githubActionsCache, clock: s.clock, result: result,
 				enrollment: info.grant.EnrollmentID, profile: chosen.name, installation: actionsInstallation, credential: value,
 				lookedUpRepository: lookedUpRepository,
+				relayValidator: r.Header.Get(cipheraddr.GitHubRelayValidatorHeader) == "true" &&
+					!httpguts.HeaderValuesContainsToken(r.Header["Connection"], cipheraddr.GitHubRelayValidatorHeader),
 			}
 		}
 	}
@@ -805,6 +808,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// (statusWriter.whole).
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			defer pr.Out.Header.Del(cipheraddr.GitHubRelayValidatorHeader)
 			pr.Out.URL = &url.URL{
 				Scheme:   scheme,
 				Host:     upstreamHost,

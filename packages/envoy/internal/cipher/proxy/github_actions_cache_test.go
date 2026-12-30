@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -22,7 +23,7 @@ func TestGitHubActionsFreshAnswer(t *testing.T) {
 	firstHeaders := http.Header{"Authorization": {"Bearer " + readA.placeholder}}
 	secondHeaders := http.Header{"Authorization": {"Bearer " + readB.placeholder}}
 	const path = "/repos/acme/widgets/actions/runs/123/jobs?page=2"
-	const cacheHeader = "Cipher-Proxy-GitHub-Cache"
+	const cacheHeader = cipheraddr.GitHubActionsCacheHeader
 	const rateHeader = "X-Ratelimit-Remaining"
 
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"queued"`}, rateHeader: {"0"}}, `{"jobs":[{"status":"queued"}]}`))
@@ -47,7 +48,7 @@ func TestGitHubActionsFreshAnswer(t *testing.T) {
 	}
 
 	clock.Set(clock.Now().Add(45 * time.Second))
-	last, body := conditionalGet(t, r, firstClient, path, firstHeaders)
+	last, body := conditionalGet(t, r, secondClient, path, secondHeaders)
 	conditionalValidator(t, r, `"queued"`, "")
 	if len(r.requests()) != 3 || last.Header.Get(cacheHeader) != "" || body == original {
 		t.Fatalf("expired answer was replayed: %d %q %v", last.StatusCode, body, last.Header)
@@ -94,6 +95,9 @@ func TestGitHubActionsCacheRequestScope(t *testing.T) {
 		{name: "different representation", secondHeaders: http.Header{"Accept": {"application/json"}}, enabled: true},
 		{name: "retry after an error", firstStatus: http.StatusServiceUnavailable, enabled: true},
 		{name: "caller requires revalidation", secondHeaders: http.Header{"Cache-Control": {"no-cache"}}, enabled: true},
+		{name: "caller validator", secondHeaders: http.Header{"If-None-Match": {`"queued"`}}, enabled: true},
+		{name: "relay validator", secondHeaders: http.Header{"If-None-Match": {`"queued"`}, "Cipher-Proxy-Github-Relay-Validator": {"true"}}, enabled: true, wantHit: true},
+		{name: "no-cache with relay validator", secondHeaders: http.Header{"Cache-Control": {"no-cache"}, "If-None-Match": {`"queued"`}, "Cipher-Proxy-Github-Relay-Validator": {"true"}}, enabled: true},
 		{name: "response requires revalidation", firstHeaders: http.Header{"Cache-Control": {"no-cache"}}, enabled: true},
 		{name: "method override header", secondHeaders: http.Header{"X-HTTP-Method-Override": {"DELETE"}}, enabled: true},
 		{name: "method override query", path: "/repos/acme/widgets/actions/runs/123?_method=DELETE", enabled: true},
@@ -155,7 +159,7 @@ func TestGitHubActionsCacheKeepsTheNewerResponse(t *testing.T) {
 			ContentLength: int64(len(value)),
 		}
 		readAt := clock.Now()
-		cache.capture(response, key, nil, nil, clock, result, githubFreshCopy{readAt: readAt, until: readAt.Add(time.Minute)})
+		cache.capture(response, key, nil, nil, clock, result, githubFreshCopy{readAt: readAt, until: readAt.Add(time.Minute)}, false)
 		return response
 	}
 	finish := func(response *http.Response) {
@@ -177,6 +181,45 @@ func TestGitHubActionsCacheKeepsTheNewerResponse(t *testing.T) {
 	defer cache.release(entry)
 	if got := string(entry.body); got != "completed" {
 		t.Fatalf("slower response overwrote the newer one: got %q", got)
+	}
+}
+
+func TestGitHubActionsCacheInvalidatesOnlyTheRefreshedKey(t *testing.T) {
+	clock := clocktest.Held()
+	cache := &githubConditionalCache{ttl: time.Minute, maxBytes: githubActionsCacheBytes}
+	refreshKey, otherKey := githubHash("refresh"), githubHash("other")
+	capture := func(key githubDigest) *http.Response {
+		t.Helper()
+		response := &http.Response{
+			StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("queued")), ContentLength: 6,
+		}
+		readAt := clock.Now()
+		invalidation := cache.startFreshRead(key)
+		if invalidation == 0 || !cache.capture(response, key, nil, nil, clock, &boundResult{}, githubFreshCopy{
+			readAt: readAt, until: readAt.Add(time.Minute), invalidation: invalidation,
+		}, false) {
+			t.Fatal("the fixture could not begin a cache capture")
+		}
+		return response
+	}
+	other := capture(otherKey)
+	cache.invalidateFresh(refreshKey)
+	older := capture(refreshKey)
+	cache.invalidateFresh(refreshKey)
+	for _, answer := range []*http.Response{older, other} {
+		if _, err := io.ReadAll(answer.Body); err != nil {
+			t.Fatal(err)
+		}
+		_ = answer.Body.Close()
+	}
+	if entry := cache.get(refreshKey, nil, clock.Now()); entry != nil {
+		cache.release(entry)
+		t.Error("an older poll was cached after the refresh")
+	}
+	if entry := cache.get(otherKey, nil, clock.Now()); entry != nil {
+		cache.release(entry)
+	} else {
+		t.Error("the unrelated poll was discarded")
 	}
 }
 

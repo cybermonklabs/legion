@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 const (
@@ -436,6 +438,7 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 		if response.StatusCode == http.StatusNotModified {
 			_ = response.Body.Close()
 			r.failed(r.cache.touch(r.ctx, r.name, entry.info))
+			entry.answer.Header.Del(cipheraddr.GitHubActionsCacheHeader)
 			entry.answer.Header.Set("Content-Length", strconv.Itoa(len(entry.body)))
 			return &http.Response{StatusCode: entry.answer.Status, Header: entry.answer.Header, Trailer: entry.answer.Trailer,
 				ContentLength: int64(len(entry.body)), Body: io.NopCloser(bytes.NewReader(entry.body))}, nil
@@ -444,6 +447,10 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 		r.entry = nil
 	}
 	answer := ghCacheAnswer{Status: response.StatusCode, Header: response.Header, Trailer: response.Trailer}
+	if answer.Header.Get(cipheraddr.GitHubActionsCacheHeader) != "" {
+		answer.Header = answer.Header.Clone()
+		answer.Header.Del(cipheraddr.GitHubActionsCacheHeader)
+	}
 	answerBound := min(r.cache.answerBound, int64(ghCacheAnswerBound))
 	if !ghCacheStorable(answer) || answerBound < 4 || response.ContentLength > answerBound {
 		return response, nil

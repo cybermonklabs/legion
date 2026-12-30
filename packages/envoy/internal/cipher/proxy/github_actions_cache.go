@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,10 +16,8 @@ const (
 	githubActionsCacheBytes  = 16 << 20
 )
 
-var githubActionsStatePath = regexp.MustCompile(`^/(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/(?:actions/(?:runs(?:/[0-9]+(?:/attempts/[0-9]+)?(?:/jobs)?)?|workflows/[^/]+/runs|jobs/[0-9]+)|commits/[^/]+/check-runs)$`)
-
 type githubActionsTransport struct {
-	base               http.RoundTripper
+	base               *githubConditionalTransport
 	cache              *githubConditionalCache
 	clock              clock.Clock
 	result             *boundResult
@@ -29,6 +26,7 @@ type githubActionsTransport struct {
 	installation       int64
 	credential         string
 	lookedUpRepository bool
+	relayValidator     bool
 }
 
 func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -38,10 +36,13 @@ func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, err
 	request := githubHeaders(r.Header)
 	authorization := request[githubHeaderName("Authorization")]
 	key := githubHash(t.enrollment, t.profile, strconv.FormatInt(t.installation, 10), string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
-	revalidate := !githubActionsCacheRequest(r)
-	invalidation := t.cache.startFreshRead(key, revalidate || t.lookedUpRepository)
-	if revalidate {
+	if !githubActionsCacheRequest(r, t.relayValidator) {
+		t.cache.invalidateFresh(key)
+		defer t.cache.invalidateFresh(key)
 		return t.base.RoundTrip(r)
+	}
+	if t.lookedUpRepository {
+		t.cache.invalidateFresh(key)
 	}
 	now := t.clock.Now()
 	var entry *githubEntry
@@ -50,7 +51,7 @@ func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, err
 	}
 	if entry != nil {
 		t.result.cache = "fresh"
-		t.result.freshAge = now.Sub(entry.fresh.readAt)
+		t.result.freshAge = max(0, t.clock.Now().Sub(entry.fresh.readAt))
 		header := entry.header.Clone()
 		for name := range header {
 			if strings.HasPrefix(strings.ToLower(name), "x-ratelimit-") {
@@ -61,13 +62,25 @@ func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, err
 			header.Del(name)
 		}
 		header.Set("Content-Length", strconv.Itoa(len(entry.body)))
-		return &http.Response{
+		answer := &http.Response{
 			StatusCode: http.StatusOK, Status: "200 OK", Header: header,
 			Body:          &githubReplayBody{reader: bytes.NewReader(entry.body), cache: t.cache, entry: entry},
 			ContentLength: int64(len(entry.body)), Uncompressed: entry.uncompressed,
-		}, nil
+		}
+		t.base.rememberActionsCopy(r, request, answer)
+		return answer, nil
 	}
 
+	invalidation := t.cache.startFreshRead(key)
+	if invalidation == 0 {
+		return t.base.RoundTrip(r)
+	}
+	captured := false
+	defer func() {
+		if !captured {
+			t.cache.finishFreshRead(key)
+		}
+	}()
 	answer, err := t.base.RoundTrip(r)
 	if err != nil || t.result.upstreamStatus != http.StatusOK || len(answer.Trailer) != 0 {
 		return answer, err
@@ -79,18 +92,21 @@ func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, err
 			credentials = append(credentials, t.credential)
 		}
 		readAt := t.clock.Now()
-		t.cache.capture(answer, key, request, credentials, t.clock, t.result, githubFreshCopy{
+		captured = t.cache.capture(answer, key, request, credentials, t.clock, t.result, githubFreshCopy{
 			readAt: readAt, until: readAt.Add(freshness), invalidation: invalidation,
-		})
+		}, false)
 	}
 	return answer, nil
 }
 
-func githubActionsCacheRequest(r *http.Request) bool {
+func githubActionsCacheRequest(r *http.Request, relayValidator bool) bool {
 	if r.Body != nil && r.Body != http.NoBody {
 		return false
 	}
-	for _, name := range []string{"Cache-Control", "Pragma", "Cookie", "Range", "If-Match", "If-None-Match", "If-Unmodified-Since", "If-Modified-Since", "If-Range"} {
+	if !relayValidator && (len(r.Header.Values("If-None-Match")) != 0 || len(r.Header.Values("If-Modified-Since")) != 0) {
+		return false
+	}
+	for _, name := range []string{"Cache-Control", "Pragma", "Cookie", "Range", "If-Match", "If-Unmodified-Since", "If-Range"} {
 		if len(r.Header.Values(name)) != 0 {
 			return false
 		}

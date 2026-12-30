@@ -11,6 +11,16 @@ const AirlockProxyUser = "agent-secrets"
 // GitHubActionsCacheHeader marks an Actions state response served from Airlock's local cache.
 const GitHubActionsCacheHeader = "Cipher-Proxy-GitHub-Cache"
 
+// GitHubRelayValidatorHeader identifies a validator added by the local Legion relay.
+const GitHubRelayValidatorHeader = "Cipher-Proxy-GitHub-Relay-Validator"
+
+var githubActionsStatePath = regexp.MustCompile(`^/(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/(?:actions/(?:runs(?:/[0-9]+(?:/attempts/[0-9]+)?(?:/jobs)?)?|workflows/[^/]+/runs|jobs/[0-9]+)|commits/[^/]+/check-runs)$`)
+
+// IsGitHubActionsStatePath identifies GitHub Actions state paths before policy checks.
+func IsGitHubActionsStatePath(escapedPath string) bool {
+	return githubActionsStatePath.MatchString(escapedPath)
+}
+
 func NamesAirlockProxy(value string) bool {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.User == nil {

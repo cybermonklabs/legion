@@ -63,6 +63,37 @@ func TestLegionGhCountsAirlockCopyAsLogicalReadOnly(t *testing.T) {
 	}
 }
 
+func TestLegionGhRelaysActionsValidatorsWithoutReplayingHitMarker(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayRewriteToken(t, env["GH_CONFIG_DIR"], airlockPlaceholder)
+	airlock := strings.Replace(proxy.url, "://", "://"+cipheraddr.AirlockProxyUser+":fixture-password@", 1)
+	env["HTTPS_PROXY"], env["https_proxy"] = airlock, airlock
+	const path = "/repos/acme/widgets/actions/runs/7/jobs"
+	const marker = "Cipher-Proxy-Github-Cache"
+	const validator = "Cipher-Proxy-Github-Relay-Validator"
+	proxy.relayReplies("api.github.com", http.MethodGet, path,
+		ghRelayReply{Status: http.StatusOK, Body: ghRelayBody,
+			Headers: http.Header{"Etag": {ghRelayETag}, marker: {"hit, age=1s, use legion gh wait-ci"}}},
+		ghRelayReply{Status: http.StatusNotModified})
+	ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
+	first := ghRelayRun(t, env, "api", "--include", path[1:])
+	second := ghRelayRun(t, env, "api", "--include", path[1:])
+	sent := proxy.relayTake()
+	if len(sent) != 2 || first.code != 0 || second.code != 0 ||
+		!strings.HasSuffix(first.stdout, ghRelayBody) || !strings.HasSuffix(second.stdout, ghRelayBody) {
+		t.Fatalf("the two reads sent %d requests and exited %d and %d", len(sent), first.code, second.code)
+	}
+	if got := sent[1].headers.Get(validator); got != "true" || sent[1].headers.Get("If-None-Match") != ghRelayETag {
+		t.Errorf("repeat sent relay marker %q and validator %q", got, sent[1].headers.Get("If-None-Match"))
+	}
+	if !strings.Contains(strings.ToLower(first.stdout), strings.ToLower(marker)+":") ||
+		strings.Contains(strings.ToLower(second.stdout), strings.ToLower(marker)+":") {
+		t.Errorf("the replay marker should describe the first response only, got %q and %q", first.stdout, second.stdout)
+	}
+	ghRelayWantTotals(t, second.lines(t), 0, 1)
+}
+
 func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

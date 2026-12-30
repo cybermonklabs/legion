@@ -67,6 +67,7 @@ type githubEntry struct {
 	uncompressed bool
 	gzip         bool
 	charge       int
+	keepExisting bool
 	refs         int
 	buffer       *githubBodyBuffer
 	expiry       *list.Element // ordering links belong to the cache mutex, not snapshots
@@ -75,6 +76,13 @@ type githubEntry struct {
 type githubFreshCopy struct {
 	readAt, until time.Time
 	invalidation  uint64
+}
+
+const githubFreshReadCharge = 256
+
+type githubFreshReads struct {
+	invalidation uint64
+	count        int
 }
 
 func (e *githubEntry) matches(request githubRequestHeaders) bool {
@@ -99,15 +107,15 @@ type githubBodyBuffer struct {
 // All charges and reference counts belong to the cache mutex. Entries and buffers
 // remain charged until their last owner releases them.
 type githubConditionalCache struct {
-	mu           sync.Mutex
-	entries      map[githubDigest][]*list.Element
-	indexKeys    int
-	lru          list.List
-	expiry       list.List // oldest storage at the back, independent of access order
-	bytes        int
-	maxBytes     int
-	ttl          time.Duration
-	invalidation uint64
+	mu         sync.Mutex
+	entries    map[githubDigest][]*list.Element
+	indexKeys  int
+	lru        list.List
+	expiry     list.List // oldest storage at the back, independent of access order
+	bytes      int
+	maxBytes   int
+	ttl        time.Duration
+	freshReads map[githubDigest]*githubFreshReads
 }
 
 func (c *githubConditionalCache) remove(element *list.Element) {
@@ -266,16 +274,48 @@ func (c *githubConditionalCache) get(key githubDigest, request githubRequestHead
 	return nil
 }
 
-func (c *githubConditionalCache) startFreshRead(key githubDigest, revalidate bool) uint64 {
+func (c *githubConditionalCache) invalidateFresh(key githubDigest) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if revalidate {
-		c.invalidation++
-		for len(c.entries[key]) > 0 {
-			c.remove(c.entries[key][0])
+	if reads := c.freshReads[key]; reads != nil {
+		reads.invalidation++
+	}
+	for len(c.entries[key]) > 0 {
+		c.remove(c.entries[key][0])
+	}
+}
+
+func (c *githubConditionalCache) startFreshRead(key githubDigest) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reads := c.freshReads[key]
+	if reads == nil {
+		if c.bytes+githubFreshReadCharge > c.maxBytes {
+			return 0
+		}
+		c.bytes += githubFreshReadCharge
+		if c.freshReads == nil {
+			c.freshReads = make(map[githubDigest]*githubFreshReads)
+		}
+		reads = &githubFreshReads{invalidation: 1}
+		c.freshReads[key] = reads
+	}
+	reads.count++
+	return reads.invalidation
+}
+
+func (c *githubConditionalCache) finishFreshRead(key githubDigest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reads := c.freshReads[key]
+	reads.count--
+	if reads.count == 0 {
+		delete(c.freshReads, key)
+		c.bytes -= githubFreshReadCharge
+		if len(c.freshReads) == 0 {
+			c.freshReads = nil
 		}
 	}
-	return c.invalidation
 }
 
 func (c *githubConditionalCache) find(entry *githubEntry) *list.Element {
@@ -311,7 +351,10 @@ func (c *githubConditionalCache) insert(candidate *githubEntry, body []byte, clo
 	defer c.mu.Unlock()
 	now := clock.Now()
 	if !candidate.fresh.until.IsZero() {
-		obsolete := candidate.fresh.invalidation != c.invalidation || !now.Before(candidate.fresh.until)
+		obsolete := !now.Before(candidate.fresh.until)
+		if candidate.fresh.invalidation != 0 {
+			obsolete = obsolete || candidate.fresh.invalidation != c.freshReads[candidate.key].invalidation
+		}
 		for _, element := range c.entries[candidate.key] {
 			held := element.Value.(*githubEntry)
 			if candidate.fresh.readAt.Before(held.fresh.readAt) && held.overlaps(candidate) {
@@ -322,6 +365,14 @@ func (c *githubConditionalCache) insert(candidate *githubEntry, body []byte, clo
 		if obsolete {
 			c.releaseLocked(candidate)
 			return false
+		}
+	}
+	if candidate.keepExisting {
+		for _, element := range c.entries[candidate.key] {
+			if element.Value.(*githubEntry).overlaps(candidate) {
+				c.releaseLocked(candidate)
+				return false
+			}
 		}
 	}
 	c.removeOverlaps(candidate, nil)
@@ -468,19 +519,36 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 		defer t.cache.release(entry)
 	}
 	if !noStore {
-		t.cache.capture(answer, key, request, credentials, t.clock, t.result, githubFreshCopy{})
+		t.cache.capture(answer, key, request, credentials, t.clock, t.result, githubFreshCopy{}, false)
 	}
 	return answer, nil
 }
 
-func (c *githubConditionalCache) capture(answer *http.Response, key githubDigest, request githubRequestHeaders, credentials []string, clock clock.Clock, result *boundResult, fresh githubFreshCopy) {
-	if answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
+func (t *githubConditionalTransport) rememberActionsCopy(r *http.Request, request githubRequestHeaders, answer *http.Response) {
+	if len(r.Header.Values("If-None-Match")) != 0 || len(r.Header.Values("If-Modified-Since")) != 0 {
 		return
+	}
+	authorization := request[githubHeaderName("Authorization")]
+	key := githubHash(t.grant, string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
+	if entry := t.cache.get(key, request, t.clock.Now()); entry != nil {
+		t.cache.release(entry)
+		return
+	}
+	credentials := githubCredentials(r.Header)
+	if t.credential != "" && !slices.Contains(credentials, t.credential) {
+		credentials = append(credentials, t.credential)
+	}
+	t.cache.capture(answer, key, request, credentials, t.clock, t.result, githubFreshCopy{}, true)
+}
+
+func (c *githubConditionalCache) capture(answer *http.Response, key githubDigest, request githubRequestHeaders, credentials []string, clock clock.Clock, result *boundResult, fresh githubFreshCopy, keepExisting bool) bool {
+	if answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
+		return false
 	}
 	hopheader.Remove(answer.Header)
 	held, _ := c.prepare(key, request, answer.Header, credentials)
 	if held == nil {
-		return
+		return false
 	}
 	capacity := githubInitialBodySize
 	if answer.ContentLength >= 0 {
@@ -489,15 +557,17 @@ func (c *githubConditionalCache) capture(answer *http.Response, key githubDigest
 	buffer, ok := c.newBody(held, capacity)
 	if !ok {
 		c.release(held)
-		return
+		return false
 	}
 	held.uncompressed = answer.Uncompressed
 	held.fresh = fresh
+	held.keepExisting = keepExisting
 	body := &githubStoreBody{ReadCloser: answer.Body, cache: c, clock: clock, result: result, entry: held, credentials: credentials, buffer: buffer}
 	if !fresh.until.IsZero() {
 		body.trailers = &answer.Trailer
 	}
 	answer.Body = body
+	return true
 }
 
 // replay transfers the snapshot reference to the returned body's Close.
@@ -573,6 +643,13 @@ type githubStoreBody struct {
 
 func (b *githubStoreBody) discard() {
 	b.cache.release(b.entry)
+	b.reset()
+}
+
+func (b *githubStoreBody) reset() {
+	if b.entry != nil && b.entry.fresh.invalidation != 0 {
+		b.cache.finishFreshRead(b.entry.key)
+	}
 	b.entry, b.buffer, b.credentials = nil, nil, nil
 }
 
@@ -603,7 +680,7 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 		if stored := b.cache.insert(b.entry, b.buffer, b.clock); stored && b.result.cache == "none" {
 			b.result.cache = "stored"
 		}
-		b.entry, b.buffer, b.credentials = nil, nil, nil
+		b.reset()
 	}
 	return n, err
 }
