@@ -907,6 +907,7 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 		t.Fatalf("premise: the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", ownerChild, rows)
 	}
 	rig.personMove(ownerRoot, "backlog", true)
+	rig.noticesOfStop(ownerRoot, stopDescendants()...)
 	rig.moveBy(ownerRoot, record.DoneStatus, true, "person")
 	root := issue(t, rig.pool, ownerRoot)
 	stopped := issue(t, rig.pool, ownerChild)
@@ -923,7 +924,8 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 	stopped = issue(t, rig.pool, ownerChild)
 	priorSlots, priorStarts := slots(t, rig.pool), startsOf(t, rig.pool, ownerChild)
 	standing, phases, queued := heldStandingOf(t, rig.pool, ownerChild), heldPhaseRows(t, rig.pool, ownerChild), rowsFor(effects(t, rig.pool), ownerChild)
-	rig.applyEvent("old-handover-todo", intake.DispatchIssue{Key: ownerChild, Seq: stopped.LastDispatchSeq + 1,
+	seq := rig.nextSeq(ownerChild)
+	rig.applyEvent("old-handover-todo", intake.DispatchIssue{Key: ownerChild, Seq: seq,
 		Type: "issue.updated", Status: "todo", HandedOver: true, DaemonActor: true,
 		Title: stopped.Title, Parent: ownerRoot, Rank: stopped.Rank, ResolvedRepo: stopped.Repo})
 	if got := issue(t, rig.pool, ownerChild); got.Tree != ownerRoot || got.StoppedBy != ownerRoot ||
@@ -931,9 +933,9 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 		!reflect.DeepEqual(slots(t, rig.pool), priorSlots) || !reflect.DeepEqual(startsOf(t, rig.pool, ownerChild), priorStarts) {
 		t.Fatalf("the old handover changed the child's stopped run, slots or starts: before %+v, after %+v", stopped, got)
 	}
-	if got := issue(t, rig.pool, ownerChild); got.DispatchStatus != "todo" || got.LastDispatchSeq != stopped.LastDispatchSeq+1 {
+	if got := issue(t, rig.pool, ownerChild); got.DispatchStatus != "todo" || got.LastDispatchSeq != seq {
 		t.Fatalf("the old handover left Dispatch showing %s at %d for %s, want todo at %d", got.DispatchStatus, got.LastDispatchSeq,
-			ownerChild, stopped.LastDispatchSeq+1)
+			ownerChild, seq)
 	}
 	if after := heldStandingOf(t, rig.pool, ownerChild); !reflect.DeepEqual(after, standing) {
 		t.Fatalf("%s after the old handover = %+v, want it on its change as it stood, %+v", ownerChild, after, standing)
