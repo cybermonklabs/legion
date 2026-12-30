@@ -509,6 +509,15 @@ The server needs both the decision model below and the model group of [the comma
 `GET /api/v1/going/capability` answers `can_change: true` and `can_answer: true` when both are set; without either one, new runs stay queued.
 One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
 
+The server plans in a second process of its own binary, `envoy-dispatch agent`, which it starts and watches.
+They talk over a Unix socket in a new directory, which only the server's user can open, under the temporary directory (`TMPDIR`, else `/tmp`), so that directory must be writable.
+The agent gets an empty environment with only the command bar's model settings, `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, `GOMEMLIMIT` of 3 GiB and `GOMAXPROCS` of 4, and it runs at nice 10.
+The server reads the agent's memory every 50 ms and kills it above 4 GiB, with the log line `dispatch: agent killed for memory`.
+It also kills an agent that has not renewed its runs for 30 seconds.
+After each exit, the server starts the agent again 1 second later, then twice as long after each quick exit, up to 30 seconds.
+Dispatch serves on while the agent is down, and the runs wait for it.
+Two kills for memory in one hour that no single run caused halve the agent's four run slots for one hour.
+
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
 Keep this file out of the worker's environment.
 Dispatch reads it on each call, so replacing its contents affects the next call.
@@ -961,6 +970,11 @@ chosen is not counted.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
 Both labels take a fixed set of values, though anyone who reaches the route writes them.
+
+`envoy_dispatch_api_goroutines`, `envoy_dispatch_api_heap_live_bytes`, `envoy_dispatch_api_memory_total_bytes` and `envoy_dispatch_api_memory_limit_bytes` are the server process's Go runtime figures, and `envoy_dispatch_api_start_time_seconds` is the Unix time when it started.
+The `envoy_dispatch_agent_` gauges with the same ends, and `envoy_dispatch_agent_runs_working` and `envoy_dispatch_agent_stuck_goroutines`, are the figures that the [agent process](#command-bar-runs) sends with each renewal. They have no sample while no agent runs.
+`envoy_dispatch_agent_start_time_seconds` is the Unix time when the agent that runs now started, `envoy_dispatch_agent_run_slots` is the number of runs that it may work on at once, and `envoy_dispatch_agent_memory_kills_total` counts its kills for memory.
+To compare a process's lowest live heap from one day to the next, leave out the first 24 hours after its start time.
 
 ## GitHub rate reading
 

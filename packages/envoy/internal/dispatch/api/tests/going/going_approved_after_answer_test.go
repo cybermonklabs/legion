@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -42,7 +43,7 @@ func TestAnApprovedChangeIsMadeWhateverTheAnswerBeforeItRead(t *testing.T) {
 			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour gate waits for its key")
 			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
-				"", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+				"", testserver.AgentWrites(writer))
 			path := w.Ask(t, api.GoingRunInputForTest{Words: tc.words, Line: "do"})
 			w.Reaches(t, path, "waiting")
 			if w.Replies(t, path) == "" {
@@ -85,12 +86,12 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 			path := w.Ask(t, api.GoingRunInputForTest{Words: "how is " + issue + " going", Line: "ask"})
 			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
-			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-			claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+			agent, listener := testserver.AgentOf(w.Server, ctx)
+			claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 			if refusal != nil || claim.Run == nil {
 				t.Fatalf("claim the run: %+v, %v", claim, refusal)
 			}
-			if _, err := (*core.NewQuestionWorkForTest(core.QuestionWorkFieldsForTest{ChangeWork: core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})})).Get(ctx, "Read "+tc.key, "/api/v2/issues/"+tc.key); err != nil {
+			if _, err := goingagent.NewWork(agent, *claim.Run).Question().Get(ctx, "Read "+tc.key, "/api/v2/issues/"+tc.key); err != nil {
 				t.Fatal(err)
 			}
 			if tc.grow {
@@ -102,7 +103,7 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			}
 			w.ExpireLease(t, run)
 			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
 			if end := w.EndOf(t, path); end != "done" {
 				t.Fatalf("the run ends %q after the restart, want done", end)
 			}

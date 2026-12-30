@@ -18,11 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
+func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *core.AgentListener) {
+	return func(agent *goingagent.Agent, _ *core.AgentListener) { agent.Writer = writer }
+}
+
+func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*goingagent.Agent, *core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
 	t.Helper()
 	var current atomic.Pointer[apitest.ScriptedDecisions]
 	current.Store(first)
@@ -81,18 +86,21 @@ func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.
 	}}})
 	api.ServerDepsForTest(served).ChangeWriter = apitest.ScriptedTitles(titles)
 	ctx, stop := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	planner := core.ServerChangePlannerForTest(served.Server, ctx)
+	agent, listener := AgentOf(served, ctx)
 	for _, set := range limit {
-		set(planner)
+		set(agent, listener)
 	}
-	go func() {
-		defer close(stopped)
-		core.AgentListenerPlanChangesForTest(planner, ctx)
-	}()
+	ran := make(chan error, 1)
+	go func() { ran <- agent.Run(ctx) }()
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
+		if t.Failed() {
+			return
+		}
+		if err := testwait.Receive(t, "the agent to stop", ran); err != nil {
+			t.Errorf("the agent's loop ended with %v", err)
+		}
+		stopInTest(listener)
 	})
 	return &current
 }

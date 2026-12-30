@@ -1,0 +1,178 @@
+package goingagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+)
+
+type questionWork struct{ *Work }
+
+var _ question.Run = questionWork{}
+
+// Question is the work as the answer of a question sees its run.
+func (w *Work) Question() question.Run { return questionWork{w} }
+
+func (w *Work) answerQuestion(ctx context.Context) (string, error) {
+	return w.answerAs(ctx, false)
+}
+
+func (w *Work) answerFirst(ctx context.Context) error {
+	if w.run.Answered {
+		return nil
+	}
+	if !w.run.Shown {
+		state, err := json.Marshal(map[string]string{"request": w.run.Words})
+		if err != nil {
+			return err
+		}
+		found, err := w.Decide(ctx, state, question.AsksQuestions())
+		if err != nil {
+			return err
+		}
+		if !question.Asks(found) {
+			return nil
+		}
+	}
+	_, err := w.answerAs(ctx, true)
+	return err
+}
+
+func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
+	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown}
+	for _, turn := range w.run.Earlier {
+		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
+	}
+	if page := w.run.Page; page != nil {
+		request.Issue, request.Project, request.Path = page.Issue, page.Project, page.Path
+	}
+	if _, err := question.Answer(ctx, questionWork{w}, request); err != nil {
+		var fault going.ProseFault
+		if errors.As(err, &fault) {
+			return "", changeplan.ModelFault{Fault: fault.Fault, Detail: "the words of an answer"}
+		}
+		return "", err
+	}
+	return agentwire.StateDone, nil
+}
+
+func (w questionWork) Get(ctx context.Context, label, path string) (question.Read, error) {
+	arguments, err := readArguments(path)
+	if err != nil {
+		return question.Read{}, err
+	}
+	answer, refusal := w.readAnswer(ctx, path)
+	switch {
+	case refusal != nil:
+		return question.Read{}, refusal
+	case ctx.Err() != nil:
+		return question.Read{}, ctx.Err()
+	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
+		return question.Read{}, &agentwire.Error{Code: agentwire.CodeCallFailed,
+			Message: fmt.Sprintf("a read of the question answered status %d", answer.Status)}
+	case answer.Cut:
+		return question.Read{}, &agentwire.Error{Code: agentwire.CodeCallFailed,
+			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)}
+	}
+	if err := w.saveSources(ctx); err != nil {
+		return question.Read{}, err
+	}
+	body, err := agentwire.SavedResultBody(agentwire.ReadTool, arguments, w.step+1, 1, answer.Status, answer.Body, answer.Cut)
+	if err != nil {
+		return question.Read{}, err
+	}
+	frame, err := json.Marshal(question.StepData{Label: label})
+	if err != nil {
+		return question.Read{}, err
+	}
+	w.step++
+	_, err = w.a.Wire.Step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
+		Kind: agentwire.StepTool, Body: body, Note: label, Frames: []agentwire.Frame{{Name: question.FrameStep, Data: frame}}})
+	if refusal := refusalOf(err); refusal != nil {
+		return question.Read{}, refusal
+	}
+	return question.Read{Step: w.step, Status: answer.Status, Body: answer.Body}, nil
+}
+
+func readArguments(path string) (json.RawMessage, error) {
+	asked, err := url.Parse(path)
+	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" {
+		return nil, &agentwire.Error{Code: agentwire.CodeBadRequest, Message: fmt.Sprintf("%q is no read of this server", path)}
+	}
+	values := asked.Query()
+	arguments := map[string]any{}
+	for _, name := range []string{"limit", "offset"} {
+		if value := values.Get(name); value != "" {
+			number, err := strconv.Atoi(value)
+			if err != nil {
+				return nil, &agentwire.Error{Code: agentwire.CodeBadRequest, Message: fmt.Sprintf("the %s of %q is no number", name, path)}
+			}
+			arguments[name] = number
+			values.Del(name)
+		}
+	}
+	asked.RawQuery = values.Encode()
+	arguments["path"] = asked.RequestURI()
+	return json.Marshal(arguments)
+}
+
+func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
+	if proser := w.a.Proser; proser != nil {
+		return w.checked(ctx, []string{system, input}, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
+	}
+	return w.Work.Write(ctx, system, input)
+}
+
+func (w questionWork) Draw(ctx context.Context, block going.RunBlock) (going.BlockData, error) {
+	spec, err := json.Marshal(block)
+	if err != nil {
+		return going.BlockData{}, err
+	}
+	request := w.request(agentwire.KindBlock)
+	request.Block = spec
+	answer, refusal := w.retried(ctx, request)
+	if refusal != nil {
+		if refusal.Code == agentwire.CodeBlockRefused {
+			return going.BlockData{}, question.BlockRefusal{Reason: refusal.Message}
+		}
+		return going.BlockData{}, refusal
+	}
+	var drawn going.BlockData
+	if err := json.Unmarshal(answer.Body, &drawn); err != nil {
+		return going.BlockData{}, err
+	}
+	return drawn, w.Show(ctx, question.FrameStep, question.StepData{Label: "Counted " + strings.ToLower(block.Title[:1]) + block.Title[1:]})
+}
+
+func (w questionWork) Show(ctx context.Context, frame string, data any) error {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	shown := agentwire.Frame{Name: frame, Data: encoded}
+	if frame == question.FrameReply {
+		return w.modelStep(ctx, "Replied", shown)
+	}
+	if err := w.saveSources(ctx); err != nil {
+		return err
+	}
+	answer, err := w.a.Wire.Frames(ctx, agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{shown}})
+	if refusal := refusalOf(err); refusal != nil {
+		return refusal
+	}
+	if answer.Unsaved {
+		w.unsaved.Store(true)
+		return w.saveSources(ctx)
+	}
+	return nil
+}

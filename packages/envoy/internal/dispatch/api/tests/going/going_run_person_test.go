@@ -53,7 +53,7 @@ func TestARunWhosePersonSignedOutReadsAndSaysNothingMore(t *testing.T) {
 	kept := func() (steps, events int) {
 		t.Helper()
 		if err := w.Db.Pool.QueryRow(ctx, `select (select count(*) from going_run_steps where run_id = $1::uuid),
-			(select count(*) from going_run_events where run_id = $1::uuid)`, core.QuestionWorkRunForTest(&run).ID).Scan(&steps, &events); err != nil {
+			(select count(*) from going_run_events where run_id = $1::uuid)`, run.RunField.ID).Scan(&steps, &events); err != nil {
 			t.Fatal(err)
 		}
 		return steps, events
@@ -97,7 +97,7 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 			writer := writerThatWaits{entered: make(chan struct{}, 1), left: make(chan error, 1)}
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
 			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "what is VAULT-1 about", Line: "ask"})
 			testwait.Receive(t, "the answer to be asked for", writer.entered)
 			closed := w.Follow(t, w.Bob, run)

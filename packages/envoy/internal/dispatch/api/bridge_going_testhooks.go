@@ -5,10 +5,21 @@ package api
 import (
 	"net/http"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+func AgentListenerSForTest(v *core.AgentListener) *server {
+	return func(state *core.Server) *server {
+		if state == nil {
+			return nil
+		}
+		return &server{Server: state}
+	}(v.S)
+}
 
 type CreateGoingRequestInputForTest = createGoingRequestInput
 

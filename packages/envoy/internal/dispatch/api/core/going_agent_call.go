@@ -21,7 +21,7 @@ import (
 )
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	return a.callWith(ctx, request, goingTry{})
+	return a.callWith(ctx, request, a.tryOf(ctx, request))
 }
 
 func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, try goingTry) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
@@ -60,7 +60,12 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		if approved {
 			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
 		}
+		if refusal := a.sourcesSeen(ctx, request, caller); refusal != nil {
+			return answer, refusal
+		}
 		return a.decisionCall(ctx, request, woken)
+	case agentwire.KindGrant:
+		return a.grantCall(ctx, request, caller)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
 	case agentwire.KindBlock:
@@ -156,11 +161,15 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 	}()
 	decider := *a.S.Deps.Decider
-	if a.decisionTime != 0 {
-		decider.Timeout = a.decisionTime
+	if a.DecisionTime != 0 {
+		decider.Timeout = a.DecisionTime
 	}
 	result, err := decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
-		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+		caller, refusal := a.authorizeCall(ctx, request)
+		if refusal == nil {
+			refusal = a.sourcesSeen(ctx, request, caller)
+		}
+		if refusal != nil {
 			return refusal
 		}
 		return nil
@@ -183,6 +192,9 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller, try)
+	}
+	if request.Read != "" {
+		return a.plannerRead(ctx, request, caller)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

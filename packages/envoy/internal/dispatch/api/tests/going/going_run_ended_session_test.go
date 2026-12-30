@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,20 +42,20 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 				on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 					sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session, tc.project)
 			var listener *core.AgentListener
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { listener = a })
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *core.AgentListener) { listener = a })
 			reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
-			work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: listener})
+			var sources core.GoingSourceListForTest
 			before, err := api.ServerViewerOfForTest(w.Server, t.Context(), reader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := core.ChangeWorkRecordReadForTest(work, t.Context(), reader, before, "/api/v1/agents",
+			if err := core.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, before, "/api/v1/agents",
 				agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`[{"session_id":"` + session + `","title":"Rekey the harbour"}]`)}); err != nil {
 				t.Fatal(err)
 			}
 			withheld := func() bool {
 				t.Helper()
-				lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, core.GoingSourceListAllForTest(core.ChangeWorkSourcesForTest(work)))
+				lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, core.GoingSourceListAllForTest(&sources))
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -8,6 +8,7 @@ go_library(
         "frame.go",
         "health.go",
         "saved_result.go",
+        "start.go",
     ],
     importpath = "github.com/sjawhar/envoy/going/agentwire",
     visibility = ["//visibility:public"],

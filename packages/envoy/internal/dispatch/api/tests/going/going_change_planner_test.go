@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -22,25 +21,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const plannerOnlyReply = "I can only make changes for now. Say what to change."
+
+type panickingRenewals struct{ goingagent.Wire }
+
+func (panickingRenewals) Renew(context.Context, agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
+	panic("the renewal of the command-bar leases panicked")
+}
+
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	t.Parallel()
-	broken := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}, ServerGoingState: core.ServerGoingState{GoingRunEvents: api.NewGoingRunEventSignal()}}
+	broken := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
+	broken.GoingRunEvents = api.NewGoingRunEventSignal()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	planner := core.ServerChangePlannerForTest(broken, ctx)
-	if _, refusal := core.AgentListenerClaimChangeForTest(planner, ctx, "planner"); refusal == nil || refusal.Code != agentwire.CodeCallPanicked {
-		t.Fatalf("a claim that panics answers %+v, want %s", refusal, agentwire.CodeCallPanicked)
+	logs := &logtest.Buffer{}
+	agent, _ := testserver.AgentOf(broken, ctx)
+	agent.Log = slog.New(slog.NewTextHandler(logs, nil))
+	claiming := make(chan error, 1)
+	go func() { claiming <- agent.Run(ctx) }()
+	logtest.AwaitLogged(t, logs, "the agent to answer a claim that panics",
+		"dispatch: claim a command-bar run", agentwire.CodeCallPanicked)
+	stop()
+	if err := testwait.Receive(t, "the agent's loop to stop after a claim panicked", claiming); err != nil {
+		t.Fatalf("after a claim panicked the loop ended with %v", err)
 	}
-	held, release := context.WithCancel(ctx)
-	core.AgentListenerHoldChangeForTest(planner, held, release, "planner", agentwire.ClaimedRun{ID: "run"})
-	if held.Err() == nil {
-		t.Fatal("a hold that panics leaves its run at work")
+	renewing, release := context.WithCancel(t.Context())
+	defer release()
+	holder, _ := testserver.AgentOf(broken, renewing)
+	holder.Log = slog.New(slog.DiscardHandler)
+	holder.Wire = panickingRenewals{Wire: holder.Wire}
+	held := make(chan error, 1)
+	go func() { held <- holder.Run(renewing) }()
+	if err := testwait.Receive(t, "the agent to stop after its renewal panicked", held); err != nil {
+		t.Fatalf("after a renewal panicked the loop ended with %v", err)
+	}
+	if renewing.Err() != nil {
+		t.Fatal("the agent stopped because its own context ended, not because the renewal panicked")
 	}
 }
 
@@ -63,6 +88,14 @@ func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})
 	plan := w.Reaches(t, path, "waiting").Plan
 	w.Unchanged(t, before)
+	var tokens int
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce((budget_used->>'tokens')::int, 0) from going_runs where id = $1::uuid`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if tokens < 7 {
+		t.Fatalf("after its plan was parked the run counts %d tokens, want at least the 7 its titles took", tokens)
+	}
 	if plan == nil || len(plan.Rows) != 2 || plan.Titles[issue] != "Original ferry work" {
 		t.Fatalf("plan = %+v, want the new priority and the new issue, with the issue's title", plan)
 	}
@@ -121,7 +154,9 @@ func TestCommandBarStopsPlanningWhenThePersonStopsTheRun(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	held, left := make(chan struct{}), make(chan struct{})
 	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Held: held, Left: left}, "",
-		func(a *core.AgentListener) { *core.AgentListenerDecisionTimeForTest(a) = time.Hour })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			*core.AgentListenerDecisionTimeForTest(a) = time.Hour
+		})
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 	testwait.Receive(t, "the planner to ask for a decision", held)
 	apitest.RequireCommandStatus(t, "stop the run", apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
@@ -146,8 +181,8 @@ func TestCommandBarFilesNoNewIssueYet(t *testing.T) {
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "")
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "the ferry ramp sticks in frost", Line: "file"})
 	w.Reaches(t, path, "done")
-	if got := w.Replies(t, path); got != core.ChangeOnlyReplyForTest {
-		t.Fatalf("reply = %q, want %q", got, core.ChangeOnlyReplyForTest)
+	if got := w.Replies(t, path); got != plannerOnlyReply {
+		t.Fatalf("reply = %q, want %q", got, plannerOnlyReply)
 	}
 }
 
@@ -212,27 +247,31 @@ func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
 func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		rowTime time.Duration
-		kills   int
+		name          string
+		refused       int
+		rowTime       time.Duration
+		writes, kills int
 	}{
-		{"within the time of one change", time.Hour, 0},
-		{"after the run went back to the queue", 0, 1},
+		{"within the time of one change", 1, time.Hour, 2, 0},
+		{"after the run went back to the queue, its last try judged by the server", 2, lastTryAtOnce, 3, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
-			apitest.SeedExec(t, w.Db, "make the refusal", `create function refuse_write() returns trigger language plpgsql as $$
+			apitest.SeedExec(t, w.Db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
 				begin
-					if nextval('refused_writes') <= 1 then raise exception 'planted fault'; end if;
+					if nextval('refused_writes') <= %d then raise exception 'planted fault'; end if;
 					return new;
-				end $$`)
-			apitest.SeedExec(t, w.Db, "refuse the first write", `create trigger refuse_write before insert on going_plan_landings
+				end $$`, tc.refused))
+			apitest.SeedExec(t, w.Db, "refuse the first writes", `create trigger refuse_write before insert on going_plan_landings
 				for each row execute function refuse_write()`)
+			logs := &logtest.Buffer{}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "",
-				func(a *core.AgentListener) { *core.AgentListenerRowTimeForTest(a) = tc.rowTime })
+				func(agent *goingagent.Agent, _ *core.AgentListener) {
+					agent.RowTime, agent.Log = tc.rowTime, slog.New(slog.NewTextHandler(logs, nil))
+				})
 			path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 			w.Approve(t, path)
 			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
@@ -241,8 +280,11 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 				strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tries, &kills); err != nil {
 				t.Fatal(err)
 			}
-			if tries != 2 || kills != tc.kills {
-				t.Fatalf("the change took %d writes and %d returns to the queue, want 2 and %d", tries, kills, tc.kills)
+			if tries != tc.writes || kills != tc.kills {
+				t.Fatalf("the change took %d writes and %d returns to the queue, want %d and %d", tries, kills, tc.writes, tc.kills)
+			}
+			if refused := logs.Lines("dispatch: end a command-bar run"); refused != "" {
+				t.Fatalf("the server refused an end of the agent's turn: %s", refused)
 			}
 		})
 	}
@@ -259,12 +301,12 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 		from generate_series(1, 52) n`, issue)
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "repaint", Line: "do"}, "")
 	apitest.RequireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	work := goingagent.NewWork(agent, *claim.Run)
 
 	issues, total, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject})
 	if err != nil || len(issues) != 251 || total != 251 {
@@ -287,7 +329,7 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	if len(records) == 0 {
 		t.Error("the planner's search left no record")
 	}
-	if _, err := core.ChangeWorkReadForTest(work, ctx, "/api/v2/search-results", url.Values{"q": {"unsaid"}, "limit": {"-1"}}, new(struct{})); err == nil || strings.Contains(err.Error(), "unsaid") {
+	if _, err := work.Closest(ctx, "lower", "unsaid"); err == nil || strings.Contains(err.Error(), "unsaid") {
 		t.Fatalf("a refused read says %v, want an error without the person's words", err)
 	}
 
@@ -312,12 +354,12 @@ func TestThePlannerFindsSubIssuesInEachProjectThePersonMaySee(t *testing.T) {
 			values ($1 || '-50', $1, 50, 'Paint the hull', '{"kind":"user","id":"alice@d.example"}', 'U50', $2)`, project, parent)
 	}
 	w.Ask(t, api.GoingRunInputForTest{Words: "close its sub-issues", Line: "do"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	work := goingagent.NewWork(agent, *claim.Run)
 	children, _, err := work.Issues(ctx, changeplan.Filter{Parent: parent})
 	var keys []string
 	for _, child := range children {
@@ -337,22 +379,23 @@ func TestARunThatRepliedBeforeARestartRepliesOnce(t *testing.T) {
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "what changed this week?", Line: "ask"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	if err := core.ChangeWorkReplyForTest(core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run}), ctx, "Said before the restart."); err != nil {
+	if err := goingagent.NewWork(agent, *claim.Run).Reply(ctx, "Said before the restart."); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.Db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, claim.Run.ID); err != nil {
 		t.Fatal(err)
 	}
-	claim, refusal = core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "after-restart"})
+	agent.Instance = "after-restart"
+	claim, refusal = core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run after the restart: %+v, %v", claim, refusal)
 	}
-	core.AgentListenerWorkChangeForTest(planner, ctx, "after-restart", *claim.Run)
+	agent.Work(ctx, *claim.Run)
 	w.Reaches(t, path, "done")
 	if got := w.Replies(t, path); got != "Said before the restart." {
 		t.Fatalf("replies = %q, want the one from before the restart", got)
@@ -415,12 +458,12 @@ func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
 	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close " + listed, Line: "do"}, token.Token)
 	apitest.RequireCommandStatus(t, "start a run with the token", created, http.StatusCreated)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "token-witness"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "token-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	work := goingagent.NewWork(agent, *claim.Run)
 	for key, readable := range map[string]bool{listed: true, other: false} {
 		if _, found, err := work.Issue(ctx, key); err != nil || found != readable {
 			t.Errorf("the token's run finds %s: %t, %v; want %t", key, found, err, readable)

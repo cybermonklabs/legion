@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -157,7 +158,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	for index := range artifactIDs {
 		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
-	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
+	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", documentReadBudgetForTest*memorybudget.Divisor)}
 	reader := memory.start(t)
 	memory.env = nil
 	var address string
@@ -207,7 +208,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}{{"first", first}, {"second", second}} {
 		held := fill.cache
 		if held.Budget != documentReadBudgetForTest {
-			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
+			t.Fatalf("the server's cache budget is %d MiB, want the %d MiB its Go memory limit of %d MiB gives (memorybudget.Divisor)", held.Budget>>20, documentReadBudgetForTest>>20, (documentReadBudgetForTest*memorybudget.Divisor)>>20)
 		}
 		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)

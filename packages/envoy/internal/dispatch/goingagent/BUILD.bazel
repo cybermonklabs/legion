@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingagent",
+    srcs = [
+        "agent.go",
+        "question.go",
+        "source.go",
+        "work.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingagent",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/changeplan",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "goingagent_test",
+    size = "small",
+    srcs = [
+        "ending_test.go",
+        "grant_test.go",
+        "main_test.go",
+        "memory_test.go",
+        "question_test.go",
+        "renew_test.go",
+        "sources_test.go",
+        "stuck_test.go",
+        "wire_test.go",
+        "write_test.go",
+    ],
+    embed = [":goingagent"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/changeplan",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "@org_uber_go_goleak//:goleak",
+    ],
+)

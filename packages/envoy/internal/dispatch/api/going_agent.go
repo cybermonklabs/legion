@@ -12,12 +12,26 @@ import (
 	"path/filepath"
 	"slices"
 
+	"time"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
+const (
+	goingPlannerDecisionTime = 10 * time.Second
+)
+
 func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener, error) {
+	return s.listenAgentAt(runtime, false)
+}
+
+func (s *server) listenPlannerAtItsDirectory(runtime string) (*core.AgentListener, error) {
+	return s.listenAgentAt(runtime, true)
+}
+
+func (s *server) listenAgentAt(runtime string, plans bool) (*core.AgentListener, error) {
 	if runtime == "" {
 		runtime = os.TempDir()
 	}
@@ -34,7 +48,10 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener,
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
-		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, core.GoingCallSlots)}
+		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, core.GoingCallSlots), Plans: plans}
+	if plans {
+		a.DecisionTime = goingPlannerDecisionTime
+	}
 	s.AgentSockets.Add(1)
 	go a.Accept()
 	return a, nil

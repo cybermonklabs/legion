@@ -13,5 +13,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Path of the file holding the key every call of the card presents, read on each call, so a rotation needs no restart. It names a file rather than being the `_FILE` form of a value."},
 		{Name: "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE", Required: "when another `DISPATCH_COMMAND_BAR_MODEL_*` setting is set", Integer: positiveInteger,
 			Description: "The card's ceiling on its share of its deployment's quota, a positive integer of tokens a minute. Each call reserves its request's estimated tokens before it is sent, at four characters a token and with no reply bound, and gives back what it did not use, by the provider's own count, when it ends. Every call sends the card's rules and its seed's frame, so a ceiling not more than that least, " + commandBarLeastCharge + " tokens, could serve no answer and refuses startup, as does a quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment."},
+		{Name: "DISPATCH_AGENT_SOCKET", Required: "no: the server sets it for the agent process it starts",
+			Description: "The path of the socket by which `envoy-dispatch agent`, the command bar's agent process, reaches the server that started it. The server sets it in its agent's environment; nobody else sets it, and the server does not read it."},
 	},
 })

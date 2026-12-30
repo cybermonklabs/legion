@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "export_test.go",
+        "going_agent_planning_test.go",
         "going_agent_test.go",
         "going_answer_restart_test.go",
         "going_answer_test.go",
@@ -107,6 +108,7 @@ go_test(
         "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/goingagent",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
@@ -123,6 +125,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testcleanup",

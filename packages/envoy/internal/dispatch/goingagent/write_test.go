@@ -1,0 +1,106 @@
+package goingagent
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+)
+
+type rowWrite struct {
+	row   int
+	last  bool
+	named string
+}
+
+func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int) ([]rowWrite, []agentwire.EndRequest) {
+	t.Helper()
+	clock := newClock()
+	var mu sync.Mutex
+	next := 0
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if next == len(refusals) {
+			t.Errorf("write %d past the %d the test answers", next+1, len(refusals))
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeInternal, Message: "unanswered"}
+		}
+		refusal := refusals[next]
+		next++
+		clock.advance(40 * time.Second)
+		if refusal != nil {
+			return agentwire.CallAnswer{}, refusal
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-rows", LeaseToken: "lease-rows", Person: "person@example.com"}
+	for row := range rows {
+		run.Rows = append(run.Rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: 7, Row: row},
+			Tool: "dispatch_issue", Arguments: json.RawMessage(`{"issue":"DEMO-1","status":"done"}`)})
+	}
+	(&Agent{Wire: wire, Now: clock.Now}).Work(t.Context(), run)
+	var writes []rowWrite
+	var ends []agentwire.EndRequest
+	for _, e := range wire.seen() {
+		switch {
+		case e.call != nil && e.call.Row != nil:
+			named := ""
+			if e.call.Named != nil {
+				named = e.call.Named.Reason
+			}
+			writes = append(writes, rowWrite{row: e.call.Row.Row, last: e.call.Last, named: named})
+		case e.end != nil:
+			ends = append(ends, *e.end)
+		}
+	}
+	return writes, ends
+}
+
+func TestAWriteTriesLastOnceItsRowTimePassesAndNamesItsRefusal(t *testing.T) {
+	t.Parallel()
+	newer := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the document is newer", Reason: "DOC_NEWER_CONTENT"}
+	contended := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the parent is contended", Reason: "PARENT_CONTENDED"}
+	unavailable := &agentwire.Error{Code: agentwire.CodeSignInUnavailable, Message: "sign-in is unavailable"}
+	t.Run("the last try carries over to the next row", func(t *testing.T) {
+		t.Parallel()
+		writes, ends := carriedOut(t, []*agentwire.Error{newer, unavailable, nil, contended, nil}, 2)
+		want := []rowWrite{
+			{row: 0},
+			{row: 0, named: "DOC_NEWER_CONTENT"},
+			{row: 0, last: true, named: "DOC_NEWER_CONTENT"},
+			{row: 1},
+			{row: 1, last: true, named: "PARENT_CONTENDED"},
+		}
+		if len(writes) != len(want) {
+			t.Fatalf("writes = %+v, want %+v", writes, want)
+		}
+		for i := range want {
+			if writes[i] != want[i] {
+				t.Errorf("write %d = %+v, want %+v", i+1, writes[i], want[i])
+			}
+		}
+		if len(ends) != 1 || ends[0].State != agentwire.StateDone {
+			t.Errorf("ends = %+v, want one done", ends)
+		}
+	})
+	t.Run("a last try refused again leaves the run unfinished", func(t *testing.T) {
+		t.Parallel()
+		writes, ends := carriedOut(t, []*agentwire.Error{unavailable, unavailable, unavailable}, 2)
+		want := []rowWrite{{row: 0}, {row: 0}, {row: 0, last: true}}
+		if len(writes) != len(want) {
+			t.Fatalf("writes = %+v, want %+v", writes, want)
+		}
+		for i := range want {
+			if writes[i] != want[i] {
+				t.Errorf("write %d = %+v, want %+v", i+1, writes[i], want[i])
+			}
+		}
+		if len(ends) != 1 || ends[0].State != agentwire.StateUnfinished || ends[0].Reason != "" {
+			t.Errorf("ends = %+v, want one unfinished", ends)
+		}
+	})
+}

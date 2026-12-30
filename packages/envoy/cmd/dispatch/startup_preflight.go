@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -29,6 +31,9 @@ func prepareStartup(build buildOptions) *startupState {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	env := processSettings()
+	memory := memorybudget.SetFromContainer()
+	slog.Info("dispatch: Go memory limit", "limit_bytes", debug.SetMemoryLimit(-1), "from_container", memory.Server > 0,
+		"agent_ceiling_bytes", memory.AgentCeiling, "agent_limit_bytes", memory.AgentLimit)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -97,6 +102,7 @@ func prepareStartup(build buildOptions) *startupState {
 	state := &startupState{
 		env:             env,
 		boot:            boot,
+		memory:          memory,
 		envoyConfig:     envoyConfig,
 		serverURL:       serverURL,
 		dataDir:         dataDir,

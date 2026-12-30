@@ -352,24 +352,24 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 
 // recordRead takes what the reader saw before the read, since a project that they lost while it
 // ran is in the answer and is no more in what they see now.
-func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
+func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
 	if answer.Status/100 != 2 {
 		return nil
 	}
-	read, pattern := make(goingSources), w.a.readPattern(ctx, path)
+	read, pattern := make(goingSources), a.readPattern(ctx, path)
 	everyProject, unheld := read.readFrom(pattern, path, answer.Body), goingReadSources[pattern].unheld
 	if !everyProject && !unheld {
-		w.sources.record(read)
+		sources.record(read)
 		return nil
 	}
-	after, err := w.a.S.ViewerOf(ctx, reader)
+	after, err := a.S.ViewerOf(ctx, reader)
 	if err != nil {
 		return err
 	}
 	sees := slices.Concat(before.Sees, after.Sees)
 	seen := func(project string) bool { return access.SeesEveryRow(before) || slices.Contains(sees, project) }
 	if goingReadSources[pattern].projects {
-		if err := w.sources.offer(answer.Body, seen); err != nil {
+		if err := sources.offer(answer.Body, seen); err != nil {
 			return err
 		}
 	}
@@ -379,7 +379,7 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before 
 		}
 	}
 	if goingReadSources[pattern].kind == sourceSession {
-		projects, err := w.a.S.projectsOfSessions(ctx, read)
+		projects, err := a.S.projectsOfSessions(ctx, read)
 		if err != nil {
 			return err
 		}
@@ -390,7 +390,7 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before 
 			return source.kind == sourceProject && !seen(source.id)
 		})
 	}
-	w.sources.record(read)
+	sources.record(read)
 	return nil
 }
 
@@ -420,48 +420,21 @@ func (s *Server) projectsOfSessions(ctx context.Context, read goingSources) (goi
 	return projects, nil
 }
 
-func (w *changeWork) saveSources(ctx context.Context) error {
-	if !w.sources.wantsSaving() {
-		return nil
-	}
-	return w.modelStep(ctx, "Noted what was read")
-}
-
-func (w *changeWork) modelStep(ctx context.Context, note string, frames ...agentwire.Frame) error {
-	if err := w.sources.passOnFrames(frames...); err != nil {
-		return err
-	}
-	body, err := w.sources.take()
-	if err != nil {
-		return err
-	}
-	w.step++
-	if _, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames}); refusal != nil {
-		return refusal
-	}
-	return nil
-}
-
 type goingTurn struct {
 	goingrun.EarlierTurn
 	Withheld bool
 }
 
-func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTurn, error) {
-	found, err := goingrun.EarlierTurns(ctx, w.a.S.Deps.Store.Pool, w.run.ID, login, goingEarlierTurns)
+func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
+	found, err := goingrun.EarlierTurns(ctx, a.S.Deps.Store.Pool, run, login, goingEarlierTurns)
 	if err != nil || len(found) == 0 {
 		return nil, err
-	}
-	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
-	if refusal != nil {
-		return nil, refusal
 	}
 	runs := make([]string, len(found))
 	for i, turn := range found {
 		runs[i] = turn.ID
 	}
-	sights, err := w.a.S.GoingRunSights(ctx, caller.Actor, runs)
+	sights, err := a.S.GoingRunSights(ctx, reader, runs)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +444,7 @@ func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTur
 		switch {
 		case turn.Reply == "":
 		case sight.Listed && !sight.Hidden:
-			w.sources.record(sight.madeFrom)
+			sources.record(sight.madeFrom)
 		default:
 			turn.Reply = ""
 			turns[i].Withheld = true

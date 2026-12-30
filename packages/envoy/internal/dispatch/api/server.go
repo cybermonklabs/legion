@@ -425,6 +425,8 @@ func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
 		ListenAgent:               s.listenAgentAtItsDirectory,
+		ListenPlanner:             s.listenPlannerAtItsDirectory,
+		PlansChanges:              s.PlansChanges,
 		ArmExit:                   s.NatsExit.Arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
@@ -438,9 +440,6 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
-		RunChangePlanner: func(ctx context.Context) {
-			s.Detached.Go(func() { s.RunChangePlanner(ctx) })
-		},
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
@@ -455,6 +454,13 @@ type Background struct {
 	Wait func()
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*core.AgentListener, error)
+	// ListenPlanner binds the private socket of the agent process that plans the command bar's
+	// runs: its claims carry what planning a run needs, and the server keeps what each run read
+	// (listenPlannerAtItsDirectory).
+	ListenPlanner func(runtime string) (*core.AgentListener, error)
+	// PlansChanges says that a decision model and a writing model are configured, so the process
+	// starts the agent that plans the command bar's runs.
+	PlansChanges func() bool
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -522,9 +528,6 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
-	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
-	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
-	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
