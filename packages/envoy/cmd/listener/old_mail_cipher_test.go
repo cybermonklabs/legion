@@ -367,7 +367,11 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 	noted := r.sendMail(t, senderToken, publishRoute, marshalled(t, map[string]any{
 		"topic": projectTopic, "source_session": sender, "message": "for PRIV's daemon",
 	}), "the message to PRIV's topic")
-	requireCipherSender(t, "the message stored on PRIV's topic", stored(projectTopic), noted, whole)
+	r.requireReceivedSender(t, "the message to PRIV's topic", member, stands[0].receive(t, 1)[0], noted, whole)
+	afterNote, _ := r.storeEvent(t, infraEvent)
+	for i, follower := range followers[1:] {
+		requireMarkerFirst(t, follower.id+" after the message to PRIV's topic", stands[i+1], afterNote)
+	}
 	handed := r.sendMail(t, senderToken, sendRoute, marshalled(t, map[string]any{
 		"target_session": stopped.SessionID, "source_session": sender, "message": "for PRIV's stopped agent",
 	}), "the message to PRIV's stopped agent")
