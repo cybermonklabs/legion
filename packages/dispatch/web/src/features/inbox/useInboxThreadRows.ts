@@ -1,4 +1,5 @@
 import {
+  hashKey,
   type QueryKey,
   useInfiniteQuery,
   useQueries,
@@ -21,7 +22,7 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { failedRead } from "../../api/query-client";
+import { failedRead, onReadEnd } from "../../api/query-client";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
@@ -123,9 +124,10 @@ interface ThreadOutcome {
 
 function useReadError(queryKey: QueryKey): Error | undefined {
   const client = useQueryClient();
+  const queryHash = hashKey(queryKey);
   const subscribe = useCallback(
-    (onChange: () => void) => client.getQueryCache().subscribe(onChange),
-    [client]
+    (onChange: () => void) => onReadEnd(client, queryHash, onChange),
+    [client, queryHash]
   );
   const error = useSyncExternalStore(subscribe, () => failedRead(client, queryKey)?.error);
   return error as Error | undefined;

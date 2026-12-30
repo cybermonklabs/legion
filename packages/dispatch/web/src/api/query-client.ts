@@ -385,6 +385,16 @@ export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead 
   return { error: query.state.error, nextPage: readsNextPage(query) };
 }
 
+export function onReadEnd(
+  client: QueryClient,
+  queryHash: string,
+  listener: () => void
+): () => void {
+  return client.getQueryCache().subscribe((event) => {
+    if (event.query.queryHash === queryHash && answersAFetch(event)) listener();
+  });
+}
+
 const waitingForPaused = new WeakSet<QueryClient>();
 
 export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T {
