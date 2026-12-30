@@ -90,6 +90,22 @@ func withCI(text string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
 }
 
+// withCI hashes each fixture workflow with gitBlobSHA, the function the audit checks the
+// recorded SHA with, so the fixtures alone cannot catch a wrong hash. These values are what
+// `git hash-object --stdin` printed for each text.
+func TestGitBlobSHAMatchesGit(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"":                       "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+		"hello\n":                "ce013625030ba8dba906f756967f9e9ca394464a",
+		"on:\n  pull_request:\n": "18863022c3efb8a7e4a742cdf8ab6a4c99d65688",
+	} {
+		if got := gitBlobSHA(text); got != want {
+			t.Errorf("gitBlobSHA(%q) = %s, want %s", text, got, want)
+		}
+	}
+}
+
 // withCIJobSteps replaces the ci job's steps with one step, keeping the fixture's triggers and
 // runner, so a case says only what shape of step the audit is being shown.
 func withCIJobSteps(step string) func(*requiredSetRecord) {
@@ -554,6 +570,69 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 			record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			withCI(strings.Replace(workflow, tc.old, tc.replacement, 1))(&record)
 			code, output := runRequiredSet(t, record, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, output)
+		})
+	}
+}
+
+// The partitioned layout needs a CI job apart from its two helpers: a configured CI job key that
+// names a helper must not let the helper stand in for the join job that emits the check.
+func TestRequiredSetCIJobIsNotAPackageHelper(t *testing.T) {
+	t.Parallel()
+	const helpers = `  prepare-packages:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection
+    runs-on: ubuntu-24.04
+    steps: [{run: 'prepare'}]
+  package-part:
+    needs: prepare-packages
+    if: github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.prepare-packages.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    steps: [{run: 'test'}]
+`
+	const triggers = `on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: ['automation/merge-bot/**']
+jobs:
+`
+	const join = `  validate:
+    name: ` + readyCI + `
+    needs: [prepare-packages, package-part]
+    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    steps: [{run: 'test'}]
+`
+	const lone = `  package-part:
+    name: ci
+    runs-on: ubuntu-24.04
+    steps: [{run: 'test'}]
+`
+	for _, tc := range []struct {
+		name, job, jobs string
+		code            int
+		fault           string
+	}{
+		{"ci job is the prepare helper", "prepare-packages", helpers, 1, `job "prepare-packages" cannot be both the CI job and a package helper`},
+		{"ci job is the part helper", "package-part", helpers, 1, `job "package-part" cannot be both the CI job and a package helper`},
+		{"separate join job", "validate", join + helpers, 0, "PASS: required-set"},
+		{"missing join job", "validate", helpers, 1, "has no job validate"},
+		{"single job named like a helper", "package-part", lone, 0, "PASS: required-set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(triggers + tc.jobs)(&record)
+			record.Target = &requiredSetTarget{
+				RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
+				CIAppID: githubActionsAppID, MergeBotAppID: legionAppID,
+				CIJob: tc.job, CICheck: "ci", MergeBotCheck: "merge-bot", RefPrefix: "automation/merge-bot/",
+			}
+			code, output := replayRequiredSet(t, record, nil)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, output)
 		})
 	}
