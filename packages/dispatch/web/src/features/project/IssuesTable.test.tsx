@@ -3322,7 +3322,7 @@ test.each(sortedPicks)(
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
-      await user.keyboard("{Enter}");
+      if (picked === "Unset") await user.keyboard("{Enter}");
       const level = picked === "Unset" ? null : 3;
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
       rows[0] = issue("CORE-1", level === null ? {} : { priority: level });

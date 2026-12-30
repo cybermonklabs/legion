@@ -1929,7 +1929,7 @@ test.each(lanePicks)(
       act(() => trigger.focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
-      await user.keyboard("{Enter}");
+      if (picked === "Unset") await user.keyboard("{Enter}");
       expect(patchIssue).toHaveBeenCalledWith(
         "CORE-1",
         { priority: unset ? null : 3 },
