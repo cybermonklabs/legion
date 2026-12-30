@@ -250,17 +250,18 @@ func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 }
 
 // A restart that finds another process's consumer in the place of the lost one still tells the relay
-// what the lost one had delivered, whether it keeps the found one or replaces it. Control: a restart
-// that forgets the consumer it read first leaves the relay at the found one's position. The start's
-// PriorDelivered, which the relay's pull waits by, stays what the found consumer had delivered.
+// what the lost one had delivered, whether it keeps the found one or makes its own because the found
+// one goes too. Control: a restart that forgets the consumer it read first leaves the relay at the
+// found one's position. The start's PriorDelivered, which the relay's pull waits by, stays what the
+// found consumer had delivered.
 func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		replaces bool
+		name  string
+		makes bool
 	}{
 		{"the restart keeps the other process's consumer", false},
-		{"the restart replaces the other process's consumer", true},
+		{"the other process's consumer goes too, and the restart makes its own", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -272,12 +273,11 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 			var found *jetstream.ConsumerInfo
 			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
 			consumers.SetRequeueHold(func(ctx context.Context) error {
-				as := *gone
-				if row.replaces {
-					as.Config.FilterSubjects = append(slices.Clone(as.Config.FilterSubjects), "notifications.github.example.repository.pr.1")
+				if found != nil {
+					return nil
 				}
-				r.makesElsewhere(t, &as, 0)
-				if row.replaces {
+				r.makesElsewhere(t, gone, 0)
+				if row.makes {
 					if _, err := r.harness.client.Connection().RequestWithContext(ctx, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+gone.Name, []byte(`{"batch":1}`)); err != nil {
 						t.Errorf("take the other process's first message with no answer: %v", err)
 					}
@@ -288,8 +288,8 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 			next := r.restart(t)
 			consumers.SetRequeueFault(nil)
 			consumers.SetRequeueHold(nil)
-			if next.pull == nil || found == nil || next.start.Created != row.replaces || r.info(t).Created.Equal(found.Created) == row.replaces || found.Delivered.Stream >= lost {
-				t.Fatalf("the plant did not take: the restart = %+v, the other process's consumer %+v, want it at a position below %d and replaced: %t", next, found, lost, row.replaces)
+			if next.pull == nil || found == nil || next.start.Created != row.makes || r.info(t).Created.Equal(found.Created) == row.makes || found.Delivered.Stream >= lost {
+				t.Fatalf("the plant did not take: the restart = %+v, the other process's consumer %+v, want it at a position below %d and gone too: %t", next, found, lost, row.makes)
 			}
 			if view, _ := r.relayOf(landedCreateSession); view.priorDelivered != lost {
 				t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d, what the lost consumer had delivered", view.priorDelivered, lost)
@@ -299,6 +299,37 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 			}
 		})
 	}
+}
+
+// A restart that finds another process's consumer and deletes it itself does not say whether the
+// session has one, so a session that the gauge counts stays counted while the create is refused.
+// Control: a restart whose last look is the consumer it found takes the session off the gauge.
+func TestARestartThatDeletesTheFoundConsumerLeavesTheSessionCounted(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	r.leavesMessage(t)
+	gone, consumers := r.info(t), r.deps.consumers.consumers
+	missing := seriesValue(t, r.met, consumerMissingMetric)
+	consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+	consumers.SetCreateFault(func(string) error { return errCreateRefused })
+	if first := r.restart(t); first.pull != nil || first.outcome != relayRetry {
+		t.Fatalf("the plant did not take: the restart whose create is refused = %+v", first)
+	}
+	consumers.SetRequeueFault(nil)
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: missing + 1})
+	r.makesElsewhere(t, gone, 0)
+	r.holdsMessage(t)
+	name := r.info(t).Name
+	failed := r.restart(t)
+	if _, err := r.harness.client.JS().ConsumerInfo(bus.Stream, name); failed.pull != nil || failed.outcome != relayRetry || !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("the plant did not take: the restart = %+v, and the read of the consumer says %v, want a retry and no consumer", failed, err)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: missing + 1})
+	consumers.SetCreateFault(nil)
+	if next := r.restart(t); next.pull == nil {
+		t.Fatalf("the restart whose create is taken = %+v, want a pull", next)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
 }
 
 // A session whose consumer is gone and whose creates the server refuses has none until a create is
