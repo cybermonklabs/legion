@@ -1,11 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +25,6 @@ type closeAnswers struct {
 	runs       map[ciHeadKey]ciListing
 	refreshed  map[mergeRow]bool
 	pulls      map[[2]string]commitPullsAnswer
-	predicates map[[2]string]predicateAnswer
 	holds      map[[3]string]delivery.HoldAnswer
 	defaults   map[string]defaultBranchAnswer
 	branches   map[[3]string]*delivery.BranchComparison
@@ -72,18 +73,6 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 	}
 	(*answers)[key] = answer
 	return answer
-}
-
-func (r *closeRequest) keepPredicate(repo, sha string, answer predicateAnswer) predicateAnswer {
-	return keepAnswer(&r.predicates, [2]string{strings.ToLower(repo), sha}, answer)
-}
-
-func (r *closeRequest) predicateOf(repo, sha string) (predicateAnswer, bool) {
-	if r == nil {
-		return predicateAnswer{}, false
-	}
-	answer, held := r.predicates[[2]string{strings.ToLower(repo), sha}]
-	return answer, held
 }
 
 func (r *closeRequest) keepPulls(repo, sha string, answer commitPullsAnswer) {
@@ -149,8 +138,12 @@ type ciSource struct {
 	request  *closeRequest
 	evidence cievents.Reader
 	records  delivery.CIRecords
-	stored   bool
+	asked    *closeKeySet
 	requests bool
+	view     *closeCI
+	remote   *closeRemote
+	misses   *closeMisses
+	pending  missedCI
 	missed   bool
 }
 
@@ -158,18 +151,31 @@ func (s *server) ciSourceOf(q queryer, request *closeRequest) *ciSource {
 	return &ciSource{q: q, request: request, evidence: s.deps.ciEvidence(), records: s.deps.CIRecords}
 }
 
+func (c *ciSource) captured() bool {
+	return c.view != nil
+}
+
 func (c *ciSource) miss() error {
+	if !c.missed && c.misses != nil {
+		c.misses.ci = append(c.misses.ci, c.pending)
+	}
 	c.missed = true
 	return errCloseFactMissing
 }
 
 func (c *ciSource) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	key := ciHeadKeyOf(repo, sha)
+	if c.view != nil {
+		head, held := c.view.records.Head(key.repo, key.commit)
+		if !held {
+			c.misses.keys.ciHead(key)
+			return cievents.Head{}, errCloseFactMissing
+		}
+		return head, nil
+	}
+	c.asked.ciHead(key)
 	if read, held := c.request.events[key]; held {
 		return read.head, read.err
-	}
-	if c.stored {
-		return cievents.Head{}, c.miss()
 	}
 	var read ciEventsRead
 	read.head, read.err = c.evidence.Read(ctx, repo, sha)
@@ -178,7 +184,7 @@ func (c *ciSource) Read(ctx context.Context, repo, sha string) (cievents.Head, e
 }
 
 func (c *ciSource) recordReader() delivery.CIRecords {
-	if c.records == nil {
+	if c.view != nil && !c.view.bucket || c.view == nil && c.records == nil {
 		return nil
 	}
 	return c
@@ -186,14 +192,101 @@ func (c *ciSource) recordReader() delivery.CIRecords {
 
 func (c *ciSource) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	key := ciRecordKey{repo: strings.ToLower(owner + "/" + repo), sha: sha, number: number}
-	if answer, held := c.request.records[key]; held {
+	if c.view != nil {
+		answer, held := c.remote.records[key]
+		if !held {
+			return cistore.State{}, false, c.miss()
+		}
 		return answer.state, answer.held, answer.err
 	}
-	if c.stored {
-		return cistore.State{}, false, c.miss()
+	if answer, held := c.request.records[key]; held {
+		return answer.state, answer.held, answer.err
 	}
 	var answer ciRecordAnswer
 	answer.state, answer.held, answer.err = c.records.Head(ctx, owner, repo, number, sha)
 	keepAnswer(&c.request.records, key, answer)
 	return answer.state, answer.held, answer.err
+}
+
+func (c *ciSource) listing(key ciHeadKey) (ciListing, bool) {
+	if c.view != nil {
+		listing, held := c.remote.runs[key]
+		return listing, held
+	}
+	listing, held := c.request.runs[key]
+	return listing, held
+}
+
+func (c *ciSource) lineWordsAndServing(ctx context.Context, s *server) (lineWords, bool, error) {
+	if c.view != nil {
+		return c.view.words, c.view.event, nil
+	}
+	return s.readLineWordsAndCIServing(ctx, c.q)
+}
+
+func (c *ciSource) checkMaps(ctx context.Context, repos []string) (map[string]cichecks.Map, error) {
+	if c.view == nil {
+		for _, repo := range repos {
+			c.asked.ciRepo(repo)
+		}
+		return cichecks.ReadHeads(ctx, c.q, repos)
+	}
+	held := make(map[string]cichecks.Map, len(repos))
+	for _, repo := range repos {
+		key := strings.ToLower(repo)
+		if !c.view.mapRepos[key] {
+			c.misses.keys.ciRepo(key)
+			return nil, errCloseFactMissing
+		}
+		if read, mapped := c.view.maps[key]; mapped {
+			held[key] = read
+		}
+	}
+	return held, nil
+}
+
+func (c *ciSource) subjects(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+	pulls := checkStateOpenPulls(heads)
+	if c.view == nil {
+		for _, pull := range pulls {
+			c.asked.ciPull(pull)
+		}
+		formers, err := readFormerHeads(ctx, c.q, pulls)
+		if err != nil {
+			return nil, err
+		}
+		return checkStateSubjectsOf(heads, formers), nil
+	}
+	var formers []checkStateFormer
+	for _, pull := range pulls {
+		held, read := c.view.formers[pull]
+		if !read {
+			c.misses.keys.ciPull(pull)
+			return nil, errCloseFactMissing
+		}
+		formers = append(formers, held...)
+	}
+	slices.SortStableFunc(formers, func(a, b checkStateFormer) int {
+		return cmp.Or(strings.Compare(a.pull.repo, b.pull.repo), cmp.Compare(a.pull.number, b.pull.number), strings.Compare(a.head, b.head))
+	})
+	return checkStateSubjectsOf(heads, formers), nil
+}
+
+func (c *ciSource) fallbackMarks(ctx context.Context, asks []ciFallbackAsk) (map[ciFallbackAsk][]ciFallbackMark, error) {
+	if c.view == nil {
+		for _, ask := range asks {
+			c.asked.ciAsk(ask)
+		}
+		return readFallbackMarks(ctx, c.q, asks)
+	}
+	marks := make(map[ciFallbackAsk][]ciFallbackMark, len(asks))
+	for _, ask := range asks {
+		held, read := c.view.marks[ask]
+		if !read {
+			c.misses.keys.ciAsk(ask)
+			return nil, errCloseFactMissing
+		}
+		marks[ask] = held
+	}
+	return marks, nil
 }

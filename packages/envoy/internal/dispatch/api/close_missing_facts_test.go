@@ -222,61 +222,99 @@ func (r *closeFailingRecords) Head(ctx context.Context, owner, repo, number, sha
 func TestAnEarlierListenerRecordErrorHidesNoLaterMiss(t *testing.T) {
 	t.Parallel()
 	const head = "4b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
-	for _, path := range closeRequestPaths {
-		t.Run(path.name, func(t *testing.T) {
-			t.Parallel()
-			runs := newCheckRunsFake()
-			runs.record = newListenerCIRig(t)
-			handler, database, served := closeCheckRunsServed(t, runs.serve, runs.record)
-			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An earlier record error beside a later miss").Key
-			other := createOutcomeIssue(t, handler, "CLOSE", "The issue #12 belongs to while the close reads")
-			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
-			writeHead(t, database, closeCheckRepo, 11, head, "merged", issue)
-			writeHead(t, database, closeCheckRepo, 12, head, "merged", issue)
-			seedExec(t, database, "#11 comes first at the head", `
-				update pull_request_heads set checked_at = now() - interval '1 hour', event_at = now() - interval '1 hour'
-				where repo = $1 and number = 12
-			`, closeCheckRepo)
-			runs.set(head, completedRun(20, ciCheckRun, "success"))
-			foldListenerCIWorkflowRun(t, runs.record, closeCheckRepo, 12, head, ciWorkflowRun{
-				suite: 20, path: ciWorkflowPath, event: "workflow_dispatch", runID: 20, attempt: 1, startedAt: ciSuiteStartedAt,
-			})
-			read := readResults(t, handler, issue)
-			if stands := checkOf(t, read, "k1").PassStands; stands.Answer == model.PassStandsYes {
-				t.Fatalf("before the close k1 stands %+v, want no pass from a workflow_dispatch run", stands)
-			}
-			records := &closeFailingRecords{CIRecords: served.deps.CIRecords, number: "11"}
-			records.armed.Store(true)
-			served.deps.CIRecords = records
-			move := func(to string) {
-				seedExec(t, database, "credit #12 to "+to, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
-					closeCheckRepo, 12, to)
-			}
-			var reads, confirmations atomic.Int64
-			served.deps.Docs = closeRequestDocs{API: served.deps.Docs, read: func(artifact string) {
-				if artifact == read.VerificationArtifactID && reads.Add(1) == 1 {
-					move(other)
+	for _, row := range []struct {
+		name      string
+		otherPass bool
+	}{
+		{name: "actions_only"},
+		{name: "another_app_passes", otherPass: true},
+	} {
+		for _, path := range closeRequestPaths {
+			t.Run(row.name+"/"+path.name, func(t *testing.T) {
+				t.Parallel()
+				runs := newCheckRunsFake()
+				runs.record = newListenerCIRig(t)
+				handler, database, served := closeCheckRunsServed(t, runs.serve, runs.record)
+				issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An earlier record error beside a later miss").Key
+				other := createOutcomeIssue(t, handler, "CLOSE", "The issue #12 belongs to while the close reads")
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+				writeHead(t, database, closeCheckRepo, 11, head, "merged", issue)
+				writeHead(t, database, closeCheckRepo, 12, head, "merged", issue)
+				seedExec(t, database, "#11 comes first at the head", `
+					update pull_request_heads set checked_at = now() - interval '1 hour', event_at = now() - interval '1 hour'
+					where repo = $1 and number = 12
+				`, closeCheckRepo)
+				listed := []map[string]any{completedRun(20, ciCheckRun, "success")}
+				if row.otherPass {
+					otherRun := completedRun(21, ciCheckRun, "success")
+					otherRun["app"] = map[string]any{"id": 57789, "slug": "another-app"}
+					listed = append(listed, otherRun)
+					recordListenerCIRuns(t, runs.record, closeCheckRepo, 12, head, listed)
+					storeCIChecksMap(t, database, closeCheckRepo, ciMapCommit, nil, map[string]int64{ciCheckRun: 57789}, nil)
 				}
-			}}
-			served.closeConfirming = func(context.Context, string) func() {
-				if confirmations.Add(1) == 1 {
-					move(issue)
+				runs.set(head, listed...)
+				foldListenerCIWorkflowRun(t, runs.record, closeCheckRepo, 12, head, ciWorkflowRun{
+					suite: 20, path: ciWorkflowPath, event: "workflow_dispatch", runID: 20, attempt: 1, startedAt: ciSuiteStartedAt,
+				})
+				read := readResults(t, handler, issue)
+				stands := checkOf(t, read, "k1").PassStands
+				if row.otherPass {
+					if stands.Answer != model.PassStandsYes {
+						t.Fatalf("before the close k1 stands %+v, want App 57789's pass beside Actions", stands)
+					}
+				} else if stands.Answer == model.PassStandsYes {
+					t.Fatalf("before the close k1 stands %+v, want no pass from a workflow_dispatch run", stands)
 				}
-				return nil
-			}
+				if row.otherPass {
+					check := checkOf(t, read, "k1")
+					if check.CI == nil || check.CI.Result != "ci-run:21" || len(check.Results) != 1 ||
+						check.Results[0].Actor.ID != "another-app" {
+						t.Fatalf("before the close k1 reads CI %+v with results %+v, want App 57789's run 21", check.CI, check.Results)
+					}
+				}
+				records := &closeFailingRecords{CIRecords: served.deps.CIRecords, number: "11"}
+				records.armed.Store(true)
+				served.deps.CIRecords = records
+				move := func(to string) {
+					seedExec(t, database, "credit #12 to "+to, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
+						closeCheckRepo, 12, to)
+				}
+				var reads, confirmations atomic.Int64
+				served.deps.Docs = closeRequestDocs{API: served.deps.Docs, read: func(artifact string) {
+					if artifact == read.VerificationArtifactID && reads.Add(1) == 1 {
+						move(other)
+					}
+				}}
+				served.closeConfirming = func(context.Context, string) func() {
+					if confirmations.Add(1) == 1 {
+						move(issue)
+					}
+					return nil
+				}
 
-			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, closeCheckNotPassing, "k1 (no")
-			if records.armed.Load() {
-				t.Error("#11's record never failed to read")
-			}
-			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
-				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stored run missed #12's record", got, confirmations.Load())
-			}
-		})
+				before := runs.reads(head)
+				answer := closeRequestClose(t, handler, issue, path.statusChange)
+				if row.otherPass {
+					requireTaken(t, "close with App 57789's passing alternative", answer, http.StatusOK)
+					closeCheckStatus(t, database, issue, "done", true)
+				} else {
+					closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (no")
+				}
+				if records.armed.Load() {
+					t.Error("#11's record never failed to read")
+				}
+				if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
+					t.Errorf("the close read %d times and confirmed %d times, want a read again after the stored run missed #12's record", got, confirmations.Load())
+				}
+				if got := runs.reads(head) - before; got != 1 {
+					t.Errorf("the close listed %s@%s %d times, want once across its rereads", closeCheckRepo, head, got)
+				}
+			})
+		}
 	}
 }
 
-func closeLinkedLandingsRig(landings int) func(t *testing.T, path closePath) closeRig {
+func closeLinkedLandingsRig(landings int, stored bool) func(t *testing.T, path closePath) closeRig {
 	return func(t *testing.T, _ closePath) closeRig {
 		const (
 			ownHead  = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
@@ -320,11 +358,16 @@ func closeLinkedLandingsRig(landings int) func(t *testing.T, path closePath) clo
 			seedExec(t, rig.database, "the landing comes from the side branch", `
 				update pull_request_heads set head_ref = $3 where repo = $1 and number = $2
 			`, linked[n], 200+n, side)
+			if stored {
+				writeBranchAnswer(t, rig.database, linked[n], "main", sideMerge(n), true)
+				writeBranchAnswer(t, rig.database, linked[n], "main", landingMerge(n), true)
+				closeHolds(t, rig.database, linked[n], sideMerge(n), landingMerge(n), true)
+			}
 		})
 		taken := rig.readsYesAfterATakenClose().check
 		rig.check = func(t *testing.T, path closePath, answer *httptest.ResponseRecorder) {
 			taken(t, path, answer)
-			if path != closeByDryRun && int(landed.Load()) != landings {
+			if !stored && path != closeByDryRun && int(landed.Load()) != landings {
 				t.Errorf("the close on the %s reached %d landings, want %d", path, landed.Load(), landings)
 			}
 		}
@@ -335,8 +378,8 @@ func closeLinkedLandingsRig(landings int) func(t *testing.T, path closePath) clo
 func TestLinkedLandingsAtEachConfirmationEndInARetryOnlyWhileTheyRace(t *testing.T) {
 	t.Parallel()
 	runCloseCases(t, []closeCase{
-		{name: "three_landings", want: byPath(closeChanged.inEveryAttempt(), closeTaken.confirmedIn(5), closeTaken), build: closeLinkedLandingsRig(3)},
-		{name: "one_landing", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeLinkedLandingsRig(1)},
+		{name: "three_landings", want: byPath(closeChanged.inEveryAttempt(), closeTaken.confirmedIn(5), closeTaken), build: closeLinkedLandingsRig(3, false)},
+		{name: "one_landing", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeLinkedLandingsRig(1, false)},
 	})
 }
 
@@ -364,58 +407,53 @@ func TestAStoredDecisionTakesWhatItsRequestLearnedAndMissesTheRest(t *testing.T)
 	var asked closeKeySet
 	asked.merge(closeCheckRepo, 1)
 	asked.merge(closeCheckRepo, 2)
-	stored := func(copies closeCopies) *storedFacts {
-		if copies.request == nil {
-			copies.request = &closeRequest{closeAnswers: &closeAnswers{}}
-		}
-		return newStoredFacts(issue, facts, asked, &copies, now)
+	stored := func(remote closeRemote) *viewFacts {
+		view := &closeView{closeStatement: closeStatement{snapshot: delivery.CloseSnapshot{Stored: facts}}, asked: asked}
+		return view.factsOf(issue, false, false, &remote, nil, now)
 	}
 	ctx := t.Context()
 	for _, row := range []struct {
 		name   string
-		copies closeCopies
-		answer func(f *storedFacts) string
+		remote closeRemote
+		answer func(f *viewFacts) string
 		want   string
 		misses int
 	}{
-		{"an expired branch answer the request learned nothing of", closeCopies{},
-			func(f *storedFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 1},
-		{"an expired branch answer whose fill failed", closeCopies{branches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}},
-			func(f *storedFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 0},
-		{"an expired branch answer the fill learned", closeCopies{branches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchCarries}},
-			func(f *storedFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchCarries.String(), 0},
-		{"a fresh branch answer beside another the fill learned", closeCopies{branches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchCarries}},
-			func(f *storedFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "fresh").String() }, delivery.BranchDoesNotCarry.String(), 0},
-		{"a stored ancestry answer beside a failed ask", closeCopies{holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.HoldUnknown}},
-			func(f *storedFacts) string { return f.Holds(ctx, closeCheckRepo, "stored", merge).String() }, delivery.Holds.String(), 0},
-		{"a lacking ancestry answer the request failed to ask", closeCopies{holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.HoldUnknown}},
-			func(f *storedFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 0},
-		{"a lacking ancestry answer the request never asked", closeCopies{},
-			func(f *storedFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 1},
-		{"a merged row with no merge commit the request never refreshed", closeCopies{},
-			func(f *storedFacts) string {
+		{"an expired branch answer the request learned nothing of", closeRemote{},
+			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 1},
+		{"an expired branch answer whose fill failed", closeRemote{failedBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}},
+			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 0},
+		{"a fresh branch answer beside a failed lookup", closeRemote{failedBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchUnknown}},
+			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "fresh").String() }, delivery.BranchDoesNotCarry.String(), 0},
+		{"a stored ancestry answer beside a failed ask", closeRemote{holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.HoldUnknown}},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "stored", merge).String() }, delivery.Holds.String(), 0},
+		{"a lacking ancestry answer the request failed to ask", closeRemote{holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.HoldUnknown}},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 0},
+		{"a lacking ancestry answer the request never asked", closeRemote{},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 1},
+		{"a merged row with no merge commit the request never refreshed", closeRemote{},
+			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
 			}, "", 1},
-		{"a merged row with no merge commit the request refreshed",
-			closeCopies{request: &closeRequest{closeAnswers: &closeAnswers{refreshed: map[mergeRow]bool{mergeRowOf(closeCheckRepo, 1): true}}}},
-			func(f *storedFacts) string {
+		{"a merged row with no merge commit the request refreshed", closeRemote{refreshed: map[mergeRow]bool{mergeRowOf(closeCheckRepo, 1): true}},
+			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
 			}, "", 0},
-		{"a whole merged row", closeCopies{},
-			func(f *storedFacts) string {
+		{"a whole merged row", closeRemote{},
+			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 2)
 				return learned.pull.MergeCommitSHA
 			}, merge, 0},
-		{"a merged row with no merge commit in the view a write proposes", closeCopies{},
-			func(f *storedFacts) string {
+		{"a merged row with no merge commit in the view a write proposes", closeRemote{},
+			func(f *viewFacts) string {
 				f.proposed = true
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
-			}, "", 0},
+			}, "", 1},
 	} {
-		f := stored(row.copies)
+		f := stored(row.remote)
 		got := row.answer(f)
 		if missed := len(f.misses.branches) + len(f.misses.holds) + len(f.misses.merged) + f.misses.keys.size(); got != row.want || missed != row.misses {
 			t.Errorf("%s: answered %q with %d misses (%+v), want %q with %d", row.name, got, missed, f.misses, row.want, row.misses)

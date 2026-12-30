@@ -253,7 +253,8 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			reads := closeRequestLiveReads(served)
 
-			requireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+			closeCheckStatus(t, database, issue, "triage", false)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
@@ -728,15 +729,18 @@ func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
 	options.ciRecords, options.stagedCI = &listenerBridgeFixture{}, true
 	_, _, _, served := newRegisteredTestServer(t, options)
-	request := closeRequestOf(t.Context())
-	request.records = map[ciRecordKey]ciRecordAnswer{
+	remote := &closeRemote{records: map[ciRecordKey]ciRecordAnswer{
 		{repo: closeCheckRepo, sha: headCommit, number: "70"}: {state: settledBridgeFixture(""), held: true},
-	}
-	source := served.ciSourceOf(served.deps.Store.Pool, request)
-	source.stored = true
+	}}
 	repo, moved := closeCheckRepo, false
 	absent := displaymodel.CheckBlock{IssueKey: "CLOSE-1", ArtifactID: "00000000-0000-4000-8000-0000000000a1", BlockID: "fixture",
 		Results: []displaymodel.CheckResult{{ID: "absent", Verdict: "pass", CIAbsent: true, CommitRepo: &repo, CommitSHA: headCommit, CheckWordsMoved: &moved}}}
+	var misses closeMisses
+	source := &ciSource{view: &closeCI{bucket: true,
+		formers:  map[checkStateOpenPull][]checkStateFormer{{repo: closeCheckRepo, number: 70, rowRepo: closeCheckRepo}: nil},
+		mapRepos: map[string]bool{closeCheckRepo: true},
+		marks:    map[ciFallbackAsk][]ciFallbackMark{{key: ciSupersessionKey{absent.ArtifactID, absent.BlockID, closeCheckRepo, headCommit}}: nil},
+	}, remote: remote, misses: &misses}
 	ordinary := displaymodel.CheckBlock{IssueKey: "CLOSE-1", ArtifactID: "00000000-0000-4000-8000-0000000000a1", BlockID: "ordinary"}
 	head := delivery.NewestHead{Repo: closeCheckRepo, Number: 70, HeadSHA: headCommit}
 	proved := []provedCI{

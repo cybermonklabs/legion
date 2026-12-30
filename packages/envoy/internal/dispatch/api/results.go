@@ -968,9 +968,13 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 	return err
 }
 
-var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
-	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
-		and ($2 = '' or slug = $2)` + roleHolderFirst
+var verificationDocumentQuery = verificationDocumentSQL(docs.ArtifactColumns, "$1", "$2")
+
+func verificationDocumentSQL(columns, issue, slug string) string {
+	return `select ` + columns +
+		roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, issue, model.ArtifactRoleVerification) + `
+		and (` + slug + ` = '' or slug = ` + slug + `)` + roleHolderFirst
+}
 
 var verificationDocumentQueryAtCut = `
 		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `

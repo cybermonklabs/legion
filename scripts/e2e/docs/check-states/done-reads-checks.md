@@ -66,8 +66,9 @@ The listed assertion must fail; a setup failure or a failure only in another row
 - `failing-check` / `failing-check-refusal`: In `readCloseChecks`, set `read.refusal` to nil right after `closeChecksRefusal` assigns it.
   P's close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the stored decision refuses to confirm a close whose checks do not all answer yes in each of the status change's four windows.
 
-- `no-merge` / `no-merge-accepted`: In `closeCheckBasisOf`, skip the early return when `hasMergedCloseHead` is false.
-  The issue with only an open pull request is refused despite having no merge.
+- `no-merge` / `no-merge-accepted`: In `hasMergedCloseHead`, return `len(heads) > 0`, treating an open head as merged.
+  Keep #75 open and its failing result unchanged.
+  The close is wrongly refused instead of returning 200.
 
 - `all-pass` / `all-pass-accepted`: Return the 409 `ISSUE_CHECKS_NOT_PASSING` error instead of success when the computed list of non-passing checks is empty, but keep the no-merge return.
   A close with all passes is refused.
