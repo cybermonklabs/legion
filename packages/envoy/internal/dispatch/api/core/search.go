@@ -1730,13 +1730,13 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			}
 		}
 	}
-	parameters.noteShape(ctx, shape)
 	var words json.RawMessage
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
 		if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
 	}
+	parameters.noteShape(ctx, shape)
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startBM25()
 		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
@@ -1757,9 +1757,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
-		if parameters.Versions != nil {
-			bound, deadline = bound+keywordBound, deadline.Add(keywordBound)
-		}
+		_ = keywordBound
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
