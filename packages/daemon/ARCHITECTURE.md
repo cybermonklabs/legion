@@ -496,6 +496,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Each Go write of a session's row also writes the row of its id and the references of its blobs, by the rules of Oh My Pi's store and in the same transaction, where the database holds those tables (`keys` in `internal/ompsessions/ompsessions.go`).
   Oh My Pi and Legion find a session by the first, and Oh My Pi keeps a blob by the second.
+  The references name every blob that the content names, also one that the blob table does not hold.
+  Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
+  The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
 
 ### Credentials, the controller and prompts
 
