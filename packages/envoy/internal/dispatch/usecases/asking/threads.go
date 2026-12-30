@@ -97,7 +97,14 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		viewer := shown.Viewer
+		if first, held := ctx.Value(firstViewerKey{}).(**model.Viewer); held {
+			if *first == nil {
+				*first = viewer
+			}
+			viewer = *first
+		}
+		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -179,6 +186,7 @@ func againWithoutRefusedRoutes(ctx context.Context, read func(withoutRoutes bool
 // that all it answers is of one time.
 func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoutes bool) (Shown, error)) (Shown, error) {
 	var shown Shown
+	ctx = context.WithValue(ctx, firstViewerKey{}, new(*model.Viewer))
 	err := againWithoutRefusedRoutes(ctx, func(withoutRoutes bool) error {
 		return a.Reads.Snapshot(ctx, func(tx store.Tx) error {
 			var err error
@@ -191,6 +199,8 @@ func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoute
 	}
 	return shown, err
 }
+
+type firstViewerKey struct{}
 
 // Completing says how the replies to asks are completed.
 type Completing struct {
