@@ -94,7 +94,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
         state: "landed",
       });
     });
-  const { again, mutate, owns, stopped } = useKeyedWrite<TData, P, TContext>({
+  const { again, anewAfter, mutate, owns, stopped } = useKeyedWrite<TData, P, TContext>({
     ...options,
     onError: (error, press, result, context) => {
       options.onError?.(error, press, result, context);
@@ -152,13 +152,13 @@ export function useAskWrites<TData, P, TContext = unknown>(
       retry: (askId: string) => {
         const entry = newest.get(askId);
         if (entry?.state !== "failed") return;
-        const { press } = entry;
+        const { failure, press } = entry;
         holdOut(press);
         const kept = stopped((variables) => variables === press);
-        if (kept === undefined || !again(kept)) mutate(press);
+        if (kept === undefined || !again(kept)) anewAfter(press, failure);
       },
     };
-  }, [again, askIdOf, forgetLanded, mutate, newest, owns, retries, stopped]);
+  }, [again, anewAfter, askIdOf, forgetLanded, mutate, newest, owns, retries, stopped]);
 }
 
 export const InAskRowContext = createContext(false);

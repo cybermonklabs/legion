@@ -216,6 +216,7 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly forgetUnanswered: () => void;
   readonly retry: () => void;
   readonly anew: (variables: TVariables) => void;
+  readonly anewAfter: (variables: TVariables, ending: unknown) => void;
   readonly stopped: (
     wanted: (variables: TVariables) => boolean
   ) => KeyedPress<TVariables> | undefined;
@@ -555,6 +556,11 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     (variables: TVariables) => makePress(newPress(variables, unseenBefore)),
     [makePress, newPress, unseenBefore]
   );
+  const anewAfter = useCallback(
+    (variables: TVariables, ending: unknown) =>
+      makePress(newPress(variables, unseenUnderANewKey(ending))),
+    [makePress, newPress]
+  );
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   const lateKey = newest?.key;
   const subjectWrites = useSubjectWrites<TData>({
@@ -585,6 +591,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ...subjectWrites,
     again,
     anew,
+    anewAfter,
     forgetUnanswered,
     method: newestMethod,
     mutate,
