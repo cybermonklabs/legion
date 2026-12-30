@@ -373,6 +373,70 @@ func TestLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
 	}
 }
 
+func TestOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
+	t.Parallel()
+	const name = "APP_KEY"
+	start := time.Now()
+	hardEnd := start.Add(time.Second)
+	fixed := clocktest.New(start)
+	m, _, _, _ := newAppFixture(t, name)
+	m.Clock = fixed
+	m.Persons.Persons = &podperson.Persons{Now: fixed.Now}
+	legacy := withLegacyOwnerDeadline(t.Context(), hardEnd)
+	stand := newGitHubStand(t, map[string]int64{"acme": 41})
+	stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensFailOnce})
+	waitingToRetry, continueRetry := make(chan struct{}), make(chan struct{})
+	retry := secrets.NewRetry(metrics.New())
+	retry.Sleep = func(ctx context.Context, _ time.Duration) error {
+		close(waitingToRetry)
+		select {
+		case <-continueRetry:
+			return nil
+		case <-t.Context().Done():
+			return ctx.Err()
+		}
+	}
+	app := secrets.GitHubApp{Base: stand.service.URL(), Retry: retry}
+	scope := &secrets.GitHubScope{Value: "token", Accounts: []string{"acme"}, Permissions: map[string]string{"metadata": "read"}}
+	request := secrets.MintRequest{Type: policy.TypeGitHubApp, Name: name, Source: name, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: scope}
+	key, ok := scopeKeyOf(request.Type, request.Source, request.Value, scope)
+	if !ok {
+		t.Fatal("the fixture's GitHub token does not use a shared scope")
+	}
+	type releaseResult struct {
+		value string
+		err   error
+	}
+	mint := func(ctx context.Context, result chan<- releaseResult) {
+		value, _, err := m.mintWith(ctx, app.Mint, name, request, scope, "1", true)
+		result <- releaseResult{value.Value, err}
+	}
+	old, ordinary := make(chan releaseResult, 1), make(chan releaseResult, 1)
+	go mint(legacy, old)
+	testwait.Receive(t, "the legacy mint to wait after its failed send", waitingToRetry)
+	go mint(t.Context(), ordinary)
+	testwait.Until(t, "the ordinary release to join the legacy scope mint", func() (int, bool) {
+		m.scopeTokens.mu.Lock()
+		defer m.scopeTokens.mu.Unlock()
+		if fill := m.scopeTokens.fills[key]; fill != nil {
+			return fill.waiters, fill.waiters == 1
+		}
+		return 0, false
+	})
+	fixed.Set(hardEnd)
+	close(continueRetry)
+	oldResult := testwait.Receive(t, "the legacy release to return", old)
+	ordinaryResult := testwait.Receive(t, "the ordinary release to return", ordinary)
+	var requests []string
+	for _, call := range stand.Calls() {
+		requests = append(requests, call.Method+" "+call.Path)
+	}
+	want := []string{"GET /app/installations", "POST /app/installations/41/access_tokens", "GET /app/installations", "POST /app/installations/41/access_tokens"}
+	if !slices.Equal(requests, want) || !errors.Is(oldResult.err, ErrGrantNotLive) || oldResult.value != "" || ordinaryResult.err != nil || ordinaryResult.value == "" {
+		t.Fatalf("provider requests %q, legacy has value %t and error %v, ordinary has value %t and error %v; want refused legacy and a new ordinary mint", requests, oldResult.value != "", oldResult.err, ordinaryResult.value != "", ordinaryResult.err)
+	}
+}
+
 // TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver: when a pod of a Legion claim ends while
 // another pod of the claim is live, the end hands what the ended pod held to the live one (enroll's
 // handOver), and passes over a live pod whose row another transaction holds. A release's last check
