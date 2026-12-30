@@ -22,6 +22,8 @@ var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
 func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.decisionTime }
 
+var AgentListenerEndForTest = (*AgentListener).end
+
 var AgentListenerHoldChangeForTest = (*AgentListener).holdChange
 
 var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
@@ -41,9 +43,15 @@ type ChangeWorkFieldsForTest struct {
 	Run agentwire.ClaimedRun
 }
 
+type ChangeWorkForTest = changeWork
+
 var ChangeWorkReadForTest = (*changeWork).read
 
 var ChangeWorkReplyForTest = (*changeWork).reply
+
+var ChangeWorkRequestForTest = (*changeWork).request
+
+var ChangeWorkRetriedForTest = (*changeWork).retried
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 

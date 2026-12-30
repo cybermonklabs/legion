@@ -574,14 +574,14 @@ func (s *Server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
 		return body
 	}
-	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
+	fresh, err := json.Marshal(s.ReplayedWriteRecipients(ctx, stored))
 	if err != nil {
 		return body
 	}
 	return slices.Concat(body[:start], fresh, body[end:])
 }
 
-func (s *Server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
+func (s *Server) ReplayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
 	recipients := s.WriteRecipients(ctx, stored.EventIDs)
 	if !stored.Known {
 		recipients.Known = false

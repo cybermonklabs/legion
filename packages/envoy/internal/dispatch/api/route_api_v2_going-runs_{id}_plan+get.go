@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-runs/{id}/plan", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightOwnForAPI,
-		Description: "Read the latest stored plan of the caller's run. A missing run, another person's run, an owned run with no plan, and a plan whose changes, or the values they replace, name an issue or a project the caller cannot see now, or whose run read one through a tool, return 404.",
+		Description: "Read the latest stored plan of the caller's run. A missing run, another person's run, an owned run with no plan, and a plan whose changes, or the values they replace, name an issue or a project the caller cannot see now, or whose run read one, return 404.",
 		Handler:     (&server{Server: s}).getGoingPlan, Resource: "plan", Kind: core.KindSingletonForAPI,
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingplan.Plan{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
 		IDs: &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -38,8 +39,26 @@ func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []str
 		named[at] = append(keys, others...)
 	}
 	hides := make([]bool, len(texts))
+	hidden, err := b.hiddenNames(ctx, issues, projects)
+	if err != nil || len(hidden) == 0 {
+		return hides, err
+	}
+	mentioned, err := b.mentionsRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hidden = slices.DeleteFunc(hidden, func(name string) bool { return slices.Contains(mentioned, name) })
+	for at, words := range texts {
+		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
+			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
+				func(key string) bool { return words == changeplan.Unfound(key) })
+	}
+	return hides, nil
+}
+
+func (b *PlanBackend) hiddenNames(ctx context.Context, issues, projects []string) ([]string, error) {
 	if len(issues) == 0 && len(projects) == 0 {
-		return hides, nil
+		return nil, nil
 	}
 	slices.Sort(issues)
 	slices.Sort(projects)
@@ -49,35 +68,109 @@ func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []str
 	if err != nil {
 		return nil, err
 	}
-	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	for at, words := range texts {
-		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
-			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
-				func(key string) bool { return words == changeplan.Unfound(key) })
-	}
-	return hides, nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
+
+const (
+	goingReadNames      = "read"
+	goingMentionedNames = "mentioned"
+)
 
 const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
 	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
-	join going_run_steps s on s.run_id = r.id and s.kind = $2
-	cross join lateral regexp_matches(coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', ''),
+	join going_run_steps s on s.run_id = r.id and (s.kind = $2 or s.body->>'` + goingReadNames + `' is not null)
+	cross join lateral regexp_matches(coalesce(s.body->>'` + goingReadNames + `', coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', '')),
 		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
+
+const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
+	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+	join going_run_steps s on s.run_id = r.id and s.body->>'` + goingMentionedNames + `' is not null
+	cross join lateral regexp_matches(s.body->>'` + goingMentionedNames + `', '(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
+	where this.id = $1::uuid`
+
+func goingNamesIn(text string) []string {
+	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func goingNamesSplit(names []string) (issues, projects []string) {
+	for _, name := range names {
+		if goingWordsKey.FindString(name) == name {
+			issues = append(issues, name)
+		} else {
+			projects = append(projects, name)
+		}
+	}
+	return issues, projects
+}
+
+func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []string, before ...model.Viewer) (seen, mentioned []string, err error) {
+	if len(names) == 0 {
+		return nil, nil, nil
+	}
+	issues, projects := goingNamesSplit(names)
+	after, err := s.ViewerOf(ctx, reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	visible := make(map[string]bool, len(names))
+	for _, viewer := range append(slices.Clone(before), after) {
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select i.key, not `+access.IssueKeyHiddenClause("i.key", "$3")+` from issues i where i.key = any($1::text[])
+		union all select p.key, `+access.ProjectClause("p.key", "$3")+` from projects p where p.key = any($2::text[])`,
+			issues, projects, access.VisibilityArgument(viewer))
+		if err != nil {
+			return nil, nil, err
+		}
+		var name string
+		var sees bool
+		if _, err := pgx.ForEachRow(rows, []any{&name, &sees}, func() error {
+			visible[name] = visible[name] || sees
+			return nil
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	for name, sees := range visible {
+		if sees {
+			seen = append(seen, name)
+		} else {
+			mentioned = append(mentioned, name)
+		}
+	}
+	slices.Sort(seen)
+	slices.Sort(mentioned)
+	return seen, mentioned, nil
+}
 
 func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {
 	var named string
 	if err := b.Q.QueryRow(ctx, goingRunInputNames, run, agentwire.StepTool).Scan(&named); err != nil {
 		return false, err
 	}
-	if named == "" {
-		return false, nil
+	issues, projects := goingNamesSplit(strings.Fields(named))
+	hidden, err := b.hiddenNames(ctx, issues, projects)
+	return len(hidden) != 0, err
+}
+
+func (b *PlanBackend) mentionsRead(ctx context.Context) ([]string, error) {
+	if b.Run == "" || b.mentionsKnown {
+		return b.mentions, nil
 	}
-	hides, err := b.NamesHidden(ctx, "", []string{named})
-	return err == nil && hides[0], err
+	hidden, err := b.InputsHidden(ctx, b.Run)
+	if err != nil {
+		return nil, err
+	}
+	if !hidden {
+		var named string
+		if err := b.Q.QueryRow(ctx, goingRunMentionedNames, b.Run).Scan(&named); err != nil {
+			return nil, err
+		}
+		b.mentions = strings.Fields(named)
+	}
+	b.mentionsKnown = true
+	return b.mentions, nil
 }
 
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
@@ -87,6 +180,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		}
 		return err
 	}
+	b.Run = plan.Run
 	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
 	if err != nil {
 		return err

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -43,6 +44,10 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
 	}
+	before, err := w.a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return false, err
+	}
 	answer := w.a.serveRead(ctx, caller, asked)
 	switch {
 	case ctx.Err() != nil:
@@ -52,10 +57,58 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
+	if err := w.noteRead(ctx, caller.Actor, before, path, query, answer.Body); err != nil {
+		return false, err
+	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
 	}
 	return true, nil
+}
+
+func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) error {
+	answered := goingNamesIn(string(answer))
+	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, append(goingNamesIn(query.Encode()), answered...), before)
+	if err != nil {
+		return err
+	}
+	mentioned = slices.DeleteFunc(mentioned, func(name string) bool {
+		_, found := slices.BinarySearch(answered, name)
+		return !found
+	})
+	w.reading.Lock()
+	defer w.reading.Unlock()
+	w.unkept = append(append(w.unkept, goingNamesIn(path)...), seen...)
+	w.unmentioned = append(w.unmentioned, mentioned...)
+	return nil
+}
+
+func (w *changeWork) keepReads(ctx context.Context) *agentwire.Error {
+	w.reading.Lock()
+	defer w.reading.Unlock()
+	if len(w.unkept) == 0 && len(w.unmentioned) == 0 {
+		return nil
+	}
+	names := map[string]string{goingReadNames: goingNamesList(w.unkept)}
+	if len(w.unmentioned) != 0 {
+		names[goingMentionedNames] = goingNamesList(w.unmentioned)
+	}
+	body, err := json.Marshal(names)
+	if err != nil {
+		return goingAgentFailed(agentwire.CallStep, err)
+	}
+	w.step++
+	if _, err := goingrun.Step(ctx, w.a.S.Deps.Store.Pool, w.run.ID, w.run.LeaseToken,
+		goingrun.NewStep{Number: w.step, Kind: agentwire.StepModel, Body: body, Note: "Noted what it read"}); err != nil {
+		return goingWorkerError(agentwire.CallStep, w.run.ID, err)
+	}
+	w.unkept, w.unmentioned = nil, nil
+	return nil
+}
+
+func goingNamesList(names []string) string {
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), " ")
 }
 
 type changeIssue struct {
@@ -288,6 +341,9 @@ func (w *changeWork) show(ctx context.Context, note, frame string, data map[stri
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return err
+	}
+	if refusal := w.keepReads(ctx); refusal != nil {
+		return refusal
 	}
 	w.step++
 	_, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
