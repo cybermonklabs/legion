@@ -1627,7 +1627,7 @@ func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
 			}
 		}
 		tree := persistedProofTree(t, service.store, artifactID)
-		if _, ok := splicedRendering(func() (*pmdoc.RenderedDocument, error) { return held, nil }, tree); ok {
+		if splicedRendering(held, held.RunsTo(tree), tree) != nil {
 			spliced++
 		} else {
 			whole++

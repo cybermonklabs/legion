@@ -112,11 +112,8 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 	}
 	edit.read = read
 	if last != nil {
-		spliced, ok := splicedRendering(func() (*pmdoc.RenderedDocument, error) { return last, nil }, read.tree.Node())
-		if ok {
-			edit.rendered = &pmdoc.RenderedDocument{
-				Tree: spliced.tree, Markdown: spliced.markdown, Offsets: spliced.offsets, Layout: spliced.layout, Schema: read.schema,
-			}
+		tree := read.tree.Node()
+		if edit.rendered = splicedRendering(last, last.RunsTo(tree), tree); edit.rendered != nil {
 			return
 		}
 	}

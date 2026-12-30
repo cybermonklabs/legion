@@ -66,7 +66,7 @@ func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
 	if err != nil {
 		t.Fatalf("%s: settle the batch: %v", b.name, err)
 	}
-	if read && !batch.tree.Equal(want) {
+	if read && !batch.tree.EqualWithBlockIDs(want) {
 		t.Errorf("%s: the batch settles its tables otherwise than the whole tables do", b.name)
 	}
 	return want, read
