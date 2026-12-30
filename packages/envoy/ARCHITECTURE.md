@@ -661,6 +661,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
 
+- A caller sees and takes something of a private project its token names only while the project check that came with the request counts, by the same nine minutes as for mail.
+  After that the listener answers `503 private_projects_unknown` with a time to try again, never a shorter list or a missing holder: whether Dispatch still allows the project cannot be checked, so neither answer would be known to be true.
+  That covers the lists of sessions and of interests as a whole, Legion's agents on an issue of the project, each lookup that would show another session, a topic or a role of it, and the claim of a role of it that the caller does not hold.
+  The holder is read from the role bucket's leader, so a role another session took is not answered or claimed again from an older copy.
+  Registrations, sends, stops, unsubscribes, the caller's own session and the roles it holds go on, so an outage of Dispatch takes nothing from a session that may still be allowed.
+  The project's Legion daemon is held to the same rule, and keeps the registration view of one named session (`view=registration`), which its clean stop reads first.
+  The age is that of the request's own check and not of the caller's entry, so the first check Dispatch answers ends the refusals without a registration.
+  A token that names no private project, a token with no person and Dispatch's own account are never refused for it.
+
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.
   A project topic or role allows its project; a direct agent destination allows the projects whose mail the target may receive then; public and team topics allow none.

@@ -1379,6 +1379,11 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
+		if err := hold.listRefusal(); err != nil {
+			writePrivateHoldError(w, err)
+			return
+		}
 		query := r.URL.Query()
 		list := sessions.List
 		readRoles := registry.RolesBySession
@@ -1419,7 +1424,6 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		dirFilter := query.Get("dir")
 		titleFilter := query.Get("title")
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
-		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
@@ -1475,6 +1479,9 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	hold := d.privateProjects.holdOf(r)
+	if daemonCaller(r) {
+		hold = d.privateProjects.actingHoldOf(r)
+	}
 	sought, err := d.sought(hold, sessionID, found, session.Gone, err)
 	entry := sought.entry
 	_, needsList := sought.withAgent(legionEntryRead{}, hold)
@@ -1592,12 +1599,12 @@ func writePrivateHoldError(w http.ResponseWriter, err error) {
 	writeBusUnavailable(w, err)
 }
 
-func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
+func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, hold *privateHold, holderID string) (bool, error) {
 	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
 	if err != nil || !named || holderID == "" {
 		return named, err
 	}
-	hidden, err := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, holderID)
+	hidden, err := hold.hidesSession(d.sessions, d.known, holderID)
 	return !hidden, err
 }
 
@@ -1646,7 +1653,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept)
-		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r).own(sessionID)
 		sought, err := d.sought(hold, sessionID, found, foundState, err)
 		entry, state := sought.entry, sought.state
 		switch {
@@ -1739,6 +1746,11 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
+			hold := private.holdOf(r)
+			if err := hold.listRefusal(); err != nil {
+				writePrivateHoldError(w, err)
+				return
+			}
 			items, err := registry.ListMatching(subject)
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
@@ -1749,7 +1761,6 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				return
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
-			hold := private.holdOf(r)
 			for _, item := range items {
 				hidden, err := hold.hidesSession(sessions, known, item.SessionID)
 				if err == nil && !hidden {
@@ -1778,7 +1789,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 		case http.MethodGet:
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
-			hold := private.holdOf(r)
+			hold := private.holdOf(r).own(sessionID)
 			hidden, err := hold.hidesNamed(sessions, known, sessionID)
 			if err != nil {
 				writePrivateHoldError(w, err)
@@ -2030,8 +2041,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			refusal.write(w)
 			return
 		}
-		if refusal := d.privateProjects.holdOf(r).roleRefusal(body.Role); refusal != nil {
-			refusal.write(w)
+		hold, reading := d.privateProjects.holdOf(r), d.privateProjects.readingHoldOf(r)
+		unlessHeld := reading.roleRefusal(body.Role)
+		if unlessHeld != nil && hold.roleRefusal(body.Role) != nil {
+			unlessHeld.write(w)
 			return
 		}
 		if claimErr != nil {
@@ -2050,6 +2063,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		if unlessHeld != nil {
+			if _, ok := standingClaim(ctx, w, d.registry, body.Role, body.SessionID, unlessHeld); !ok {
+				return
+			}
+		}
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			readCtx, cancelRead := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
@@ -2067,7 +2085,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeStoreError(ctx, w, fmt.Errorf("read session registration: %w", err), http.StatusServiceUnavailable)
 			return
 		}
-		hold := d.privateProjects.holdOf(r)
 		hidden, knownUnavailable, err := roleClaimHidden(ctx, r, d, body.SessionID)
 		if err != nil {
 			writeSessionMutationError(ctx, w, err)
@@ -2183,18 +2200,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			var claim store.RoleClaim
 			verdict := roleUnclaimed
 			ifClaimRevision := body.IfClaimRevision
-			if conditional {
-				standing, readErr := d.registry.RoleClaimFromLeader(ctx, body.Role)
-				if readErr != nil {
-					if errors.Is(readErr, store.ErrMalformedRoleClaim) {
-						writeRoleClaimUnreadable(w, body.Role, readErr)
-					} else {
-						writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
-					}
+			if conditional || unlessHeld != nil {
+				standing, ok := standingClaim(ctx, w, d.registry, body.Role, body.SessionID, unlessHeld)
+				if !ok {
 					return
 				}
-				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
-					named, namedErr := holderNamed(ctx, r, d, standing.HolderSessionID)
+				if conditional && standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
+					named, namedErr := holderNamed(ctx, r, d, reading, standing.HolderSessionID)
 					if namedErr != nil {
 						writePrivateHoldError(w, namedErr)
 					} else if !named {
@@ -2209,15 +2221,17 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					}
 					return
 				}
-				revision := standing.Revision
-				ifClaimRevision = &revision
+				if ifClaimRevision == nil {
+					revision := standing.Revision
+					ifClaimRevision = &revision
+				}
 			}
 			if body.Soft {
 				var decideErr error
 				supersedable, claim, verdict, decideErr = decideSoftClaim()
 				switch {
 				case verdict == roleHolderUnread:
-					writeBusUnavailable(w, unresolvedHolder(edgeScopeOf(r, nil), d.privateProjects.holdOf(r), body.Role, decideErr, logger))
+					writeBusUnavailable(w, unresolvedHolder(edgeScopeOf(r, nil), reading, body.Role, decideErr, logger))
 					return
 				case verdict == roleGrantGuarded:
 					logger.Info("listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it",
@@ -2261,7 +2275,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					var unrecorded takeoverUnrecordedError
 					if errors.As(err, &unrecorded) {
 						var namedErr error
-						named, namedErr = holderNamed(ctx, r, d, unrecorded.previous)
+						named, namedErr = holderNamed(ctx, r, d, reading, unrecorded.previous)
 						named = named && namedErr == nil
 					}
 				}
@@ -2270,7 +2284,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
 			mismatch := errors.As(err, &stale)
-			if mismatch && conditional && ctx.Err() == nil {
+			if mismatch && (conditional || unlessHeld != nil && body.IfClaimRevision == nil) && ctx.Err() == nil {
 				continue
 			}
 			if mismatch && attempt == 0 && body.Soft && body.IfClaimRevision == nil {
@@ -2297,7 +2311,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"claim_revision": stale.Actual,
 				}
 				withHolderEpoch(answer, stale.HolderEpoch)
-				if named, namedErr := holderNamed(ctx, r, d, stale.Holder); namedErr != nil {
+				if named, namedErr := holderNamed(ctx, r, d, reading, stale.Holder); namedErr != nil {
 					writePrivateHoldError(w, namedErr)
 					return
 				} else if stale.Holder != "" && !named {
@@ -2314,7 +2328,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"holder": held.Holder,
 				}
 				withHolderEpoch(answer, held.HolderEpoch)
-				if named, namedErr := holderNamed(ctx, r, d, held.Holder); namedErr != nil {
+				if named, namedErr := holderNamed(ctx, r, d, reading, held.Holder); namedErr != nil {
 					writePrivateHoldError(w, namedErr)
 					return
 				} else if !named {
@@ -2413,6 +2427,21 @@ func (d *listenerDeps) refreshClaimant(ctx context.Context, sessionID, machineID
 	return d.sessions.PutClearingGap(ctx, sessionID, machineID, true)
 }
 
+func standingClaim(ctx context.Context, w http.ResponseWriter, registry *store.Registry, role, sessionID string, unlessHeld *edgeRefusal) (store.RoleClaim, bool) {
+	standing, err := registry.RoleClaimFromLeader(ctx, role)
+	switch {
+	case errors.Is(err, store.ErrMalformedRoleClaim):
+		writeRoleClaimUnreadable(w, role, err)
+	case err != nil:
+		writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+	case unlessHeld != nil && standing.HolderSessionID != sessionID:
+		unlessHeld.write(w)
+	default:
+		return standing, true
+	}
+	return store.RoleClaim{}, false
+}
+
 func roleHeldElsewhere(role string) map[string]any {
 	return map[string]any{"error": fmt.Sprintf("role %s is held by another session", role), "role": role}
 }
@@ -2490,8 +2519,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refusal.write(w)
 			return
 		}
-		if refusal := d.privateProjects.holdOf(r).roleRefusal(name); refusal != nil {
-			refusal.write(w)
+		hold := d.privateProjects.holdOf(r)
+		unlessHeld := hold.roleRefusal(name)
+		if unlessHeld != nil && hold.own(hold.session).roleRefusal(name) != nil {
+			unlessHeld.write(w)
 			return
 		}
 		role, _ := d.registry.ReadRole(name, roles.Valid)
@@ -2504,7 +2535,11 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			writeBusUnavailable(w, unresolvedHolder(scope, d.privateProjects.holdOf(r), role, err, logger))
+			writeBusUnavailable(w, unresolvedHolder(scope, hold, role, err, logger))
+			return
+		}
+		if unlessHeld != nil && result.Holder != hold.session {
+			unlessHeld.write(w)
 			return
 		}
 		confirmed, confErr := scope.holderConfirmed(ctx, d.sessions, result)
@@ -2514,7 +2549,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		result = confirmed
 		if result.State != roles.Unclaimed {
-			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
+			hidden, err := hold.hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -3555,7 +3590,8 @@ func statedEpochs(stated map[string]uint64, rule store.RoleRule) (store.HolderEp
 }
 
 func holderShown(r *http.Request, d *listenerDeps, sessionID string) store.HolderShown {
-	if _, edge := heldProjects(r); !edge && d.privateProjects.holdOf(r) == nil {
+	hold := d.privateProjects.holdOf(r)
+	if _, edge := heldProjects(r); !edge && hold == nil {
 		return nil
 	}
 	var answered map[string]bool
@@ -3568,7 +3604,7 @@ func holderShown(r *http.Request, d *listenerDeps, sessionID string) store.Holde
 		}
 		readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
-		named, err := holderNamed(readCtx, r, d, holder)
+		named, err := holderNamed(readCtx, r, d, hold, holder)
 		if answered == nil {
 			answered = make(map[string]bool, 1)
 		}

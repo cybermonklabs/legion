@@ -3,6 +3,7 @@ body: |-
   Slack channel and thread messages, including stored messages, reach only agents that may read every private project naming the channel.
   Channel-only changes refresh the listener's entry values, while unknown ownership delays affected messages without stopping registrations or public traffic.
   Stopped-follower wakes and unread-mail loss notices use the same channel access rule, and ambiguous older loss records wait until their possible private owners may be read.
+  Where Dispatch's last answer about a private project of an agent's token is nine minutes old or more, the listener answers the agent's lists, its lookups that would show something of that project and its new roles there `503 private_projects_unknown`, and no longer decides them from the old answer.
   Deploy every listener and its rollback build with the channel and loss-record readers before enabling private-project switching.
 time: 2026-12-29T12:00:00Z
 custom:

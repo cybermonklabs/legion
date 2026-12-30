@@ -404,7 +404,8 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			ctx, cancel := legionAgentReadContext(r)
 			defer cancel()
-			scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+			reading := d.privateProjects.holdOf(r)
+			scope, hold := edgeScopeOf(r, nil), reading.own(sessionID)
 			entry, err := registry.Entry(ctx, sessionID)
 			if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
 				read := err
@@ -437,6 +438,10 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			if err == nil {
 				agent, err = scope.replacementConfirmed(ctx, d.sessions, agent)
+			}
+			if err == nil && agent.ReplacedBy != nil && errors.Is(reading.agentRefusal(entry), errPrivateProjectsUnknown) {
+				privateProjectsUnknownRefusal().write(w)
+				return
 			}
 			var answering bool
 			if err == nil {

@@ -343,7 +343,7 @@ A session registered without a broker token has a known empty scope, so its priv
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
 The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.
 More than 1,024 waiting messages fill that window and hold all later mail until registration supplies a fresh check or the entry expires.
-Lists, sends and role checks use the projects the token names, refused ones included, and read no check time.
+Lists, sends and role checks judge a session by the projects its token names, refused ones included, and not by the age of its entry's check; how long a caller's own check counts for what it reads and claims is in `packages/envoy/ARCHITECTURE.md`, "Invariants".
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
 A registration without a broker token over a known-session record that names a private project is answered 403, as over a record that holds a registration key, whether or not it names topics (`unboundRecordAuthority`).
