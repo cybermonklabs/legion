@@ -695,12 +695,12 @@ func (p *memoryServer) unindexed(t *testing.T, during func()) {
 	}
 }
 
-// blockedLeaseLine is the line duty.Exclusive writes when an attempt finds its lease held
-// (duty/exclusive.go), for the block-index lease, in slog's text form or its default form.
-var blockedLeaseLine = regexp.MustCompile(`dispatch duty: leased pass skipped"? lease=` + regexp.QuoteMeta(docs.BlockIndexLease) + `(?:\s|$)`)
-
-// ranIndexLeaseLine is the line duty.Exclusive writes after a pass under a block-index lease ran.
-var ranIndexLeaseLine = regexp.MustCompile(`dispatch duty: leased pass ran"? lease=` + regexp.QuoteMeta(docs.BlockIndexLease) + `\S*`)
+// The lines duty.Exclusive (duty/exclusive.go) writes for a leased attempt: skipped when the
+// lease is held, ran after a pass under the lease.
+const (
+	indexLeaseSkipped = "dispatch duty: leased pass skipped"
+	indexLeaseRan     = "dispatch duty: leased pass ran"
+)
 
 // blockedIndexAttempt wakes the server's block-index worker while the harness holds the
 // block-index lease and waits until the worker reports an attempt skipped for that lease. A pass
@@ -716,10 +716,10 @@ func (p *memoryServer) blockedIndexAttempt() error {
 		if line, found := blockIndexPassIn(logged, woke); found {
 			return "", false, fmt.Errorf("the block-index worker indexed while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, line)
 		}
-		if ran := ranIndexLeaseLine.FindString(logged); ran != "" {
-			return "", false, fmt.Errorf("the block-index worker ran a pass while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, ran)
+		if line, found := indexLeaseLineIn(logged, indexLeaseRan, woke); found {
+			return "", false, fmt.Errorf("the block-index worker ran a pass while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, line)
 		}
-		if blockedLeaseLine.MatchString(logged) {
+		if _, found := indexLeaseLineIn(logged, indexLeaseSkipped, woke); found {
 			return "", true, nil
 		}
 		select {
@@ -729,6 +729,34 @@ func (p *memoryServer) blockedIndexAttempt() error {
 		}
 		return "what the server wrote since the wake: " + tailOf(logged), false, nil
 	})
+}
+
+// indexLeaseLineIn is the first line of window that duty.Exclusive wrote with message after the
+// harness took the block-index lease. A skipped line counts for that lease alone. A ran line
+// counts for any lease whose name starts with that lease's, so a worker that runs under another
+// name for the same work still fails. woke is read after the harness took the lease. duty.Exclusive
+// writes a ran line while it still holds its lease, so a ran line from a pass that ended before the
+// harness took the lease is stamped at or before woke, and the pipe can hand it over after the
+// wake: a ran line counts only from the millisecond after woke's.
+func indexLeaseLineIn(window, message string, woke time.Time) (string, bool) {
+	since := woke.Truncate(time.Millisecond)
+	if message == indexLeaseRan {
+		since = since.Add(time.Millisecond)
+	}
+	for _, line := range dispatchlog.EmbeddedServerLines(window) {
+		if line.Message != message {
+			continue
+		}
+		lease, _ := line.Field("lease")
+		if lease != docs.BlockIndexLease && (message == indexLeaseSkipped || !strings.HasPrefix(lease, docs.BlockIndexLease)) {
+			continue
+		}
+		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
+			continue
+		}
+		return line.Raw, true
+	}
+	return "", false
 }
 
 func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
