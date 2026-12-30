@@ -430,9 +430,10 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      const completed = completesBackgroundNotice(previous, frame.message)
-        ? { ...previous, parts: frame.message.parts }
-        : previous;
+      let completed = previous.streaming ? frame.message : previous;
+      if (completesBackgroundNotice(completed, frame.message)) {
+        completed = { ...completed, parts: frame.message.parts };
+      }
       const next = withNewImages(completed, frame.message);
       if (next !== previous) {
         updated ??= new Map();

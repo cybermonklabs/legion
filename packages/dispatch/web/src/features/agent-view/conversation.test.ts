@@ -908,6 +908,27 @@ describe("the model that produced an assistant turn", () => {
   });
 });
 
+describe("a row that was being written when the connection went", () => {
+  test("is whole once the rows of the gap are loaded", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
+    const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
+    const loaded = mergeHistory(joined, [
+      message(20, "a10", 10, "First words and the rest", false),
+      message(30, "a30", 30, "Between", false),
+    ]);
+    expect(loaded.messages).toEqual([
+      message(20, "a10", 10, "First words and the rest", false).message,
+      message(30, "a30", 30, "Between", false).message,
+      message(500, "a500", 500, "Newest", false).message,
+    ]);
+  });
+
+  test("stays as it is when it was complete", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
+    expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);
+  });
+});
+
 function commandsFrame(seq: number, commands: readonly AgentStreamCommand[]): AgentStreamFrame {
   return { commands, kind: "commands", seq, v: 1 };
 }
