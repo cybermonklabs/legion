@@ -443,10 +443,6 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 		return 1
 	}
 	defer database.Pool.Close()
-	if err := database.MigrateDeferredIndexes(ctx); err != nil {
-		fmt.Fprintf(out, "backfill-graph-store: build the optional indexes: %v\n", err)
-		return 1
-	}
 	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)

@@ -30,6 +30,8 @@ var typeMigrations = []string{
 
 const backfillVersion = 20261121060636
 
+const commentsNamingNoNodeMigration = 20261230170058
+
 func openThroughMigration(t *testing.T, version int) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughMigration)", version), func(databaseURL string) error {
@@ -328,17 +330,12 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 
 func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	for _, index := range graphcensus.BackfillIndexes {
-		if index.Version <= backfillVersion {
-			continue
-		}
-		build, err := store.MigrationText(index.Version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := database.Pool.Exec(ctx, build); err != nil {
-			t.Fatalf("build %s by its migration %d: %v", index.Name, index.Version, err)
-		}
+	build, err := store.MigrationText(commentsNamingNoNodeMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, build); err != nil {
+		t.Fatalf("build the index the backfill walks comments by, by its migration %d: %v", commentsNamingNoNodeMigration, err)
 	}
 	if _, err := database.Pool.Exec(ctx, lendBackfillColumns); err != nil {
 		t.Fatalf("lend the backfill the columns of comments it reads: %v", err)
