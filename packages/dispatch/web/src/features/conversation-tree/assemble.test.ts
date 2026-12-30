@@ -501,10 +501,14 @@ test("the map's words are a root's first line to 80 characters and a sub entry's
     "Where should a requirement stand in the tree: under the answer that caused it,…"
   );
   expect(full.get(ANSWER)).toBe("Under the answer. A reader should see the words that asked…");
-  const nodes = sampleNodes().map((node) =>
-    node.id === IDS.q1 ? answered(node, { selected: ["Under the answer", "Both"], text: "" }) : node
-  );
-  expect(words(assembleTree(nodes)).get(ANSWER)).toBe("Under the answer, Both");
+  for (const text of ["", null]) {
+    const nodes = sampleNodes().map((node) =>
+      node.id === IDS.q1 ? answered(node, { selected: ["Under the answer", "Both"], text }) : node
+    );
+    const tree = assembleTree(nodes);
+    expect(words(tree).get(ANSWER)).toBe("Under the answer, Both");
+    expect(tree.rows.get(ANSWER)?.text, `an answer whose text is ${text}`).toBe("");
+  }
 });
 
 function branches(withNearer: boolean): ConversationNode[] {

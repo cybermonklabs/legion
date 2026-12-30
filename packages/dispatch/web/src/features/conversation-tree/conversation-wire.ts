@@ -1,41 +1,19 @@
-import type { Actor, IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
+import type { IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 
 import { api, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
 
-export interface NodeAnswer {
-  readonly by: Actor;
-  readonly at: string;
-  readonly selected: readonly string[];
-  readonly text: string;
+export type NodeAnswer = Omit<NonNullable<IssueTreeNode["answer"]>, "text_tree"> & {
   readonly text_tree?: DisplayTree;
-}
-
-export interface NodePlace {
-  readonly document: string;
-  readonly slug: string;
-  readonly quote: string;
-}
-
-export type ConversationNode = Omit<
-  IssueTreeNode,
-  "text_tree" | "answer" | "revision" | "serves"
-> & {
-  readonly text_tree?: DisplayTree;
-  readonly answer?: NodeAnswer;
-  readonly revision?: string;
-  readonly serves?: readonly string[];
-  readonly on?: NodePlace;
 };
 
-export type ConversationPage = Omit<
-  IssueTreeRead,
-  "nodes" | "view" | "may_write" | "may_settle"
-> & {
-  readonly view?: "conversation";
+export type ConversationNode = Omit<IssueTreeNode, "text_tree" | "answer"> & {
+  readonly text_tree?: DisplayTree;
+  readonly answer?: NodeAnswer;
+};
+
+export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
   readonly nodes: readonly ConversationNode[];
-  readonly may_write: boolean;
-  readonly may_settle: boolean;
 };
 
 export type NodeState = ConversationNode["state"];
@@ -84,10 +62,10 @@ export function readConversationPage(
   cursor: string | null,
   signal: AbortSignal
 ): Promise<ConversationPage> {
-  const query = { view: "conversation", ...(cursor === null ? {} : { cursor }) };
-  return api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query as never, {
+  const query = { view: "conversation" as const, ...(cursor === null ? {} : { cursor }) };
+  return api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query, {
     signal,
-  }) as Promise<unknown> as Promise<ConversationPage>;
+  }) as Promise<ConversationPage>;
 }
 
 export function nodeOperationsRequest(
