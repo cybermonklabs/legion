@@ -148,6 +148,7 @@
           "module": "packages/envoy",
           "package": "./internal/dispatch/legion/fencemodel",
           "run": "^TestTheFenceCodeAgreesWithItsModel$",
+          "tags": ["testhooks"],
           "postgres": true
         }
       ],

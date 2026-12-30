@@ -6,6 +6,7 @@ load("@rules_go//go:def.bzl", _go_test = "go_test", _go_test_binary = "go_test_b
 load("//bazel:go_patch.bzl", "go_patched_library")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//packages/envoy:test_tags.bzl", "envoy_test_tags")
 
 def _fault_executable(inner, fault):
     return "%s_%s" % (inner, fault)
@@ -21,7 +22,8 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
     which needs an ordinary go_test as `of`, a second test in the population, nor the inner of
     bazel/go/defs.bzl's go_test, which always passes -test.paniconexit0, which the model's target
     cannot carry. It declares the package's all_files as bazel/go/defs.bzl's rules do, and holds
-    //:bazel_pins in its data as every test target does, which the model's target holds too.
+    //:bazel_pins in its data as every test target does, which the model's target holds too. It and
+    each fault's executable name the package's envoy_test_tags, which rules_go's own rules do not add.
 
     A fault's executable is a go_test_binary, testonly, with its library
     `<name>_<fault>_patched_library` (go_patched_library): Bazel builds the faulted replay the
@@ -39,7 +41,8 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
       **kwargs: passed to rules_go's go_test (srcs).
     """
     all_files()
-    _go_test(name = name, deps = deps, data = ["//:bazel_pins"], tags = ["ci-inner", "manual"], **kwargs)
+    gotags = envoy_test_tags(native.package_name())
+    _go_test(name = name, deps = deps, data = ["//:bazel_pins"], gotags = gotags, tags = ["ci-inner", "manual"], **kwargs)
     if faults and fault_base not in deps:
         fail("%s: fault_base %r is not one of its deps, so no fault's patch would reach the test" % (name, fault_base))
     for fault, patch in faults.items():
@@ -50,6 +53,7 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
             name = executable,
             deps = [":" + library if dep == fault_base else dep for dep in deps],
             data = ["//:bazel_pins"],
+            gotags = gotags,
             tags = ["manual"],
             testonly = True,
             **kwargs

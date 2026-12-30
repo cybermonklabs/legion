@@ -64,6 +64,7 @@ go_model_test(
         "model": "dispatch-fence",
         "module": "packages/envoy",
         "package": "./internal/dispatch/legion/fencemodel",
+        "tags": ["testhooks"],
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     },
     env_inherit = ["PATH"],
