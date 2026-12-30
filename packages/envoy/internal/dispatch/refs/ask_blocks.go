@@ -169,14 +169,11 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 	return indexed
 }
 
-// AskBlockType is the type a document's block index records an ask block under
-// (document_blocks.type), the one kind of block that holds an ask's question.
-const AskBlockType = "ask"
-
 // AskBlockHeldSQL answers, over the asks row aliased alias, whether a document block holds the
 // ask, for a writer of the ask's own edges: the row names a block that its document's block index
-// holds as an ask block (AskBlockType). A writer that reads the ask's row selects it as a column
-// of that read.
+// holds under a type that waits on a person (pmdoc.WaitingTypes). A writer that reads the ask's row
+// selects it as a column of that read, and builds the statement for each read: the types are those
+// of the block schema in use at the call.
 //
 // Why the document's block index decides it, rather than the ask's own row. A block leaves its
 // document in several ways the row records differently or not at all: settlement retracts an open
@@ -185,8 +182,8 @@ const AskBlockType = "ask"
 // document's block index (document_blocks), which the same version's index writes beside the
 // block's own edges (block_refs): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
-// owes each ask whose block it adds or drops a new index. The block must be an ask block: an id
-// that a block of another type carries holds no ask's question, and the trigger tests the same.
+// owes each ask whose block it adds or drops a new index. The block must be of a waiting type: an
+// id that a block of another type carries holds no ask's question, and the trigger tests the same.
 //
 // It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
 // binds no visibility predicate.
@@ -194,7 +191,7 @@ func AskBlockHeldSQL(alias string) string {
 	return alias + `.block_id is not null and exists (
 		select 1 from document_blocks held
 		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
-		  and held.type = '` + AskBlockType + `')`
+		  and held.type = any (string_to_array('` + strings.Join(pmdoc.WaitingTypes(), ",") + `', ',')))`
 }
 
 // PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the
@@ -351,8 +348,10 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 // written, the block a document holds the ask as, and whether its document's block index still
 // holds that block, which decide what each of the ask's own indexes reads of that text
 // (AskIndexedText).
-var askPartColumns = `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
-	AskBlockHeldSQL("a")
+func askPartColumns() string {
+	return `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
+		AskBlockHeldSQL("a")
+}
 
 // askRead is an ask as a plan of its parts reads it: the ask, the time its row was last written,
 // and whether its document's block index holds its block (AskBlockHeldSQL). One value, so that
@@ -389,7 +388,7 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (askRead, error) {
 // is gone.
 func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRead, found bool, err error) {
 	read, err = scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+` from asks a where a.id = $1::uuid
+		select `+askPartColumns()+` from asks a where a.id = $1::uuid
 	`, askID), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -414,7 +413,7 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var sum *string
 	var author []byte
 	scanned, err := scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
+		select `+askPartColumns()+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
 		from asks a left join ask_block_state s on s.ask_id = a.id
 		where a.id = $1::uuid
 	`, askID), askID, &stated, &owed, &sum, &author)

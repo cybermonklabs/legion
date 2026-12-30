@@ -8,6 +8,6 @@
 -		return frameDrops(refusal), roleFrameResult{}
 -	}
 +	checked, _ = copyrules.ReadStoredFrame("", msg.Data)
- 	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
+ 	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
  		return frameDrops(withheldSessionList), roleFrameResult{}
  	}

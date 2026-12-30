@@ -67,7 +67,8 @@ func (e *extraction) analyze(ctx context.Context) error {
 		external, externalUses = e.externalTypeUses(conf)
 	}
 	pass(nil)
-	if len(e.unresolvedMovedMembers(externalUses)) != 0 {
+	movedKey := func(u unboundName) bool { return u.key && e.moved(u.obj.Pos()) && !e.moved(u.id.Pos()) }
+	if len(e.unresolvedMovedMembers(externalUses)) != 0 || slices.ContainsFunc(unbound, movedKey) {
 		pass(e.standardTypes(ctx))
 		for _, sel := range e.unresolvedMovedMembers(externalUses) {
 			g := e.files[e.fset.File(sel.Pos())]
@@ -146,11 +147,11 @@ func (e *extraction) recoverUses() []unboundName {
 			switch {
 			case !reached:
 				if obj := top.Lookup(id.Name); obj != nil {
-					unbound = append(unbound, unboundName{id, obj, "inside a function literal the type check did not reach, so it may name a local declaration"})
+					unbound = append(unbound, unboundName{id: id, obj: obj, why: "inside a function literal the type check did not reach, so it may name a local declaration"})
 				}
 			case key:
 				if obj != nil && obj.Parent() == top {
-					unbound = append(unbound, unboundName{id, obj, "as the key of a literal whose type the type check could not read, so it may name a field"})
+					unbound = append(unbound, unboundName{id: id, obj: obj, key: true, why: "as the key of a literal whose type the type check could not read, so it may name a field"})
 				}
 			case obj != nil:
 				e.info.Uses[id] = obj
@@ -164,6 +165,7 @@ func (e *extraction) recoverUses() []unboundName {
 type unboundName struct {
 	id  *ast.Ident
 	obj types.Object
+	key bool
 	why string
 }
 
@@ -864,30 +866,38 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		switch {
 		case path.Base(en.Path) == "go.mod":
 			if mod := modfile.ModulePath(blobs[en.OID]); mod != "" {
-				modules[mod] = path.Dir(en.Path)
+				modules[path.Dir(en.Path)] = mod
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
 			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en)
 		}
 	}
-	e.localImports = map[string][]*gitx.Entry{}
-	for dir, files := range goFiles {
-		best, root := "", ""
-		for mod, candidate := range modules {
+	moduleRoot := func(dir string) string {
+		root := ""
+		for candidate := range modules {
 			within := candidate == "." || dir == candidate || strings.HasPrefix(dir, candidate+"/")
 			if within && len(candidate) > len(root) {
-				best, root = mod, candidate
+				root = candidate
 			}
 		}
-		if best == "" {
+		return root
+	}
+	sourceRoot := moduleRoot(e.x.srcDir)
+	e.localImports = map[string][]*gitx.Entry{}
+	for _, dir := range slices.Sorted(maps.Keys(goFiles)) {
+		root := moduleRoot(dir)
+		if root == "" {
 			continue
 		}
 		rel := dir
 		if root != "." {
 			rel = strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")
 		}
-		p := path.Join(best, rel)
-		e.localImports[p] = files
+		p := path.Join(modules[root], rel)
+		if _, taken := e.localImports[p]; taken && root != sourceRoot {
+			continue
+		}
+		e.localImports[p] = goFiles[dir]
 		addName(p)
 	}
 	var oids []string

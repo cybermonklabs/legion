@@ -417,7 +417,7 @@ func TestADurableHoldTakesNoForgedStoredFrame(t *testing.T) {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"INFRA.reviewer", "door-hold")
 	rig := startHold(t, target, holdOptions{item: &item, subject: contracts.AgentSubject("INFRA", target)})
 	rig.requireAcknowledged(t, 1)
-	requireNoWake(t, newWakeReporter(t.Context(), rig.harness.client), rig.wakes, wakeKindAgent, target)
+	requireNoWake(t, newTestWakeReporter(t, rig.harness.client), rig.wakes, wakeKindAgent, target)
 	if !strings.Contains(rig.harness.logs.String(), `"reason":"forged_topic"`) {
 		t.Fatalf("durable-hold stored-frame door: no forged_topic refusal in %s", rig.harness.logs.String())
 	}

@@ -47,6 +47,7 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
+	outcomeListenerStopping        requestOutcome = "listener_stopping"
 )
 
 const (
@@ -230,6 +231,8 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 		outcome = outcomePublishDenied
 	case earlierAttemptInProcess(err):
 		outcome = outcomeEarlierAttemptInProcess
+	case errors.Is(err, errListenerStopping):
+		outcome = outcomeListenerStopping
 	case notSent(err):
 		outcome = outcomeSubjectNotDeployed
 	}
