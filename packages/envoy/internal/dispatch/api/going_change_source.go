@@ -238,9 +238,21 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
-	var people []changeplan.Person
-	_, err := w.read(ctx, "/api/v1/people", nil, &people)
-	return people, err
+	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
+		return nil, refusal
+	}
+	directory, err := w.a.s.peopleDirectory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	people := make([]changeplan.Person, len(directory))
+	for i, person := range directory {
+		people[i].Email = person.Email
+		if person.Name != nil {
+			people[i].Name = *person.Name
+		}
+	}
+	return people, nil
 }
 
 func (w *changeWork) Projects(ctx context.Context) ([]string, error) {

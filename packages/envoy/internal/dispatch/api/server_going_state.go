@@ -41,10 +41,7 @@ func registerGoingAgentReads(s *server) *http.ServeMux {
 }
 
 func registerGoingAgentRead(mounts map[[2]string]bool, agentReads *http.ServeMux, route apiRoute, handler http.HandlerFunc) {
-	if route.Method != http.MethodGet {
-		return
-	}
-	if goingAgentReadRoute(route.Pattern) || mounts[[2]string{route.Method, route.Pattern}] {
+	if route.Method == http.MethodGet && mounts[[2]string{route.Method, route.Pattern}] {
 		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }

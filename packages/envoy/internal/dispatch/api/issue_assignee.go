@@ -136,24 +136,28 @@ type directoryPerson struct {
 }
 
 func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	people, err := s.peopleDirectory(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	WriteJSON(w, http.StatusOK, people)
+}
+
+func (s *server) peopleDirectory(ctx context.Context) ([]directoryPerson, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select name, email from people order by email`)
+	if err != nil {
+		return nil, err
 	}
 	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (directoryPerson, error) {
 		var person directoryPerson
 		err := row.Scan(&person.Name, &person.Email)
 		return person, err
 	})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if people == nil {
 		people = []directoryPerson{}
 	}
-	WriteJSON(w, http.StatusOK, people)
+	return people, err
 }
 
 type whoamiUser struct {
