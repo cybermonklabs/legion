@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -9,9 +10,12 @@ import (
 
 const claimSettles = 10 * time.Second
 
+// try is one request that went out: when, over which connection, and the highest epoch that was known then.
 type try struct {
 	number uint64
 	went   time.Time
+	knew   uint64
+	link   *link
 }
 
 type find struct {
@@ -19,25 +23,54 @@ type find struct {
 	could []try
 }
 
-type sighting struct {
-	asked  time.Time
+// record is what the answers have said of the lease: the highest epoch, whether it is over for this process, and
+// the holder by the answer whose question, sent at asked, went out last.
+type record struct {
 	epoch  uint64
+	over   bool
 	holder *native.RoleLeaseHolder
+	asked  time.Time
 }
 
-func (s sighting) overtakes(asked time.Time, epoch uint64) bool {
-	return asked.Before(s.asked) && (epoch == 0 || s.epoch == 0 || epoch <= s.epoch)
+func (r record) ended(epoch uint64) bool {
+	return epoch == 0 || epoch < r.epoch || epoch == r.epoch && r.over
+}
+
+func (r *record) end(epoch uint64) {
+	if epoch >= r.epoch {
+		r.epoch, r.over = epoch, true
+	}
+}
+
+// takes takes in what an answer says of the lease, and says whether the holder goes by it. An answer without an
+// epoch speaks of the highest one that was known when its question went. An epoch never comes back, so an answer
+// that finds it gone is right however old its question is.
+func (r *record) takes(sent try, v verdict) bool {
+	epoch := cmp.Or(v.epoch, sent.knew)
+	if !v.named || epoch < r.epoch {
+		return false
+	}
+	if epoch > r.epoch {
+		*r = record{epoch: epoch}
+	}
+	r.over = r.over || !v.own
+	if sent.went.Before(r.asked) {
+		return false
+	}
+	r.holder, r.asked = v.holder, sent.went
+	return true
 }
 
 func without(tries []try, number uint64) []try {
 	return slices.DeleteFunc(slices.Clone(tries), func(t try) bool { return t.number == number })
 }
 
-func (h *holder) goesOut(c *call) {
+func (h *holder) goesOut(c *call) try {
+	sent := try{number: c.open, went: c.went, knew: c.knew, link: h.link}
 	switch c.verb {
 	case native.RoleCallVerbClaim:
-		h.lastClaim = try{number: c.open, went: c.went}
-		h.out = append(slices.DeleteFunc(slices.Clone(h.out), func(t try) bool { return !c.went.Before(t.went.Add(h.s.times.ClaimLate)) }), h.lastClaim)
+		h.lastClaim = sent
+		h.out = append(slices.Clone(h.out), h.lastClaim)
 		for _, other := range h.calls() {
 			other.could = nil
 		}
@@ -47,14 +80,12 @@ func (h *holder) goesOut(c *call) {
 			c.could = slices.Clone(h.out)
 		}
 	}
+	return sent
 }
 
-func (h *holder) looked(asked time.Time, could []try, epoch uint64) {
-	if epoch > h.namedEpoch {
-		h.namedEpoch = epoch
-		if !asked.Before(h.lookedAt) {
-			h.unowned = append(h.unowned, find{epoch: epoch, could: could})
-		}
+func (h *holder) looked(asked time.Time, could []try, v verdict) {
+	if v.own && v.epoch > h.known.epoch && !asked.Before(h.lookedAt) {
+		h.unowned = append(h.unowned, find{epoch: v.epoch, could: could})
 	}
 	if asked.After(h.lookedAt) {
 		h.lookedAt = asked
@@ -64,7 +95,6 @@ func (h *holder) looked(asked time.Time, could []try, epoch uint64) {
 }
 
 func (h *holder) claimAnswered(number, epoch uint64) {
-	h.namedEpoch = max(h.namedEpoch, epoch)
 	h.out = without(h.out, number)
 	for _, c := range h.calls() {
 		c.could = without(c.could, number)
@@ -87,15 +117,34 @@ func (h *holder) settle() {
 	})
 }
 
-func (h *holder) sees(asked time.Time, epoch uint64, holder *native.RoleLeaseHolder) (counts bool) {
-	if h.heard.overtakes(asked, epoch) {
-		return false
+// learns takes in what the answer to a request says. What it settles goes by what was known before it. The
+// refusal of an earlier try names no holder, since a later one can still win: it says only that the epoch that
+// was known when it went has gone to somebody else.
+func (h *holder) learns(c *call, sent try, v verdict, isLast bool) verdict {
+	switch c.verb {
+	case native.RoleCallVerbRead:
+		h.looked(sent.went, c.could, v)
+	case native.RoleCallVerbClaim:
+		if sent.went.After(h.renewed) {
+			h.renewed = sent.went
+		}
+		h.claimAnswered(sent.number, v.epoch)
 	}
-	if asked.Before(h.heard.asked) {
-		asked = h.heard.asked
+	if !isLast && v.epoch == 0 {
+		if v.named && !v.own {
+			h.known.end(sent.knew)
+		}
+		return v
 	}
-	h.heard = sighting{asked: asked, epoch: epoch, holder: holder}
-	return true
+	v.doubted = h.known.holder != nil && !h.standing().owns(h.known.holder) && sent.went.Before(h.known.asked)
+	v.overtaken = !h.known.takes(sent, v)
+	return v
+}
+
+func (h *holder) checkLease() {
+	if h.hasLease() && h.known.ended(h.epoch) {
+		h.superseded(h.now())
+	}
 }
 
 func (h *holder) refusedLate(c *call) {
@@ -103,7 +152,7 @@ func (h *holder) refusedLate(c *call) {
 	if !h.answers(c) || !h.wanted || h.ending || h.hasLease() {
 		return
 	}
-	if o := h.heard.holder; o != nil && o.Session != h.s.cfg.Session {
+	if o := h.known.holder; o != nil && o.Session != h.s.cfg.Session {
 		h.endWish(c)
 		h.lose(o)
 		return

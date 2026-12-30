@@ -48,8 +48,7 @@ type call struct {
 	open   uint64
 	could  []try
 
-	overtaken bool
-	cancel    context.CancelFunc
+	cancel context.CancelFunc
 }
 
 type pause struct{ since, until time.Time }
@@ -108,10 +107,7 @@ func (h *holder) send(c *call, now time.Time) {
 	if h.due(c).After(now) {
 		return
 	}
-	if c.open != 0 {
-		h.lastCall = lastCall{verb: c.verb, answer: "none", at: now}
-		c.paused = false
-	}
+	h.noAnswer(c, now)
 	c.stop()
 	switch {
 	case h.needless(c):
@@ -128,7 +124,7 @@ func (h *holder) send(c *call, now time.Time) {
 	if c.since.IsZero() {
 		c.since = now
 	}
-	c.went, c.knew = now, h.epoch
+	c.went, c.knew = now, h.known.epoch
 	if c.key == c.verb {
 		h.silent[c.key] = c.since
 	}
@@ -164,7 +160,7 @@ func (h *holder) send(c *call, now time.Time) {
 	}
 	h.tries++
 	c.open = h.tries
-	h.goesOut(c)
+	sent := h.goesOut(c)
 	lasts := wait
 	if c.verb == native.RoleCallVerbClaim {
 		lasts = h.s.times.ClaimLate
@@ -182,36 +178,17 @@ func (h *holder) send(c *call, now time.Time) {
 	if c.verb == native.RoleCallVerbRelease {
 		h.releasesOut++
 	}
-	sent, over := try{number: c.open, went: now}, h.link
 	h.s.work.Go(func() {
 		defer cancel()
 		raw, err := pending.Answer(ctx)
-		h.post(func() {
-			if c.verb == native.RoleCallVerbClaim && c.open != sent.number {
-				h.answeredLate(c, sent, over, raw, err)
-				return
-			}
-			h.answered(c, sent.number, raw, err)
-		})
+		h.post(func() { h.answered(c, sent, raw, err) })
 	})
 }
 
-func (h *holder) answeredLate(c *call, sent try, over *link, raw []byte, err error) {
-	if err != nil || over.replaced() {
-		return
-	}
-	a, err := native.DecodeRoleClaimAnswer(raw)
-	if err != nil {
-		return
-	}
-	isLast, waits := sent.number == h.lastClaim.number, a.Result == native.RoleClaimResultUnavailable
-	switch {
-	case waits && !isLast:
-	case waits, a.HolderEpoch > h.dead, isLast && slices.Contains(h.calls(), c):
-		c.open, c.went = sent.number, sent.went
-		h.answered(c, sent.number, raw, nil)
-	default:
-		h.claimAnswered(sent.number, a.HolderEpoch)
+// noAnswer notes that c has waited long enough for its open try.
+func (h *holder) noAnswer(c *call, now time.Time) {
+	if c.open != 0 {
+		c.open, c.paused, h.lastCall = 0, false, lastCall{verb: c.verb, answer: "none", at: now}
 	}
 }
 
@@ -281,12 +258,15 @@ func (h *holder) askBlindly() {
 	}
 }
 
-func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
-	if c.open != mine {
+// answered takes the answer to sent, one try of c. Only the last try ends the call or names its wait. That of a
+// claim counts also once the library no longer waits for it.
+func (h *holder) answered(c *call, sent try, raw []byte, err error) {
+	isOpen, now := c.open == sent.number, h.now()
+	switch {
+	case sent.link != h.link, !isOpen && (err != nil || c.verb != native.RoleCallVerbClaim):
 		return
-	}
-	if h.link != nil && h.link.replaced() {
-		if err != nil || c.verb != native.RoleCallVerbCatchup || c.knew != h.epoch {
+	case h.link != nil && h.link.replaced():
+		if err != nil || c.verb != native.RoleCallVerbCatchup || sent.knew != h.epoch {
 			return
 		}
 		if v, err := c.read(raw); err == nil && (v.do == askHolder || v.do == claimAgain) {
@@ -294,20 +274,19 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 			c.react(v)
 		}
 		return
-	}
-	c.open = 0
-	h.lastCall = lastCall{verb: c.verb, at: h.now()}
-	c.paused = false
-	if err != nil {
-		h.lastCall.answer = "none"
+	case !isOpen && sent.number != h.lastClaim.number:
+		h.answeredEarlier(c, sent, raw)
+		return
+	case err != nil:
+		h.noAnswer(c, now)
 		return
 	}
+	c.open, c.paused = 0, false
+	h.lastCall = lastCall{verb: c.verb, answer: "unreadable", at: now}
 	v, err := c.read(raw)
 	if err != nil {
-		h.lastCall.answer = "unreadable"
 		return
 	}
-	now := h.now()
 	delete(h.unheard, c.key)
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
@@ -332,23 +311,26 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	c.tries, c.since = 0, time.Time{}
 	delete(h.silent, c.key)
 	h.movedAt = now
-	switch c.verb {
-	case native.RoleCallVerbRead:
-		h.looked(c.went, c.could, v.epoch)
-		if a, err := native.DecodeRoleLeaseRead(raw); err == nil && a.Result != native.LeaseResultNotAllowed {
-			c.overtaken = !h.sees(c.went, a.HolderEpoch, a.Holder)
-			h.dead = max(h.dead, max(a.HolderEpoch, 1)-1)
-		}
-	case native.RoleCallVerbClaim:
-		if c.went.After(h.renewed) {
-			h.renewed = c.went
-		}
-		h.claimAnswered(mine, v.epoch)
-	}
-	c.react(v)
+	c.react(h.learns(c, sent, v, true))
+	h.checkLease()
 	if c.verb == native.RoleCallVerbRead && v.do == forbid {
 		h.checkOwn = false
 	}
+}
+
+// answeredEarlier takes the answer to a try of a claim after the next one has gone. It counts by its epoch alone.
+func (h *holder) answeredEarlier(c *call, sent try, raw []byte) {
+	v, err := c.read(raw)
+	if err != nil || v.do == repeat {
+		return
+	}
+	if v = h.learns(c, sent, v, false); v.do == forbid || !h.known.ended(v.epoch) {
+		now := h.now()
+		h.lastCall, h.movedAt = lastCall{verb: c.verb, answer: resultOf(raw), at: now}, now
+		c.stop()
+		c.react(v)
+	}
+	h.checkLease()
 }
 
 func resultOf(raw []byte) string {
@@ -367,24 +349,21 @@ func (h *holder) said(c *call) {
 func (h *holder) decided(c *call, v verdict) {
 	names := v.do == lose || v.do == pend
 	switch {
-	case names && c.verb == native.RoleCallVerbClaim && h.heard.overtakes(c.went, 0):
+	case names && c.verb == native.RoleCallVerbClaim && v.overtaken:
 		h.refusedLate(c)
 		return
-	case names && c.overtaken:
+	case names && v.overtaken:
 		h.forget(c)
 		return
 	}
 	h.said(c)
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
-		if names {
-			h.sees(c.went, 0, v.holder)
-		}
 	}
-	if v.do == holdAndClaim && v.epoch <= h.dead {
+	if v.do == holdAndClaim && h.known.ended(v.epoch) {
 		v.do = claimSoftly
 	}
-	if v.do == claimSoftly && v.epoch != 0 && v.epoch <= h.dead && !h.lossBy.IsZero() {
+	if v.do == claimSoftly && v.own && h.known.ended(v.epoch) && !h.lossBy.IsZero() {
 		h.askLoss = c.why != afterLoss && h.losing == nil
 		return
 	}
@@ -432,7 +411,7 @@ func (h *holder) newAsk(why purpose) *call {
 	}
 	standing := func() standing {
 		s := h.standing()
-		s.newer = c.knew != h.epoch
+		s.knew = c.knew
 		return s
 	}
 	c.read = func(raw []byte) (verdict, error) { return afterRead(raw, standing()) }
@@ -450,7 +429,7 @@ func (h *holder) newAsk(why purpose) *call {
 			h.said(c)
 			if v.do == nothing {
 				switch {
-				case !h.held || seen == nil && c.knew != h.epoch || seen != nil && *seen < h.epoch:
+				case !h.held || !h.known.ended(h.epoch):
 				case seen != nil:
 					h.superseded(h.saidAt)
 				default:
