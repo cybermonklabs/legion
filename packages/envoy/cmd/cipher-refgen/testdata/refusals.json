@@ -615,6 +615,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/exchange/pane-sessions/release": [
@@ -626,6 +627,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/exchange/pod-sessions": [

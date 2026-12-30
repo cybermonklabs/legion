@@ -1,6 +1,8 @@
 # service-end-leaves-its-grants-to-a-successor: an end keeps the grants of an ended pod for the next pod of its session.
 # package: ./internal/cipher/enroll/
 # must fail: TestWhatAnEndEnds/the_enrollments_of_a_pod_in_each_slot_and_state
+# package: ./internal/cipher/requests/
+# must fail: TestNothingNewStartsAfterAnEnd/the_model_judge_says_grant_after_the_end
 --- a/packages/envoy/internal/cipher/enroll/service_end.go
 +++ b/packages/envoy/internal/cipher/enroll/service_end.go
 @@ -145,7 +145,7 @@
