@@ -225,18 +225,24 @@ def fixture_placements(path, calls):
     return grants
 
 
-def fixture_hook_grants(ids, scanned):
+def fixture_hook_grants(ids, scanned, *, legacy_families=()):
     grants = {}
     for path in {key[0] for key in _FIXTURE_HOOK_BOUNDS} & ids.keys():
         calls = scanned[ids[path]]["calls"]
         placements = fixture_placements(path, calls)
         for call in calls:
             address = path, call["line"], call["column"]
-            if address in placements and milliseconds(call["literal"]):
-                family, bound = placements[address]
-                scope = call.get("scopeSite")
-                if scope is not None or len(family[2]) == 1:
-                    grants[address] = family, bound, call["literal"], (path, *scope) if scope else None
+            if address not in placements:
+                continue
+            family, bound = placements[address]
+            operand = call["literal"]
+            if not milliseconds(operand):
+                if family not in legacy_families:
+                    continue
+                operand = None
+            scope = call.get("scopeSite")
+            if scope is not None or len(family[2]) == 1:
+                grants[address] = family, bound, operand, (path, *scope) if scope else None
     return grants
 
 
@@ -461,12 +467,16 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
     return preload_events[-1][2] if preload_events else initial
 
 
-def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=None):
+def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=(None, None)):
     base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
     base, head = receipts
     hook_grants = fixture_hook_grants(after_ids, scanned)
+    prior_hook_grants = fixture_hook_grants(
+        before_ids, scanned, legacy_families={grant[0] for grant in hook_grants.values()},
+    )
+    prior_caps, head_caps = caps
     thresholds = {}
     for target, receipt in base.items():
         command, preloads = old_launches[target]
@@ -482,7 +492,9 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
                 threshold = thresholds.get(target, DEFAULT_MS)
                 if limit > threshold:
                     yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
-                yield from compare_target(base.get(target), receipt, threshold, hook_grants=hook_grants, case_caps=caps)
+                yield from compare_target(base.get(target), receipt, threshold, hook_grants=hook_grants,
+                                          case_caps=head_caps, prior_hook_grants=prior_hook_grants,
+                                          prior_case_caps=prior_caps)
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
@@ -574,7 +586,8 @@ def check(graph, base, previous_graph, problems):
             files.update(git_files(revision, sources & paths, problems))
         inputs, before_ids, after_ids = syntax_inputs(tracked[0], old, head, positions=positions)
         scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
-        caps = read_caps(head.get(str(EXCEPTIONS), ""), after_commands.keys() | unresolved_head)
+        caps = (read_caps(old.get(str(EXCEPTIONS), ""), before_commands.keys() | unresolved_base),
+                read_caps(head.get(str(EXCEPTIONS), ""), after_commands.keys() | unresolved_head))
         problems.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
                                          scanned, graphs=graphs, caps=caps))
         if packages is not None:

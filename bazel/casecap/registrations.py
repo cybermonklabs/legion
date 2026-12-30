@@ -278,7 +278,9 @@ def hook_grant(row, grants):
     if grant is None:
         return None
     family, _, operand, parent = grant
-    if row["operand"] != operand or row["name"] != family[2][-1]:
+    matches_operand = (row["operand"] == operand if operand is not None
+                       else milliseconds(row["operand"]) and row["operand"] == row["timeout"])
+    if not matches_operand or row["name"] != family[2][-1]:
         return None
     suite = row["suite"]
     if tuple(scope["title"] for scope in suite) != family[2][:-1]:
@@ -322,7 +324,7 @@ def case_key(target, row):
     return target, row["entry"], *(scope["title"] for scope in row["suite"]), row["name"]
 
 
-def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=None):
+def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=None, reserved=((), ())):
     """Count the budgets of every registered case and its hooks.
 
     The receipt includes skipped, todo and filtered cases. Changing their execution
@@ -337,6 +339,8 @@ def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=
 
     budgets = defaultdict(Counter)
     used_hooks, used_cases = set(), set()
+    reserved_hooks, reserved_cases = reserved
+    case_caps = case_caps or {}
     for row in sorted(rows, key=ceiling, reverse=True):
         limit = ceiling(row)
         if limit <= threshold:
@@ -349,17 +353,18 @@ def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=
                 if not invocations:
                     continue
             grant = hook_grant(row, hook_grants) if hook_grants else None
-            instance = *scope, source_site(row)
-            if grant is not None and limit <= grant[1] and instance not in used_hooks:
-                used_hooks.add(instance)
-                continue
-        elif case_caps and not row["preload"]:
+            if grant is not None:
+                instance = *scope, grant[0]
+                if (limit <= grant[1] or instance in reserved_hooks) and instance not in used_hooks:
+                    used_hooks.add(instance)
+                    continue
+        elif (case_caps or reserved_cases) and not row["preload"]:
             key = case_key(target, row)
-            if key not in used_cases and limit <= max(case_caps.get(key, (0,))):
+            if key not in used_cases and (key in reserved_cases or limit <= max(case_caps.get(key, (0,)))):
                 used_cases.add(key)
                 continue
         budgets[row["kind"]][limit] += invocations
-    return budgets
+    return budgets, (used_hooks, used_cases)
 
 
 def display_timeout(value):
@@ -378,7 +383,8 @@ def budget_excess(before, after, threshold):
     return None
 
 
-def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None):
+def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
+                   prior_hook_grants=None, prior_case_caps=None):
     """Compare the case and hook budget multisets of one public Bazel action."""
     target = head.get("target") if isinstance(head, dict) else None
     if (not isinstance(target, str) or not valid_receipt(head, target)
@@ -396,8 +402,11 @@ def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None):
         if missing:
             return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
 
-    previous = action_budgets(old_rows, threshold)
-    current = action_budgets(head["rows"], threshold, target=target, hook_grants=hook_grants, case_caps=case_caps)
+    current, reserved = action_budgets(head["rows"], threshold, target=target,
+                                       hook_grants=hook_grants, case_caps=case_caps)
+    # An exempt head invocation still uses the prior budget at its own case or fixture site.
+    previous, _ = action_budgets(old_rows, threshold, target=target, reserved=reserved,
+                                 hook_grants=prior_hook_grants, case_caps=prior_case_caps)
     for kind, label in (("row", "case"), ("hook", "hook")):
         excess = budget_excess(previous[kind], current[kind], threshold)
         if excess is not None:

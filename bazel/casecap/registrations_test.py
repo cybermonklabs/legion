@@ -302,6 +302,23 @@ class ActionBudgetTest(TestCase):
                 findings = compare_target(None, receipt(raised), 5000, case_caps=caps)
                 self.assertEqual(len(findings), 1, findings)
 
+    def test_a_capped_base_case_cannot_pay_for_another_case(self):
+        capped = row(15000, name="slow fixture")
+        extra = row(15000, name="independent case")
+        before = receipt([capped])
+        caps = {(TARGET, ENTRY, "slow fixture"): [15000]}
+        self.assertEqual(compare_target(before, before, 5000, prior_case_caps=caps, case_caps=caps), [])
+        for prior_caps, prior_case in ((caps, capped), (None, row(17000, name="slow fixture"))):
+            with self.subTest(previously_capped=prior_caps is not None):
+                prior = receipt([prior_case])
+                self.assertEqual(compare_target(prior, before, 5000,
+                                                prior_case_caps=prior_caps, case_caps=caps), [])
+                self.assertEqual(compare_target(prior, receipt([capped, extra]), 5000,
+                                                prior_case_caps=prior_caps, case_caps=caps), [
+                    f"{TARGET}: Bun case budget 1 is 15000 ms, above the base allowance of 5000 ms "
+                    "(1 head and 0 base above 5000 ms)",
+                ])
+
     def test_a_hook_does_not_populate_an_empty_selected_entry(self):
         hooks_only = [{**row(5000), "kind": "hook", "name": "beforeAll"}]
         self.assertEqual(self.compare([row(5000)], hooks_only),

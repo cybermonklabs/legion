@@ -416,6 +416,7 @@ jobs:
         run: *inventory-step
 
       - name: Check Bun action budgets against the comparison base
+        id: bun-action-budgets
         if: ${{ !cancelled() && steps.bun-inventory-capture.outcome == 'success' }}
         timeout-minutes: 6
         env:
@@ -427,7 +428,9 @@ jobs:
         id: affected
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
+          github.ref == 'refs/heads/main' &&
+          (steps.inventory.outcome == 'failure' || steps.bun-inventory-capture.outcome == 'failure' ||
+          steps.bun-action-budgets.outcome == 'failure'))
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then

@@ -802,9 +802,11 @@ class BunActionTimeoutTest(TestCase):
 
         before, after = receipt(before_hooks), receipt(after_hooks)
         positions = source_positions({target: before}, {target: after})
-        inputs, _, new_ids = syntax_inputs({path}, {path: base}, {path: head}, positions=positions)
+        inputs, old_ids, new_ids = syntax_inputs({path}, {path: base}, {path: head}, positions=positions)
         scanned = self.parse(inputs)
-        return compare_target(before, after, 5000, hook_grants=fixture_hook_grants(new_ids, scanned))
+        grants = fixture_hook_grants(new_ids, scanned)
+        prior = fixture_hook_grants(old_ids, scanned, legacy_families={grant[0] for grant in grants.values()})
+        return compare_target(before, after, 5000, hook_grants=grants, prior_hook_grants=prior)
 
     def test_runtime_fixture_grant_requires_a_literal_at_the_observed_site(self):
         imports = 'import { beforeAll } from "bun:test";\nconst setupMs = 20_000;\n'
@@ -825,6 +827,26 @@ class BunActionTimeoutTest(TestCase):
         raised = relocated.replace("19_999", "20_000")
         self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, relocated, [(2, 19999)], [(3, 19999)]), [])
         self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, raised, [(2, 19999)], [(3, 20000)]), [])
+
+    def test_a_legacy_fixture_hook_cannot_pay_for_an_unlisted_hook(self):
+        imports = 'import { beforeAll } from "bun:test";\nconst setupMs = 20_000;\n'
+        named = imports + "beforeAll(setup, setupMs);\n"
+        literal = imports + "beforeAll(setup, 20_000);\n"
+        extra = literal + "{\nbeforeAll(other, 20_000);\n}\n"
+        existing = [(3, 20000)]
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, named, named, existing, existing), [])
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, named, literal, existing, existing), [])
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, named, extra, existing, [(3, 20000), (5, 20000)]), [
+            "//pkg:test: Bun hook budget 1 is 20000 ms, above the base allowance of 5000 ms "
+            "(1 head and 0 base above 5000 ms)",
+        ])
+
+    def test_runtime_fixture_grant_stops_at_the_approved_bound(self):
+        source = 'import { beforeAll } from "bun:test";\nbeforeAll(setup, 20_001);\n'
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, source, source, [], [(2, 20001)]), [
+            "//pkg:test: Bun hook budget 1 is 20001 ms, above the base allowance of 5000 ms "
+            "(1 head and 0 base above 5000 ms)",
+        ])
 
     def test_runtime_fixture_grant_cannot_follow_a_hook_into_a_block(self):
         imports = 'import { beforeAll } from "bun:test";\n'
