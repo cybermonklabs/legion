@@ -1,0 +1,3 @@
+v1 v2 DELIVERY_SETTINGS_INPUT 400, v1 DELIVERY_SETTINGS_INPUT 400	400	application/json	{}	{"code":"DELIVERY_SETTINGS_INPUT","error":"m"}
+v2 problem v2 DELIVERY_SETTINGS_INPUT 400, v1 DELIVERY_SETTINGS_INPUT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delivery_settings_input","title":"Bad Request","status":400,"detail":"m","code":"DELIVERY_SETTINGS_INPUT","error":"m"}
+v2 v2 DELIVERY_SETTINGS_INPUT 400, v1 DELIVERY_SETTINGS_INPUT 400	400	application/json	{}	{"code":"DELIVERY_SETTINGS_INPUT","error":"m"}

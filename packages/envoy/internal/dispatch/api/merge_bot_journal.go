@@ -1,19 +1,16 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
-
-type mergeBotJournalReads interface {
-	DayMergeJournal(context.Context, string, time.Time) ([]mergebot.MergeAction, error)
-}
 
 type mergeBotJournalQuery struct {
 	mergeBotDayQuery
@@ -60,18 +57,18 @@ func mergeBotRefusedKindSentence() string {
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
-	if s.deps.MergeBot == nil {
-		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	if s.Deps.MergeBot == nil {
+		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	query := v2Query[mergeBotJournalQuery](r)
+	query := core.V2Query[mergeBotJournalQuery](r)
 	repo, day, ok := parseMergeBotDayQuery(w, r, query.mergeBotDayQuery)
 	if !ok {
 		return
 	}
-	merges, err := s.deps.MergeBot.DayMergeJournal(r.Context(), repo, day)
+	merges, err := s.Deps.MergeBot.DayMergeJournal(r.Context(), repo, day)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := mergeBotJournalV2{Entries: make([]mergeBotJournalEntryV2, len(merges))}
@@ -91,5 +88,5 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 			answer.Entries[i].DrainID = a.DrainID
 		}
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }

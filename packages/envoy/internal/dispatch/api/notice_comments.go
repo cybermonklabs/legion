@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,7 +18,7 @@ import (
 
 const noticeCommentBytes = 1048748
 
-var noticeCommentBodyLimit = bodyLimitOf(noticeCommentBytes, errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", noticeCommentBytes))
+var noticeCommentBodyLimit = core.BodyLimitOf(noticeCommentBytes, core.Errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", noticeCommentBytes))
 
 type noticeCommentInput struct {
 	Body            string          `json:"body" required:"true"`
@@ -47,13 +48,13 @@ func (input *noticeCommentInput) ValidateJSONBody(_ []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(input.ArtifactRefusal))
 	decoder.DisallowUnknownFields()
 	if bytes.Equal(bytes.TrimSpace(input.ArtifactRefusal), []byte("null")) {
-		return errorf(apicode.NoticeArtifactRefusalInvalid, "artifact_refusal must hold only status and code")
+		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "artifact_refusal must hold only status and code")
 	}
 	if err := decoder.Decode(&refusal); err != nil {
-		return errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %v", err)
+		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %s", core.JSONFaultText(err))
 	}
 	if err := refusal.Validate(); err != nil {
-		return errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %v", err)
+		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %v", err)
 	}
 	input.refusal = &refusal
 	return nil
@@ -74,62 +75,62 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, _ := admittedCallerOf(r)
-	input := v2Body[noticeCommentInput](r)
+	caller, _, _ := core.AdmittedCallerOf(r)
+	input := core.V2Body[noticeCommentInput](r)
 	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != caller.ID {
-		writeError(w, r, apicode.ActorSessionMismatch, "the notice actor must equal the session proved by its credential")
+		core.WriteError(w, r, apicode.ActorSessionMismatch, "the notice actor must equal the session proved by its credential")
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	if field := input.forbidden(); field != "" {
-		writeError(w, r, apicode.InvalidComment, fmt.Sprintf("notice-comments does not take %s", field))
+		core.WriteError(w, r, apicode.InvalidComment, fmt.Sprintf("notice-comments does not take %s", field))
 		return
 	}
 	normalized, err := dispatchbody.NoticeSource(input.Body)
 	if err != nil {
-		writeError(w, r, apicode.InvalidComment, err.Error())
+		core.WriteError(w, r, apicode.InvalidComment, err.Error())
 		return
 	}
-	if err := blockBoundError(itemblocks.Check("body", normalized)); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.BlockBoundError(itemblocks.Check("body", normalized)); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := dispatchbody.CheckNoticeRequest(normalized, caller.ID); err != nil {
 		switch err {
 		case dispatchbody.ErrNoticeTooLarge:
-			s.writeHandlerError(w, r, errJSONTooLarge)
+			s.WriteHandlerError(w, r, core.ErrJSONTooLarge)
 		default:
-			writeError(w, r, apicode.InvalidComment, err.Error())
+			core.WriteError(w, r, apicode.InvalidComment, err.Error())
 		}
 		return
 	}
 	if input.refusal != nil {
 		normalized, err = dispatchbody.AppendNoticeRefusal(normalized, *input.refusal)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	rendered := s.escapeNoticeParties(normalized)
+	rendered := s.EscapeNoticeParties(normalized)
 	if err := itemblocks.CheckDecisionBlocks("body", rendered); err != nil {
-		writeError(w, r, apicode.NoticeRenderFailed, "notice rendering produced a decision block")
+		core.WriteError(w, r, apicode.NoticeRenderFailed, "notice rendering produced a decision block")
 		return
 	}
-	bodyParties := pmdoc.ReadBodyReferences(rendered, s.deps.Origins)
+	bodyParties := pmdoc.ReadBodyReferences(rendered, s.Deps.Origins)
 	for _, ref := range bodyParties {
 		if !ref.InCode && ref.IsParty() && (ref.Kind != "person" || ref.PersonMention) {
-			writeError(w, r, apicode.NoticeRenderFailed, "notice rendering left a delivering party")
+			core.WriteError(w, r, apicode.NoticeRenderFailed, "notice rendering left a delivering party")
 			return
 		}
 	}
-	comment := commentInput{Body: rendered, Actor: input.Actor}
-	delivery, parties, err := validateCommentMentions(comment, bodyParties)
+	comment := core.CommentInput{Body: rendered, Actor: input.Actor}
+	delivery, parties, err := core.ValidateCommentMentions(comment, bodyParties)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, issueOwner(r.PathValue("key")), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties})
+	s.WriteComment(w, r, core.IssueOwner(r.PathValue("key")), core.ValidatedComment{Input: comment, Actor: actor, Visibility: graphstore.VisibilityProject, Delivery: delivery, Parties: parties})
 }

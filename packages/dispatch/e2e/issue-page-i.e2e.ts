@@ -55,6 +55,7 @@ import {
   resolveComment,
   retractCheckResult,
 } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
 import {
   expectStillOnBody,
@@ -255,7 +256,8 @@ function zoomMisplaced(page: Page): Promise<string[]> {
       const wrong: string[] = [];
       const line = element.parentElement
         ?.querySelector("[data-crumb]")
-        ?.parentElement?.getBoundingClientRect();
+        ?.closest("p")
+        ?.getBoundingClientRect();
       if (line === undefined) wrong.push("no crumb line is drawn");
       else if (line.top < top - 1) {
         wrong.push(
@@ -2732,13 +2734,12 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(0);
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
-      const line = first?.parentElement?.getBoundingClientRect();
-      const style = first === undefined ? null : getComputedStyle(first);
+      const line = first?.closest("p");
       const crumbBox = first?.getBoundingClientRect();
       return {
         heights: all.map((crumb) => crumb.getBoundingClientRect().height),
-        line: line?.height ?? Number.NaN,
-        oneLine: [...(first?.parentElement?.children ?? [])].every((element) => {
+        line: line?.getBoundingClientRect().height ?? Number.NaN,
+        oneLine: [...(line?.children ?? [])].every((element) => {
           const box = element.getBoundingClientRect();
           return (
             crumbBox !== undefined &&
@@ -2746,23 +2747,13 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
             box.bottom <= crumbBox.bottom + 1
           );
         }),
-        oneLineTall:
-          style === null
-            ? Number.NaN
-            : Number.parseFloat(style.lineHeight) +
-              Number.parseFloat(style.paddingTop) +
-              Number.parseFloat(style.paddingBottom),
       };
     });
     for (const [index, height] of drawn.heights.entries()) {
       expect(
         height,
-        `crumb ${index + 1} is a 44 px control box, not a word in a line of text`
-      ).toBeLessThan(44);
-      expect(
-        height,
-        `crumb ${index + 1} is shorter than WCAG 2.2's 24 px target`
-      ).toBeGreaterThanOrEqual(24);
+        `crumb ${index + 1} is shorter than a finger's ${PRESS_SQUARE} px target`
+      ).toBeGreaterThanOrEqual(PRESS_SQUARE);
     }
     expect(
       drawn.oneLine,
@@ -2770,8 +2761,8 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(true);
     expect(
       drawn.line,
-      `the crumb line is taller than one line of a crumb's words and its padding, ${drawn.oneLineTall} px`
-    ).toBeLessThanOrEqual(drawn.oneLineTall + 1);
+      "the crumb line is taller than the press square of one line of crumbs"
+    ).toBeLessThanOrEqual(PRESS_SQUARE + 1);
     await assertPageFits(page);
 
     await page.setViewportSize({ height: 664, width: 390 });
@@ -5142,25 +5133,44 @@ test("a row taller than the screen whose Mermaid source line in hand the reader 
       await item.focus();
       await page.keyboard.press("f");
       await expect(line, "f does not reach the source line").toBeFocused();
+      const start = await line.boundingBox();
+      if (start === null) throw new Error("the source line has no box");
       await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
-      for (let step = 0; step < 12; step += 1) {
-        await page.mouse.wheel(0, -150);
-        await nextFrames(page);
-      }
-      await expect(line, "the wheel left the source line on screen").not.toBeInViewport();
+      await page.mouse.wheel(0, start.y + start.height + 50);
+      await expect
+        .poll(
+          async () => {
+            const box = await line.boundingBox();
+            return box === null ? Number.NaN : box.y + box.height;
+          },
+          { message: "the wheel left part of the source line in the window" }
+        )
+        .toBeLessThan(0);
+      await nextFrames(page);
+      const before = await item.boundingBox();
+      if (before === null) throw new Error("the row has no box before its source opens");
+      expect(
+        before.y,
+        "the row's top is in the window before its source opens, so the move below proves nothing"
+      ).toBeLessThan(0);
       await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
       await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeAttached();
       await nextFrames(page);
       await nextFrames(page);
+      const after = await item.boundingBox();
+      if (after === null) throw new Error("the row has no box after its source opened");
+      expect(after.height, "the open source did not make the row higher").toBeGreaterThan(
+        before.height
+      );
       await expect(
         line,
         "the row's change of height took the page to the source line the reader scrolled away from"
       ).not.toBeInViewport();
-      const top = (await item.boundingBox())?.y ?? Number.NaN;
-      expect(top, "the row's change of height left its top off the screen").toBeGreaterThanOrEqual(
-        0
-      );
-      expect(top, "the row's change of height left its top off the screen").toBeLessThan(
+      expect(
+        after.y,
+        "the row's change of height left its top above the window"
+      ).toBeGreaterThanOrEqual(0);
+      expect(after.y, "the row's change of height left its top below the window").toBeLessThan(
         DESKTOP.height
       );
     }

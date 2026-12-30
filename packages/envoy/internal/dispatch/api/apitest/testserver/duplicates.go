@@ -1,0 +1,36 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func NearCopyVerdictOptions(t *testing.T) TestServerOptions {
+	t.Helper()
+	return TestServerOptions{
+		Clock: clocktest.Held(), Settle: apitest.PastTheRun, DuplicateBound: apitest.NearCopyVerdictBound(t),
+	}
+}
+
+func NewDuplicateTestHandler(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
+	handler, database, _ := NewTestServer(t, NearCopyVerdictOptions(t))
+	return handler, database
+}
+
+func CreatedSuggestions(t *testing.T, response *httptest.ResponseRecorder) displaymodel.Suggestions {
+	t.Helper()
+	return apitest.DecodeBody[struct {
+		Advice struct {
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
+		} `json:"advice"`
+	}](t, response).Advice.Suggestions
+}

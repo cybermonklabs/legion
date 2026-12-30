@@ -1,0 +1,2 @@
+v2 problem v2 GOING_PLAN_CHANGED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#going_plan_changed","title":"Conflict","status":409,"detail":"m","code":"GOING_PLAN_CHANGED","error":"m"}
+v2 v2 GOING_PLAN_CHANGED 409, v1 none	409	application/json	{}	{"code":"GOING_PLAN_CHANGED","error":"m"}
