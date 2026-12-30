@@ -57,7 +57,10 @@ func (o *writeOracle) check(ctx context.Context, conn *pgx.Conn, recorded bool, 
 	var tables []string
 	if !recorded {
 		results, err := pg.Exec(ctx, tablesWritten).ReadAll()
-		if ctx.Err() != nil || pg.IsClosed() {
+		if pg.IsClosed() {
+			return err
+		}
+		if ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {

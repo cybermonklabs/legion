@@ -52,7 +52,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
 	for execution := 1; execution <= 6; execution++ {
 		var raw []byte
-		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+		if err := store.ConnForTest(tx).QueryRow(ctx, explain).Scan(&raw); err != nil {
 			t.Fatalf("execution %d: %v", execution, err)
 		}
 		explaintest.OnePlan(t, raw)

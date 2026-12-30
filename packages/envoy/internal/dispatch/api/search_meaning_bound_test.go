@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -948,8 +949,12 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].sql]
 				if !ok {
-					if name, ok = reads[seen[at].sql]; ok {
-						readAt = at
+					fits := readsSentAs(reads, seen[at].sql)
+					if len(fits) > 1 {
+						t.Fatalf("one sent read fits %q, want one of them alone", fits)
+					}
+					if len(fits) == 1 {
+						name, readAt = fits[0], at
 					} else if name, ok = counts[seen[at].sql]; ok {
 						countAt = at
 					} else {
@@ -1007,6 +1012,33 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
 		}
 	}
+}
+
+var (
+	statementParameter = regexp.MustCompile(`\$[0-9]+`)
+	writtenLiteral     = regexp.MustCompile(`^ (?:null|'(?:[^']|'')*') `)
+)
+
+func readsSentAs(reads map[string]string, sent string) (names []string) {
+	for statement, name := range reads {
+		if sentWithLiterals(statement, sent) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func sentWithLiterals(statement, sent string) bool {
+	pieces := statementParameter.Split(statement, -1)
+	rest, fits := strings.CutPrefix(sent, pieces[0])
+	for _, piece := range pieces[1:] {
+		literal := writtenLiteral.FindString(rest)
+		if !fits || literal == "" {
+			return false
+		}
+		rest, fits = strings.CutPrefix(rest[len(literal):], piece)
+	}
+	return fits && rest == ""
 }
 
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
