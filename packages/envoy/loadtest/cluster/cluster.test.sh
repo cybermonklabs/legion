@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly -a cluster_test_parts=(outage roll roll-runs daemons waits replicas open-docs refusals units render counts typing path module-archives help stored-order-overlays)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays help outage outage-measures roll roll-runs replicas counts markers)
 readonly cluster_test_part=${1-}
-if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
-  printf '%s\n' "${cluster_test_parts[@]}"
-  exit 0
-fi
 cluster_test_usage() {
-  printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts | -h | --help\n'
-  printf '  <part>      run that part alone\n  --parts     print the parts, one a line\n  -h, --help  print this help\nParts:\n'
+  printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts[=<part>,...] | --parts-but=<part>,... | -h | --help\n'
+  printf '  %-22s %s\n' '<part>' 'run that part alone' '--parts' 'print the parts, one a line' \
+    '--parts=<part>,...' 'print these parts alone' '--parts-but=<part>,...' 'print every part but these' '-h, --help' 'print this help'
+  printf 'Parts:\n'
   printf '%s\n' "${cluster_test_parts[@]}"
   printf '%s\n' 'Run all parts, each in its own process:' \
     'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
@@ -18,11 +16,33 @@ if [ "$#" -eq 1 ] && { [ "$cluster_test_part" = -h ] || [ "$cluster_test_part" =
   cluster_test_usage
   exit 0
 fi
-part_known=false
-for part_name in "${cluster_test_parts[@]}"; do
-  [ "$part_name" != "$cluster_test_part" ] || part_known=true
-done
-if [ "$#" -ne 1 ] || ! "$part_known"; then
+is_part() {
+  local part
+  for part in "${cluster_test_parts[@]}"; do
+    [ "$part" != "$1" ] || return 0
+  done
+  return 1
+}
+list_parts() {
+  local part listed=$1
+  local -a named
+  IFS=, read -ra named <<<"$2"
+  for part in "${named[@]}"; do
+    is_part "$part" || { printf 'cluster.test.sh: %s names no part: %s\n' "$cluster_test_part" "$part" >&2; return 2; }
+  done
+  for part in "${cluster_test_parts[@]}"; do
+    if [[ ",$2," == *",$part,"* ]]; then "$listed"; else ! "$listed"; fi || continue
+    printf '%s\n' "$part"
+  done
+}
+if [ "$#" -eq 1 ]; then
+  case $cluster_test_part in
+    --parts) list_parts false ''; exit ;;
+    --parts=?*) list_parts true "${cluster_test_part#*=}"; exit ;;
+    --parts-but=?*) list_parts false "${cluster_test_part#*=}"; exit ;;
+  esac
+fi
+if [ "$#" -ne 1 ] || ! is_part "$cluster_test_part"; then
   cluster_test_usage >&2
   exit 2
 fi
@@ -3930,11 +3950,20 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the rolled run exited $RC"
 }
 
+start_run() {
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "$@"
+  ((RC == 0)) || fail "up exited $RC"
+  run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+  run_cluster seed --namespace "$ns"
+  ((RC == 0)) || fail "seed exited $RC"
+}
+
+nats_scales() { sed -n "s/^-n $ns patch statefulset nats .*\"replicas\":\([0-9]*\).*/\1/p" "$fake/kubectl.log" | tr '\n' ' '; }
+
 part_outage() {
 
-local run_dir odir od_pid bad want what merged window
+local run_dir od_pid bad want what merged window
 export LOADTEST_CLUSTER_ROOT=$tmp/root-outage FAKE_FAST_SLEEP="1 10"
-nats_scales() { sed -n "s/^-n $ns patch statefulset nats .*\"replicas\":\([0-9]*\).*/\1/p" "$fake/kubectl.log" | tr '\n' ' '; }
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -4076,12 +4105,7 @@ EOF
 [ ! -s "$fake/kubectl.log" ] || fail "open-docs read or changed the namespace before it refused its arguments"
 pass "open-docs refuses a NATS outage of another shape, one its measured time does not hold, and one beside the notification count"
 
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC == 0)) || fail "up exited $RC"
-run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
-run_cluster seed --namespace "$ns"
-((RC == 0)) || fail "seed exited $RC"
-printf '{"at":"2026-10-28T10:00:00Z","role":"%s","error":""}\n' postgres dispatch >>"$run_dir/cgroup.jsonl"
+start_run
 
 : >"$fake/kubectl.log"
 FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-killed --multiple 1 --warmup 0 --duration 10m --nats-down 1m >"$tmp/open-docs.out" 2>&1 &
@@ -4104,6 +4128,19 @@ wait "$od_pid" || true
 jq -e '.reasons | any(.detail | contains("the NATS outage did not run to its end"))' "$run_dir/steps/od-foreign/step-failed.json" >/dev/null ||
   fail "an outage that could not stop NATS did not fail its step"
 pass "an outage refuses a StatefulSet that another run labelled"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the outage run exited $RC"
+}
+
+part_outage_measures() {
+
+local run_dir odir
+export LOADTEST_CLUSTER_ROOT=$tmp/root-outage-measures FAKE_FAST_SLEEP="1 10"
+
+reset_fake
+start_run
+printf '{"at":"2026-10-28T10:00:00Z","role":"%s","error":""}\n' postgres dispatch >>"$run_dir/cgroup.jsonl"
 
 odir=$run_dir/steps/od-outage
 : >"$fake/kubectl.log"
@@ -4152,16 +4189,12 @@ run_cluster down --namespace "$ns"
 
 part_counts() {
 
-local run_dir odir start want
+local run_dir odir
 export LOADTEST_CLUSTER_ROOT=$tmp/root-counts FAKE_FAST_SLEEP="1 10"
 
 reset_fake
 write_pods 2
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas 2
-((RC == 0)) || fail "up exited $RC"
-run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
-run_cluster seed --namespace "$ns"
-((RC == 0)) || fail "seed exited $RC"
+start_run --dispatch-replicas 2
 
 odir=$run_dir/steps/od-count
 FAKE_DEALLOC=5 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count --multiple 1 --warmup 0 --duration 4s --count-notifications
@@ -4208,6 +4241,19 @@ jq -e '.reasons | map(select(.kind == "open_docs" and (.detail | contains("notif
 [[ $RC == 1 ]] || fail "open-docs exited $RC for a count that failed"
 pass "a count whose session ended early is a failure of the step and no count"
 
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the count's run exited $RC"
+}
+
+part_markers() {
+
+local run_dir odir start want
+export LOADTEST_CLUSTER_ROOT=$tmp/root-markers FAKE_FAST_SLEEP="1 10"
+
+reset_fake
+write_pods 2
+start_run --dispatch-replicas 2
+
 odir=$run_dir/steps/od-markers
 run_cluster open-docs --namespace "$ns" od-markers --multiple 1 --markers
 ((RC == 0)) || fail "open-docs --markers exited $RC"
@@ -4251,7 +4297,7 @@ done
 pass "a failed copy of either marker evidence file fails the run and still deletes its drive Job"
 
 run_cluster down --namespace "$ns"
-((RC == 0)) || fail "down of the count's run exited $RC"
+((RC == 0)) || fail "down of the markers' run exited $RC"
 }
 
 "part_${cluster_test_part//-/_}"
