@@ -154,8 +154,6 @@ var ServerAnswerPartiesReachedForTest = (*server).answerPartiesReached
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
-func ServerDeploysRefusalForTest(v *server) string { return v.DeploysRefusal }
-
 var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
 
 var ServerMentionResolutionForForTest = (*server).mentionResolutionFor

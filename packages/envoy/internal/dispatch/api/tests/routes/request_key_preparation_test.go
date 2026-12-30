@@ -67,7 +67,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		if entries, err := os.ReadDir(spool); err != nil || len(entries) != 0 {
 			t.Errorf("after cleanup: entries=%v err=%v, want no spool", entries, err)
 		}
-		if read, length, ok := core.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), "alice", key); ok {
+		if read, length, ok := core.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), *core.NewReceivingKeyForTest(core.ReceivingKeyFieldsForTest{Login: "alice", Key: key})); ok {
 			t.Errorf("after cleanup: receiving=%d of %d, want no receiving count", read, length)
 		}
 		if keys := apitest.CountRequestKeys(t, database); keys != wantKeys {
@@ -153,7 +153,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 				if !discarded {
 					t.Fatal("the held key was not inspected as a discarded repeat")
 				}
-				if read, length, ok := core.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), "alice", key); !ok || read != 0 || length != int64(len(content)) {
+				if read, length, ok := core.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), *core.NewReceivingKeyForTest(core.ReceivingKeyFieldsForTest{Login: "alice", Key: key})); !ok || read != 0 || length != int64(len(content)) {
 					t.Fatalf("before the repeat drain: receiving=%d of %d (%v), want 0 of %d", read, length, ok, len(content))
 				}
 				panic(sentinel)

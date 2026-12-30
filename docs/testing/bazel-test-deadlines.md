@@ -61,6 +61,8 @@ A test's bounds come in this order, so a Go test binary that rules_go builds and
 
 4. `deadline.sh` sends the run's process group TERM at the deadline, and `test-setup.sh` passes Bazel's TERM to the test's process group.
    A rules_go test binary ignores it, and rules_itest's service runner kills its test binary on it, so the TERM itself gives no stacks.
+   With `--check`, the wrapper preserves the inner's exit status and both output streams after TERM, and does not run the checker for a failed inner.
+   When TERM ends a run past its deadline, `deadline.sh` returns 124 regardless of the inner's exit status.
 
 5. KILL ends the run 30 s after `deadline.sh`'s TERM.
 

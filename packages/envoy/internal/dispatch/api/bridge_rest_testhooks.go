@@ -38,6 +38,8 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 var BoundedTransactionForTest = boundedTransaction
 
+type CallerWriterForTest = callerWriter
+
 type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
@@ -57,6 +59,8 @@ var ConversationVisibilityForTest = conversationVisibility
 type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
+
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
@@ -85,6 +89,12 @@ var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
+var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
+
+type GraphExcerptTextsForTest = graphExcerptTexts
+
+func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
+
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
@@ -94,6 +104,12 @@ const IndexRetirementFailedLineForTest = indexRetirementFailedLine
 const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
 const IndexesRetiredLineForTest = indexesRetiredLine
+
+func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
+
+type InvocationRefusalWriterForTest = invocationRefusalWriter
+
+func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
@@ -365,6 +381,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
