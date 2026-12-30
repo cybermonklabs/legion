@@ -176,11 +176,19 @@ describe("under Codex's shared app server", () => {
       fix.writeMarker(A)
 
       await run.until("the root thread registered", () => run.live(POD_SESSION))
-      await run.until("A's exchange accepted", () => run.exchangeResponses.get(A)?.status === 200)
+
+      await run.end(B)
+      const threadFileB = join(
+        run.root,
+        "state",
+        "codex-sessions",
+        String(run.app.pid),
+        `${B}.json`,
+      )
+      await run.until("thread B reclaimed", () => !existsSync(threadFileB))
 
       expect(run.registrations.map(({ session }) => session)).toEqual([POD_SESSION])
       expect(run.registrations.map(({ dir }) => dir)).toEqual([join(run.root, "alpha")])
-
       expect(run.exchangeResponses.get(A)?.status).toBe(200)
       expect(run.exchangeResponses.has(B)).toBe(false)
     } finally {

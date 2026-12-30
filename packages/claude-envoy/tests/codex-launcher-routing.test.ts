@@ -1920,21 +1920,16 @@ describe("host-abi deliveryMode and STANDALONE", () => {
       const conn = await client.connect("dc-ses")
       conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
       await conn.subscribe()
+      const closed = new Promise<void>((resolve) => conn.onClose(resolve))
       conn.close()
-      let deliveryError: unknown
-      await until("the subscriber disconnect to reach the server", async () => {
-        try {
-          await server.deliver("dc-ses", "evt-dc", { type: "person-turn" })
-          return false
-        } catch (err) {
-          deliveryError = err
-          return true
-        }
-      })
-      expect(deliveryError).toBeInstanceOf(DeliveryError)
-      expect((deliveryError as InstanceType<typeof DeliveryError>).code).toBe(
-        "SUBSCRIBER_DISCONNECTED",
-      )
+      await closed
+      try {
+        await server.deliver("dc-ses", "evt-dc", { type: "person-turn" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
+      }
     } finally {
       await server.stop()
     }
@@ -2253,17 +2248,17 @@ describe("generation tracking and lifecycle events", () => {
         return { id: event.id, accepted: true }
       })
       await conn1.subscribe()
+      const closed = new Promise<void>((resolve) => conn1.onClose(resolve))
       conn1.close()
-      await until("the subscriber disconnect to reach the server", async () => {
-        try {
-          await server.deliver(ses, "evt-fail", { type: "person-turn", messageId: "msg-dc" })
-          return false
-        } catch (err: unknown) {
-          expect(err).toBeInstanceOf(DeliveryError)
-          expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
-          return true
-        }
-      })
+      await closed
+
+      try {
+        await server.deliver(ses, "evt-fail", { type: "person-turn", messageId: "msg-dc" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
+      }
 
       const client2 = new HostAbiClient({ socketPath: server.socketPath })
       const conn2 = await client2.connect(ses)
@@ -2762,16 +2757,12 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
       helperConn.onEvent(async (event) => ({ id: event.id, accepted: true }))
       await helperConn.subscribe()
 
+      const rootClosed = new Promise<void>((resolve) => rootConn.onClose(resolve))
+      const helperClosed = new Promise<void>((resolve) => helperConn.onClose(resolve))
       rootConn.close()
       helperConn.close()
-      await until("both subscriber disconnects processed", async () => {
-        try {
-          await server.deliver(HELPER_ID, "evt-probe", { type: "person-turn" })
-          return false
-        } catch {
-          return true
-        }
-      })
+      await rootClosed
+      await helperClosed
 
       server.unregister(ROOT_ID)
       server.unregister(HELPER_ID)

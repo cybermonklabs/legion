@@ -46,7 +46,10 @@ import {
   startHostAbiServer,
 } from "@legion/host-abi"
 import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
-import type { CodexPersonTurnEvent, PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
+import type {
+  CodexPersonTurnEvent,
+  PersonTurnDisposition,
+} from "@legion/pi-shared/person-turn-event"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
