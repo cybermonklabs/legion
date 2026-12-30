@@ -334,6 +334,74 @@ func TestAPodRunnersSecondRunEndsWithinTheCommandsOwnTimeLimit(t *testing.T) {
 	t.Logf("the routed and direct attempts took %s under a %s limit", took, limit)
 }
 
+func TestARunPastTheCacheFrontEndsWithinItsCallersLimit(t *testing.T) {
+	t.Parallel()
+	const limit = 4 * time.Second
+	f := newFakeTransport(t, NewPodRunner, true, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
+	clock := newTestClock()
+	steps := cloneSteps{clock: clock, deadline: clock.Now().Add(limit), bound: limit, dir: f.dir}
+	began := time.Now()
+	err := steps.runIn(t.Context(), f.runner, f.dir,
+		[]string{"git", "--git-dir=" + filepath.Join(f.dir, "clone"), "ls-remote", "--symref", "https://github.com/acme/widgets", "HEAD"}, nil)
+	took := time.Since(began)
+	if err == nil {
+		t.Fatal("the read of the origin's refs succeeded, want it stopped at the clone step's limit")
+	}
+	if got := f.runs(t); !slices.Equal(got, []string{"routed", "direct"}) {
+		t.Fatalf("the read ran %q, want once routed and once direct", got)
+	}
+	if took > limit+procgroup.StopGrace+500*time.Millisecond {
+		t.Fatalf("the routed and direct reads took %s together, want them within the clone step's %s limit: %v", took, limit, err)
+	}
+	t.Logf("the routed and direct reads took %s under the clone step's %s limit: %v", took, limit, err)
+}
+
+func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
+	t.Parallel()
+	_, port, err := net.SplitHostPort(testport.Refused(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pod's own way to GitHub, which the direct attempt keeps, goes to a refusing port at a
+	// URL that holds the token, so git's report of the refused connection would carry it.
+	forms := []string{testInstallationToken}
+	github := filepath.Join(t.TempDir(), "github.gitconfig")
+	if err := os.WriteFile(github, []byte("[url \"https://127.0.0.1:"+port+"/"+strings.Join(forms, "/")+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	route := refusedFrontRoute(t)
+	env := merge(merge(os.Environ(), testIdentity), []string{"no_proxy=127.0.0.1," + gitCacheFrontHost, "NO_PROXY=127.0.0.1," + gitCacheFrontHost,
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route,
+		"GIT_CONFIG_KEY_1=include.path", "GIT_CONFIG_VALUE_1=" + github, podIncludes(t, route)})
+	var mu sync.Mutex
+	var logged, past []string
+	keep := func(lines *[]string) func(string) {
+		return func(line string) {
+			mu.Lock()
+			defer mu.Unlock()
+			*lines = append(*lines, line)
+		}
+	}
+	run := NewPodRunner(procgroup.NoReaper, env, testTimeout, testTools(t)).(execRunner)
+	run.log = keep(&past)
+	clock := newTestClock()
+
+	_, err = fillIssueClone(t, run, clock, issuePodRemote(t, staticToken(testInstallationToken), "", clock, keep(&logged)))
+	if err == nil {
+		t.Fatal("the clone succeeded, want the direct attempt's refused connection")
+	}
+	if !strings.Contains(err.Error(), "Failed to connect to 127.0.0.1 port "+port) || !strings.Contains(err.Error(), "127.0.0.1:"+port+"/***/") || len(past) == 0 {
+		t.Fatalf("the clone failed with %q after the pod runner logged %q; want the direct attempt's refused connection, its URL scrubbed", err, past)
+	}
+	for _, text := range slices.Concat([]string{err.Error()}, logged, past) {
+		for _, form := range forms {
+			if strings.Contains(text, form) {
+				t.Fatalf("%q holds the provisioning token", text)
+			}
+		}
+	}
+}
+
 // routedIssueClone fills an issue pod's clone as provisioning does (ensureRepoClone with
 // issuePodRemote) through a pod runner whose git configuration includes the route routeTo writes,
 // as the pod's container names it. A server that takes the provisioning token alone stands in for

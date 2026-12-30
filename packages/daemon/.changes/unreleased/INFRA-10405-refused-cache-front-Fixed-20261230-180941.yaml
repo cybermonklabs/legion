@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  When a routed pod's git cannot connect to the git cache's front, or cannot resolve its name, a reviewer's fetch of the review commits and every git or jj command of `legion working-copy` that reads origin run again at once without the pod's git includes, as a push does, so they read GitHub directly.
-  Before, a refused front made the review fetch wait out its retries, 110 s, twice (220 s), and made `legion working-copy` fail at its first read of origin.
-  The waits of a fetch's retries now follow only a failure of that direct attempt, or a failure of the route other than an unreached front: a timeout, a cut stream or a 5xx.
+  When a routed pod's git cannot connect to the git cache's front, or cannot resolve its name, a git or jj fetch, clone or ls-remote runs again at once, within its own time limit, without the pod's git includes, as a push already does, so it reads GitHub directly with the pod's own credentials. This covers the issue clone, repository fetches, a reviewer's fetch of the review commits, `legion working-copy`'s reads of origin and a task's first checkout.
+  Before, a refused front made each fetch wait out its retries, 110 s, and the review fetch twice (220 s), and made `legion working-copy` fail at its first read of origin.
+  The waits of a fetch's retries now follow only a failure of the direct attempt, or a failure of the route other than an unreached front: a timeout, a cut stream or a 5xx.
   A network failure of a review fetch that names a negotiation tip no longer starts a second series of retries without the tip.
 time: 2026-12-30T18:09:41Z
 custom:
