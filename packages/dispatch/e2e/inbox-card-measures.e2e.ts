@@ -627,7 +627,7 @@ test("on a phone a finger presses the rewrite badge over 44 px of height under t
 
 const LONG_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
-const SHORT_TITLE = "Lease mirror";
+const SHORT_TITLE = "Lease log";
 
 interface TitledItem extends Item {
   readonly assigns: boolean;
