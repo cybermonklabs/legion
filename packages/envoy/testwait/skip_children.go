@@ -11,7 +11,7 @@ func SkipChildTests(names ...string) {
 		flag.Parse()
 	}
 	const skipFlag = "test.skip"
-	pattern := combineSkip(flag.Lookup(skipFlag).Value.String(), names)
+	pattern := flag.Lookup(skipFlag).Value.String()
 	if err := flag.Set(skipFlag, pattern); err != nil {
 		panic(err)
 	}
