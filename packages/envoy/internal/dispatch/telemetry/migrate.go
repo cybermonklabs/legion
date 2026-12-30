@@ -36,7 +36,10 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1`
 
 const readRecordedStatement = "SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version FORMAT JSONEachRow"
 
-type Lock func(ctx context.Context, fn func(context.Context) error) error
+// Lock runs fn while its caller holds the key that one runner of the migrations holds at a time.
+// held answers an error once the session that holds the key has ended, after which another runner
+// can hold it.
+type Lock func(ctx context.Context, fn func(ctx context.Context, held func(context.Context) error) error) error
 
 func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 	migrations, err := embeddedSchema()
@@ -44,6 +47,11 @@ func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
 	return migrate(ctx, client, lock, migrations)
+}
+
+// Unlocked is a Lock that holds no key, for a store that has one runner.
+func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+	return fn(ctx, func(context.Context) error { return nil })
 }
 
 // MigrateBefore applies the embedded migrations older than version, as the store of the release
@@ -60,7 +68,7 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 			before = append(before, migration)
 		}
 	}
-	applied, err := migrate(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, before)
+	applied, err := migrate(ctx, client, Unlocked, before)
 	if err != nil {
 		return applied, err
 	}
@@ -83,8 +91,14 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 		}
 	}
 	var applied []int
-	err := lock(ctx, func(ctx context.Context) error {
-		if err := client.Exec(ctx, versionTableDDL); err != nil {
+	err := lock(ctx, func(ctx context.Context, held func(context.Context) error) error {
+		exec := func(ctx context.Context, statement string) error {
+			if err := held(ctx); err != nil {
+				return fmt.Errorf("the run no longer holds the migration key, so it sends no further statement: %w", err)
+			}
+			return client.Exec(ctx, statement)
+		}
+		if err := exec(ctx, versionTableDDL); err != nil {
 			return fmt.Errorf("make %s: %w", versionTable, err)
 		}
 		recorded, err := readRecorded(ctx, client)
@@ -105,7 +119,7 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 			if done[migration.Version] {
 				continue
 			}
-			if err := apply(ctx, client, migration); err != nil {
+			if err := apply(ctx, exec, migration); err != nil {
 				return err
 			}
 			applied = append(applied, migration.Version)
@@ -178,13 +192,13 @@ func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, er
 	return recorded, nil
 }
 
-func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) error {
+func apply(ctx context.Context, exec func(ctx context.Context, statement string) error, migration pgmigrate.Migration) error {
 	statements, err := Statements(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("clickhouse migration %s: %w", migration.Name, err)
 	}
 	for index, statement := range statements {
-		if err := client.Exec(ctx, statement); err != nil {
+		if err := exec(ctx, statement); err != nil {
 			return fmt.Errorf("clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
 		}
 	}
@@ -193,7 +207,7 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) e
 	if err != nil {
 		return err
 	}
-	if err := client.Exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
+	if err := exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
 	return nil
