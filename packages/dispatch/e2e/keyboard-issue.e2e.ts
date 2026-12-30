@@ -1,10 +1,12 @@
 /** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
  *  written */
 import { createAsk, createIssue, createProject, getIssue } from "./api";
-import { barAction, selectEditorText } from "./editor";
+import { barAction, composer, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
+import { gotoIssue } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
+import { withIssuePage } from "./issue-page-option";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -361,6 +363,53 @@ test.describe("issue page", () => {
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
       await page.keyboard.press("Shift+P");
       await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a digit on a checkbox in the new page's Details writes no priority, and neither does Shift+P", async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "New page, composer and priority",
+    });
+    const context = await asUser(browser, "alice");
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await gotoIssue(page, `/issues/${issue.key}/spec`);
+      await selectEditorText(page, "brown");
+      await barAction(page, "Ask");
+      const multiple = composer(page).getByLabel("Allow multiple");
+      await multiple.focus();
+      await expect(multiple).toBeFocused();
+
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        if (request.method() === "PATCH" && pathname === `/api/v1/issues/${issue.key}`)
+          writes.push("priority");
+        if (pathname === `/api/v1/me/issues/${issue.key}/state` && isPinWrite(request))
+          writes.push("pin");
+      });
+      const pin = page.locator('[data-issue-header] [data-issue-action="pin"]');
+      await page.keyboard.press("1");
+      await page.keyboard.press("Shift+P");
+      await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
+      await expect(pin).toHaveAttribute("aria-pressed", "false");
+      expect(writes).toEqual([]);
+
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("1");
+      await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
+      await page.keyboard.press("Shift+P");
+      await expect(pin).toHaveAttribute("aria-pressed", "true");
+      expect(writes).toEqual(["priority", "pin"]);
     } finally {
       await context.close();
     }
