@@ -74,8 +74,7 @@ function newsBetween(
       if (
         (state === "completed" || state === "failed") &&
         was !== "completed" &&
-        was !== "failed" &&
-        was !== "incomplete"
+        was !== "failed"
       ) {
         ended.set(id, { state, title });
       }

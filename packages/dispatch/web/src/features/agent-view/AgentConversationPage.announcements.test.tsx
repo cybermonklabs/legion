@@ -306,6 +306,16 @@ test("a subagent that finishes or fails is said once, and one that starts or end
   expect(heard()).toEqual(["Subagent Map the relay: done.", "Subagent Read the notes: failed."]);
 });
 
+test("a subagent that ends incomplete and later finishes is said when it finishes", async () => {
+  await liveView();
+  live(subagents(2, { Child: "running" }));
+  const heard = listen();
+  live(subagents(3, { Child: "incomplete" }));
+  expect(heard()).toEqual([]);
+  live(subagents(4, { Child: "completed" }));
+  expect(heard()).toEqual(["Subagent Child: done."]);
+});
+
 test("a turn that ends is said once, and a turn that keeps running says nothing", async () => {
   await liveView([said("Ready.", 1_000, 1), running(2)]);
   const heard = listen();
