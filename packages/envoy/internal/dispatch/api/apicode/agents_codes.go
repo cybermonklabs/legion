@@ -10,10 +10,6 @@ var (
 )
 
 var (
-	FrameInput = both("FRAME_INPUT", http.StatusBadRequest)
-)
-
-var (
 	InterruptInput = both("INTERRUPT_INPUT", http.StatusBadRequest)
 )
 

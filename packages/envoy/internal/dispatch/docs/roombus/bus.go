@@ -46,7 +46,6 @@ type Bus struct {
 	logger       *slog.Logger
 	clock        clock.Clock
 	sends, drops *metrics.Counter
-	faulted      chan struct{}
 
 	mu      sync.Mutex
 	queue   []outgoing
@@ -72,7 +71,6 @@ func New(t Transport, process string, options Options) *Bus {
 		faults:    options.Faults,
 		logger:    cmp.Or(options.Logger, slog.Default()),
 		clock:     options.Clock,
-		faulted:   make(chan struct{}, 1),
 	}
 	if b.clock == nil {
 		b.clock = clock.Real()
@@ -90,7 +88,7 @@ func New(t Transport, process string, options Options) *Bus {
 			b.drops.Declare([2]string{"kind", string(kind)})
 		}
 	}
-	b.faults.onChange(b.faultsChanged)
+	b.faults.attach(b)
 	return b
 }
 
@@ -222,26 +220,6 @@ func (b *Bus) Flush(ctx context.Context) {
 		b.countDrops(message.kind, 1)
 	}
 	b.queue, b.bytes = nil, 0
-}
-
-func (b *Bus) faultsChanged() {
-	b.mu.Lock()
-	b.startSendingLocked()
-	b.mu.Unlock()
-	signal(b.faulted)
-}
-
-// FaultState is the faults in force and what they hold back.
-func (b *Bus) FaultState() FaultState {
-	state := FaultState{FaultSettings: b.faults.read()}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, message := range b.queue {
-		if slices.Contains(state.Hold, message.kind) {
-			state.Held++
-		}
-	}
-	return state
 }
 
 func signal(ch chan<- struct{}) {
