@@ -1281,11 +1281,10 @@ Within a pass, a full registration whose consumer call found the session's consu
 A heartbeat on the unchanged path hands the relay none, also where it read the consumer to learn whether the hub answers ("Runtime shape", above).
 So that the ranges and the settled entries stay bounded while heartbeats stay unchanged, the relay reads its own consumer once a stream's done ranges and settled entries and the record's dropped unacknowledged messages together pass 256 (`relayDoneRangesBound`, about 4 KiB), at most once every 90 seconds (`relayFloorReadInterval`, the heartbeat), off the lock and on no registration's path, and hands that read on as a registration's would.
 The entries count beside the ranges because adjacent settled sequences join one range, so a session whose messages are all settled without a completion would otherwise keep an entry for each with no read.
-Where the done ranges alone pass 256, the read goes by the session (`bus.SessionConsumers.Info`), which with fresh names reads the session's record and finishes or gives up a replacement that another listener left open there.
-Where they pass it only together with the settled entries or the dropped messages, the relay reads the consumer by its name (`bus.SessionConsumers.InfoByName`), which leaves the record as it is.
-Until the next change, that second read can hold off the first in three ways: no read comes while its floor waits for the relay's next message (`relayRecord.pending`), the two share the interval (`floorReadAt`), and its floor can prune the ranges to 256 or fewer.
-An open replacement then stays open, and what the session confirmed since its saved start can come a second time once it is finished.
-It takes more than 256 separate ranges, an open replacement of another listener and a confirmation in that time.
+The read goes by the consumer's name (`bus.SessionConsumers.InfoByName`) and leaves the session's record as it is.
+With fresh names a read by the session (`bus.SessionConsumers.Info`) can give up a replacement that another listener left open there, and then a message that the consumer's old filter passed over is lost.
+An open replacement so stays open until a restart finishes it at its saved start, and until the next change what the session confirmed since that start can then come a second time.
+It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
 A relay under the bound makes no such read.
 The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
 A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the read, so each copy delivered before that read was judged against the done ranges first.
