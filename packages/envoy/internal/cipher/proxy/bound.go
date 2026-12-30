@@ -752,7 +752,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if why := slackChannelRefused(again.Channels, channel); again.Limited && why != "" {
+			// MUTANT: the private project's limit the call started with is checked.
+			if why := slackChannelRefused(again.Channels, channel); secret.Limited && why != "" {
 				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
