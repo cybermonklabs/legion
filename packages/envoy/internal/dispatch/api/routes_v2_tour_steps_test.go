@@ -201,35 +201,6 @@ func (tour *routeTour) writeTwoTasks(t *testing.T, issue tourIssue) string {
 	return run
 }
 
-func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
-	body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)}
-	return tourRequest{
-		Path: map[string]string{"key": issue.Key, "id": run},
-		Body: body,
-		As:   tourBearer("agent-token"),
-	}
-}
-
-func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
-	t.Helper()
-	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
-		stepWriteOf(issue, run, body), "")
-	if written.Code != http.StatusOK {
-		t.Fatalf("write step %s of %s: %d %s", run, issue.Key, written.Code, written.Body.String())
-	}
-	return decodeBody[model.StepRecord](t, written)
-}
-
-func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
-	t.Helper()
-	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
-		stepWriteOf(issue, plan, body), "")
-	if written.Code != http.StatusOK {
-		t.Fatalf("write plan %s of %s: %d %s", plan, issue.Key, written.Code, written.Body.String())
-	}
-	return decodeBody[model.PlanRecord](t, written)
-}
-
 func refusalWithoutExperiment(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	body := maps.Clone(request.Body.(map[string]any))
 	delete(body, "experiment")

@@ -22,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -36,17 +38,16 @@ import (
 )
 
 const (
-	drivePerson            = "ada@example.com"
-	driveSession           = "ses_d71e0a5b3c9f"
-	driveUntiedSession     = "ses_4a8c2e6f0b1d"
-	driveProject           = "DRV"
-	driveRelatedProject    = "RELB"
-	precheckRelatedProject = "RELA"
-	driveRepo              = "acme/widgets"
-	driveSpecRepo          = "legion/arch"
-	driveWindowRepo        = "acme/gadgets"
-	driveWindowCap         = 2
-	driveSessionsJSON      = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
+	drivePerson         = "ada@example.com"
+	driveSession        = "ses_d71e0a5b3c9f"
+	driveUntiedSession  = "ses_4a8c2e6f0b1d"
+	driveProject        = "DRV"
+	driveRelatedProject = "RELB"
+	driveRepo           = "acme/widgets"
+	driveSpecRepo       = "legion/arch"
+	driveWindowRepo     = "acme/gadgets"
+	driveWindowCap      = 2
+	driveSessionsJSON   = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 )
 
@@ -58,10 +59,13 @@ type driveWorld struct {
 	caller                                             *brokerCaller
 	readOnly, writer, personalReadOnly, personalWriter string
 	untiedReadOnly                                     string
+	outsideGrant                                       rosterGrant
+	outsideGrantPair                                   [2]driveSend
 	values                                             map[string]string
 	resultIssues                                       map[string]string
 	entries                                            *clocktest.Fake
 	reportRead                                         stepReportRead
+	taskReportRead                                     report.Receipt
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -80,6 +84,8 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world := newDriveRig(t)
 	world.seed(t)
 	world.seedReportReads(t)
+	world.seedWorkflowReads(t)
+	world.seedOutsideGrantRead(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -198,31 +204,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
-	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
-	if err != nil {
-		return fmt.Errorf("read the projects whose statistics may be refreshing: %w", err)
-	}
-	var projects []string
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			rows.Close()
-			return err
-		}
-		projects = append(projects, project)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, project := range projects {
-		select {
-		case <-s.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+
 	return s.detached.WaitContext(ctx)
 }
 
@@ -378,6 +360,80 @@ func (w *driveWorld) seedReportReads(t *testing.T) {
 	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
+const readProbeTask = "read-probe"
+
+func taskReportReadRig(t *testing.T, broker *brokerTokenRig, issue string) taskWorkflowRig {
+	t.Helper()
+	tour := &routeTour{handler: broker.handler, brokerTokens: broker.broker}
+	return taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: issue},
+		daemon: outageByItsDaemon(t, tour, legionProjectOf(issue), nil).As}
+}
+
+func seedTaskLaunchRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) (run, binding string) {
+	t.Helper()
+	rig.setPlan(t, map[string]any{"id": readProbeTask, "role": "implementer"})
+	team := uuid.NewString()
+	run = rig.take(t, readProbeTask, team)
+	binding = rig.confirm(t, run, team, worker)
+	return run, binding
+}
+
+func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
+	t.Helper()
+	run, binding := seedTaskLaunchRead(t, rig, worker)
+	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: `{"summary":"The task report belongs to the confirmed launch."}`}
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "seed a report for the confirmed launch",
+		rig.submit(t, run, binding, worker, facts), http.StatusOK))
+	if !receipt.ForLaunch(rig.issue.Key, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("the seeded report returned %+v, want the accepted report and handoff for %s/%s/1 from %s",
+			receipt, rig.issue.Key, run, worker.Token)
+	}
+	return receipt
+}
+
+func (w *driveWorld) seedWorkflowReads(t *testing.T) {
+	t.Helper()
+	created := w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads a task workflow", "force": true,
+	}, http.StatusCreated)
+	issue := decodeBody[tourIssue](t, created)
+	rig := taskReportReadRig(t, w.rig, issue.Key)
+	worker := tourCaller{Token: driveSession, Broker: w.caller}
+	answer := liveNamedToken(w.caller.jkt)
+	answer.Session, answer.Person, answer.Projects = driveSession, drivePerson, []string{driveProject}
+	rig.brokerSays(worker.Token, answer)
+	w.taskReportRead = seedTaskReportRead(t, rig, worker)
+	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID
+
+	live := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an eligible task launch", "force": true,
+	}, http.StatusCreated))
+	liveRig := taskWorkflowRig{routeTour: rig.routeTour, issue: live, daemon: rig.daemon}
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
+	w.values["liveLaunchIssue"], w.values["liveLaunchRun"] = live.Key, liveRun
+}
+
+func (w *driveWorld) seedOutsideGrantRead(t *testing.T) {
+	t.Helper()
+	grant, daemon := seedOutsideTaskGrantRead(t, w.rig)
+	project := legionProjectOf(grant.TeamIssue)
+	const readToken = "the-drive-outside-grant-read-only-token"
+	narrowed := liveDaemonTokenOf(daemon.Broker.jkt, project)
+	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	w.rig.broker.Says(readToken, narrowed)
+	w.outsideGrant = grant
+	w.values["outsideExecutor"] = project
+	w.outsideGrantPair = [2]driveSend{
+		{who: "the executing project's daemon session with a read-only credential", request: func(t *testing.T, target string) *http.Request {
+			return drivenRequest(daemon.Broker.presenting(t, http.MethodGet, target, readToken, nil))
+		}},
+		{who: "the executing project's proven daemon", request: func(t *testing.T, target string) *http.Request {
+			return drivenRequest(daemon.Broker.presenting(t, http.MethodGet, target, daemon.Token, nil))
+		}},
+	}
+}
+
 const driveSpec = "# The drive\n\n" +
 	":::requirement{#r1}\nThe issue page lists every open ask.\n:::\n\n" +
 	"A paragraph the anchors quote: before the cut, and after it.\n\n" +
@@ -401,13 +457,13 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	alice := "alice"
 	repoOwner, repoName := driveRepository(i)
 	repo := repoOwner + "/" + repoName
-	related, precheck, suffix := driveRelatedProject, precheckRelatedProject, ""
+	related, suffix := driveRelatedProject, ""
 	if i != 0 {
 		seedPeople(t, w.raw, ada)
-		related, precheck, suffix = fmt.Sprintf("RELB%02d", i), "", fmt.Sprintf("-%02d", i)
+		related, suffix = fmt.Sprintf("RELB%02d", i), fmt.Sprintf("-%02d", i)
 	}
 	w.values["session"], w.values["person"], w.values["project"] = session, ada, project
-	w.values["relatedProject"], w.values["precheckProject"] = related, precheck
+	w.values["relatedProject"] = related
 	w.values["githubOwner"], w.values["githubRepo"] = repoOwner, repoName
 	windowOwner, windowName := driveWindowRepository(i)
 	windowRepo := windowOwner + "/" + windowName
@@ -417,10 +473,8 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 		w.values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)
 	}
 
-	for _, key := range []string{project, related, precheck} {
-		if key != "" {
-			w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
-		}
+	for _, key := range []string{project, related} {
+		w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)

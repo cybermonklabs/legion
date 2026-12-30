@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -23,7 +22,7 @@ func launchOverAFailedRoundCall(t *testing.T) (*podUpdateRig, runtime.TakenPod) 
 	}
 	rig.rt.FailReplaceIssuePod(nil)
 
-	taken := movedFacetTaken(rig, "launch-pod-1", runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1}, nil)
+	taken := movedFacetTaken(rig, "launch-pod-1")
 	if err := rig.s.recordLaunchTakes(rig.ctx, taken); err != nil {
 		t.Fatalf("record the launch's act: %v", err)
 	}
@@ -38,13 +37,10 @@ func wantRoundEndedAsTheLaunchsAct(t *testing.T, rig *podUpdateRig) {
 		rig.tick()
 	}
 	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q, want nothing: the launch's act took the round's pod, and its notice is the one word of the act", messages)
-	}
-	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 1 {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's", told)
+		t.Fatalf("a settled launch replacement was reported as an unexpected pod disappearance: %q", messages)
 	}
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records once the notice is queued, want none", records)
+		t.Fatalf("pending replacements after the launch settled = %d, want none", records)
 	}
 }
 

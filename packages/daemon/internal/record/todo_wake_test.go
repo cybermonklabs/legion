@@ -55,7 +55,7 @@ func TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent(t *testing.T) {
 		t.Fatalf("held payload = %#v, want a normal controller todo notice", payload)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		pending, err := records.ControllerNoticePending(ctx, tx, "LEGION", TodoNotice, "", "", "")
+		pending, err := records.ControllerNoticePending(ctx, tx, "LEGION", TodoNotice)
 		must(t, err)
 		if !pending {
 			t.Fatal("the held todo did not coalesce through the normal project-wide pending read")
@@ -95,23 +95,17 @@ func TestControllerNoticePendingScopesEveryFilter(t *testing.T) {
 		must(t, err)
 	})
 	for _, tc := range []struct {
-		name, project, issue string
-		kind                 NoticeKind
-		role                 claim.Role
-		token                claim.Token
-		want                 bool
+		name, project string
+		kind          NoticeKind
+		want          bool
 	}{
-		{"all filters", "LEGION", "LEGION-1", TodoNotice, claim.RoleImplementer, token, true},
-		{"project wide", "LEGION", "", TodoNotice, "", "", true},
-		{"other project", "OTHER", "LEGION-1", TodoNotice, claim.RoleImplementer, token, false},
-		{"other kind", "LEGION", "LEGION-1", TickNotice, claim.RoleImplementer, token, false},
-		{"other issue", "LEGION", "LEGION-2", TodoNotice, claim.RoleImplementer, token, false},
-		{"other role", "LEGION", "LEGION-1", TodoNotice, claim.RoleArchitect, token, false},
-		{"other claim", "LEGION", "LEGION-1", TodoNotice, claim.RoleImplementer, "other", false},
+		{"project wide", "LEGION", TodoNotice, true},
+		{"other project", "OTHER", TodoNotice, false},
+		{"other kind", "LEGION", TickNotice, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
-				got, err := records.ControllerNoticePending(ctx, tx, tc.project, tc.kind, tc.issue, tc.role, tc.token)
+				got, err := records.ControllerNoticePending(ctx, tx, tc.project, tc.kind)
 				must(t, err)
 				if got != tc.want {
 					t.Errorf("pending = %t, want %t", got, tc.want)

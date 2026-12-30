@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -43,12 +44,14 @@ type bootConfig struct {
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
+	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
@@ -70,7 +73,6 @@ type bootConfig struct {
 	NATSReplicas                  int
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
-	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -134,6 +136,7 @@ type bootConfig struct {
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
+	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
 	DeliveryCommit            string
 	MergeBotFast              bool
@@ -145,6 +148,7 @@ type bootConfig struct {
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
+	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
@@ -176,10 +180,12 @@ type bootConfig struct {
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
 	TextTreeFillOff           bool
+	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
 	Writing                   writingSettings

@@ -1,0 +1,67 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "execution_model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "placement": {
+      "$ref": "#/components/schemas/Placement"
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "report_write_route": {
+      "enum": [
+        "reports"
+      ],
+      "type": "string"
+    },
+    "result": {
+      "enum": [
+        "checkout_mismatch"
+      ],
+      "type": "string"
+    },
+    "retired": {
+      "type": "boolean"
+    },
+    "role_type": {
+      "type": "string"
+    },
+    "scope_ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "retired",
+    "execution_model",
+    "ended_at"
+  ],
+  "type": "object"
+}

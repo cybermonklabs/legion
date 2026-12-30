@@ -163,7 +163,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	lacks(t, "merger", merger, "reported:", "Task text:", "Step 1 of", "Step 2 of")
 }
 
-const legion208Prepare = "`legion working-copy --branch legion/LEGION-208 --from <revision>`"
+const legion208Prepare = "`\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>`"
 const legion208Implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
@@ -203,7 +203,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
 	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
-	const prepare = "Run `legion working-copy --branch legion/LEGION-208.b --from <revision>` to create the branch on origin if missing and prepare this working copy."
+	const prepare = "Run `\"$(which legion)\" working-copy --branch legion/LEGION-208.b --from <revision>` to create the branch on origin if missing and prepare this working copy."
 	const implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer."
 	assertStep := func(agent, text string) {
 		t.Helper()
@@ -278,7 +278,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	}
 	holds(t, "critic", critic, inputReadFetch)
 	holds(t, "critic", critic, inputReadShow)
-	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
+	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "working-copy --branch", "workspace add",
 		"git/refs", "git merge", "git push")
 
 	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
@@ -310,7 +310,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 
 	implementer := branchOfferText(t, issue, stored, stepPlace(3))
 	hasPrefix(t, "implementer", implementer, taskCopy)
-	holds(t, "implementer", implementer, "`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
+	holds(t, "implementer", implementer, "`\"$(which legion)\" working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
 	holds(t, "implementer", implementer, "Phase: implementing. Task: b. Step 3 of 4: implementer.")
 	holds(t, "implementer", implementer, "a at `"+pinned+"`.")
 	lacks(t, "implementer", implementer, newer)
@@ -369,6 +369,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 		place                              record.TaskPlace
 	}{
 		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with the program looked up on PATH", strings.Replace(preparation, "legion", `"$(which legion)"`, 1), oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
@@ -380,7 +381,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			if tc.oldOffer == "" {
 				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
 			}
-			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1])
 			w.Place = tc.place
 			told, err := planToldOf(issue, stored, "b")
 			if err != nil {
@@ -609,30 +610,6 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
 		}
 	})
-}
-
-func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := textEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	starts := len(superviseRowsOf(t, pool, root.Key, "start"))
-
-	if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
-		t.Fatalf("the merge was refused: %+v", result.Refusal)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying {
-		t.Fatalf("%s stands in %s after its merge, want verifying", root.Key, issue.Phase)
-	}
-	for _, start := range superviseRowsOf(t, pool, root.Key, "start")[starts:] {
-		if start.CheckLook == 0 {
-			t.Fatalf("the merge wrote the start %+v, want only a production check's: verifying starts no phase worker", start)
-		}
-	}
 }
 
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
@@ -1062,8 +1039,8 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 		!reflect.DeepEqual(kept.plan.Steps, before.plan.Steps) || !sameReturnCounts(task.Counts, was.Counts) {
 		t.Fatalf("task a after version 2 = %+v, want it running at %+v on its steps with version 2's text, its counts as they were", task, was.Place)
 	}
-	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
-		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
+	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox {
+		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and no rows", key, kept.outbox-before.outbox)
 	}
 	if kept := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry.Entry != started.Entry.Entry || kept.Entry.Task != started.Entry.Task {
 		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it",

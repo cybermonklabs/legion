@@ -4,6 +4,12 @@
     "receipt": {
       "$ref": "#/components/schemas/Receipt"
     },
+    "result": {
+      "enum": [
+        "checkout_mismatch"
+      ],
+      "type": "string"
+    },
     "retired": {
       "type": "boolean"
     },

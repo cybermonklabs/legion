@@ -40,7 +40,6 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
 			DispatchStatus: status, Rank: "A", HandedOver: true, LingerUntil: linger, Repo: "acme/widgets", DefaultBranch: "main",
@@ -83,14 +82,10 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 			"legion", "LEGION-4"); err != nil {
 			return err
 		}
-		for _, key := range []string{"LEGION-2", "LEGION-6"} {
-			slots, err := records.Slots(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: lingers}); err != nil {
-				return err
-			}
+		// The predecessor wrote slots directly; its schema has no reservation table.
+		if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at)
+			values ('LEGION-2', 0, $1), ('LEGION-6', 1, $1)`, lingers); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, "LEGION-62", lingers); err != nil {
 			return err

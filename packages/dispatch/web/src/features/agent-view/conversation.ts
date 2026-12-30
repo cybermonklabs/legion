@@ -117,6 +117,12 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   return renderable === undefined ? state : applyRenderableFrame(state, renderable);
 }
 
+function latestRowEach(frame: AgentStreamSubagentsFrame): AgentStreamSubagentsFrame {
+  const last = new Map(frame.subagents.map(({ id }, index) => [id, index]));
+  if (last.size === frame.subagents.length) return frame;
+  return { ...frame, subagents: frame.subagents.filter(({ id }, index) => last.get(id) === index) };
+}
+
 export function applyRenderableFrame(
   previous: AgentConversation,
   frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
@@ -166,7 +172,7 @@ export function applyRenderableFrame(
   }
   if (frame.kind === "subagents") {
     if (state.subagents !== undefined && state.subagents.seq >= frame.seq) return state;
-    return { ...state, subagents: frame };
+    return { ...state, subagents: latestRowEach(frame) };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     const key = "context";
@@ -347,6 +353,11 @@ export function mergeReplay(
   };
 }
 
+function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
+  if (!Object.hasOwn(state.results, result.toolCallId)) return true;
+  return result.isError && state.results[result.toolCallId]?.isError !== true;
+}
+
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -365,10 +376,7 @@ export function mergeHistory(
         completions ??= new Map();
         completions.set(previous.id, frame.message.parts);
       }
-    } else if (
-      frame.kind === "tool-result" &&
-      !Object.hasOwn(state.results, frame.result.toolCallId)
-    ) {
+    } else if (frame.kind === "tool-result" && pageResultShows(state, frame.result)) {
       older = applyRenderableFrame(older, frame);
     }
   }

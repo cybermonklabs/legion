@@ -3,7 +3,9 @@
 package api
 
 import (
+	"cmp"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -11,9 +13,10 @@ import (
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
 // of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
 // admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
-// from the declaration's Policy: a gate fact the Policy does not carry would be lost to every
-// route built from one. Each field of apiRoute is either compared or excluded by name, so a field
-// added later fails here until it is one or the other.
+// from the route's Policy: a gate fact the Policy does not carry would be lost to every route built
+// from one. It holds each fact a route file's declaration states to the field the table mounts too,
+// so v1Route cannot leave one out. Each field of apiRoute is either compared or excluded by name, so
+// a field added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -23,12 +26,12 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"List": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
-		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "NoSession": true,
+		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "NoWriteRecipients": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -48,7 +51,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"columns":                "which kind of declaration mounted the route",
 		"ref":                    "the declaration's reference",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
-		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
+		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which no layer reads",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
@@ -73,18 +76,29 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
-			if want.FieldByName(field).Kind() == reflect.Func {
-				if want.FieldByName(field).Pointer() != got.FieldByName(field).Pointer() {
-					t.Errorf("%s: its Policy builds another %s than the table mounts", name, field)
-				}
-				continue
-			}
-			if wanted, fromPolicy := want.FieldByName(field).Interface(), got.FieldByName(field).Interface(); !reflect.DeepEqual(wanted, fromPolicy) {
+			if wanted, fromPolicy := want.FieldByName(field), got.FieldByName(field); !sameFact(wanted, fromPolicy) {
 				t.Errorf("%s: its Policy builds %s %#v, and the table mounts %#v", name, field, fromPolicy, wanted)
 			}
 		}
 		if reflect.TypeOf(built.Shape.Response) != reflect.TypeOf(response) {
 			t.Errorf("%s: its Policy builds a success answer of %T, and the table answers %T", name, built.Shape.Response, response)
+		}
+	}
+	renamed := map[string]string{"WriteClass": "Scope", "ID": "IDs"}
+	mountsAsStated := func(mounted apiRoute, declaration routeDecl) {
+		stated, got := reflect.ValueOf(declaration), reflect.ValueOf(mounted)
+		for field := range reflect.TypeFor[routeDecl]().Fields() {
+			name, value := cmp.Or(renamed[field.Name], field.Name), stated.FieldByIndex(field.Index)
+			if name == "Pattern" || !compared[name] || value.IsZero() {
+				continue
+			}
+			if mounts := got.FieldByName(name); !sameFact(value, mounts) {
+				t.Errorf("%s %s: its declaration states %s %#v, and the table mounts %#v", mounted.Method, mounted.Pattern, field.Name, value, mounts)
+			}
+		}
+		if mounts := slices.Contains(mounted.Refusals, refPrefixAmbiguousRefusal); mounts != declaration.ResolvesQueryIDPrefix {
+			t.Errorf("%s %s: its declaration states ResolvesQueryIDPrefix %t, and the table mounts its refusal: %t",
+				mounted.Method, mounted.Pattern, declaration.ResolvesQueryIDPrefix, mounts)
 		}
 	}
 	for _, declaration := range packageRegistries().declarations() {
@@ -93,7 +107,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			mounted = testHookRoutes(served, declaration)
 		}
 		for _, route := range mounted {
-			hold(route, declaration.policy(), nil, requestBody{}, declaration.Shape.Response)
+			mountsAsStated(route, declaration)
+			hold(route, route.policy(), nil, requestBody{}, declaration.Shape.Response)
 		}
 	}
 	for _, row := range served.routeRows() {
@@ -116,4 +131,12 @@ func routeFieldsOf(route reflect.Type) []string {
 		fields = append(fields, field.Name)
 	}
 	return fields
+}
+
+// sameFact compares two functions by their address, since reflect.DeepEqual holds no two of them equal.
+func sameFact(a, b reflect.Value) bool {
+	if a.Kind() == reflect.Func {
+		return a.Pointer() == b.Pointer()
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
 }

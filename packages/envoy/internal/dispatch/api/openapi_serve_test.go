@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func TestServedOpenAPIDocument(t *testing.T) {
@@ -29,6 +31,24 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		mounted.rows = servedAt(apiV2, server.routes())
 	}
 	hooked := mounts[1].mux
+
+	t.Run("durable report submission", func(t *testing.T) {
+		operations := servedOpenAPIOperations(t, readServedOpenAPI(t, mounts[0].mux, "", "").Body.Bytes())
+		put, mounted := operations["/api/v2"+runReportSubmissionPattern]["put"]
+		requiredKey := slices.ContainsFunc(put.Parameters, func(parameter servedOpenAPIParameter) bool {
+			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
+		})
+		if !mounted || !requiredKey {
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+		}
+		oldPath := strings.TrimPrefix(latestReportReadRow, "GET ")
+		if _, mounted := operations[oldPath]["put"]; mounted {
+			t.Fatalf("the catalogue advertises PUT %s", oldPath)
+		}
+		if _, mounted := operations[oldPath]["get"]; !mounted {
+			t.Fatalf("the catalogue lost %s", latestReportReadRow)
+		}
+	})
 
 	t.Run("bytes", func(t *testing.T) {
 		for _, mounted := range mounts {
@@ -225,7 +245,14 @@ func requireServedOpenAPIHeaders(t *testing.T, response *httptest.ResponseRecord
 }
 
 type servedOpenAPIOperation struct {
-	TestHook *bool `json:"x-test-hook"`
+	TestHook   *bool                    `json:"x-test-hook"`
+	Parameters []servedOpenAPIParameter `json:"parameters"`
+}
+
+type servedOpenAPIParameter struct {
+	Name     string `json:"name"`
+	In       string `json:"in"`
+	Required bool   `json:"required"`
 }
 
 func servedOpenAPIOperations(t *testing.T, body []byte) map[string]map[string]servedOpenAPIOperation {

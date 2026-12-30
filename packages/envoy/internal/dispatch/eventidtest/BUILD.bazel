@@ -26,7 +26,6 @@ go_test(
         "pgquery_test.go",
         "walk_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/eventidtest/eventidtest_test.tsv",
     embed = [":eventidtest"],
     deps = ["@com_github_pganalyze_pg_query_go_v6//:pg_query_go"],
 )
