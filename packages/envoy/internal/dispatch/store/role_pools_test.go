@@ -250,13 +250,13 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		set                     roles.Set
 		shared, request, system int
 	}{
-		{roles.All, 51, 38, 13},
-		{roles.Of(roles.API, roles.Rooms), 51, 38, 13},
-		{roles.Of(roles.Rooms), 51, 38, 13},
-		{roles.Of(roles.API, roles.Worker), 102, 76, 26},
+		{roles.All, 48, 35, 13},
+		{roles.Of(roles.API, roles.Rooms), 48, 35, 13},
+		{roles.Of(roles.Rooms), 48, 35, 13},
+		{roles.Of(roles.API, roles.Worker), 96, 70, 26},
 		{roles.All, 4, 2, 2},
 		{roles.All, 16, 12, 4},
-		{roles.Of(roles.Worker), 51, 2, 49},
+		{roles.Of(roles.Worker), 48, 2, 46},
 		{roles.Of(roles.Worker), 4, 2, 2},
 	} {
 		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
