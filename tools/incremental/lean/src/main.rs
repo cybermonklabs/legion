@@ -114,7 +114,8 @@ fn run(options: Options) -> Result<u8> {
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
-    let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
+    let loads = move || load(&lakeside, &root, &cache);
+    let loading = std::thread::Builder::new().spawn(loads.clone());
     let mut store = Store::open_to_run(&options.store)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
@@ -125,7 +126,11 @@ fn run(options: Options) -> Result<u8> {
     let ready = Ready::of(&mut store, maker)?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
-    let (project, graph) = loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
+    let (project, graph) = match loading {
+        Ok(loading) => loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??,
+        // The system gives no more threads.
+        Err(_) => loads()?,
+    };
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }

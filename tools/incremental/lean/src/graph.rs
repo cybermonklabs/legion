@@ -318,11 +318,16 @@ pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> 
     }
     let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
     let size = count.div_ceil(threads).max(64);
+    let part = |from: usize| (from..(from + size).min(count)).map(&work).collect::<Vec<T>>();
+    let part = &part;
     std::thread::scope(|scope| {
-        let work = &work;
-        let part = |from: usize| scope.spawn(move || (from..(from + size).min(count)).map(work).collect::<Vec<T>>());
-        let parts: Vec<_> = (0..count).step_by(size).map(part).collect();
-        parts.into_iter().flat_map(|part| part.join().expect("no thread panics")).collect()
+        let begin = |from| (from, std::thread::Builder::new().spawn_scoped(scope, move || part(from)));
+        let parts: Vec<_> = (0..count).step_by(size).map(begin).collect();
+        // Where the system gives no more threads, this one does that part itself.
+        let made = |(from, thread): (_, std::io::Result<std::thread::ScopedJoinHandle<_>>)| {
+            thread.map_or_else(|_| part(from), |one| one.join().expect("no thread panics"))
+        };
+        parts.into_iter().flat_map(made).collect()
     })
 }
 
@@ -460,6 +465,16 @@ mod tests {
     use crate::project::{Module, OfToolchain};
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn a_part_whose_thread_is_refused_is_made_all_the_same() {
+        let all: Vec<usize> = (0..1000).map(|n| n * n).collect();
+        let made = |after, many| crate::refused_threads::refused(after, many, || side_by_side(1000, |n| n * n));
+        let (_, parts) = made(0, usize::MAX);
+        assert!(parts > 0);
+        assert_eq!(made(0, usize::MAX), (all.clone(), parts));
+        (0..parts).for_each(|after| assert_eq!(made(after, 1), (all.clone(), 1), "thread {after}"));
+    }
 
     /// Numbers that look like chance and are the same in each run.
     struct Chance(u64);

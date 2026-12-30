@@ -27,7 +27,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, ReadInRun};
 use incremental::views;
-use incremental::{Error, Result};
+use incremental::{Error, On as _, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -104,13 +104,17 @@ struct Steady {
     inputs: Option<String>,
 }
 
+/// What a unit that ended said: a compile its end, and a step also what the recorder saw of it. Last why the record of a module says
+/// less than its keys do.
+type Said = (Work, Vec<Event>, Option<&'static str>);
+
 /// The plug-in for one project.
 pub struct Lake {
     shared: Arc<Shared>,
     jobs: usize,
     work: Option<Sender<Work>>,
-    /// What each unit that ended said: a compile its end, and a step also what the recorder saw of it.
-    ran: Receiver<(Work, Vec<Event>, Option<&'static str>)>,
+    /// What each unit that ended said, or nothing where the thread failed that made it.
+    ran: Receiver<Option<Said>>,
     /// The requests that are open, each with how many of its units run.
     open: BTreeMap<u64, usize>,
     request_of: HashMap<Work, u64>,
@@ -577,24 +581,31 @@ impl Lake {
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
-        for _ in 0..jobs.max(1) {
+        for have in 0..jobs.max(1) {
             let (shared, next, say) = (shared.clone(), next.clone(), say.clone());
-            std::thread::spawn(move || {
+            let works = move || {
                 loop {
                     let work = locked(&next).recv();
                     let Ok(work) = work else { break };
-                    let (said, less) = match work {
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work {
                         Work::Module(node) => {
                             let (ran, less) = shared.run(node);
-                            (vec![Event::Ran(ran)], less)
+                            (work, vec![Event::Ran(ran)], less)
                         }
-                        Work::Step(step) => (shared.make(step), None),
-                    };
-                    if say.send((work, said, less)).is_err() {
+                        Work::Step(step) => (work, shared.make(step), None),
+                    }));
+                    // Nobody else says that this one failed, and the build would wait for it for good.
+                    if say.send(done.ok()).is_err() {
                         break;
                     }
                 }
-            });
+            };
+            match std::thread::Builder::new().spawn(works) {
+                Err(error) if have == 0 => return Err(error).on("a thread that compiles"),
+                // The system gives no more. Those that are there do all.
+                Err(_) => break,
+                Ok(_) => {}
+            }
         }
         Ok(Self {
             shared,
@@ -863,9 +874,9 @@ impl Plugin for Lake {
             Some(until) => self.ran.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
         let (work, said, less) = match said {
-            Ok(said) => said,
+            Ok(Some(said)) => said,
             Err(RecvTimeoutError::Timeout) => return Ok(None),
-            Err(RecvTimeoutError::Disconnected) => {
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 return Err(Error::new("a thread that compiled is gone"));
             }
         };
@@ -919,6 +930,49 @@ fn cross_check(end: Event, step: &str, listed: Option<&[String]>, names: &HashSe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fails at a module as only a fault of the plug-in does.
+    struct Fails;
+
+    impl Compiler for Fails {
+        fn compile(&self, _: &Project, _: &Graph, _: usize) -> Result<Compiled> {
+            Err(Error::new("nobody asks for it"))
+        }
+
+        fn refuses(&self, _: &Lib) -> Option<String> {
+            panic!("planted")
+        }
+
+        fn loads(&self) -> bool {
+            false
+        }
+    }
+
+    fn lake(jobs: usize) -> Result<Lake> {
+        let module = crate::project::Module { name: "A".into(), ..Default::default() };
+        let mut project = Project::of(vec![module]);
+        project.libs.push(Lib::default());
+        let node = crate::graph::Node { name: "A".to_owned(), module: Some(0), ..Default::default() };
+        Lake::new(project, Graph::of(vec![node]), Box::new(Fails), jobs)
+    }
+
+    /// The others wait for more work, and a build that waits for the one that failed would never end.
+    #[test]
+    fn a_build_ends_where_a_thread_that_compiles_fails() {
+        for refused in [0, 1, 3] {
+            let (lake, was) = crate::refused_threads::refused(4 - refused, refused, || lake(4));
+            assert_eq!(was, refused.min(1), "after the first that is refused it asks for no other one");
+            let mut lake = lake.unwrap();
+            let why = incremental::message::Why::NoRecord;
+            lake.start(1, vec![Do { unit: "A".to_owned(), why, outputs: BTreeMap::new() }]).unwrap();
+            let by = Instant::now() + std::time::Duration::from_secs(20);
+            let why = lake.event(Some(by)).expect_err("it says that a thread is gone").to_string();
+            assert_eq!(why, "a thread that compiled is gone");
+        }
+        let (none, was) = crate::refused_threads::refused(0, 1, || lake(4));
+        let why = none.err().expect("without a thread nothing compiles").to_string();
+        assert!(was == 1 && why.contains("a thread that compiles"), "{why}");
+    }
 
     /// The records name it, so another one would compile the whole project once.
     #[test]
