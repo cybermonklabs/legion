@@ -156,7 +156,7 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hook := &apitest.AfterTheViewerRead{}
+			hook := &testserver.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			token := ""
 			if test.neverSigned {
@@ -350,7 +350,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
 		run := api.NewIssueRunForTest(keys)
-		if err := pgx.BeginTxFunc(ctx, reader.pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+		if err := pgx.BeginTxFunc(ctx, reader.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			api.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()
