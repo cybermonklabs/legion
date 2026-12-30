@@ -3471,7 +3471,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable {
+		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {

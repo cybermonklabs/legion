@@ -140,3 +140,130 @@ func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 		t.Fatalf("third boot made %d duplicate launches, want 0", got)
 	}
 }
+
+func TestTheOutboxEndSessionCancelsACommittedBootRequeue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		endSession   bool
+		wantLaunches int
+	}{
+		{name: "no end leaves the launch owed", wantLaunches: 1},
+		{name: "the current end cancels the launch", endSession: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			cfg := testConfig(t)
+			project := claimProjectOf(t, cfg)
+			key := cfg.Project + "-1"
+			issue := record.Issue{Key: key, Tree: key, Project: cfg.Project, Repo: "acme/widgets",
+				DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: key, Phase: phase.Planning,
+				Generation: 1, Status: "in_progress", HandedOver: true, Rank: key}
+			token, err := claim.NewToken(project, key, claim.RolePlanner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			openStore := func() *store.Store {
+				t.Helper()
+				st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+				if err != nil {
+					t.Fatalf("open the store: %v", err)
+				}
+				t.Cleanup(st.Close)
+				return st
+			}
+			readClaim := func(st *store.Store) supervise.Claim {
+				t.Helper()
+				c, found, err := st.ReadClaim(ctx, token)
+				if err != nil || !found {
+					t.Fatalf("read claim %s: found %t, error %v", token, found, err)
+				}
+				return c
+			}
+			restore := func(st *store.Store) (*supervision, *fake.Runtime, []claim.Token) {
+				t.Helper()
+				sup, rt := newOutboxSupervisor(t, project, t.TempDir())
+				onTheClaimsStore(sup, st, false)
+				sup.deps.PluginContract = api.DaemonAPIVersion()
+				claims, err := sup.LiveClaims(ctx)
+				if err != nil || len(claims) != 1 || claims[0].Token != token {
+					t.Fatalf("read the boot's live claims: got %v, error %v, want claim %s alone", claims, err, token)
+				}
+				unfinished, err := sup.restore(ctx, claims)
+				if err != nil {
+					t.Fatalf("restore the boot's live claims: %v", err)
+				}
+				return &supervision{log: sup.log, supervisor: sup, runtime: rt, refreshGate: sup.deps.RefreshGate}, rt, unfinished
+			}
+
+			firstStore := openStore()
+			migrateTestStore(t, ctx, cfg.PostgresDSN, firstStore)
+			writePrompt(t, cfg, token)
+			seedWorkflowTreeIn(t, firstStore, project, issue, supervise.Claim{
+				Token: token, Project: project, Tree: key, Issue: key, Role: claim.RolePlanner,
+				State: supervise.StateLaunching, Generation: 1, ServingGeneration: 1, PluginContract: api.DaemonAPIVersion(),
+				BootTokenHash: supervise.HashBootToken("the previous daemon's launch"),
+				Pending:       &supervise.Delivery{ID: "boot-requeue-work", Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
+			})
+			first, firstRuntime, unfinished := restore(firstStore)
+			machine, found := first.supervisor.Machine(token)
+			if !found || len(unfinished) != 1 || unfinished[0] != token {
+				t.Fatalf("first boot found machine %t and unfinished claims %v, want %s alone", found, unfinished, token)
+			}
+			if outcome := first.releaseUnfinishedClaim(ctx, token, machine); outcome != releaseQueued {
+				t.Fatalf("first boot's unfinished launch release = %v, want queued", outcome)
+			}
+			before := readClaim(firstStore)
+			if !before.BootRelaunchOwed || before.State != supervise.StateQueued || before.Generation != 1 || before.Locator != nil {
+				t.Fatalf("committed requeue: owed = %t, state = %s, generation = %d, locator = %+v, want owed and queued at generation 1 with no locator",
+					before.BootRelaunchOwed, before.State, before.Generation, before.Locator)
+			}
+
+			if tc.endSession {
+				pool, records := firstStore.Pool(), record.NewStore()
+				runner := &outbox{pool: pool, records: records, trees: firstStore, supervisor: first.supervisor,
+					project: project, dispatchProject: cfg.Project, now: time.Now, log: quietLogger()}
+				row := mustOutboxRow(t, key, record.SuperviseRequest{Op: "end_session", Tree: key,
+					Role: claim.RolePlanner, Generation: issue.Generation, Reason: "the workflow ends the planner's session"}, time.Now().UTC())
+				enqueueOutbox(t, pool, records, row)
+				if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'", key).Scan(&row.ID); err != nil {
+					t.Fatalf("read the committed end_session row: %v", err)
+				}
+				if row.ID <= 0 || row.ID < before.LastStartRow {
+					t.Fatalf("end_session row %d must be current after start row %d", row.ID, before.LastStartRow)
+				}
+				if err := runner.runRow(pg.Worker(ctx, pg.ClassOutbox), row); err != nil {
+					t.Fatalf("run the end_session outbox row %d: %v", row.ID, err)
+				}
+				var remains bool
+				if err := pool.QueryRow(ctx, "select exists (select from outbox where id = $1)", row.ID).Scan(&remains); err != nil || remains {
+					t.Fatalf("end_session outbox row %d still present = %t, error %v, want row consumed", row.ID, remains, err)
+				}
+			}
+			first.supervisor.stop()
+			firstStore.Close()
+			if got := len(launchesOf(firstRuntime, token)); got != 0 {
+				t.Fatalf("first boot made %d replacement launches before restart, want 0", got)
+			}
+
+			secondStore := openStore()
+			requeued := readClaim(secondStore)
+			if want := !tc.endSession; requeued.BootRelaunchOwed != want {
+				t.Errorf("before restart, persisted boot_relaunch_owed = %t, want %t after end_session = %t", requeued.BootRelaunchOwed, want, tc.endSession)
+			}
+			second, secondRuntime, unfinished := restore(secondStore)
+			if refused := second.launchUnfinished(ctx, waitingLaunches(unfinished)); len(refused) != 0 {
+				t.Fatalf("second boot refused unfinished launches %v", refused)
+			}
+			second.supervisor.stop()
+			if got := len(launchesOf(secondRuntime, token)); got != tc.wantLaunches {
+				t.Errorf("second boot made %d replacement launches after end_session = %t, want %d", got, tc.endSession, tc.wantLaunches)
+			}
+			settled := readClaim(secondStore)
+			if settled.Generation != before.Generation+uint64(tc.wantLaunches) || (settled.Locator != nil) != (tc.wantLaunches == 1) {
+				t.Errorf("second boot recorded generation %d and locator %+v, want %d new launches after generation %d",
+					settled.Generation, settled.Locator, tc.wantLaunches, before.Generation)
+			}
+		})
+	}
+}

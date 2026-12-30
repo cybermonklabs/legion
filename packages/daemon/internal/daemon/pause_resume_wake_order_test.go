@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,6 +269,118 @@ func TestParkedPauseWakeSurvivesAdmissionAndHonorsAnEnd(t *testing.T) {
 	}
 }
 
+func TestPauseResumeRetriesLiveWakeAfterClaimReadFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("one failed read is retried", func(t *testing.T) {
+		checkPauseWakeRetry(t, false)
+	})
+	t.Run("a duplicate fulfills the wake before the retry", func(t *testing.T) {
+		checkPauseWakeRetry(t, true)
+	})
+}
+
+func checkPauseWakeRetry(t *testing.T, duplicate bool) {
+	t.Helper()
+	fault := &pauseWakeReadFailure{failed: make(chan claim.Token, 1)}
+	w := newParkedPauseWakeWithStore(t, func(st supervise.Store) supervise.Store {
+		fault.Store = st
+		return fault
+	})
+	r := w.rig
+	w.releaseStopWrite()
+	if err := testwait.ReceiveWithin(t, pauseWakeWait, "the stop transaction result", pauseWakeWaitWhy, w.writeResult); err != nil {
+		t.Fatalf("commit the pause's stop: %v", err)
+	}
+	testwait.ReceiveWithin(t, pauseWakeWait, "the pause timer to finish", pauseWakeWaitWhy, w.timerDone)
+
+	first := make(chan supervise.RequestSpawn, 1)
+	var attempts atomic.Int32
+	w.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		spawn, ok := ev.(supervise.RequestSpawn)
+		if token == w.worker.Token && ok && spawn.Unfinished && spawn.UnfinishedGeneration != nil &&
+			*spawn.UnfinishedGeneration == w.worker.Generation && attempts.Add(1) == 1 {
+			fault.armed.Store(true)
+			first <- spawn
+		}
+	}
+	r.resume()
+	if held, err := r.st.PauseByID(r.ctx, w.held.ID); err != nil || !held.Ended() {
+		t.Fatalf("stored pause %d ended = %t (error %v), want a committed resume", w.held.ID, held.Ended(), err)
+	}
+	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the live wake's claim read to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
+		t.Fatalf("injected the read failure for %s, want %s", token, w.worker.Token)
+	}
+	drain := func(what string) {
+		t.Helper()
+		drained := make(chan struct{})
+		w.sup.drained(w.worker.Token, drained)
+		testwait.ReceiveWithin(t, pauseWakeWait, what, pauseWakeWaitWhy, drained)
+	}
+	drain("the supervisor to finish handling the failed wake")
+	clock := w.sup.deps.Clock.(*waveClock)
+	probe := w.sup.deps.Timeouts.Probe
+	if duplicate {
+		spawn := testwait.ReceiveWithin(t, pauseWakeWait, "the first generation-bound spawn", pauseWakeWaitWhy, first)
+		if !w.sup.post(w.worker.Token, spawn) {
+			t.Fatal("the supervisor did not accept the duplicate wake")
+		}
+		drain("the duplicate wake to launch before the retry time")
+	} else {
+		clock.advance(probe)
+		drain("the supervisor to handle events due at the retry time")
+	}
+
+	spawns, resumes := w.rt.CallsOf("Spawn"), w.rt.CallsOf("Resume")
+	if got := len(spawns) + len(resumes); got != 1 {
+		t.Fatalf("after the claim read failed, the live supervisor made %d replacement launches (%d resume, %d spawn), want 1", got, len(resumes), len(spawns))
+	}
+	wantGeneration := w.worker.Generation + 1
+	if len(resumes) != 1 || resumes[0].Spec.Claim != w.worker.Token || resumes[0].Spec.ResumeSession != w.worker.Session ||
+		resumes[0].Spec.Generation != wantGeneration {
+		t.Fatalf("the live supervisor made resume requests %+v, want one for claim %s, session %q, generation %d",
+			resumes, w.worker.Token, w.worker.Session, wantGeneration)
+	}
+	replacement := w.claimIn(r.st)
+	if replacement.Generation != wantGeneration || replacement.Locator == nil || replacement.Locator.Claim != w.worker.Token {
+		t.Fatalf("the live supervisor recorded generation %d with process %+v, want generation %d with a process for %s",
+			replacement.Generation, replacement.Locator, wantGeneration, w.worker.Token)
+	}
+	if !duplicate {
+		return
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("before the retry time, the inbox handled %d wakes, want the failed wake and its duplicate", got)
+	}
+	clock.advance(probe)
+	drain("the supervisor to handle the first retry interval")
+	clock.advance(probe)
+	drain("the supervisor to handle the second retry interval")
+	if got := attempts.Load() - 2; got > 1 {
+		t.Errorf("after the replacement was recorded, the inbox handled %d stale wake attempts, want at most 1", got)
+	}
+	if got := len(w.rt.CallsOf("Spawn")) + len(w.rt.CallsOf("Resume")); got != 1 {
+		t.Errorf("after two retry intervals, the live supervisor made %d replacement launches, want 1", got)
+	}
+	if c := w.claimIn(r.st); c.Generation != wantGeneration || c.Locator == nil || c.Locator.Incarnation != replacement.Locator.Incarnation {
+		t.Errorf("after two retry intervals, stored generation is %d with process %+v, want generation %d with process %+v",
+			c.Generation, c.Locator, wantGeneration, replacement.Locator)
+	}
+}
+
+type pauseWakeReadFailure struct {
+	supervise.Store
+	armed  atomic.Bool
+	failed chan claim.Token
+}
+
+func (s *pauseWakeReadFailure) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		s.failed <- token
+		return supervise.Claim{}, false, errors.New("the live pause wake's claim read failed once")
+	}
+	return s.Store.ReadClaim(ctx, token)
+}
+
 type parkedPauseWake struct {
 	rig              *pauseRig
 	sup              *supervisor
@@ -281,6 +395,11 @@ type parkedPauseWake struct {
 
 func newParkedPauseWake(t *testing.T) parkedPauseWake {
 	t.Helper()
+	return newParkedPauseWakeWithStore(t, nil)
+}
+
+func newParkedPauseWakeWithStore(t *testing.T, wrap func(supervise.Store) supervise.Store) parkedPauseWake {
+	t.Helper()
 	r := newPauseRig(t)
 	var err error
 	r.pauses.service, err = pause.New(pause.Options{Store: r.st, Records: record.NewStore(),
@@ -290,10 +409,14 @@ func newParkedPauseWake(t *testing.T) parkedPauseWake {
 	}
 	sup, rt := r.supervisor()
 	onTheClaimsStore(sup, r.st, false)
+	if wrap != nil {
+		sup.deps.Store = wrap(sup.deps.Store)
+	}
 	r.pauses.supervisor = sup
 	clock := newWaveClock()
 	sup.deps.Clock, rt.Now = clock, clock.Now
 	sup.deps.Timeouts.ClaimWrite = time.Minute
+	sup.deps.Timeouts.Boot = time.Minute
 
 	atStopWrite := make(chan struct{}, 1)
 	allowStopWrite := make(chan struct{})
