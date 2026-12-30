@@ -26,13 +26,19 @@ def client(env, budget=BUDGET, clock=time.monotonic):
     }
     deadline = clock() + budget
 
-    def call(method, path):
-        left = deadline - clock()
-        if left <= 0:
+    def in_time():
+        if clock() >= deadline:
             raise TimeoutError(f"GitHub did not answer within {budget} s")
+
+    def call(method, path):
+        in_time()
         request = urllib.request.Request(api + path, method=method, headers=headers)
-        with urllib.request.urlopen(request, timeout=min(30, left)) as response:
-            body = response.read()
+        body = b""
+        with urllib.request.urlopen(request, timeout=min(30, deadline - clock())) as response:
+            while chunk := response.read(65536):
+                body += chunk
+                in_time()
+        in_time()
         return json.loads(body) if body else None
 
     return call
@@ -54,12 +60,15 @@ def covers(run, jobs):
         return True
     if run["status"] == "completed":
         return False
-    latest = {job["name"]: job for job in sorted(jobs, key=lambda job: job["run_attempt"])}.values()
-    called = [job for job in latest if job["name"] == CALLER or job["name"].startswith(LARGER)]
-    if called:
-        return any(job["status"] != "completed" for job in called)
-    return any(job["name"] == FINDER and (job["status"] != "completed" or job["conclusion"] in DECIDED)
-               for job in latest)
+    current = {job["name"]: job for job in jobs if job["run_attempt"] == run["run_attempt"]}
+    if CALLER in current:
+        return False
+    if TESTS in current:
+        return current[TESTS]["status"] != "completed"
+    finder = current.get(FINDER)
+    if finder and (finder["status"] != "completed" or finder["conclusion"] in DECIDED):
+        return True
+    return any(job["status"] != "completed" for job in current.values())
 
 
 def earlier_run(call, repository, head, own):

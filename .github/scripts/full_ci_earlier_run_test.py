@@ -26,8 +26,8 @@ def job(name, status="completed", conclusion=None, attempt=1):
     return {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt}
 
 
-def run(identifier, status="completed", head=HEAD):
-    return {"id": identifier, "status": status, "head_sha": head,
+def run(identifier, status="completed", head=HEAD, attempt=1):
+    return {"id": identifier, "status": status, "head_sha": head, "run_attempt": attempt,
             "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{identifier}"}
 
 
@@ -92,24 +92,29 @@ class CoversTest(unittest.TestCase):
         self.assertTrue(earlier.covers(run(1), [finder(), tests("success"), tests("cancelled", attempt=2)]))
 
     def test_a_live_run_that_will_test_the_head_covers_it(self):
+        helpers = [job(PREPARE, conclusion="skipped"), job("Larger package tests / package-part", conclusion="skipped")]
         live = [
-            [finder("in_progress", None)],
-            [finder("queued", None)],
-            [finder()],
-            [finder(conclusion="failure")],
-            [finder(), job(PREPARE, "in_progress")],
-            [finder(), tests(None, "queued")],
-            [finder(), tests("cancelled"), tests(None, "queued", attempt=2)],
+            (1, [finder("in_progress", None)]),
+            (1, [finder("queued", None)]),
+            (1, [finder()]),
+            (1, [finder(conclusion="failure")]),
+            (1, [finder(), *helpers]),
+            (1, [finder(), job(PREPARE, "in_progress")]),
+            (1, [finder(), *helpers, tests(None, "queued")]),
+            (2, [finder(), tests("cancelled"), tests(None, "queued", attempt=2)]),
+            (2, [finder(), *helpers, tests("cancelled"), finder("queued", None, attempt=2)]),
         ]
-        for jobs in live:
-            with self.subTest(jobs=jobs):
-                self.assertTrue(earlier.covers(run(1, "in_progress"), jobs))
+        for attempt, jobs in live:
+            with self.subTest(attempt=attempt, jobs=jobs):
+                self.assertTrue(earlier.covers(run(1, "in_progress", attempt=attempt), jobs))
 
     def test_a_live_run_with_nothing_left_to_test_does_not_cover_the_head(self):
-        for jobs in ([], SKIPPED_RUN, [finder(), tests("cancelled")], [finder(conclusion="cancelled")],
-                     [finder(conclusion="skipped")], [finder(), finder(conclusion="cancelled", attempt=2)]):
-            with self.subTest(jobs=jobs):
-                self.assertFalse(earlier.covers(run(1, "in_progress"), jobs))
+        helpers = [job(PREPARE, conclusion="skipped"), job("Larger package tests / package-part", conclusion="skipped")]
+        for attempt, jobs in [(1, []), (1, SKIPPED_RUN), (1, [finder(), *helpers, tests("cancelled")]),
+                              (1, [finder(conclusion="cancelled")]), (1, [finder(conclusion="skipped")]),
+                              (2, [finder(), finder(conclusion="cancelled", attempt=2)])]:
+            with self.subTest(attempt=attempt, jobs=jobs):
+                self.assertFalse(earlier.covers(run(1, "in_progress", attempt=attempt), jobs))
 
 
 class EarlierRunTest(unittest.TestCase):
@@ -156,6 +161,21 @@ class ClientTest(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 call("GET", "/c")
         self.assertEqual([30, 10], timeouts)
+
+    def test_a_response_that_ends_after_the_deadline_is_not_used(self):
+        for step, size in [(50, 4), (70, 64)]:
+            with self.subTest(step=step, size=size):
+                now = [1000.0]
+
+                class Slow(io.BytesIO):
+                    def read(self, limit=-1):
+                        now[0] += step
+                        return super().read(size)
+
+                call = earlier.client({"GH_TOKEN": "token"}, budget=120, clock=lambda: now[0])
+                with mock.patch.object(earlier.urllib.request, "urlopen", lambda request, timeout: Slow(b'{"ok": true}')):
+                    with self.assertRaises(TimeoutError):
+                        call("GET", "/a")
 
 
 class MainTest(unittest.TestCase):
