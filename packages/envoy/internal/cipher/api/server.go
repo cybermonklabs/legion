@@ -443,7 +443,7 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 			r = r.WithContext(ctx)
 		}
 		recorder := answer.FromContext(r.Context())
-		if route.Pattern != "/v1/nats/ends" {
+		if route.Handler.auth != authEnd {
 			ctx, done := s.deps.OpenAnswers.Begin(r.Context())
 			defer done()
 			defer func() {
@@ -526,6 +526,11 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
+	case authEnd:
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
+			return caller{}, false
+		}
+		return s.endCaller(w, r)
 	case authSessionMove:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false

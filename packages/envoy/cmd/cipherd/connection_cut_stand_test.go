@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -522,6 +523,35 @@ func (s *cutStand) end(t *testing.T, body map[string]any) (at time.Time, number 
 		t.Fatal(answer.err)
 	}
 	return answer.At, answer.Number
+}
+
+// endAtTheHubAlone has the broker's half of an end fail, so that the broker still calls the tokens of record
+// live and the hub alone keeps them out.
+func (s *cutStand) endAtTheHubAlone(t *testing.T, record string, body map[string]any) (at time.Time, number int64) {
+	t.Helper()
+	refuseEnds(t, s.db, "service_ends", record)
+	body["reason"] = "example"
+	text, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := newPlainBroker(s.brokers[0].Addr).callAs(t, http.MethodPost, "/v1/nats/ends", s.operatorToken(t), "application/json", string(text))
+	if status != http.StatusServiceUnavailable || answer["error"] != brokerNotConfirmed {
+		t.Fatalf("the end of %s with the broker's half refused = %d %v, want 503 %q", record, status, answer, brokerNotConfirmed)
+	}
+	return valueOf[time.Time](t, s, `select ended_at from nats_ended where record = $1`, record),
+		valueOf[int64](t, s, `select max(number) from nats_cuts where record = $1`, record)
+}
+
+// storeEndMeanwhile ends an account as a copy does whose route has no time limit for it.
+func (s *cutStand) storeEndMeanwhile(t *testing.T, account string) <-chan error {
+	t.Helper()
+	store, ctx, stored := ends.Store{Pool: s.db, Schema: schemaOf(t, s.databaseURL)}, testwait.Context(t), make(chan error, 1)
+	go func() {
+		_, err := store.EndAccount(ctx, account, "example", pathOperator)
+		stored <- err
+	}()
+	return stored
 }
 
 func (s *cutStand) endMeanwhile(t *testing.T, body map[string]any) <-chan endAnswer {

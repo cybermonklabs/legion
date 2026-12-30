@@ -1,0 +1,16 @@
+# service-end-route-needs-the-brokers-read: the end route refuses each caller while the broker's database cannot be read.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-cannot-be-read
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-cannot-be-read
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/the-brokers-database-is-away
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -159,7 +159,7 @@
+ 	case errors.Is(unread, serviceends.ErrEnded):
+ 		refuseHoldEnded(w, serviceends.ErrEnded)
+ 		return caller{}, false
+-	case atBroker != nil && (atLogin != nil || !s.deps.NATSEnds.On):
++	case atBroker != nil:
+ 		refuseJudged(w, unread)
+ 		return caller{}, false
+ 	case unread != nil:

@@ -1,0 +1,14 @@
+# service-end-trade-states-no-actor: a sign-in names its machine's account for the open answer only after it has waited for Dispatch.
+# package: ./internal/cipher/api/
+# must fail: TestASignInNamesItsMachineBeforeItWaitsForDispatch
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -715,7 +715,7 @@
+ 		// The machine is named here and not by its own decision, which comes after the trade has waited
+ 		// for Dispatch. An actor whose origin cannot be read is refused by admitTrade.
+ 		if acting, err := p.platformOrigin(tt.Actor, actor); err == nil {
+-			openanswer.State(ctx, acting.Platform())
++			_ = acting
+ 		}
+ 		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
+ 			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
