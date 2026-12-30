@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/legionacp",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
