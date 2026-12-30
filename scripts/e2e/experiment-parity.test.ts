@@ -1223,6 +1223,72 @@ test("parity accepts a confirmed empty collection", async () => {
   expect((await compareCollection(answer, answer)).exitCode).toBe(0);
 });
 
+test("parity allows only a prototype proved zero for a label Dispatch cannot confirm", async () => {
+  const dispatch = {
+    ...collection([collectionItem("alpha"), collectionItem("gamma")]),
+    total: null,
+    total_unknown: {
+      reason: "unverified_candidate",
+      detail: "1 linked experiment candidate has no confirmed session in this window",
+    },
+    pages: { read: 1, session_ids: [""] },
+    telemetry: { state: "configured", note: null },
+  };
+  const proved = collection([
+    collectionItem("alpha"),
+    collectionItem("beta", 0),
+    collectionItem("gamma"),
+  ]);
+  const result = await compareCollection(dispatch, proved);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("1 prototype-only proved zero");
+
+  const noProof = {
+    ...proved,
+    items: [
+      collectionItem("alpha"),
+      { ...collectionItem("beta", 0), sessions: null, sessions_unknown: "the source may be short" },
+      collectionItem("gamma"),
+    ],
+  };
+  const otherCount = {
+    ...proved,
+    items: [collectionItem("alpha"), collectionItem("beta", 1), collectionItem("gamma")],
+  };
+  const wrongSharedCount = {
+    ...proved,
+    items: [collectionItem("alpha", 1), collectionItem("beta", 0), collectionItem("gamma")],
+  };
+  const storeUnavailable = {
+    ...dispatch,
+    pages: { read: 0, session_ids: [] },
+    telemetry: { state: "not_configured", note: "the Store was not queried" },
+  };
+  for (const changed of [noProof, otherCount, wrongSharedCount]) {
+    expect((await compareCollection(dispatch, changed)).exitCode).toBe(1);
+  }
+  expect((await compareCollection(storeUnavailable, proved)).exitCode).toBe(1);
+  const partial = await compareCollection(
+    { ...dispatch, limit: 3 },
+    { ...proved, total: 4, limit: 3 },
+    { limit: "3" }
+  );
+  expect(partial.exitCode).toBe(1);
+});
+
+test("parity rejects Dispatch's definite zero or total when the prototype cannot verify the label", async () => {
+  const prototype = {
+    ...collection([]),
+    total: null,
+    total_unknown: { reason: "unverified_candidate", detail: "the label has no confirmed session" },
+  };
+  for (const dispatch of [collection([]), collection([collectionItem("alpha", 0)])]) {
+    const result = await compareCollection(dispatch, prototype);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("verdict collection DIFFERENT:");
+  }
+});
+
 test("parity compares the order of collection labels", async () => {
   const result = await compareCollection(
     collection(),

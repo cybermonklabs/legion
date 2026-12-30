@@ -1018,8 +1018,12 @@ function collectionFaults(side: Side, answer: unknown, options: CollectionOption
       if (!isReason(countReason) || (unproved && noTieReasons.includes(countReason)))
         fault(`${at}/sessions_unknown`, "must explain the withheld session count");
     } else {
-      if (unproved || reason === "membership_refused" || count === null || count === 0n)
-        fault(`${at}/sessions`, "must be a proved positive count or null");
+      const unverifiedZero = side === "Dispatch" && count === 0n;
+      if (unproved || reason === "membership_refused" || count === null || unverifiedZero)
+        fault(
+          `${at}/sessions`,
+          `must be a proved ${side === "Dispatch" ? "positive " : ""}count or null`
+        );
       if (countReason !== null)
         fault(`${at}/sessions_unknown`, "must be null beside a known session count");
     }
@@ -1051,6 +1055,44 @@ function collectionFaults(side: Side, answer: unknown, options: CollectionOption
   return { faults, unknown: bounds.unknown };
 }
 
+function collectionWithProvedZeroOmissions(dispatch: unknown, prototype: unknown) {
+  const dispatchRows = member(dispatch, "items");
+  const prototypeRows = member(prototype, "items");
+  const dispatchPages = collectionCount(member(dispatch, "pages", "read"));
+  if (
+    member(dispatch, "total") !== null ||
+    member(dispatch, "total_unknown", "reason") !== "unverified_candidate" ||
+    member(dispatch, "telemetry", "state") !== "configured" ||
+    member(dispatch, "telemetry", "note") !== null ||
+    dispatchPages === null ||
+    dispatchPages === 0n ||
+    !Array.isArray(dispatchRows) ||
+    !Array.isArray(prototypeRows) ||
+    typeof prototype !== "object" ||
+    prototype === null ||
+    collectionCount(member(prototype, "offset")) !== 0n ||
+    collectionCount(member(prototype, "total")) !== BigInt(prototypeRows.length)
+  )
+    return null;
+
+  const dispatchLabels = new Set(dispatchRows.map((row) => member(row, "label")));
+  const items = prototypeRows.filter(
+    (row) =>
+      collectionCount(member(row, "sessions")) !== 0n || dispatchLabels.has(member(row, "label"))
+  );
+  const omitted = prototypeRows.length - items.length;
+  if (omitted === 0) return null;
+  return {
+    omitted,
+    comparable: leaves({
+      ...prototype,
+      items,
+      total: null,
+      total_unknown: member(dispatch, "total_unknown"),
+    }),
+  };
+}
+
 function judgeCollection(answers: readonly [Answer, Answer], options: CollectionOptions) {
   const [dispatch, prototype] = answers;
   const left = collectionFaults(dispatch[0], dispatch[1], options);
@@ -1074,11 +1116,20 @@ function judgeCollection(answers: readonly [Answer, Answer], options: Collection
         !(tokens[0] === "items" && tokens[2] === "issues")
     )
   );
-  const { members, differences } = compare(shared, prototype[2], "collection");
+  const expected = collectionWithProvedZeroOmissions(dispatch[1], prototype[1]);
+  const { members, differences } = compare(
+    shared,
+    expected?.comparable ?? prototype[2],
+    "collection"
+  );
+  const detail =
+    expected === null
+      ? `${members} members`
+      : `${members} members and ${expected.omitted} prototype-only proved zero session counts`;
   const verdict: Verdict =
     differences.length > 0
       ? differing("collection", members, differences)
-      : { name: "collection", word: "EQUAL", detail: `${members} members`, differences };
+      : { name: "collection", word: "EQUAL", detail, differences };
   return { verdict, compared: members };
 }
 

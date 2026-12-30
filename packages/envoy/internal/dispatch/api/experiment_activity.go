@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -468,6 +467,21 @@ func (s *server) experimentViewer(ctx context.Context, r *http.Request) (model.V
 	return s.ViewerOf(ctx, caller)
 }
 
+func (s *server) checkExperimentProjectPublication(r *http.Request, project string, revoked bool) error {
+	if revoked {
+		return core.Errorf(apicode.ProjectNotFound, "project not found")
+	}
+	request, err := s.experimentItemRequest(r, experimentCacheKey{project: project})
+	if err != nil {
+		return err
+	}
+	if err := s.checkExperimentCaller(r, request); err != nil {
+		return err
+	}
+	_, err = s.experimentCacheSelect(r.Context(), request, false)
+	return err
+}
+
 var errExperimentOutOfReach = errors.New("api: the experiment's project left the caller's reach")
 
 func (s *server) experimentLabelKeys(ctx context.Context, viewer model.Viewer, project, label string) ([]string, error) {
@@ -587,6 +601,10 @@ func (read experimentReading) pageSummary() experimentPagesRead {
 	return experimentPagesRead{Read: read.pagesRead, SessionIDs: nonNilStrings(read.pageStarts)}
 }
 
+func (read experimentReading) projectRevoked() bool {
+	return read.accessDenied || read.withheldPages > 0
+}
+
 func (read experimentReading) incompleteReason() *string {
 	switch {
 	case read.withheldPages == 1:
@@ -646,6 +664,19 @@ func (s *server) readExperimentWindow(
 }
 
 func (s *server) readExperimentWindowOf(ctx context.Context, selectIssues experimentSelect, from, to time.Time, hostFilter string) (experimentReading, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	current := selectIssues
+	selectIssues = func(ctx context.Context) (telemetry.Scope, experimentSelection, error) {
+		if errors.Is(context.Cause(ctx), errExperimentOutOfReach) {
+			return telemetry.Scope{}, experimentSelection{}, errExperimentOutOfReach
+		}
+		scope, selected, err := current(ctx)
+		if errors.Is(err, errExperimentOutOfReach) {
+			cancel(err)
+		}
+		return scope, selected, err
+	}
 	scope, selected, err := selectIssues(ctx)
 	if errors.Is(err, errExperimentOutOfReach) {
 		return experimentReading{accessDenied: true}, nil
@@ -668,6 +699,9 @@ func (s *server) readExperimentWindowOf(ctx context.Context, selectIssues experi
 		readCtx, err := poolguard.ForConcurrentRead(groupCtx)
 		if err != nil {
 			_ = group.Wait()
+			if errors.Is(context.Cause(ctx), errExperimentOutOfReach) {
+				return experimentReading{accessDenied: true}, nil
+			}
 			return experimentReading{}, experimentReadFailure("could not start a concurrent session page read", err)
 		}
 		group.Go(func() error {
@@ -680,7 +714,9 @@ func (s *server) readExperimentWindowOf(ctx context.Context, selectIssues experi
 			return err
 		})
 	}
-	if err := group.Wait(); err != nil {
+	if err := group.Wait(); errors.Is(context.Cause(ctx), errExperimentOutOfReach) {
+		read.accessDenied = true
+	} else if err != nil {
 		return experimentReading{}, err
 	}
 	var ties, sums, hours int
@@ -879,6 +915,9 @@ func (s *server) readExperimentPageOf(ctx context.Context, selectIssues experime
 			next = experimentTieRefusal(err)
 		}
 		split.appendPages(next)
+		if next.projectRevoked() {
+			break
+		}
 	}
 	return split, nil
 }
@@ -1910,12 +1949,20 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if !viewer.Reads(project) {
+		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
+		return
+	}
 	keys, err := s.experimentLabelKeys(ctx, viewer, project, label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(keys) == 0 {
+		if err := s.checkExperimentProjectPublication(r, project, false); err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
 		if cache := s.experimentResults; cache != nil && viewer.Reads(project) {
 			cache.mu.Lock()
 			cache.forgetOtherRosters(project, label, experimentCacheScope{})
@@ -1933,28 +1980,34 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	var delivered experimentDeliveredRead
-	var graded experimentGradesRead
-	var record *experimentRecordRead
-	var merges, grades, recordSource experimentSourceRead
-	var auxiliary sync.WaitGroup
-	var auxiliaryPanic any
-	auxiliary.Go(func() {
-		defer func() { auxiliaryPanic = recover() }()
-		delivered, merges = s.experimentMergesRead(ctx, project, id, from, to)
-		graded, grades = s.experimentGradesRead(ctx, project, id, from, to)
-		var recordAt, recordVersion *time.Time
-		var recordReason *string
-		record, recordAt, recordVersion, recordReason = s.experimentRecord(ctx, id, from, to)
-		recordSource = experimentSourceRead{ObservedAt: recordAt, Reason: recordReason}
-		if recordVersion != nil {
-			recordSource.Version, recordSource.PublishedAt = experimentPublication(*recordVersion), experimentPublishedAt(*recordVersion)
+	var window experimentItemWindow
+	if s.experimentResults != nil {
+		window = s.experimentPrimaryWindow(r, request, keys, false)
+		if window.authorizationErr != nil {
+			s.WriteAuthenticationError(w, r, window.authorizationErr)
+			return
 		}
-	})
-	window := s.experimentPrimaryWindow(r, request, keys, false)
-	auxiliary.Wait()
-	if auxiliaryPanic != nil {
-		panic(auxiliaryPanic)
+	}
+	authorizeSource := func() error {
+		return s.checkExperimentProjectPublication(r, project, window.read.projectRevoked())
+	}
+	delivered, merges, err := s.experimentMergesRead(ctx, project, id, from, to, authorizeSource)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	graded, grades, err := s.experimentGradesRead(ctx, project, id, from, to, authorizeSource)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	record, recordAt, recordVersion, recordReason := s.experimentRecord(ctx, id, from, to)
+	recordSource := experimentSourceRead{ObservedAt: recordAt, Reason: recordReason}
+	if recordVersion != nil {
+		recordSource.Version, recordSource.PublishedAt = experimentPublication(*recordVersion), experimentPublishedAt(*recordVersion)
+	}
+	if s.experimentResults == nil {
+		window = s.experimentPrimaryWindow(r, request, keys, false)
 	}
 	base := experimentActivityRead{
 		Experiment: new(id), Label: label, Window: experimentWindowRead{From: from, To: to},
@@ -1963,7 +2016,21 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 	}
 	includeSessions := slices.Contains(query.Include, experimentIncludeSessions)
 	for {
-		answer := s.experimentActivityAnswer(r, cacheKey, &window, base, includeSessions)
+		if window.authorizationErr != nil {
+			s.WriteAuthenticationError(w, r, window.authorizationErr)
+			return
+		}
+		if window.read.projectRevoked() {
+			s.WriteAuthenticationError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
+			return
+		}
+		answer, revoked := s.experimentActivityAnswer(r, cacheKey, &window, base, includeSessions)
+		if revoked || s.experimentResults == nil {
+			if err := s.checkExperimentProjectPublication(r, project, revoked); err != nil {
+				s.WriteAuthenticationError(w, r, err)
+				return
+			}
+		}
 		status, keys, othersCurrent, err := s.checkExperimentWindow(r, window)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
@@ -1987,7 +2054,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 
 func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKey, window *experimentItemWindow,
 	answer experimentActivityRead, includeSessions bool,
-) experimentActivityRead {
+) (experimentActivityRead, bool) {
 	read, readErr := window.read, window.err
 	readStatus, incomplete := window.telemetryStatus(s.Telemetry, nil), read.incompleteReason()
 	sums := experimentSumsOf(read)
@@ -2073,7 +2140,7 @@ func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKe
 		sessions := sums.sessionReads(sums.order)
 		answer.Sessions = &sessions
 	}
-	return answer
+	return answer, others.projectRevoked()
 }
 
 func (s *server) experimentActivityOthers(r *http.Request, key experimentCacheKey, window *experimentItemWindow, hosts []string) (experimentReading, error, bool) {
@@ -2087,6 +2154,9 @@ func (s *server) experimentActivityOthers(r *http.Request, key experimentCacheKe
 		return experimentReading{}, nil, false
 	}
 	selected, err := s.experimentCacheSelect(ctx, window.request, true)
+	if refused := experimentCacheAuthorizationError(err); refused != nil {
+		window.authorizationErr = refused
+	}
 	if err != nil || selected.scope != window.scope {
 		return experimentReading{}, nil, false
 	}
@@ -2095,6 +2165,9 @@ func (s *server) experimentActivityOthers(r *http.Request, key experimentCacheKe
 		for _, host := range hosts {
 			hostRead, err := s.experimentCacheWindow(ctx, window.request, selected.others, host, true)
 			if err != nil {
+				if refused := experimentCacheAuthorizationError(err); refused != nil {
+					window.authorizationErr = refused
+				}
 				return err
 			}
 			read.appendPages(hostRead)
@@ -2108,7 +2181,7 @@ func (s *server) experimentActivityOthers(r *http.Request, key experimentCacheKe
 			}
 			return experimentReading{}, err, true
 		}
-	} else if !cache.readWithinProof(ctx, selected.store, window.signal, readHosts) {
+	} else if !s.readExperimentWithinProof(ctx, selected.store, window.signal, window.fence, readHosts) {
 		cache.mu.Lock()
 		if s.experimentCacheFenceLocked() == window.fence {
 			window.retiredGeneration = cache.published != nil && cache.published == window.generation
@@ -2186,6 +2259,9 @@ func (s *server) readExperimentOthers(
 			return experimentReading{}, err
 		}
 		others.appendPages(read)
+		if read.projectRevoked() {
+			break
+		}
 	}
 	return others, nil
 }
@@ -2198,6 +2274,10 @@ func experimentOthersOf(hosts []string, others experimentReading, unknown *strin
 	}
 	sideways := experimentSumsOf(others)
 	read.Sessions = new(sideways.total.sessions)
+	if sideways.total.sessions == 0 && others.pageError.hours != nil {
+		read.USDUnknown, read.ToolsUnknown = others.pageError.hours, others.pageError.hours
+		return read, others.pageError.hours
+	}
 	read.USD, read.USDUnknown = experimentUSDOf(&sideways.total)
 	read.Tools, read.ToolsUnknown = experimentToolsOf(&sideways.total.split), experimentToolsUnknownOf(&sideways.total)
 	if sideways.total.split.attribution.overlap {
@@ -2284,6 +2364,10 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if !viewer.Reads(project) {
+		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
+		return
+	}
 	labels, keysOfLabel, err := s.experimentProjectLabels(ctx, viewer, project)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -2367,6 +2451,10 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 	result := core.LogPage[experimentLabelRead]{Items: paged.Items, Limit: paged.Limit, Offset: paged.Offset}
 	if totalUnknown == nil {
 		result.Total = new(paged.Total)
+	}
+	if err := s.checkExperimentProjectPublication(r, project, read.projectRevoked()); err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, experimentLabelsRead{
 		LogPage: result, TotalUnknown: totalUnknown,

@@ -71,6 +71,8 @@ type experimentCacheSelection struct {
 	scope, others   experimentCacheScope
 	store           telemetry.Scope
 	keys, otherKeys []string
+
+	tokenExpiresAt, tokenExpiresBy time.Time
 }
 
 type experimentCacheToken struct {
@@ -93,7 +95,10 @@ func (s *server) experimentItemRequest(r *http.Request, key experimentCacheKey) 
 	if err != nil {
 		return experimentCacheRequest{}, err
 	}
-	key.reader, key.exact = reader, s.Telemetry.ExactExperimentHours()
+	key.reader = reader
+	if s.Telemetry != nil {
+		key.exact = s.Telemetry.ExactExperimentHours()
+	}
 	req := experimentCacheRequest{key: key, reusable: human && caller.Act == nil}
 	if credential := caller.Credential; credential.TokenID != "" && !credential.TokenExpiresAt.IsZero() {
 		owner := caller.ID
@@ -124,7 +129,7 @@ var experimentCacheSelectionSQL = `
 	), visible as materialized (
 		select jsonb_array_elements_text(viewer->'sees') as key from allowed
 	)
-	select viewer, expires_at, revoked_at is not null, coalesce(expires_at <= clock_timestamp(), false),
+	select viewer, expires_at, revoked_at is not null, clock_timestamp(),
 		coalesce((select xmin::text from people where email = viewer->>'person'), ''),
 		array(select (member.group_name, member.xmin::text)::text
 			from access_group_members member
@@ -141,7 +146,7 @@ var experimentCacheSelectionSQL = `
 			coalesce(string_agg(i.xmin::text, ',' order by i.key) filter (where $2 = any(i.labels)), '') as versions,
 			array_agg(i.key order by i.key) filter (where not ($2 = any(i.labels))) as other_keys,
 			coalesce(string_agg(i.xmin::text, ',' order by i.key) filter (where not ($2 = any(i.labels))), '') as other_versions
-		from issues i where i.project_key = $1 and ($7 or $2 = any(i.labels))
+		from issues i where $2 <> '' and i.project_key = $1 and ($7 or $2 = any(i.labels))
 			and ` + access.ProjectClause("i.project_key", "allowed.viewer") + `
 	) roster`
 
@@ -149,23 +154,30 @@ func (s *server) experimentCacheSelect(ctx context.Context, req experimentCacheR
 	var selected experimentCacheSelection
 	var encoded []byte
 	var expires *time.Time
-	var revoked, expired bool
+	var revoked bool
+	var sent, checkedAt time.Time
 	var groups, projects []string
 	token := req.token
+	if token.id != "" {
+		sent = s.Clock().Now()
+	}
 	err := s.Deps.Store.Pool.QueryRow(ctx, experimentCacheSelectionSQL, req.key.project, req.key.label,
 		req.key.reader.authority, token.id, token.owner, token.readOnly, others).
-		Scan(&encoded, &expires, &revoked, &expired, &selected.scope.authority.person, &groups, &projects,
+		Scan(&encoded, &expires, &revoked, &checkedAt, &selected.scope.authority.person, &groups, &projects,
 			&selected.keys, &selected.scope.issueVersions, &selected.otherKeys, &selected.others.issueVersions)
 	switch {
 	case err != nil:
 		return experimentCacheSelection{}, err
 	case revoked:
 		return experimentCacheSelection{}, core.Errorf(apicode.TokenRevoked, "agent token has been revoked")
-	case expired:
-		return experimentCacheSelection{}, core.Errorf(apicode.TokenExpired,
-			"agent token expired at %s; its owner mints a new one in Settings", expires.Format(time.RFC3339Nano))
+	case expires != nil && !checkedAt.Before(*expires):
+		return experimentCacheSelection{}, experimentCacheTokenExpired(*expires)
 	case token.id != "" && expires == nil:
 		return experimentCacheSelection{}, core.Errorf(apicode.Unauthorized, "invalid bearer token")
+	}
+	if expires != nil {
+		selected.tokenExpiresAt = *expires
+		selected.tokenExpiresBy = sent.Add(expires.Sub(checkedAt))
 	}
 	viewer, err := access.ArgumentViewer(encoded)
 	if err != nil {
@@ -173,9 +185,6 @@ func (s *server) experimentCacheSelect(ctx context.Context, req experimentCacheR
 	}
 	if !viewer.Reads(req.key.project) {
 		return experimentCacheSelection{}, core.Errorf(apicode.ProjectNotFound, "project not found")
-	}
-	if len(selected.keys) == 0 {
-		return experimentCacheSelection{}, experimentLabelNotFound(req.key.project, req.key.label)
 	}
 	selected.scope.keys = strings.Join(selected.keys, "\x00")
 	selected.scope.authority.visibility = string(encoded)
@@ -191,20 +200,44 @@ func experimentLabelNotFound(project, label string) error {
 	return core.Errorf(apicode.NotFound, "no issue of %s this caller may read carries the label %s", project, label)
 }
 
+func experimentCacheTokenExpired(expires time.Time) *apicode.Refused {
+	return core.Errorf(apicode.TokenExpired,
+		"agent token expired at %s; its owner mints a new one in Settings", expires.Format(time.RFC3339Nano))
+}
+
+func experimentCacheAuthorizationError(err error) *apicode.Refused {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	if ok {
+		switch refused.Code {
+		case apicode.ProjectNotFound, apicode.TokenRevoked, apicode.TokenExpired, apicode.Unauthorized:
+			return refused
+		}
+	}
+	return nil
+}
+
 func (s *server) experimentCacheWindow(ctx context.Context, req experimentCacheRequest, want experimentCacheScope, host string, others bool) (experimentReading, error) {
 	var changed atomic.Bool
+	var denied atomic.Pointer[apicode.Refused]
 	read, err := s.readExperimentWindowOf(ctx, func(ctx context.Context) (telemetry.Scope, experimentSelection, error) {
 		selected, err := s.experimentCacheSelect(ctx, req, others)
+		if refused := experimentCacheAuthorizationError(err); refused != nil {
+			denied.CompareAndSwap(nil, refused)
+			return telemetry.Scope{}, experimentSelection{}, errExperimentOutOfReach
+		}
 		keys, scope := selected.keys, selected.scope
 		if others {
 			keys, scope = selected.otherKeys, selected.others
 		}
-		if err != nil || scope != want {
+		if err != nil || len(selected.keys) == 0 || scope != want {
 			changed.Store(true)
 			return telemetry.Scope{}, experimentSelection{}, errExperimentCacheScopeChanged
 		}
 		return selected.store, experimentSelection{keys: keys}, nil
 	}, req.key.from, req.key.to, host)
+	if refused := denied.Load(); refused != nil {
+		return experimentReading{}, refused
+	}
 	if changed.Load() {
 		return experimentReading{}, errExperimentCacheScopeChanged
 	}
@@ -222,19 +255,25 @@ type experimentCacheGeneration struct {
 	reads  map[*experimentCacheWork]experimentReading
 }
 
+type experimentCacheCopy struct {
+	epoch       uint64
+	observation uint64
+}
+
 type experimentResultCache struct {
 	provider core.ExperimentAccessProvider
 
-	mu         sync.Mutex
-	epoch      <-chan struct{}
-	fence      uint64
-	current    core.ExperimentAccessSignal
-	copies     map[string]uint64
-	stopped    bool
-	refreshing bool
-	recent     []*experimentCacheWork
-	sequence   uint64
-	published  *experimentCacheGeneration
+	mu           sync.Mutex
+	epoch        <-chan struct{}
+	fence        uint64
+	current      core.ExperimentAccessSignal
+	copies       map[string]experimentCacheCopy
+	observations uint64
+	stopped      bool
+	refreshing   bool
+	recent       []*experimentCacheWork
+	sequence     uint64
+	published    *experimentCacheGeneration
 }
 
 func (s *server) startExperimentResultCache() {
@@ -280,8 +319,20 @@ func (s *server) experimentCacheFenceLocked() uint64 {
 	return cache.fence
 }
 
+func (s *server) experimentCacheProofStart(ctx context.Context, fence uint64) (uint64, bool) {
+	cache := s.experimentResults
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.observations, s.experimentCacheFenceLocked() == fence && !cache.stopped && ctx.Err() == nil
+}
+
 func usableExperimentSignal(signal core.ExperimentAccessSignal) bool {
-	return signal.Complete && signal.Copy != "" && signal.Epoch != 0
+	return signal.Complete && signal.Copy != "" && signal.Epoch != 0 && signal.DependencyRevision != ""
+}
+
+func (c *experimentResultCache) proofSuperseded(signal core.ExperimentAccessSignal, observation uint64) bool {
+	highest := c.copies[signal.Copy]
+	return highest.observation > observation && signal.Epoch < highest.epoch
 }
 
 func (c *experimentResultCache) observe(signal core.ExperimentAccessSignal) bool {
@@ -290,22 +341,28 @@ func (c *experimentResultCache) observe(signal core.ExperimentAccessSignal) bool
 	}
 	highest, known := c.copies[signal.Copy]
 	if known {
-		if highest == 0 || signal.Epoch < highest {
-			c.copies[signal.Copy] = 0
+		switch {
+		case highest.epoch == 0:
 			return false
+		case signal.Epoch < highest.epoch:
+			c.copies[signal.Copy] = experimentCacheCopy{}
+			return false
+		case signal.Epoch == highest.epoch:
+			return true
 		}
 	} else if len(c.copies) == experimentCacheCopyLimit {
 		return false
 	}
 	if c.copies == nil {
-		c.copies = make(map[string]uint64)
+		c.copies = make(map[string]experimentCacheCopy)
 	}
-	c.copies[signal.Copy] = signal.Epoch
+	c.observations++
+	c.copies[signal.Copy] = experimentCacheCopy{epoch: signal.Epoch, observation: c.observations}
 	return true
 }
 
 func (c *experimentResultCache) holdsProof(signal core.ExperimentAccessSignal) bool {
-	return c.provider == nil || c.current == signal && c.copies[signal.Copy] == signal.Epoch
+	return c.provider == nil || c.current == signal && c.copies[signal.Copy].epoch == signal.Epoch
 }
 
 func (s *server) experimentCacheAccess(ctx context.Context, scope telemetry.Scope, fence uint64) (core.ExperimentAccessSignal, bool) {
@@ -313,28 +370,37 @@ func (s *server) experimentCacheAccess(ctx context.Context, scope telemetry.Scop
 	askCtx, cancel := context.WithTimeout(ctx, experimentCacheAccessLimit)
 	defer cancel()
 	var signal core.ExperimentAccessSignal
+	var observation uint64
 	var allowed, preparing bool
 	if cache.provider == nil {
 		privacy, err := access.ReadPrivacy(askCtx, s.Deps.Store.Pool, nil)
 		preparing = err == nil && len(privacy) > 0
 		allowed = err == nil && !preparing
 	} else {
+		var ok bool
+		observation, ok = s.experimentCacheProofStart(askCtx, fence)
+		if !ok {
+			return signal, false
+		}
 		var err error
 		signal, err = cache.provider.Current(askCtx, scope)
 		allowed = err == nil && usableExperimentSignal(signal)
 	}
-	allowed = allowed && askCtx.Err() == nil
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if allowed && cache.provider != nil {
-		allowed = cache.observe(signal)
-	}
 	if preparing && !cache.stopped {
 		cache.stopped = true
 		cache.discard()
 	}
 	if cache.stopped || s.experimentCacheFenceLocked() != fence || ctx.Err() != nil {
 		return signal, false
+	}
+	allowed = allowed && askCtx.Err() == nil
+	if allowed && cache.provider != nil {
+		if cache.proofSuperseded(signal, observation) {
+			return signal, false
+		}
+		allowed = cache.observe(signal)
 	}
 	if !allowed || usableExperimentSignal(cache.current) && cache.current != signal {
 		if allowed {
@@ -393,7 +459,7 @@ func (c *experimentResultCache) remember(key experimentCacheKey, scope experimen
 }
 
 func (s *server) experimentCacheFill(ctx context.Context, req experimentCacheRequest, selected experimentCacheSelection,
-	signal core.ExperimentAccessSignal,
+	signal core.ExperimentAccessSignal, fence uint64,
 ) (experimentReading, error, bool) {
 	cache := s.experimentResults
 	if cache.provider == nil {
@@ -402,27 +468,42 @@ func (s *server) experimentCacheFill(ctx context.Context, req experimentCacheReq
 	}
 	var read experimentReading
 	var readErr error
-	proved := cache.readWithinProof(ctx, selected.store, signal, func(fillCtx context.Context) error {
+	proved := s.readExperimentWithinProof(ctx, selected.store, signal, fence, func(fillCtx context.Context) error {
 		read, readErr = s.experimentCacheWindow(fillCtx, req, selected.scope, "", false)
 		return readErr
 	})
 	return read, readErr, proved
 }
 
-func (c *experimentResultCache) readWithinProof(ctx context.Context, scope telemetry.Scope,
-	signal core.ExperimentAccessSignal, read func(context.Context) error,
+func (s *server) readExperimentWithinProof(ctx context.Context, scope telemetry.Scope,
+	signal core.ExperimentAccessSignal, fence uint64, read func(context.Context) error,
 ) bool {
+	cache := s.experimentResults
+	observation, ok := s.experimentCacheProofStart(ctx, fence)
+	if !ok {
+		return false
+	}
 	ran := false
-	proof, err := c.provider.Fill(ctx, scope, func(fillCtx context.Context) error {
+	proof, err := cache.provider.Fill(ctx, scope, func(fillCtx context.Context) error {
 		ran = true
 		return read(fillCtx)
 	})
-	if err != nil || ctx.Err() != nil || !usableExperimentSignal(proof) {
+	if err != nil || !usableExperimentSignal(proof) {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.observe(proof) && ran && proof == signal
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if s.experimentCacheFenceLocked() != fence || cache.stopped || ctx.Err() != nil {
+		return false
+	}
+	if cache.proofSuperseded(proof, observation) {
+		return false
+	}
+	observed := cache.observe(proof)
+	if !cache.holdsProof(cache.current) {
+		cache.discard()
+	}
+	return observed && ran && proof == signal
 }
 
 func (s *server) refreshExperimentResults(ctx context.Context) bool {
@@ -469,7 +550,7 @@ func (s *server) refreshExperimentResults(ctx context.Context) bool {
 		if !ok {
 			return false
 		}
-		read, err, proved := s.experimentCacheFill(ctx, req, selected, signal)
+		read, err, proved := s.experimentCacheFill(ctx, req, selected, signal, fence)
 		if !proved {
 			s.invalidateExperimentCache(fence)
 			return false
@@ -483,9 +564,11 @@ func (s *server) refreshExperimentResults(ctx context.Context) bool {
 			filled[item] = filledWindow{read: read, scope: selected.store, signal: signal}
 		}
 	}
-	for _, window := range filled {
-		if signal, ok := s.experimentCacheAccess(ctx, window.scope, fence); !ok || signal != window.signal {
-			return false
+	if cache.provider != nil {
+		for _, window := range filled {
+			if signal, ok := s.experimentCacheAccess(ctx, window.scope, fence); !ok || signal != window.signal {
+				return false
+			}
 		}
 	}
 	reads := make(map[*experimentCacheWork]experimentReading, len(filled))
@@ -498,6 +581,15 @@ func (s *server) refreshExperimentResults(ctx context.Context) bool {
 			continue
 		}
 		reads[item] = window.read
+	}
+	for item := range reads {
+		window := filled[item]
+		if signal, ok := s.experimentCacheAccess(ctx, window.scope, fence); !ok || signal != window.signal {
+			return false
+		}
+		if cache.provider == nil {
+			break
+		}
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -559,6 +651,7 @@ func experimentCacheReadingSize(read experimentReading) int {
 type experimentItemWindow struct {
 	read              experimentReading
 	err               error
+	authorizationErr  *apicode.Refused
 	keys              []string
 	status            string
 	request           experimentCacheRequest
@@ -576,6 +669,12 @@ type experimentItemWindow struct {
 func withheldExperimentWindow(req experimentCacheRequest, keys []string) experimentItemWindow {
 	return experimentItemWindow{request: req, keys: keys, status: experimentCacheWithheld,
 		read: experimentReading{tieFailure: new(experimentCacheUnavailable)}}
+}
+
+func withheldExperimentWindowAfterSelection(req experimentCacheRequest, keys []string, err error) experimentItemWindow {
+	window := withheldExperimentWindow(req, keys)
+	window.authorizationErr = experimentCacheAuthorizationError(err)
+	return window
 }
 
 func (s *server) experimentPrimaryWindow(r *http.Request, req experimentCacheRequest, keys []string, forceLive bool) experimentItemWindow {
@@ -604,8 +703,8 @@ func (s *server) experimentPrimaryWindow(r *http.Request, req experimentCacheReq
 		return withheldExperimentWindow(req, keys)
 	}
 	selected, err := s.experimentCacheSelect(ctx, req, false)
-	if err != nil {
-		return withheldExperimentWindow(req, nil)
+	if err != nil || len(selected.keys) == 0 {
+		return withheldExperimentWindowAfterSelection(req, selected.keys, err)
 	}
 	signal, ok := s.experimentCacheAccess(ctx, selected.store, fence)
 	if !ok {
@@ -614,7 +713,7 @@ func (s *server) experimentPrimaryWindow(r *http.Request, req experimentCacheReq
 	if cache.provider != nil {
 		after, err := s.experimentCacheSelect(ctx, req, false)
 		if err != nil || after.scope != selected.scope {
-			return withheldExperimentWindow(req, after.keys)
+			return withheldExperimentWindowAfterSelection(req, after.keys, err)
 		}
 	}
 	live.keys, live.scope, live.fence, live.signal = selected.keys, selected.scope, fence, signal
@@ -637,28 +736,30 @@ func (s *server) experimentPrimaryWindow(r *http.Request, req experimentCacheReq
 		return live
 	}
 	var proved bool
-	live.read, live.err, proved = s.experimentCacheFill(ctx, req, selected, signal)
+	live.read, live.err, proved = s.experimentCacheFill(ctx, req, selected, signal, fence)
 	if !proved {
 		s.invalidateExperimentCache(fence)
 	}
-	if !proved || errors.Is(live.err, errExperimentCacheScopeChanged) {
-		return withheldExperimentWindow(req, selected.keys)
+	if !proved || errors.Is(live.err, errExperimentCacheScopeChanged) || experimentCacheAuthorizationError(live.err) != nil {
+		return withheldExperimentWindowAfterSelection(req, selected.keys, live.err)
 	}
 	return live
 }
 
 func (s *server) checkExperimentWindow(r *http.Request, window experimentItemWindow) (status string, keys []string, othersCurrent bool, err error) {
+	if window.authorizationErr != nil {
+		return "", nil, false, window.authorizationErr
+	}
 	cache := s.experimentResults
 	if cache == nil {
 		return window.status, window.keys, true, nil
 	}
 	ctx := r.Context()
-	var fence uint64
-	allowed := false
-	if window.status != experimentCacheWithheld {
-		cache.mu.Lock()
-		fence = s.experimentCacheFenceLocked()
-		cache.mu.Unlock()
+	cache.mu.Lock()
+	fence := s.experimentCacheFenceLocked()
+	cache.mu.Unlock()
+	allowed := window.status != experimentCacheWithheld
+	if allowed && cache.provider != nil {
 		signal, ok := s.experimentCacheAccess(ctx, window.storeScope, fence)
 		allowed = ok && signal == window.signal
 	}
@@ -669,10 +770,21 @@ func (s *server) checkExperimentWindow(r *http.Request, window experimentItemWin
 	if err != nil {
 		return "", nil, false, err
 	}
+	allowed = allowed && len(selected.keys) != 0
+	if allowed {
+		signal, ok := s.experimentCacheAccess(ctx, window.storeScope, fence)
+		allowed = ok && signal == window.signal
+	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	if !selected.tokenExpiresBy.IsZero() && !s.Clock().Now().Before(selected.tokenExpiresBy) {
+		return "", nil, false, experimentCacheTokenExpired(selected.tokenExpiresAt)
+	}
+	if s.experimentCacheFenceLocked() != fence || cache.stopped || ctx.Err() != nil {
+		return experimentCacheWithheld, selected.keys, false, nil
+	}
 	cache.forgetOtherRosters(window.request.key.project, window.request.key.label, selected.scope)
-	if !allowed || s.experimentCacheFenceLocked() != fence || cache.stopped || !cache.holdsProof(window.signal) {
+	if !allowed || !cache.holdsProof(window.signal) {
 		return experimentCacheWithheld, selected.keys, false, nil
 	}
 	sameScope := selected.scope == window.scope && window.fence == fence

@@ -468,25 +468,36 @@ func experimentGradeReadListedAt(project, id string, read experimentGradeRead, f
 	return newest
 }
 
-func (s *server) experimentGradesRead(ctx context.Context, project, id string, from, to time.Time) (experimentGradesRead, experimentSourceRead) {
+func (s *server) experimentGradesRead(ctx context.Context, project, id string, from, to time.Time,
+	authorize func() error,
+) (experimentGradesRead, experimentSourceRead, error) {
 	if s.Telemetry == nil {
 		note := core.TelemetryStatusOf(nil, nil).Note
-		return experimentGradesUnknown(*note), experimentSourceRead{Reason: note}
+		return experimentGradesUnknown(*note), experimentSourceRead{Reason: note}, nil
 	}
 	observed := s.Clock().Now().UTC()
-	read := func(from, to time.Time) experimentGradeRead {
+	read := func(from, to time.Time) (experimentGradeRead, error) {
 		var answers []experimentGradeAnswer
 		for _, piece := range experimentCoveringPieces(from, to) {
+			if err := authorize(); err != nil {
+				return experimentGradeRead{}, err
+			}
 			facts, err := s.Telemetry.ExperimentGradeFacts(ctx, project, id, piece.since, piece.until)
 			if err != nil {
-				return experimentGradeRead{answers: answers, reason: experimentGradeReadReason(err)}
+				return experimentGradeRead{answers: answers, reason: experimentGradeReadReason(err)}, nil
 			}
 			answers = append(answers, experimentGradeAnswer{since: piece.since, until: piece.until, facts: facts})
 		}
-		return experimentGradeRead{answers: answers}
+		return experimentGradeRead{answers: answers}, nil
 	}
-	window := read(from, to)
-	before := read(from.Add(-experimentGradesBeforeDays*24*time.Hour), from)
+	window, err := read(from, to)
+	if err != nil {
+		return experimentGradesRead{}, experimentSourceRead{}, err
+	}
+	before, err := read(from.Add(-experimentGradesBeforeDays*24*time.Hour), from)
+	if err != nil {
+		return experimentGradesRead{}, experimentSourceRead{}, err
+	}
 	grades := experimentGradesOf(project, id, window, before, from, to)
 	listed := experimentGradesListedAt(grades)
 	if window.reason != "" {
@@ -498,5 +509,5 @@ func (s *server) experimentGradesRead(ctx context.Context, project, id string, f
 	if source.PublishedAt == nil && source.Reason == nil {
 		source.Reason = new("the grade listings give no publication time for the window")
 	}
-	return grades, source
+	return grades, source, nil
 }

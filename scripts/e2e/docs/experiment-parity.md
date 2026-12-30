@@ -88,6 +88,10 @@ except the members that the script checks on each side alone, below.
 The collection compares the reported window, total, total reason code, page bounds and labels in
 order, with the session count and presence of a reason for each label. It checks Dispatch's
 `issues`, `pages` and `telemetry` separately.
+Dispatch cannot confirm a label whose only session ties end before the requested window.
+On a complete prototype page, the comparison allows a prototype-only label with zero sessions
+and a null reason if Dispatch read the Store, omitted the label, and reported a null total with
+`unverified_candidate`. It still compares the remaining labels and their session counts.
 When the prototype cannot cover the window, the collection verdict is `UNKNOWN` and names
 the reported coverage gap. A malformed reply is `DIFFERENT` even if the other reply has a coverage gap.
 

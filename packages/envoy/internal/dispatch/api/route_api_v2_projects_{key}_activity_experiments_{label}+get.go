@@ -204,14 +204,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"source: the same instant as its " +
 			source("Version") + "; null where the version is null), and, " +
 			"where it is behind or unknown, why, in " + source("Reason") + ". " +
-			"A failed or withheld other-issue read leaves a reason in the sessions and calls sources. " +
+			"A failed other-issue read leaves a reason in the sessions and calls sources. " +
 			member("Total", "Unmeasured") + " and each role's " +
 			role("Unmeasured") + " count the sessions whose work the store did not measure, a session with no hour row or with " +
 			"an hour whose state list is empty. " +
 			"The store is read page by page over the session ids, and before each page Dispatch selects the authorized issue " +
-			"keys and the caller's projects again. A withheld page contributes no row or boundary. Earlier authorized " +
-			"session and role measurements remain visible. The affected whole-window totals, costs and per-proof figures " +
-			"are null with a reason that counts the withheld pages. Each affected role has null " + role("Sessions") + " and an object in " +
+			"keys and the caller's projects again. A refused Store read leaves affected figures unknown with a reason. " +
+			"Each affected role has null " + role("Sessions") + " and an object in " +
 			role("SessionsUnknown") + " with a reason and detail. A known role count has a null reason. " +
 			member("Pages") + " counts successful tie page reads. It gives the empty " +
 			"first marker and only starts the authorized page actually returned. On a store read-limit refusal, " +
@@ -238,7 +237,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A failure of the other-issue read leaves its affected figures unknown. " +
 			"It writes nothing, and a read-only token may call it. " +
 			"400 INVALID_PROJECT for a malformed project key that reaches the handler. " +
-			"404 PROJECT_NOT_FOUND when the project is absent or the visibility lookup rejects the key. " +
+			"404 PROJECT_NOT_FOUND when the project is absent or the caller has no project access, including when Dispatch " +
+			"learns of the loss before sending the response. The denial contains no experiment results. " +
 			"404 NOT_FOUND for a label that no issue of the project the caller may read carries.",
 		Handler:  handler,
 		Resource: "experiments", Kind: core.KindItemForAPI, Key: "{label}",

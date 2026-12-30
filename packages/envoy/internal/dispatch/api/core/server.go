@@ -118,17 +118,20 @@ type ExperimentSettings struct {
 }
 
 // ExperimentAccessSignal identifies the answering Store copy and its certified access epoch.
-// A usable signal is complete and has both a copy ID and a nonzero epoch.
+// DependencyRevision changes when eligibility of an experiment's session ties or attribution changes.
+// A usable signal is complete and has a copy ID, a nonzero epoch and a dependency revision.
 type ExperimentAccessSignal struct {
-	Copy     string
-	Epoch    uint64
-	Complete bool
+	Copy               string
+	Epoch              uint64
+	DependencyRevision string
+	Complete           bool
 }
 
 // ExperimentAccessProvider binds an experiment item read to current Store authority.
 // Fill invokes the read once using a context that keeps every Store statement on one answering
 // copy and in the same state as the returned signal. Current independently verifies the answering
-// copy and epoch are still current. A provider returns no complete signal without those proofs.
+// copy, epoch and dependency revision are still current. A provider returns no complete signal
+// without those proofs.
 type ExperimentAccessProvider interface {
 	Fill(context.Context, telemetry.Scope, func(context.Context) error) (ExperimentAccessSignal, error)
 	Current(context.Context, telemetry.Scope) (ExperimentAccessSignal, error)

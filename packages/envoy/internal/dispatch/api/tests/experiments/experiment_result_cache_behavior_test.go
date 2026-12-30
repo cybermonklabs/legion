@@ -28,13 +28,17 @@ import (
 
 const cacheStart = "2026-12-26T00:00:00.000000001Z"
 const cacheRefusal = "Not ready. Current access could not be verified."
+const cacheMeasuredTarget = "/api/v2/projects/SBX/activity/experiments/" + cacheExperimentLabel +
+	"?from=2026-12-26T00:00:00Z&to=2026-12-27T00:00:00Z&include=sessions"
 
 type cacheStore struct {
-	version                       atomic.Int32
-	bounds                        atomic.Int32
-	merges                        atomic.Int32
-	grades                        atomic.Int32
-	pause, mergePause, hoursPause atomic.Pointer[cacheReadPause]
+	version                                   atomic.Int32
+	statements                                atomic.Int32
+	bounds                                    atomic.Int32
+	merges                                    atomic.Int32
+	grades                                    atomic.Int32
+	measured                                  atomic.Bool
+	pause, mergePause, gradePause, hoursPause atomic.Pointer[cacheReadPause]
 }
 
 type cacheReadPause struct {
@@ -63,6 +67,7 @@ func (p *cacheReadPause) wait(ctx context.Context) bool {
 }
 
 func (s *cacheStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.statements.Add(1)
 	sqlBytes, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "read SQL body", http.StatusBadRequest)
@@ -84,12 +89,30 @@ func (s *cacheStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				issue, fmt.Sprintf("%s-session-%d", issue, s.version.Load()))
 		}
 	case strings.Contains(sql, "experiment_session_hours_public"):
-		s.hoursPause.Swap(nil).wait(r.Context())
+		if !s.hoursPause.Swap(nil).wait(r.Context()) || !s.measured.Load() {
+			return
+		}
+		usd, ms, tool, starts := 1.25, 600, "read", 1
+		if params.Get("param_host_filter") == "fixture-host" {
+			usd, ms, tool, starts = 2.75, 300, "bash", 3
+		}
+		issues := strings.Trim(params.Get("param_issues"), "[]'")
+		for _, issue := range strings.Split(issues, "','") {
+			if issue == "" {
+				continue
+			}
+			fmt.Fprintf(w, `{"issue_key":%q,"host":"fixture-host","session_id":%q,"tie_version":1,"hours":1,`+
+				`"first_hour":"2026-12-26 01:00:00","last_hour":"2026-12-26 01:00:00","unmeasured":0,`+
+				`"open_ms":%d,"state_names":["tool_work"],"state_ms":[%d],"tool_names":[%q],"tool_ms":[%d],"tool_starts":[%d],`+
+				`"priced_usd":%.2f,"model_calls":2,"unpriced":0,"published_at":"2026-12-26 02:00:00"}`+"\n",
+				issue, fmt.Sprintf("%s-session-%d", issue, s.version.Load()), ms, ms, tool, ms, starts, usd)
+		}
 	case strings.Contains(sql, telemetry.ExperimentMergeFactsRead):
 		s.merges.Add(1)
 		s.mergePause.Swap(nil).wait(r.Context())
 	case strings.Contains(sql, telemetry.ExperimentGradeFactsRead):
 		s.grades.Add(1)
+		s.gradePause.Swap(nil).wait(r.Context())
 	default:
 		http.Error(w, "unexpected experiment read", http.StatusBadRequest)
 	}
@@ -134,6 +157,20 @@ func (m cacheMount) refresh(t *testing.T, want bool) {
 	}
 }
 
+func (m cacheMount) seedMeasurements() {
+	through := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	api.ServerDepsForTest(m.served).ExperimentMembership = core.ExperimentMembershipCoverage{
+		Memberships: through, Experiment: through,
+	}
+	m.store.measured.Store(true)
+}
+
+type cacheTool struct {
+	Class  string
+	MS     uint64
+	Starts uint64
+}
+
 type cacheFigures struct {
 	Issues   struct{ Keys []string }
 	Sessions []struct {
@@ -142,11 +179,28 @@ type cacheFigures struct {
 	Total struct {
 		Sessions        *int
 		SessionsUnknown *string `json:"sessions_unknown"`
+		Hours           *uint64
+		HoursUnknown    *string `json:"hours_unknown"`
+		OpenMS          *uint64 `json:"open_ms"`
+		OpenMSUnknown   *string `json:"open_ms_unknown"`
+		Parts           struct{ Work *uint64 }
+	}
+	Cost struct {
+		USD          *float64
+		USDUnknown   *string `json:"usd_unknown"`
+		ModelCalls   *uint64 `json:"model_calls"`
+		Unpriced     *uint64
+		Uncosted     *int
+		CallsUnknown *string `json:"calls_unknown"`
 	}
 	Others struct {
 		Hosts           []string
 		Sessions        *int
 		SessionsUnknown *string `json:"sessions_unknown"`
+		USD             *float64
+		USDUnknown      *string `json:"usd_unknown"`
+		Tools           []cacheTool
+		ToolsUnknown    *string `json:"tools_unknown"`
 	}
 	Sources struct{ Sessions struct{ Reason *string } }
 	Notes   []string
@@ -159,7 +213,12 @@ func cacheItem(t *testing.T, handler http.Handler, from, status string) (*httpte
 
 func cacheItemFor(t *testing.T, handler http.Handler, login, from, status string) (*httptest.ResponseRecorder, cacheFigures) {
 	t.Helper()
-	res := apitest.DispatchRequest(t, handler, http.MethodGet, cacheExperimentTarget(from), nil, login)
+	return cacheItemAt(t, handler, login, cacheExperimentTarget(from), status)
+}
+
+func cacheItemAt(t *testing.T, handler http.Handler, login, target, status string) (*httptest.ResponseRecorder, cacheFigures) {
+	t.Helper()
+	res := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 	apitest.WantStatus(t, "read the experiment item", res, http.StatusOK)
 	if got := res.Header().Get("Dispatch-Experiment-Cache"); got != status {
 		t.Fatalf("cache status = %q, want %q", got, status)
@@ -185,10 +244,39 @@ func compareCacheSession(t *testing.T, figures cacheFigures, issue, session stri
 func assertCacheWithheld(t *testing.T, handler http.Handler) {
 	t.Helper()
 	_, figures := cacheItem(t, handler, cacheStart, "withheld")
+	wantCacheWithheldFigures(t, figures)
+}
+
+func wantCacheWithheldFigures(t *testing.T, figures cacheFigures) {
+	t.Helper()
 	if len(figures.Sessions) != 0 || figures.Total.Sessions != nil || figures.Total.SessionsUnknown == nil ||
 		*figures.Total.SessionsUnknown != cacheRefusal || figures.Sources.Sessions.Reason == nil ||
 		*figures.Sources.Sessions.Reason != cacheRefusal || !slices.Contains(figures.Notes, cacheRefusal) {
 		t.Fatalf("withheld figures = %+v, want no affected values and %q", figures, cacheRefusal)
+	}
+	if total := figures.Total; total.Hours != nil || total.OpenMS != nil || total.Parts.Work != nil ||
+		total.HoursUnknown == nil || *total.HoursUnknown != cacheRefusal ||
+		total.OpenMSUnknown == nil || *total.OpenMSUnknown != cacheRefusal {
+		t.Fatalf("withheld totals = %+v, want unknown hours and time with %q", total, cacheRefusal)
+	}
+	if cost := figures.Cost; cost.USD != nil || cost.ModelCalls != nil || cost.Unpriced != nil || cost.Uncosted != nil ||
+		cost.USDUnknown == nil || *cost.USDUnknown != cacheRefusal || cost.CallsUnknown == nil || *cost.CallsUnknown != cacheRefusal {
+		t.Fatalf("withheld cost = %+v, want unknown cost and counts with %q", cost, cacheRefusal)
+	}
+}
+
+func wantMeasuredPrimary(t *testing.T, figures cacheFigures, issue string) {
+	t.Helper()
+	compareCacheSession(t, figures, issue, issue+"-session-1")
+	if total := figures.Total; total.Sessions == nil || *total.Sessions != 1 || total.Hours == nil || *total.Hours != 1 ||
+		total.OpenMS == nil || *total.OpenMS != 600 || total.Parts.Work == nil || *total.Parts.Work != 600 ||
+		total.SessionsUnknown != nil || total.HoursUnknown != nil || total.OpenMSUnknown != nil {
+		t.Fatalf("primary totals = %+v, want one session, one hour, and 600 ms of open and work time", total)
+	}
+	if cost := figures.Cost; cost.USD == nil || *cost.USD != 1.25 || cost.ModelCalls == nil || *cost.ModelCalls != 2 ||
+		cost.Unpriced == nil || *cost.Unpriced != 0 || cost.Uncosted == nil || *cost.Uncosted != 0 ||
+		cost.USDUnknown != nil || cost.CallsUnknown != nil {
+		t.Fatalf("primary cost = %+v, want $1.25 for two model calls with zero unpriced calls or uncosted sessions", cost)
 	}
 }
 
@@ -300,15 +388,30 @@ func TestExperimentResultCacheStopsAndRestartsEmpty(t *testing.T) {
 
 func TestExperimentResultCacheWithholdsDuringPrivacyPreparation(t *testing.T) {
 	t.Parallel()
-	m := mountResultCache(t, api.ExperimentSettings{ResultCachePublicOnly: true})
-	cacheItem(t, m.handler, cacheStart, "live")
-	m.refresh(t, true)
-	cacheItem(t, m.handler, cacheStart, "hit")
-	if _, err := m.database.Pool.Exec(t.Context(), `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('SBX', 1, 'preparing', 'alice@example.com', now())`); err != nil {
-		t.Fatal(err)
+	for _, project := range []string{"SBX", "HID"} {
+		t.Run(project, func(t *testing.T) {
+			m := mountResultCache(t, api.ExperimentSettings{ResultCachePublicOnly: true})
+			if project != "SBX" {
+				apitest.SeedLegionProjects(t, m.handler, project)
+			}
+			cacheItem(t, m.handler, cacheStart, "live")
+			m.refresh(t, true)
+			cacheItem(t, m.handler, cacheStart, "hit")
+			prepareCacheProjectPrivacy(t, m, project)
+			assertCacheWithheld(t, m.handler)
+			m.refresh(t, false)
+		})
 	}
-	assertCacheWithheld(t, m.handler)
-	m.refresh(t, false)
+}
+
+func prepareCacheProjectPrivacy(t *testing.T, m cacheMount, project string) {
+	t.Helper()
+	changed, err := m.database.Pool.Exec(t.Context(), `
+		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ($1, 1, 'preparing', 'alice@example.com', now())`, project)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("prepare privacy for %s: affected %d rows, error %v", project, changed.RowsAffected(), err)
+	}
 }
 
 type cacheAccessProvider struct {
@@ -317,9 +420,23 @@ type cacheAccessProvider struct {
 	fillProof    *core.ExperimentAccessSignal
 	currentPause atomic.Pointer[cacheReadPause]
 	pauseAfter   atomic.Int32
+	wantScope    *telemetry.Scope
+	currentCalls atomic.Int32
+	fillCalls    atomic.Int32
 }
 
-func (p *cacheAccessProvider) Fill(ctx context.Context, _ telemetry.Scope, read func(context.Context) error) (core.ExperimentAccessSignal, error) {
+func (p *cacheAccessProvider) checkScope(scope telemetry.Scope) error {
+	if want := p.wantScope; want != nil && (scope.Project != want.Project || !slices.Equal(scope.Visible, want.Visible)) {
+		return fmt.Errorf("Store proof scope = %+v, want %+v", scope, *want)
+	}
+	return nil
+}
+
+func (p *cacheAccessProvider) Fill(ctx context.Context, scope telemetry.Scope, read func(context.Context) error) (core.ExperimentAccessSignal, error) {
+	if err := p.checkScope(scope); err != nil {
+		return core.ExperimentAccessSignal{}, err
+	}
+	p.fillCalls.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := read(ctx); err != nil {
@@ -331,7 +448,11 @@ func (p *cacheAccessProvider) Fill(ctx context.Context, _ telemetry.Scope, read 
 	return p.signal, nil
 }
 
-func (p *cacheAccessProvider) Current(ctx context.Context, _ telemetry.Scope) (core.ExperimentAccessSignal, error) {
+func (p *cacheAccessProvider) Current(ctx context.Context, scope telemetry.Scope) (core.ExperimentAccessSignal, error) {
+	if err := p.checkScope(scope); err != nil {
+		return core.ExperimentAccessSignal{}, err
+	}
+	p.currentCalls.Add(1)
 	if p.pauseAfter.Add(-1) == 0 && !p.currentPause.Swap(nil).wait(ctx) {
 		return core.ExperimentAccessSignal{}, ctx.Err()
 	}
@@ -347,24 +468,27 @@ func TestExperimentResultCacheConfiguredAccessRefusals(t *testing.T) {
 		current core.ExperimentAccessSignal
 	}{
 		{"missing", core.ExperimentAccessSignal{}},
-		{"incomplete", core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5}},
-		{"missing-copy", core.ExperimentAccessSignal{Epoch: 5, Complete: true}},
-		{"missing-epoch", core.ExperimentAccessSignal{Copy: "fixture-copy", Complete: true}},
-		{"changed-copy", core.ExperimentAccessSignal{Copy: "different-copy", Epoch: 5, Complete: true}},
-		{"changed-epoch", core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 6, Complete: true}},
+		{"incomplete", core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties"}},
+		{"missing-copy", core.ExperimentAccessSignal{Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}},
+		{"missing-epoch", core.ExperimentAccessSignal{Copy: "fixture-copy", DependencyRevision: "fixture-ties", Complete: true}},
+		{"changed-copy", core.ExperimentAccessSignal{Copy: "different-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}},
+		{"changed-epoch", core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 6, DependencyRevision: "fixture-ties", Complete: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}
+			valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}
 			provider := &cacheAccessProvider{signal: valid}
 			m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: provider})
-			_, live := cacheItem(t, m.handler, cacheStart, "live")
+			m.seedMeasurements()
+			_, live := cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "live")
 			compareCacheSession(t, live, m.issue, m.issue+"-session-1")
 			m.refresh(t, true)
-			cacheItem(t, m.handler, cacheStart, "hit")
+			_, hit := cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "hit")
+			wantMeasuredPrimary(t, hit, m.issue)
 			provider.mu.Lock()
 			provider.signal = tc.current
 			provider.mu.Unlock()
-			assertCacheWithheld(t, m.handler)
+			_, withheld := cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "withheld")
+			wantCacheWithheldFigures(t, withheld)
 			provider.mu.Lock()
 			if tc.current.Complete && tc.current.Copy != "" && tc.current.Epoch != 0 {
 				valid = tc.current
@@ -372,7 +496,7 @@ func TestExperimentResultCacheConfiguredAccessRefusals(t *testing.T) {
 			provider.signal = valid
 			provider.mu.Unlock()
 			m.store.version.Store(2)
-			_, next := cacheItem(t, m.handler, cacheStart, "live")
+			_, next := cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "live")
 			compareCacheSession(t, next, m.issue, m.issue+"-session-2")
 		})
 	}
@@ -380,82 +504,148 @@ func TestExperimentResultCacheConfiguredAccessRefusals(t *testing.T) {
 
 func TestExperimentResultCacheConfiguredFillNeedsTheCurrentCopyAndEpoch(t *testing.T) {
 	t.Parallel()
-	valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}
-	provider := &cacheAccessProvider{signal: valid, fillProof: &core.ExperimentAccessSignal{Copy: "other-copy", Epoch: 5, Complete: true}}
+	valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}
+	provider := &cacheAccessProvider{
+		signal:    valid,
+		fillProof: &core.ExperimentAccessSignal{Copy: "other-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true},
+		wantScope: &telemetry.Scope{Project: "SBX", Visible: []string{"SBX"}},
+	}
+	for _, scope := range []telemetry.Scope{
+		{Project: "SBX", Visible: []string{"HID", "SBX"}},
+		{Project: "SBX"},
+		{},
+	} {
+		if _, err := provider.Current(t.Context(), scope); err == nil {
+			t.Fatalf("Current accepted the planted scope %+v", scope)
+		}
+		if _, err := provider.Fill(t.Context(), scope, func(context.Context) error {
+			t.Errorf("Fill ran its Store read under the planted scope %+v", scope)
+			return nil
+		}); err == nil {
+			t.Fatalf("Fill accepted the planted scope %+v", scope)
+		}
+	}
 	m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: provider})
-	assertCacheWithheld(t, m.handler)
+	apitest.SeedLegionProjects(t, m.handler, "HID")
+	grant, _ := restrictedCacheReader(t, m)
+	grant()
+	hidden := apitest.DispatchRequest(t, m.handler, http.MethodGet, "/api/v2/projects/HID/activity/experiments", nil, "bob")
+	wantCacheRefusal(t, hidden, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	_, withheld := cacheItemFor(t, m.handler, "bob", cacheStart, "withheld")
+	wantCacheWithheldFigures(t, withheld)
 	m.refresh(t, false)
 	provider.mu.Lock()
 	provider.fillProof = nil
 	provider.mu.Unlock()
-	cacheItem(t, m.handler, cacheStart, "live")
-	m.refresh(t, true)
-	cacheItem(t, m.handler, cacheStart, "hit")
+	requireProofCalls := func(step string, run func()) {
+		t.Helper()
+		current, fill := provider.currentCalls.Load(), provider.fillCalls.Load()
+		run()
+		if calledCurrent, calledFill := provider.currentCalls.Load()-current, provider.fillCalls.Load()-fill; calledCurrent < 1 || calledFill < 1 {
+			t.Fatalf("%s called Current %d and Fill %d times with Bob's scope, want both", step, calledCurrent, calledFill)
+		}
+	}
+	requireProofCalls("Bob's live request", func() {
+		_, figures := cacheItemFor(t, m.handler, "bob", cacheStart, "live")
+		compareCacheSession(t, figures, m.issue, m.issue+"-session-1")
+	})
+	requireProofCalls("ordinary refresh", func() { m.refresh(t, true) })
+	cacheItemFor(t, m.handler, "bob", cacheStart, "hit")
 }
 
 func TestExperimentResultCacheConfiguredOtherIssuesNeedTheirOwnProof(t *testing.T) {
 	t.Parallel()
-	valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}
+	valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}
 	provider := &cacheAccessProvider{signal: valid}
 	m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: provider})
-	through := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
-	api.ServerDepsForTest(m.served).ExperimentMembership = core.ExperimentMembershipCoverage{
-		Memberships: through, Experiment: through,
-	}
+	m.seedMeasurements()
 	createCacheExperimentIssue(t, m.handler, "Other issue on the experiment host")
-	cacheItem(t, m.handler, cacheStart, "live")
+	cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "live")
 	m.refresh(t, true)
-	_, good := cacheItem(t, m.handler, cacheStart, "hit")
-	if good.Others.Sessions == nil || *good.Others.Sessions != 1 {
-		t.Fatalf("other-issue figures with a matching proof = %+v, want one tied session", good.Others)
+	_, good := cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "hit")
+	wantMeasuredPrimary(t, good, m.issue)
+	if other := good.Others; !slices.Equal(other.Hosts, []string{"fixture-host"}) ||
+		other.Sessions == nil || *other.Sessions != 1 || other.USD == nil || *other.USD != 2.75 ||
+		!slices.Equal(other.Tools, []cacheTool{{Class: "bash", MS: 300, Starts: 3}}) ||
+		other.SessionsUnknown != nil || other.USDUnknown != nil || other.ToolsUnknown != nil {
+		t.Fatalf("other-issue figures with proof = %+v, want one session on fixture-host, $2.75 and three bash starts over 300 ms", other)
 	}
 	provider.mu.Lock()
-	provider.fillProof = &core.ExperimentAccessSignal{Copy: "other-copy", Epoch: 5, Complete: true}
+	provider.fillProof = &core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "changed-ties", Complete: true}
 	provider.mu.Unlock()
-	_, unproved := cacheItem(t, m.handler, cacheStart, "hit")
-	compareCacheSession(t, unproved, m.issue, m.issue+"-session-1")
-	if !slices.Equal(unproved.Others.Hosts, []string{"fixture-host"}) || unproved.Others.Sessions != nil ||
-		unproved.Others.SessionsUnknown == nil || *unproved.Others.SessionsUnknown != cacheRefusal {
-		t.Fatalf("other-issue figures without a matching proof = %+v, want the known host with the generic reason", unproved.Others)
+	fills := provider.fillCalls.Load()
+	_, unproved := cacheItemAt(t, m.handler, "alice", cacheMeasuredTarget, "hit")
+	if provider.fillCalls.Load() <= fills {
+		t.Fatal("the other-issue read did not reach Store Fill")
+	}
+	wantMeasuredPrimary(t, unproved, m.issue)
+	if other := unproved.Others; !slices.Equal(other.Hosts, []string{"fixture-host"}) ||
+		other.Sessions != nil || other.USD != nil || len(other.Tools) != 0 ||
+		other.SessionsUnknown == nil || *other.SessionsUnknown != cacheRefusal ||
+		other.USDUnknown == nil || *other.USDUnknown != cacheRefusal ||
+		other.ToolsUnknown == nil || *other.ToolsUnknown != cacheRefusal {
+		t.Fatalf("other-issue figures without proof = %+v, want the host with count, cost and tools withheld", other)
 	}
 }
 
 func TestExperimentResultCacheChecksProjectAccessAfterIndependentReads(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"hit", "withheld"} {
-		t.Run(status, func(t *testing.T) {
-			p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}}
+	const from = "2026-12-20T00:00:00.000000009Z"
+	for _, caseName := range []string{"hit", "withheld", "during-grades"} {
+		t.Run(caseName, func(t *testing.T) {
+			p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}}
 			m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: p})
 			grant, revoke := restrictedCacheReader(t, m)
 			grant()
-			cacheItemFor(t, m.handler, "bob", cacheStart, "live")
+			cacheItemFor(t, m.handler, "bob", from, "live")
 			m.refresh(t, true)
-			cacheItemFor(t, m.handler, "bob", cacheStart, "hit")
-			if status == "withheld" {
+			cacheItemFor(t, m.handler, "bob", from, "hit")
+			if caseName == "withheld" {
 				p.mu.Lock()
 				p.signal = core.ExperimentAccessSignal{}
 				p.mu.Unlock()
-				cacheItemFor(t, m.handler, "bob", cacheStart, "withheld")
+				cacheItemFor(t, m.handler, "bob", from, "withheld")
 			}
 			pause, release := newCacheReadPause(t)
-			m.store.mergePause.Store(pause)
-			request := apitest.NewDispatchRequest(t, http.MethodGet, cacheExperimentTarget(cacheStart), nil, "bob")
+			if caseName == "during-grades" {
+				m.store.gradePause.Store(pause)
+			} else {
+				m.store.mergePause.Store(pause)
+			}
+			current, releaseCurrent := newCacheReadPause(t)
+			p.currentPause.Store(current)
+			p.pauseAfter.Store(1)
+			target := cacheExperimentTarget(from)
+			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")
 			result := pendingExperimentCacheRequest(m.handler, request)
-			testwait.Receive(t, "independent merge read started", pause.started)
+			testwait.Receive(t, "Bob's selected primary scope reached Store Current", current.started)
+			releaseCurrent()
+			testwait.Receive(t, "the independent Store read started", pause.started)
+			statements := m.store.statements.Load()
 			revoke()
-			fresh := apitest.DispatchRequest(t, m.handler, http.MethodGet, cacheExperimentTarget(cacheStart), nil, "bob")
+			fresh := apitest.DispatchRequest(t, m.handler, http.MethodGet, target, nil, "bob")
 			wantCacheRefusal(t, fresh, http.StatusNotFound, "PROJECT_NOT_FOUND")
+			if got := m.store.statements.Load(); got != statements {
+				t.Fatalf("the fresh denied request started %d Store statements", got-statements)
+			}
 			release()
 			wantCacheRefusal(t, apitest.AwaitResponse(t, result), http.StatusNotFound, "PROJECT_NOT_FOUND")
-			owner := apitest.DispatchRequest(t, m.handler, http.MethodGet, cacheExperimentTarget(cacheStart), nil, "alice")
+			if got := m.store.statements.Load(); got != statements {
+				t.Fatalf("the in-flight denied request started %d more Store statements", got-statements)
+			}
+			merges, grades := m.store.merges.Load(), m.store.grades.Load()
+			owner := apitest.DispatchRequest(t, m.handler, http.MethodGet, target, nil, "alice")
 			apitest.WantStatus(t, "the owner can still read the project", owner, http.StatusOK)
+			if m.store.merges.Load()-merges < 2 || m.store.grades.Load()-grades < 2 {
+				t.Fatal("the authorized control did not reach later pieces of both independent Store reads")
+			}
 		})
 	}
 }
 
 func TestExperimentResultCacheRegrantDoesNotReuseTheOldAuthority(t *testing.T) {
 	t.Parallel()
-	p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}}
+	p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}}
 	m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: p})
 	grant, revoke := restrictedCacheReader(t, m)
 	grant()
@@ -512,7 +702,7 @@ func restrictedCacheReader(t *testing.T, m cacheMount) (grant, revoke func()) {
 
 func TestExperimentResultCacheChecksRosterAfterStoreCurrent(t *testing.T) {
 	t.Parallel()
-	p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}}
+	p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}}
 	m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: p})
 	newIssue := createCacheExperimentIssue(t, m.handler, "Replacement roster during Store Current")
 	cacheItem(t, m.handler, cacheStart, "live")
@@ -562,15 +752,27 @@ func TestExperimentResultCacheWithholdsChangedRosterOnALiveMiss(t *testing.T) {
 
 func TestExperimentResultCachePersonalTokensStayLiveAndRequireCurrentValidity(t *testing.T) {
 	t.Parallel()
-	for _, scopes := range [][]string{{"read"}, {"person"}} {
-		t.Run(scopes[0], func(t *testing.T) {
-			m := mountResultCache(t, api.ExperimentSettings{ResultCachePublicOnly: true})
-			token := apitest.MintPersonalToken(t, m.handler, "alice", "fixture experiment reader", scopes)
+	for _, tc := range []struct {
+		name   string
+		scope  string
+		cached bool
+	}{
+		{name: "read", scope: "read", cached: true},
+		{name: "person", scope: "person", cached: true},
+		{name: "ordinary-read", scope: "read"},
+		{name: "ordinary-person", scope: "person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mountResultCache(t, api.ExperimentSettings{ResultCachePublicOnly: tc.cached})
+			token := apitest.MintPersonalToken(t, m.handler, "alice", "fixture experiment reader", []string{tc.scope})
 			read := func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, m.handler, http.MethodGet, cacheExperimentTarget(cacheStart), nil, token.Token)
 			}
 			first := read()
 			apitest.WantStatus(t, "personal token reads synchronously", first, http.StatusOK)
+			if got := first.Header().Get("Dispatch-Experiment-Cache"); got != "live" {
+				t.Fatalf("personal token cache status = %q, want live", got)
+			}
 			compareCacheSession(t, apitest.DecodeBody[cacheFigures](t, first), m.issue, m.issue+"-session-1")
 			if api.ServerRefreshExperimentResultsForTest(m.served, t.Context()) {
 				t.Error("personal token queued work for background refresh")
@@ -579,12 +781,24 @@ func TestExperimentResultCachePersonalTokensStayLiveAndRequireCurrentValidity(t 
 			apitest.WantStatus(t, "Bob cannot revoke Alice's token", refused, http.StatusNotFound)
 			apitest.WantStatus(t, "Alice's token still works", read(), http.StatusOK)
 
-			pause, release := newCacheReadPause(t)
-			m.store.mergePause.Store(pause)
-			request := httptest.NewRequest(http.MethodGet, cacheExperimentTarget(cacheStart), nil)
+			var merge *cacheReadPause
+			var releaseMerge func()
+			if tc.cached {
+				merge, releaseMerge = newCacheReadPause(t)
+				m.store.mergePause.Store(merge)
+			}
+			hours, releaseHours := newCacheReadPause(t)
+			m.store.hoursPause.Store(hours)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, cacheExperimentTarget(cacheStart), nil)
 			request.Header.Set("Authorization", "Bearer "+token.Token)
 			result := pendingExperimentCacheRequest(m.handler, request)
-			testwait.Receive(t, "Alice's token admitted and independent reads started", pause.started)
+			testwait.Receive(t, "Alice's token reached the primary hours read after authorized ties", hours.started)
+			release := releaseHours
+			if merge != nil {
+				releaseHours()
+				testwait.Receive(t, "independent merge read started", merge.started)
+				release = releaseMerge
+			}
 			revoked := apitest.DispatchRequest(t, m.handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil, "alice")
 			apitest.WantStatus(t, "Alice revokes her token", revoked, http.StatusNoContent)
 			wantCacheRefusal(t, read(), http.StatusUnauthorized, "TOKEN_REVOKED")
@@ -598,7 +812,7 @@ func TestExperimentResultCachePersonalTokensStayLiveAndRequireCurrentValidity(t 
 
 func TestExperimentResultCacheWithholdsOtherIssuesWhenTheirRosterChanges(t *testing.T) {
 	t.Parallel()
-	p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}}
+	p := &cacheAccessProvider{signal: core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}}
 	m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: p})
 	through := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 	api.ServerDepsForTest(m.served).ExperimentMembership = core.ExperimentMembershipCoverage{
@@ -635,24 +849,24 @@ func TestExperimentResultCacheWithholdsOtherIssuesWhenTheirRosterChanges(t *test
 
 func TestExperimentResultCacheRemembersTheEpochOfAMismatchedFill(t *testing.T) {
 	t.Parallel()
-	valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, Complete: true}
+	valid := core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 5, DependencyRevision: "fixture-ties", Complete: true}
 	p := &cacheAccessProvider{signal: valid}
 	m := mountResultCache(t, api.ExperimentSettings{ResultCacheAccess: p})
 	cacheItem(t, m.handler, cacheStart, "live")
 	m.refresh(t, true)
 	cacheItem(t, m.handler, cacheStart, "hit")
 	p.mu.Lock()
-	p.fillProof = &core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 7, Complete: true}
+	p.fillProof = &core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 7, DependencyRevision: "fixture-ties", Complete: true}
 	p.mu.Unlock()
 	m.refresh(t, false)
 	p.mu.Lock()
-	p.signal = core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 6, Complete: true}
+	p.signal = core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 6, DependencyRevision: "fixture-ties", Complete: true}
 	p.fillProof = nil
 	p.mu.Unlock()
 	assertCacheWithheld(t, m.handler)
 	assertCacheWithheld(t, m.handler)
 	p.mu.Lock()
-	p.signal = core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 7, Complete: true}
+	p.signal = core.ExperimentAccessSignal{Copy: "fixture-copy", Epoch: 7, DependencyRevision: "fixture-ties", Complete: true}
 	p.mu.Unlock()
 	assertCacheWithheld(t, m.handler)
 }
@@ -680,5 +894,8 @@ func wantCacheRefusal(t *testing.T, response *httptest.ResponseRecorder, status 
 	apitest.WantStatus(t, "refuse the experiment request", response, status)
 	if got := apitest.ResponseCode(t, response); got != code || strings.Contains(response.Body.String(), `"delivered"`) {
 		t.Fatalf("reply = %s, want %s without experiment figures", response.Body.String(), code)
+	}
+	if code == "PROJECT_NOT_FOUND" && response.Body.String() != experimentProjectRefusal {
+		t.Fatal("the response differs from the ordinary project denial body")
 	}
 }

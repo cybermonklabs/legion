@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			experimentWindowDaysText + ", or the route returns 400 INVALID_QUERY. limit 1 to 200 (default 50) and offset page the " +
 			"confirmed list (400 INVALID_LIMIT and 400 INVALID_OFFSET out of range). " + member("Total") +
 			" counts confirmed experiments before pagination. It is null with " + member("TotalUnknown") +
-			" when a readable candidate is unverified, a membership read is refused or withheld, or the Store has yet to " +
+			" when a readable candidate is unverified, a membership read is refused, or the Store has yet to " +
 			"prove membership complete through the window's end. In that last case the reason is " + experimentMembershipNotProved +
 			" and " + item("Sessions") + " is null beside " + item("SessionsUnknown") + ". Confirmed items keep their issue counts. " +
 			"An incomplete membership read also leaves " + item("Sessions") + " null with its reason. " + member("Telemetry", "State") + " is " + core.TelemetryConfigured +
@@ -38,7 +38,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			member("Pages") + " counts successful page reads and gives the empty first marker and only starts present in " +
 			"the authorized page. It writes nothing, and a read-only token may call it. " +
 			"400 INVALID_PROJECT for a malformed project key that reaches the handler. " +
-			"404 PROJECT_NOT_FOUND when the project is absent or the visibility lookup rejects the key.",
+			"404 PROJECT_NOT_FOUND when the project is absent or the caller has no project access, including when Dispatch " +
+			"learns of the loss before sending the response. The denial contains no experiment results.",
 		Handler:  (&server{Server: s}).listProjectExperiments,
 		Resource: "experiments", Kind: core.KindCollectionForAPI,
 		Query:    experimentsV2Query{},

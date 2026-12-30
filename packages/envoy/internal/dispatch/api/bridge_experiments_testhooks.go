@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -301,7 +302,11 @@ func NewExperimentSplitForTest(f ExperimentSplitFieldsForTest) *experimentSplit 
 	return &experimentSplit{firstHour: f.FirstHour, hours: f.Hours, published: f.Published}
 }
 
-var ServerExperimentGradesReadForTest = (*server).experimentGradesRead
+func ServerExperimentGradesReadForTest(s *server, ctx context.Context, project, id string, from, to time.Time,
+) (experimentGradesRead, experimentSourceRead) {
+	grades, source, _ := s.experimentGradesRead(ctx, project, id, from, to, func() error { return nil })
+	return grades, source
+}
 
 var ServerExperimentRecordForTest = (*server).experimentRecord
 

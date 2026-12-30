@@ -930,22 +930,27 @@ func experimentMergeReadReason(err error) string {
 	return "the store's scoped merge facts read failed: " + err.Error()
 }
 
-func (s *server) experimentMergesRead(ctx context.Context, project, id string, from, to time.Time) (experimentDeliveredRead, experimentSourceRead) {
+func (s *server) experimentMergesRead(ctx context.Context, project, id string, from, to time.Time,
+	authorize func() error,
+) (experimentDeliveredRead, experimentSourceRead, error) {
 	if s.Telemetry == nil {
 		note := core.TelemetryStatusOf(nil, nil).Note
-		return experimentDeliveredGap([]string{}, *note), experimentSourceRead{Reason: note}
+		return experimentDeliveredGap([]string{}, *note), experimentSourceRead{Reason: note}, nil
 	}
 	observed := s.Clock().Now().UTC()
 	var answers []experimentMergeAnswer
 	for _, piece := range experimentCoveringPieces(from, to) {
+		if err := authorize(); err != nil {
+			return experimentDeliveredRead{}, experimentSourceRead{}, err
+		}
 		facts, err := s.Telemetry.ExperimentMergeFacts(ctx, project, id, piece.since, piece.until)
 		if err != nil {
 			reason := experimentMergeReadReason(err)
-			return experimentDeliveredGap([]string{}, reason), experimentSourceRead{ObservedAt: &observed, Reason: new(reason)}
+			return experimentDeliveredGap([]string{}, reason), experimentSourceRead{ObservedAt: &observed, Reason: new(reason)}, nil
 		}
 		answers = append(answers, experimentMergeAnswer{since: piece.since, until: piece.until, facts: facts})
 	}
 	delivered, source := experimentMergesOf(project, id, answers, from, to)
 	source.ObservedAt = &observed
-	return delivered, source
+	return delivered, source, nil
 }

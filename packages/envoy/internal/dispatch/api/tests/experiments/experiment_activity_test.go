@@ -3,6 +3,7 @@
 package experiments_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2815,6 +2816,98 @@ func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
 		})
 		excluded := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == zero })
 		checkExperimentHostScope(t, sent, []string{zero}, excluded, "h-zero", false)
+	})
+
+	t.Run("other issue hours refused after empty ties", func(t *testing.T) {
+		const label, host = "experiment:fresh-zero", "h-zero"
+		const exactTiesView = "events.experiment_session_ties_exact_public"
+		const exactHoursView = "events.experiment_session_hours_exact_public"
+		experimenttest.UseExactViews(t, rig.events, "", "", nil)
+		handler, _, _ := ExperimentTestServer.Mount(t, ExperimentTestServerOptions{
+			Store: rig.database, Membership: provedExperimentMembership,
+			Telemetry: telemetry.NewReader(telemetry.Config{
+				URL: rig.proxy.server.URL, Read: telemetrytest.DispatchReader, ExactExperimentHours: true,
+			}),
+		})
+		query := experimentDayWindow()
+		query.Set("include", "sessions")
+		otherKeys := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == zero })
+		otherIssues := "['" + strings.Join(slices.Sorted(slices.Values(otherKeys)), "','") + "']"
+		for _, tc := range []struct {
+			name, view, reason string
+			reads              []string
+		}{
+			{"exact", exactHoursView, "could not read the exact session hours: clickhouse answered 403 (exception 497)",
+				[]string{"rank", "ties", "exact refused"}},
+			{"held", experimenttest.HoursView, "could not read the session hours: clickhouse answered 403 (exception 497)",
+				[]string{"rank", "ties", "exact", "held refused", "ties"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				schema := rig.events.Client(telemetrytest.Schema)
+				rig.proxy.afterSuccessfulHours(func(ctx context.Context, params url.Values) error {
+					if params.Get("param_host_filter") != "" || !experimentNamesKey(params, zero) {
+						return nil
+					}
+					return schema.Exec(ctx, "REVOKE ON CLUSTER events SELECT ON "+tc.view+" FROM "+telemetry.RoleDispatchReader)
+				})
+				defer func() {
+					rig.proxy.afterSuccessfulHours(nil)
+					if err := schema.Exec(t.Context(), "GRANT ON CLUSTER events SELECT ON "+tc.view+" TO "+telemetry.RoleDispatchReader); err != nil {
+						t.Errorf("restore the %s grant: %v", tc.view, err)
+					}
+				}()
+				start := len(rig.proxy.statements())
+				_, body := experimentRead(t, handler, "alice", project, label, query)
+				var reads []string
+				for _, sent := range rig.proxy.statements()[start:] {
+					if sent.params.Get("param_host_filter") != host {
+						continue
+					}
+					if sent.params.Get("param_issues") != otherIssues {
+						t.Fatalf("other-issue read has scope %s, want %s", sent.params.Get("param_issues"), otherIssues)
+					}
+					var kind string
+					switch {
+					case strings.Contains(sent.statement, exactTiesView+"("):
+						kind = "ties"
+						if sent.params.Has("param_rank") {
+							kind = "rank"
+						}
+					case strings.Contains(sent.statement, exactHoursView+"("):
+						kind = "exact"
+					case experimentHoursStatement(sent.statement):
+						kind = "held"
+					default:
+						t.Fatalf("unexpected same-host Store statement: %s", sent.statement)
+					}
+					switch {
+					case sent.status == http.StatusForbidden && sent.exception == "497":
+						kind += " refused"
+					case sent.status != http.StatusOK:
+						t.Fatalf("same-host %s read returned HTTP %d with exception %q", kind, sent.status, sent.exception)
+					}
+					reads = append(reads, kind)
+				}
+				if !slices.Equal(reads, tc.reads) {
+					t.Fatalf("same-host Store reads = %v, want %v", reads, tc.reads)
+				}
+				wire := experimentWireAs[experimentWire](t, body)
+				requireExperimentFields(t, "total", experimentWireAs[experimentWire](t, wire["total"]), map[string]string{
+					"sessions": "1", "sessions_unknown": "null", "hours": "1", "hours_unknown": "null",
+				})
+				requireExperimentFields(t, "cost", experimentWireAs[experimentWire](t, wire["cost"]), map[string]string{
+					"usd": "0", "usd_unknown": "null",
+				})
+				requireExperimentFields(t, "telemetry", experimentWireAs[experimentWire](t, wire["telemetry"]), map[string]string{
+					"state": `"failed"`, "note": strconv.Quote("telemetry read failed: " + tc.reason),
+				})
+				requireExperimentFields(t, "others", experimentWireAs[experimentWire](t, wire["others"]), map[string]string{
+					"hosts": `["h-zero"]`, "sessions": "0", "sessions_unknown": "null",
+					"usd": "null", "usd_unknown": strconv.Quote(tc.reason),
+					"tools": "[]", "tools_unknown": strconv.Quote(tc.reason),
+				})
+			})
+		}
 	})
 
 	t.Run("one of two ties has no host", func(t *testing.T) {
