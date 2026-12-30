@@ -511,6 +511,7 @@ func (p *protectedParkRig) controllerStopsRoot(t *testing.T, tree admittedParkTr
 	t.Helper()
 	p.controller(t, protectedParkControllerA)
 	p.worker(t, tree.child)
+	p.settleDiagnosis(t, "the controller's park of "+tree.root)
 	read := p.issueRead(t, tree.root)
 	if read.Status != "in_progress" {
 		t.Fatalf("premise: Dispatch shows %s %s, want in_progress", tree.root, read.Status)
@@ -1149,4 +1150,60 @@ func (p *protectedParkRig) withheld(t *testing.T, tree admittedParkTree, seq int
 			tree.root, read.LastDispatchSeq, read.StoppedBy, seq)
 	}
 	t.Logf("withheld: before the controller changes, the daemon reads %s at sequence %d, before the park at %d, stopped by nobody", tree.root, read.LastDispatchSeq, seq)
+}
+
+func (p *protectedParkRig) settleDiagnosis(t *testing.T, before string) {
+	t.Helper()
+	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	name := "legion-go-" + p.cfg.Project + "-dispatch"
+	var info *jetstream.ConsumerInfo
+	settled := testwait.Holds(15*time.Second, idleRigPoll, func() bool {
+		consumer, err := stream.Consumer(t.Context(), name)
+		if err != nil {
+			return false
+		}
+		info = consumer.CachedInfo()
+		return info.NumPending == 0 && info.NumAckPending == 0
+	})
+	if info == nil {
+		t.Logf("diagnosis: before %s, consumer %s could not be read", before, name)
+		return
+	}
+	t.Logf("diagnosis: before %s, consumer %s settled %t: %d undelivered, %d delivered but unsettled, %d redelivered, ack floor at stream message %d, delivered to stream message %d",
+		before, name, settled, info.NumPending, info.NumAckPending, info.NumRedelivered, info.AckFloor.Stream, info.Delivered.Stream)
+	type nak struct {
+		count int
+		last  string
+		line  string
+	}
+	naks := map[float64]*nak{}
+	var order []float64
+	for _, line := range strings.Split(p.logs.String(), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != "intake: the issue worker could not settle the notification" {
+			continue
+		}
+		seq, _ := entry["stream_seq"].(float64)
+		if naks[seq] == nil {
+			naks[seq] = &nak{}
+			order = append(order, seq)
+		}
+		naks[seq].count++
+		naks[seq].last = fmt.Sprint(entry["time"])
+		naks[seq].line = fmt.Sprintf("issue %v revision %v event %v subject %v: %v", entry["issue"], entry["revision"], entry["event"], entry["subject"], entry["error"])
+	}
+	above := 0
+	for _, seq := range order {
+		n := naks[seq]
+		state := "at or below the ack floor"
+		if uint64(seq) > info.AckFloor.Stream {
+			state = "above the ack floor"
+			above++
+		}
+		t.Logf("diagnosis: stream message %v, %s, NAK %d times, last at %s: %s", seq, state, n.count, n.last, n.line)
+	}
+	t.Logf("diagnosis: %d stream messages have a NAK line; %d of them are above the ack floor; the consumer counts %d delivered but unsettled", len(order), above, info.NumAckPending)
 }
