@@ -31,7 +31,7 @@ test("another write at an equal base number changes the answer without applying 
     base: { ...first, write: "f".repeat(32) },
     remove: [A],
   });
-  expect(answer).toMatchObject({ status: "changed", list: first });
+  expect(answer).toEqual(expect.objectContaining({ status: "changed", list: first }));
 });
 
 test("a retained lower base proves its loss by write even after newer lists were stored", async () => {
@@ -39,7 +39,7 @@ test("a retained lower base proves its loss by write even after newer lists were
   const first = await program.signIn();
   const second = (await program.stored({ start: false, base: first, add: [B] })).list;
   const answer = await program.list({ start: false, base: { ...first, write: "e".repeat(32) } });
-  expect(answer).toMatchObject({ status: "changed", list: second });
+  expect(answer).toEqual(expect.objectContaining({ status: "changed", list: second }));
   expect(service.gaps(SESSION)).toHaveLength(1);
 });
 
@@ -72,10 +72,9 @@ test("a surviving lower base adds no gap and an unreadable one waits without cha
   const { service, program } = bench();
   const first = await program.signIn();
   const next = (await program.stored({ start: false, base: first, add: [B] })).list;
-  expect(await program.list({ start: false, base: first })).toMatchObject({
-    status: "changed",
-    list: next,
-  });
+  expect(await program.list({ start: false, base: first })).toEqual(
+    expect.objectContaining({ status: "changed", list: next })
+  );
   expect(service.gaps(SESSION)).toEqual([]);
   service.settings.unreadableLog = [first.list_seq];
   expect(await program.list({ start: false, base: first })).toEqual({
