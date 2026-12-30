@@ -134,14 +134,14 @@ func (m *Mail[T]) Ask(now time.Time, id int, request Request, answer func(Answer
 		m.touch(w)
 		m.waits(w, Reading)
 		switch {
-		case request.Misfit && !w.distrusts, w.wrong != 0 && len(request.Listed) != 0 && w.wrong != request.Listed[0]:
-			m.drop(w)
-			w = nil
 		case len(w.page) != 0 && request.After == w.after:
 			w.asked, w.question = now, answer
 			m.sends(now, w)
 			m.ordered(now, w)
 			return
+		case request.Misfit && !w.distrusts, w.wrong != 0 && len(request.Listed) != 0 && w.wrong != request.Listed[0]:
+			m.drop(w)
+			w = nil
 		case w.sent != 0 && request.After == w.sent:
 			m.forgetsPage(w)
 			w.after, w.sent, w.hears = w.sent, 0, nil
@@ -453,13 +453,16 @@ func (w *session[T]) lists(number uint64) bool {
 }
 
 func (w *session[T]) passesListed(copied heldCopy[T]) bool {
-	before := copied.Before
-	for at := 0; at < len(w.aside); at++ {
-		if w.aside[at].Number == before {
-			before, at = w.aside[at].Before, -1
+	before, passed := copied.Before, slices.Clone(w.aside)
+	for at := 0; at < len(passed); at++ {
+		if passed[at].Number == before {
+			before = passed[at].Before
+			passed, at = slices.Delete(passed, at, at+1), -1
 		}
 	}
-	return slices.ContainsFunc(w.ready, func(each heldCopy[T]) bool { return !each.lost && each.Number > before && w.lists(each.Number) })
+	return slices.ContainsFunc(slices.Concat(w.ready, passed), func(each heldCopy[T]) bool {
+		return !each.lost && each.Number > before && each.Number < copied.Number && w.lists(each.Number)
+	})
 }
 
 func (m *Mail[T]) leaves(now time.Time, way *sweep[T]) {
@@ -520,7 +523,7 @@ func (m *Mail[T]) LookedUp(now time.Time, lookup Lookup[T], found Finding, text 
 	if found == FoundBeyond && !newest {
 		found = FoundNothing
 	}
-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found == FoundGone && at >= 0 {
+	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found != FoundNothing && at >= 0 {
 		found, text = FoundCopy, w.aside[at].text
 	}
 	if found == FoundCopy && text.BacklogBefore() >= text.BacklogNumber() {
@@ -609,7 +612,7 @@ func (m *Mail[T]) goesOut(now time.Time, w *session[T]) {
 	w.sent = w.page[count-1].Number
 	w.hears = nil
 	for _, number := range w.beside {
-		if number < w.sent || last && len(w.ready) == 0 {
+		if number < w.sent {
 			w.hears = append(w.hears, number)
 			if !slices.Contains(w.unreadable, number) {
 				m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))

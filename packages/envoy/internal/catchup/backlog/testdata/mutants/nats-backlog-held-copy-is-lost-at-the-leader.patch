@@ -3,12 +3,12 @@
 # must fail: TestChainHeldCopyIsNotLostAtTheLeader
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -520,7 +520,7 @@
+@@ -523,7 +523,7 @@
  	if found == FoundBeyond && !newest {
  		found = FoundNothing
  	}
--	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found == FoundGone && at >= 0 {
-+	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found == FoundGone && at >= 0 && false {
+-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found != FoundNothing && at >= 0 {
++	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found != FoundNothing && at >= 0 && false {
  		found, text = FoundCopy, w.aside[at].text
  	}
  	if found == FoundCopy && text.BacklogBefore() >= text.BacklogNumber() {

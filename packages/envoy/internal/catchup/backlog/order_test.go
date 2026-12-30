@@ -1,6 +1,7 @@
 package backlog
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -56,23 +57,22 @@ func TestReaderLeaderAnswerReorders(t *testing.T) {
 	}
 }
 
-func TestReaderPageRetriesWhenAnsweringHasRoom(t *testing.T) {
-	at := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
-	m.SetMailbox("first")
-	pages := 0
-	m.Ask(at, 1, Request{SID: "one", Listed: []uint64{10}, Whole: true, Old: 11, Last: 10, Mailbox: "first"}, func(page Answer[fullText]) {
-		if len(page.Texts) != 0 {
-			pages++
-		}
-	})
-	m.answering = int(HandsOut * AnswerIn.Seconds())
-	work := m.Work(at)
-	m.Brought(at, work, []Read[fullText]{{Session: 1, Text: fullText{Number: 10}}}, 10, 1)
-	m.Tick(at.Add(time.Millisecond))
-	m.Answered(m.Stats().Answering)
-	m.Tick(at.Add(2 * time.Millisecond))
-	if pages != 1 {
-		t.Fatalf("pages after answering has room: %d, want one", pages)
+func TestReaderPageWaitsForRoomAmongTheAnswers(t *testing.T) {
+	for _, row := range []struct{ answering, atOnce int }{{27_999, 1}, {28_000, 0}} {
+		t.Run(fmt.Sprint(row.answering), func(t *testing.T) {
+			p := chainPlay(t, 0, true, false, 10)
+			p.mail.answering = row.answering
+			chainSweep(t, p, 10, 1, fullText{10, 0})
+			if copies, _, _ := chainAnswers(p); len(copies) != row.atOnce {
+				t.Fatalf("with %d copies on their way the page brings %v at once, want %d", row.answering, copies, row.atOnce)
+			}
+			p.mail.Answered(row.answering)
+			p.now += time.Millisecond
+			p.mail.Tick(p.clock())
+			if copies, _, _ := chainAnswers(p); !slices.Equal(copies, []uint64{10}) {
+				t.Fatalf("with room the pages bring %v, want 10 once", copies)
+			}
+			chainFinish(t, p)
+		})
 	}
 }

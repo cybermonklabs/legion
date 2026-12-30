@@ -2,6 +2,7 @@ package backlog
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -221,5 +222,90 @@ func TestLookupAndWrongRowLeaveReadingHorizon(t *testing.T) {
 				t.Fatalf("wrong newest number gives %+v", got[0])
 			}
 		})
+	}
+}
+
+type wayPlay struct {
+	mail  *Mail[fullText]
+	at    time.Time
+	pages map[int][]uint64
+}
+
+func newWayPlay(within uint64) *wayPlay {
+	p := &wayPlay{mail: New[fullText](0, 100, within, playWait, func(string, string) {}), at: time.Unix(1000, 0), pages: map[int][]uint64{}}
+	p.mail.SetMailbox("first")
+	return p
+}
+
+func (p *wayPlay) ask(session int, after uint64, misfit bool, listed ...uint64) {
+	p.mail.Ask(p.at, session, Request{SID: playSID(session), After: after, Listed: listed, Whole: true, Misfit: misfit, Old: 1001, Last: 1000, Mailbox: "first"}, func(page Answer[fullText]) {
+		for _, text := range page.Texts {
+			p.pages[session] = append(p.pages[session], text.Number)
+		}
+	})
+}
+
+func (p *wayPlay) reads(t *testing.T, from, through uint64, reads ...Read[fullText]) {
+	t.Helper()
+	work := p.mail.Work(p.at)
+	if work.From != from {
+		t.Fatalf("the reader goes on at %d, want %d: %+v", work.From, from, work)
+	}
+	p.mail.Brought(p.at, work, reads, through, 1)
+}
+
+func (p *wayPlay) leads(t *testing.T, copied fullText) {
+	t.Helper()
+	lookup, ok := p.mail.NextLookup(p.at)
+	if !ok || lookup.Number != copied.Number {
+		t.Fatalf("leader lookup %+v, %t; want %d", lookup, ok, copied.Number)
+	}
+	p.mail.LookedUp(p.at, lookup, FoundCopy, copied, 1)
+}
+
+func (p *wayPlay) requireOneWay(t *testing.T, want map[int][]uint64) {
+	t.Helper()
+	if ways := p.mail.Stats().Ways; ways != 1 || !maps.EqualFunc(p.pages, want, slices.Equal) {
+		t.Fatalf("%d ways bring %v, want one that brings %v", ways, p.pages, want)
+	}
+}
+
+func TestSessionJoinsTheWayAtItsPosition(t *testing.T) {
+	p := newWayPlay(1000)
+	p.ask(1, 0, false, 5, 1)
+	p.reads(t, 1, 2, Read[fullText]{1, fullText{1, 0}})
+	p.ask(2, 0, false, 3)
+	p.reads(t, 3, 5, Read[fullText]{2, fullText{3, 0}}, Read[fullText]{1, fullText{5, 1}})
+	p.requireOneWay(t, map[int][]uint64{1: {1, 5}, 2: {3}})
+}
+
+func TestSessionJoinsTheWayAfterItsLookup(t *testing.T) {
+	p := newWayPlay(1000)
+	p.ask(1, 0, false, 9, 1)
+	p.reads(t, 1, 4, Read[fullText]{1, fullText{1, 0}})
+	p.ask(2, 4, true, 7)
+	p.leads(t, fullText{7, 6})
+	p.reads(t, 5, 9, Read[fullText]{2, fullText{6, 4}}, Read[fullText]{2, fullText{7, 6}}, Read[fullText]{1, fullText{9, 1}})
+	p.requireOneWay(t, map[int][]uint64{1: {1, 9}, 2: {6, 7}})
+}
+
+func TestSessionComesNearAfterItsLookup(t *testing.T) {
+	p := newWayPlay(100)
+	p.ask(1, 0, false, 990)
+	p.ask(2, 940, true, 960)
+	p.leads(t, fullText{960, 950})
+	p.reads(t, 941, 990, Read[fullText]{2, fullText{950, 940}}, Read[fullText]{2, fullText{960, 950}}, Read[fullText]{1, fullText{990, 0}})
+	p.requireOneWay(t, map[int][]uint64{1: {990}, 2: {950, 960}})
+}
+
+func TestSessionComesNearWithItsQuestion(t *testing.T) {
+	p := newWayPlay(100)
+	p.ask(1, 0, false, 950, 10)
+	p.reads(t, 10, 10, Read[fullText]{1, fullText{10, 0}})
+	p.ask(2, 0, false, 990)
+	p.ask(1, 0, false, 950, 10)
+	p.reads(t, 950, 990, Read[fullText]{1, fullText{950, 10}}, Read[fullText]{2, fullText{990, 0}})
+	if want := (map[int][]uint64{1: {10, 950}, 2: {990}}); !maps.EqualFunc(p.pages, want, slices.Equal) {
+		t.Fatalf("pages %v, want %v", p.pages, want)
 	}
 }

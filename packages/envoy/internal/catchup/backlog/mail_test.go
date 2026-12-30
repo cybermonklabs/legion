@@ -1,6 +1,7 @@
 package backlog
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -162,5 +163,54 @@ func TestQuestionWithoutOldCopiesWaits(t *testing.T) {
 	}
 	if work, state := m.Work(now), m.Stats(); work.Count != 0 || state.Waiting != 0 || state.Held != 0 {
 		t.Fatalf("question without old copies scheduled %+v with state %+v", work, state)
+	}
+}
+
+func TestPageIsKeptFifteenSecondsAfterItsLastSend(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 1)
+	chainSweep(t, p, 1, 1, fullText{1, 0})
+	p.now += 10 * time.Second
+	chainAsk(p, 0, true, false, 1)
+	for _, step := range []struct {
+		waits time.Duration
+		held  int
+	}{{15 * time.Second, 1}, {time.Nanosecond, 0}} {
+		p.now += step.waits
+		if p.mail.Tick(p.clock()); p.mail.Stats().Held != step.held {
+			t.Fatalf("%s after the first send the reader holds %d copies, want %d", p.now, p.mail.Stats().Held, step.held)
+		}
+	}
+	chainFinish(t, p)
+}
+
+func TestSilentSessionLeavesAfterFortyFiveSeconds(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 2, 1)
+	chainSweep(t, p, 1, 1, fullText{1, 0})
+	for _, step := range []struct {
+		waits         time.Duration
+		held, waiting int
+	}{{45 * time.Second, 1, 1}, {time.Nanosecond, 0, 0}} {
+		p.now += step.waits
+		if p.mail.Tick(p.clock()); p.mail.Stats().Held != step.held || p.mail.Stats().Waiting != step.waiting {
+			t.Fatalf("%s after its question: %+v, want %d copies of %d sessions", p.now, p.mail.Stats(), step.held, step.waiting)
+		}
+	}
+	chainFinish(t, p)
+}
+
+func TestLeaderIsAskedAgainAfterFiftyMilliseconds(t *testing.T) {
+	for _, finding := range []Finding{FoundNothing, FoundAbsent} {
+		t.Run(fmt.Sprint(finding), func(t *testing.T) {
+			p := chainPlay(t, 0, true, false, 1)
+			chainSweep(t, p, 1, 1)
+			chainLookup(t, p, 1, finding, 0)
+			p.now += 50*time.Millisecond - time.Nanosecond
+			if lookup, ok := p.mail.NextLookup(p.clock()); ok {
+				t.Fatalf("the leader is asked for %d again before the pause ends", lookup.Number)
+			}
+			p.now += time.Nanosecond
+			chainLookup(t, p, 1, FoundCopy, 0)
+			chainFinish(t, p)
+		})
 	}
 }

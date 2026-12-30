@@ -94,13 +94,10 @@ func TestChainMailboxSearch(t *testing.T) {
 						}
 					}
 				}
-				ended := func(stray uint64) bool {
-					return chain[slices.IndexFunc(chain, func(n uint64) bool { return n > stray })] < p.first
-				}
 				seen, beside, owed := map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
 				p.judge = func(_ int, answer Answer[fullText]) {
 					for _, n := range answer.Beside {
-						if beside[n] || slices.Contains(chain, n) && slices.Contains(listed, n) && (p.first == 1 || len(strays) == 0) {
+						if beside[n] || seen[n] || slices.Contains(chain, n) && slices.Contains(listed, n) && (n >= answer.First || len(strays) == 0) {
 							t.Fatalf("seed %d: copy %d told beside twice, or though the list and the chain have it", seed, n)
 						}
 						beside[n] = true
@@ -117,7 +114,7 @@ func TestChainMailboxSearch(t *testing.T) {
 							}
 						}
 						for _, n := range chain {
-							if n > at && n <= answer.Gone && n >= p.first && !p.unread[n] && (p.once[n] == 0 || slices.Contains(listed, n)) && !beside[n] {
+							if n > at && n <= answer.Gone && n >= answer.First && !p.unread[n] && (p.once[n] == 0 || slices.Contains(listed, n)) && !beside[n] {
 								t.Fatalf("seed %d: intact swept copy %d named lost in %+v", seed, n, answer)
 							}
 						}
@@ -127,7 +124,7 @@ func TestChainMailboxSearch(t *testing.T) {
 						if text.Number <= at || seen[text.Number] || beside[text.Number] || text.Before > at {
 							t.Fatalf("seed %d: duplicate or unchained %+v at %d", seed, text, at)
 						}
-						if !strings.Contains(mix, "damaged") && !slices.Contains(chain, text.Number) && !ended(text.Number) {
+						if !strings.Contains(mix, "damaged") && !slices.Contains(chain, text.Number) && chain[slices.IndexFunc(chain, func(n uint64) bool { return n > text.Number })] >= answer.First {
 							t.Fatalf("seed %d: off-chain copy %+v handed out", seed, text)
 						}
 						for _, n := range chain {

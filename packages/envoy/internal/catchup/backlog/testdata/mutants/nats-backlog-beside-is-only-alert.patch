@@ -3,10 +3,10 @@
 # must fail: TestFullPlayBeside
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -610,7 +610,6 @@
+@@ -613,7 +613,6 @@
  	w.hears = nil
  	for _, number := range w.beside {
- 		if number < w.sent || last && len(w.ready) == 0 {
+ 		if number < w.sent {
 -			w.hears = append(w.hears, number)
  			if !slices.Contains(w.unreadable, number) {
  				m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))

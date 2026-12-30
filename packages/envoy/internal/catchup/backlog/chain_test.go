@@ -44,7 +44,11 @@ func chainLookup(t *testing.T, p *fullPlay, number uint64, finding Finding, befo
 	if !ok || lookup.Number != number {
 		t.Fatalf("leader lookup = %d, %t; want %d", lookup.Number, ok, number)
 	}
-	p.mail.LookedUp(p.clock(), lookup, finding, fullText{Number: number, Before: before}, 1)
+	first := uint64(1)
+	if finding == FoundGone {
+		first = number + 1
+	}
+	p.mail.LookedUp(p.clock(), lookup, finding, fullText{Number: number, Before: before}, first)
 }
 
 func chainAnswers(p *fullPlay) (copies, beside []uint64, losses []Answer[fullText]) {
@@ -352,6 +356,31 @@ func TestChainUnlistedCopyPassesNoListedOne(t *testing.T) {
 	}
 }
 
+func TestChainUnlistedCopyPassesNoListedOneInHand(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 6, 5, 3, 1)
+	chainRun(p, map[uint64]uint64{1: 0, 2: 1, 3: 1, 4: 1, 6: 5}, 5, FoundUnread)
+	chainAsk(p, 3, true, false, 6, 5)
+	copies, beside, losses := chainAnswers(p)
+	slices.Sort(beside)
+	if !slices.Equal(copies, []uint64{1, 3, 6}) || !slices.Equal(beside, []uint64{2, 4}) || len(losses) != 1 || losses[0].Gone != 5 || losses[0].Behind != 1 {
+		t.Fatalf("copies %v, beside %v, losses %+v; want 1, 3 and 6, beside 2 and 4, and loss 5 behind 1", copies, beside, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainMendedRowBeginsAnew(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 9)
+	chainSweep(t, p, 9, 1)
+	chainLookup(t, p, 9, FoundOther, 0)
+	chainAsk(p, 0, true, false, 2, 1)
+	chainSweep(t, p, 2, 1, fullText{1, 0}, fullText{2, 1})
+	copies, beside, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 2}) || len(beside) != 0 || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %+v; want 1 and 2 of the mended row", copies, beside, losses)
+	}
+	chainFinish(t, p)
+}
+
 func TestChainPassedDamagedCopyIsNamedOnce(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -513,17 +542,23 @@ func TestChainHeldCopyIsNotLostAtTheMailboxStart(t *testing.T) {
 }
 
 func TestChainHeldCopyIsNotLostAtTheLeader(t *testing.T) {
-	p := chainPlay(t, 0, true, false, 3)
-	chainSweep(t, p, 3, 1)
-	chainLookup(t, p, 3, FoundCopy, 2)
-	chainSweep(t, p, 3, 1)
-	chainLookup(t, p, 3, FoundGone, 0)
-	chainLookup(t, p, 2, FoundGone, 0)
-	copies, beside, losses := chainAnswers(p)
-	if !slices.Equal(copies, []uint64{3}) || len(beside) != 0 || len(losses) != 1 || losses[0].Gone != 2 {
-		t.Fatalf("copies %v, beside %v, losses %+v; want 3 behind the loss of 2", copies, beside, losses)
+	for _, finding := range []Finding{FoundGone, FoundAbsent, FoundUnread} {
+		t.Run(fmt.Sprint(finding), func(t *testing.T) {
+			p := chainPlay(t, 0, true, false, 3)
+			chainSweep(t, p, 3, 1)
+			chainLookup(t, p, 3, FoundCopy, 2)
+			chainSweep(t, p, 3, 1)
+			chainLookup(t, p, 3, finding, 0)
+			if finding != FoundGone {
+				chainLookup(t, p, 2, FoundGone, 0)
+			}
+			copies, beside, losses := chainAnswers(p)
+			if !slices.Equal(copies, []uint64{3}) || len(beside) != 0 || len(losses) != 1 || losses[0].Gone != 2 || len(p.alerts) != 0 {
+				t.Fatalf("copies %v, beside %v, losses %+v, alerts %v; want 3 behind the loss of 2", copies, beside, losses, p.alerts)
+			}
+			chainFinish(t, p)
+		})
 	}
-	chainFinish(t, p)
 }
 
 func TestChainPageEndsOnNoStrayBelowAWholeList(t *testing.T) {
@@ -557,6 +592,20 @@ func TestChainLossStartsBeforeStraysInsideTheList(t *testing.T) {
 	copies, _, losses := chainAnswers(p)
 	if !slices.Equal(copies, []uint64{1, 5, 6}) || len(losses) != 1 || losses[0].Gone != 8 || losses[0].Behind != 1 {
 		t.Fatalf("copies %v, losses %+v; want 1, 5, 6 and loss 8 behind 1, since the list names 4 and neither 5 nor 6", copies, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainRepeatedQuestionGetsItsPageThoughTheRowMisfits(t *testing.T) {
+	p := chainPlay(t, 0, false, false, 4, 3)
+	chainSweep(t, p, 4, 1, fullText{1, 0}, fullText{2, 1}, fullText{3, 2}, fullText{4, 3})
+	chainAsk(p, 0, false, true, 4, 3)
+	if lookup, ok := p.mail.NextLookup(p.clock()); ok {
+		t.Fatalf("the leader is asked for %d, which the page holds", lookup.Number)
+	}
+	copies, beside, losses := chainAnswers(p)
+	if want := []uint64{1, 2, 3, 4, 1, 2, 3, 4}; !slices.Equal(copies, want) || len(beside) != 0 || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %+v; want the page twice", copies, beside, losses)
 	}
 	chainFinish(t, p)
 }

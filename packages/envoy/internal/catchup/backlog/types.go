@@ -61,6 +61,7 @@ type Request struct {
 // It is never an entry that the list lacks though it reaches that far, since a listed one below it can be missing.
 // Beside holds each number at which a copy stands that the chain passes by, also one that nobody can read.
 // A number above the last one of the page waits for a later page, since the chain can still need it.
+// The last page ends at the highest number that the reader serves, so it names all that are left.
 type Answer[T Copy] struct {
 	Texts      []T      `json:"texts,omitempty"`
 	Gone       uint64   `json:"gone,omitempty"`
