@@ -545,6 +545,110 @@ func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 	}
 }
 
+func TestADroppedMessageStaysSoWhenTheNextTurnDoesNotTakeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.settings.NewTries = 0
+		r.launch()
+		fail := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				return turn.Hold()
+			}
+			<-fail
+			return agentruntest.Overloaded()
+		}
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		asked := v.asks("m-81", "Use main.")
+		pass(time.Second)
+		v.stop(turn)
+		pass(10 * time.Second)
+		v.ended(asked, `{"outcome":"promptRequired","reason":"stopped"}`)
+		r.turn("m-2", "Go on.").next()
+		pass(time.Second)
+		asked = v.asks("m-81", "Use main.")
+		pass(time.Second)
+		v.ended(asked, "")
+		close(fail)
+		pass(10 * time.Second)
+		v.ended(asked, `{"outcome":"promptRequired","reason":"stopped"}`)
+		wantPrompts(t, r, "Do it.", "Go on.")
+	})
+}
+
+func TestATurnThatTakesADroppedMessageReleasesIt(t *testing.T) {
+	for name, stopped := range map[string]bool{"": false, "but not when the turn was stopped meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				hangs := make(chan struct{})
+				close(hangs)
+				r.agent.Hang = func() <-chan struct{} { return hangs }
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.settings.NewTries = 0
+				r.launch()
+				fail := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "Do it.":
+						return turn.Hold()
+					case "Go on.":
+						turn.Until(fail)
+						return agentruntest.Overloaded()
+					}
+					return agentruntest.Outcome{}
+				}
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				pass(10 * time.Second)
+				v.steer("m-81", "Use main.", held)
+
+				turn = r.turn("m-2", "Go on.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				goesOn := make(chan struct{})
+				hangs = goesOn
+				asked := v.asks("m-81", "Use main.")
+				pass(time.Second)
+				if stopped {
+					v.stop(turn)
+				}
+				close(goesOn)
+				pass(time.Second)
+				v.ended(asked, `{"outcome":"injected"}`)
+				close(fail)
+				pass(time.Minute)
+				want := []string{"Do it.", "Go on."}
+				if !stopped {
+					want = append(want, "Use main.")
+				}
+				wantPrompts(t, r, want...)
+			})
+		})
+	}
+}
+
+func TestNoNewTryStartsAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Refuse = refusesOnce()
+		v := r.viewAs(ana, "write")
+		v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"_failed"}`)
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
+			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
+		})
+		pass(time.Hour)
+		v.steer("m-81", "Do it.", held)
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
 func TestAPromptWithADroppedMessageStartsATurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)

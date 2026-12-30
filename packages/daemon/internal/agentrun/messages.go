@@ -74,6 +74,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		a.mu.Lock()
 		if took {
 			a.messages[m.ID].going = false
+			a.released(t, m.ID)
 			a.hub.Message(m)
 			a.watchers.Go(func() { a.watchMessage(t, m) })
 		} else {
@@ -132,6 +133,15 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			return "", refusal
 		}
 		return held.turn.stopReason(), nil
+	}
+}
+
+func (r *runner) released(t *turn, id string) {
+	if r.turn != t || t.stopped || !r.journal.Message(id).Dropped {
+		return
+	}
+	if err := r.failure(r.journal.Took(id)); err != nil {
+		r.log.Error("the stop still holds a message that the program took", "message", id, "error", err)
 	}
 }
 
