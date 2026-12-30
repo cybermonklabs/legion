@@ -4,6 +4,28 @@ import { useState } from "react";
 import { Menu, MenuItem, MenuPopup, MenuTrigger, Tab, TabList, TabPanel, Tabs } from "./index";
 import { type RestoreFocus, usePopupFinalFocus } from "./layers";
 
+test("by default a tab list moves the focus with an arrow key and selects a tab only when it is pressed", async () => {
+  render(
+    <Tabs defaultValue="overview">
+      <TabList aria-label="Sections">
+        <Tab value="overview">Overview</Tab>
+        <Tab value="notes">Notes</Tab>
+      </TabList>
+    </Tabs>
+  );
+  const overview = screen.getByRole("tab", { name: "Overview" });
+  const notes = screen.getByRole("tab", { name: "Notes" });
+  act(() => overview.focus());
+  await act(async () => {
+    fireEvent.keyDown(overview, { key: "ArrowRight" });
+  });
+  expect(document.activeElement).toBe(notes);
+  expect(overview.getAttribute("aria-selected")).toBe("true");
+  expect(notes.getAttribute("aria-selected")).toBe("false");
+  fireEvent.click(notes);
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+});
+
 function HeldMenu() {
   const [held, setHeld] = useState(true);
   return (
@@ -50,6 +72,23 @@ test("a tab controls the panel id its caller supplies", () => {
   expect(panel.id).toBe("project-notes");
   expect(tab.getAttribute("aria-controls")).toBe(panel.id);
   expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
+});
+
+test("a tab list draws the line below its tabs unless its caller draws one", () => {
+  render(
+    <Tabs defaultValue="notes">
+      <TabList aria-label="Lined">
+        <Tab value="notes">Notes</Tab>
+      </TabList>
+      <TabList aria-label="Unlined" lineBelow={false}>
+        <Tab value="notes">Notes</Tab>
+      </TabList>
+    </Tabs>
+  );
+  expect(screen.getByRole("tablist", { name: "Lined" }).classList.contains("border-b")).toBe(true);
+  expect(screen.getByRole("tablist", { name: "Unlined" }).classList.contains("border-b")).toBe(
+    false
+  );
 });
 
 const staged: HTMLElement[] = [];
