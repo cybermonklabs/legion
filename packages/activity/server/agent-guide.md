@@ -42,7 +42,7 @@ If a later page has a different revision, discard the earlier pages and start ov
 
 A row's `status` is the status in the issue's latest snapshot before the generation's data cut. It is not the status at the end of the selected window.
 
-All durations are in milliseconds. The experiment routes under `/api/v2` send each duration as the exact decimal of its whole nanoseconds, so `0.000001` is one nanosecond. The stored session spans, work and tool times are whole milliseconds, so a duration has a fraction only where the window's `from` or `to` falls inside a millisecond. `timeByState` splits a session's time by the classifier's states:
+All durations are in milliseconds. `timeByState` splits a session's time by the classifier's states:
 
 - `model`: the model producing a reply. `tool_work`: a tool call doing work.
 - `poll_loop`: inside a running poll tool. `message_wait`: inside a running wait-for-message tool. `parked`: between turns.
@@ -53,6 +53,81 @@ All durations are in milliseconds. The experiment routes under `/api/v2` send ea
 `timeByPart` groups them: work is `model` plus `tool_work`; waiting is `poll_loop`, `message_wait` and `parked`; stalled, interrupted, outside classifier and residual gap stand alone; unknown is time from another classifier version or an unknown state. `density[i]` is the number of distinct sessions with recorded activity in bucket i, which covers `[window.from + i × bucketMs, window.from + (i + 1) × bucketMs)`. A row's `buckets` hold the same count for that row's sessions.
 
 A host and a session ID together identify a session. A link between a session and an issue does not tell when the session worked on the issue. Model and tool time is work only where the interval source certified the session. Report pending or unknown time separately.
+
+## Read and compare experiments
+
+The experiment routes under `/api/v2` answer `GET`. They do not read the selection in "Select the work": each reads only the query keys named below, and refuses any other key, such as `hours`, with 400 `QUERY_KEY_UNKNOWN`, whose `declared` member lists the keys it reads. They send no `receipt` and take no generation, so a new snapshot can change the answer between two reads.
+
+```sh
+curl --fail-with-body "$ACTIVITY_URL/api/v2/projects/ACME/activity/experiments/experiment:exp-a?from=2026-12-26T00:00:00Z&to=2026-12-27T00:00:00Z&include=sessions"
+```
+
+### The collection and the items
+
+`GET /api/v2/projects/{key}/activity/experiments` takes `from`, `to`, and optionally `limit` (1 to 200, 50 when absent) and `offset` (0 or more, 0 when absent). It lists the project's confirmed experiment labels with sessions in the window, most sessions first. Each item has `label`, `experiment` and `sessions`. `total` counts every label, and is null while the list may be incomplete: `total_unknown.reason` is `unverified_candidate`, `membership_refused` or `window_not_covered`, and `total_unknown.detail` says why.
+
+`GET /api/v2/projects/{key}/activity/experiments/{label}` reads one label of the project, such as `experiment:exp-a`. `GET /api/v2/activity/experiments/{id}` reads one experiment by its ID, such as `exp-a`, with the same answer and `label` null. Both take `from`, `to`, and optionally `include=sessions`. The label route reads the sessions tied to the project's label and the ID route the sessions launched with the ID, so their numbers can differ. The answer has:
+
+- `total`: the sessions, the published session hours that overlap the window (`hours`), the time open (`open_ms`), the time split (`parts`), the sessions whose work is not measured (`unmeasured`) and the tool time by class (`tools`).
+- `roles`: for each role, its sessions, hours, time split, tool time, model calls, cost and unmeasured sessions, with up to 8 sessions of most work in `top`. `include=sessions` adds the session rows in `sessions`.
+- `cost`: the model cost in USD and the model calls. `others`: the sessions on the same hosts that belong to no experiment, in the same window.
+- `delivered`: the merges, proofs and proof changes, by day, with the merges in `pulls` and the direct pushes that change a proof file in `commits`. `per_proof`: `total.parts.work` and `cost.usd`, each divided by the delivered proofs.
+- `grades`: the grade runs of each measure, or no measure with the reason in `grades.reason`. `record`: the experiment's MLflow record, or null with the reason in `sources.record.reason`.
+- `sources`: for each source, when it was read and the publication it read. Report a source's age from its `published_at`.
+
+### The comparison
+
+`GET /api/v2/activity/experiment-comparison` compares two selections, each an experiment over a window:
+
+- `experiment` (required): the baseline, as `<KEY>/experiment:<id>` for a project's label (`ACME/experiment:exp-a`) or as an experiment ID (`exp-a`).
+- `from` and `to` (required): the baseline's window.
+- `compare_experiment`: the compared experiment, in the same form. It is the baseline's when absent.
+- `compare_from` and `compare_to` (required): the compared window, of the same length as the baseline's.
+- `change_at`: the time of a change. The baseline ends at or before it and the compared selection starts at or after it. With it, `form` is `before_after` and `compare_experiment` must be absent or the baseline's experiment. Without it, `form` is `two_selections`.
+
+A `change_at` that breaks this order is not refused: the answer is 200 and every measure is `not_verifiable`, with the reason.
+
+`selections` holds the baseline and the compared selection, each with its numbers and its 4 equal `periods`. `measures` has one entry for each measure: `proofs_per_agent_hour`, `proofs_per_dollar`, `part_share:<part>` for each part, and `tool_share:<class>` and `role_share:<role>` for each tool class and role that a selection or period lists. Each entry gives `baseline`, `compared`, `difference` (compared minus baseline), `spread` and a `verdict`:
+
+- `real`: the difference in issue-assigned shares, `issue_difference`, has an absolute value larger than `issue_threshold`. Report it with `false_alarm_rate` and `detection_rate`, the rates it was decided under. They are fractions, not percentages.
+- `too_small_to_tell`: report that the comparison cannot tell, not that nothing changed.
+- `not_verifiable`: report its `reason`.
+
+`method` gives the rule and the smallest proof counts and open hours that a verdict needs. Do not use `method.margin`: each measure's `issue_threshold` is the threshold in force.
+
+### The window
+
+Every experiment route takes the window `[from, to)`, and the comparison also `[compare_from, compare_to)`. A window includes its start, excludes its end, and is 7 days or less. Send each bound once, as an RFC 3339 time with seconds and an offset, such as `2026-12-26T19:30:00Z`. Write a `+` in an offset as `%2B`, as in `2026-12-26T21:30:00%2B02:00`, because a query string reads `+` as a space.
+
+The collection and the item routes read a bound to the nanosecond. The comparison needs whole milliseconds in its four bounds and in `change_at`, because it cuts each selection into 4 exact periods. A bound that breaks a rule returns 400 `INVALID_QUERY`, and `detail` names the rule: a time without seconds or an offset, a nonzero fraction digit after the ninth, a leap second, a date that does not exist, a bound sent twice, a start that is not before the end, a window longer than 7 days, and on the comparison, a bound inside a millisecond or two windows of different lengths.
+
+The `window` of a collection or item answer is the part of your window that the snapshot covers: report it, not the window you sent. When the snapshot covers none of it, `window` is the window you sent, the collection answers 200 with `window_not_covered`, and an item of a known experiment answers 200 with each count null and the snapshot's coverage as the reason.
+
+Each duration is the exact decimal of its whole nanoseconds, so `0.000001` is one nanosecond. A JSON reader holds it as a double, so a duration above about 99 days, such as a total over many sessions, can lose a nanosecond. The stored session spans, work and tool times are whole milliseconds, so a duration has a fraction only where a bound of its window or period falls inside a millisecond. `per_proof.work_ms` is rounded down to a whole millisecond, and each USD value is rounded to 6 decimal places.
+
+### Unknown numbers
+
+A number that these routes do not know is null, never 0 and never left out, and a member beside it says why. Show that text where the number would be. The reason is in:
+
+- a `*_unknown` member: `sessions_unknown`, `hours_unknown`, `open_ms_unknown`, `calls_unknown` for the call counts, `usd_unknown`, `tools_work_unknown` for each `work_ms` in `tools`, and `total_unknown`. `total_unknown` and a role's `sessions_unknown` are objects: show `detail`, and read `reason` as a code.
+- a `*_reason` member: `work_ms_reason` and `usd_reason`, which also give the reason for a null `per_proof.proofs`; in a comparison selection or period, `proofs_reason`; and in a measure, `baseline_reason`, `compared_reason`, `spread_reason`, `false_alarm_rate_reason` and `detection_rate_reason`. A null `difference` has the reasons of the null `baseline` or `compared`.
+- `parts_unknown`, which gives each null part of `parts` with its reason.
+- `reason`, for an object whose numbers share one cause: `delivered`, each measure and grade run in `grades`, and each source in `sources`.
+
+A `not_verifiable` measure's `reason` says why it has no verdict, and its `issue_difference` and `issue_threshold` can then be null.
+
+A reason can also stand beside a known number, so report both. `tools_unknown` says that the tool list misses some or all sessions' calls, so a class that the list leaves out is not known to be 0. `parts_may_include` names a known part that may hold time the server could not place, with the reason. In a comparison selection or period, a `*_reason` beside a known number names a source read only up to a time before the window's end. Some nulls are not unknown numbers: the ID route's `label` does not apply, and a pull request's `number` is null when two pull requests share the merge commit.
+
+### Refusals
+
+A refusal is an RFC 9457 problem with `code` and `detail`, and for some refusals `key`, the query key at fault. Each operation in `GET /api/v2/openapi` lists every code it answers in `x-refusal-codes`, with the codes that every `/api/v2` route answers. Every 503 has `Retry-After`: wait that many seconds and send the request again. The codes particular to the experiment routes:
+
+- 400 `INVALID_QUERY`: a query or path value breaks its rule, and `detail` names it. Change the request before you send it again. This includes the window rules above, a query string with a `;` or a `%` that starts no escape, a `{label}` that is not `experiment:<id>`, an ID that does not match `^[a-z][a-z0-9-]{1,29}$`, an `include` member other than `sessions`, a missing `experiment`, an `experiment`, `compare_experiment` or `change_at` sent twice, an `experiment` or `compare_experiment` of the wrong form, project key included, and a `change_at` with another experiment in `compare_experiment`.
+- 400 `INVALID_LIMIT` or `INVALID_OFFSET`, from the collection: `limit` or `offset` is not one integer in its range.
+- 400 `INVALID_PROJECT`, from the collection and the label route: `{key}` is not a project key, which is upper-case letters and digits, such as `ACME`.
+- 404 `PROJECT_NOT_FOUND`, from the collection, the label route and the comparison: no issue in the current snapshot has that project. Check the key.
+- 404 `NOT_FOUND`, from both item routes and the comparison: no session in the snapshot has the experiment ID, or the project's label, in any window. An experiment whose sessions are all outside your window answers 200, and `total.sessions` is null with the reason.
+- 503 `MODEL_BUILDING`: Activity is preparing its first snapshot. 503 `MODEL_UNAVAILABLE`: a refresh failed before any snapshot was ready, and `detail` gives the reason. Both come before `PROJECT_NOT_FOUND` and `NOT_FOUND`, so neither means that the project or the experiment is missing.
 
 ## Ask a question
 
