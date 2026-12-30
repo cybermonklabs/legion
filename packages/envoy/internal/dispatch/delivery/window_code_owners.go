@@ -245,7 +245,8 @@ const windowCatchUpFileLists = `
 	select f.number, f.head_sha, f.base_ref from pull_request_window_files f
 	join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
 	where f.repo = $1 and (f.read_at <= p.bootstrap_at or (p.uncertain and f.read_at <= p.invalidated_at))
-		and (p.rewritten_at is null or f.read_at > p.rewritten_at)`
+		and not coalesce(f.read_at <= case when not p.uncertain and p.invalidated_at > coalesce(p.bootstrap_at, '-infinity')
+			then p.invalidated_at else p.rewritten_at end, false)`
 
 func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, int, error) {
 	repo, err := settingRepo(full)

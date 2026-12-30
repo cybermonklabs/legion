@@ -578,7 +578,7 @@ func markWindowBaseForcePush(ctx context.Context, db windowDB, repo, branch stri
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
 				invalidated_at = case when `+fresh+` then greatest(kept.invalidated_at, excluded.invalidated_at) else kept.invalidated_at end,
 				uncertain = case when `+fresh+` then excluded.uncertain else kept.uncertain end,
-				rewritten_at = case when not `+fresh+` then kept.invalidated_at
+				rewritten_at = case when not `+fresh+` then greatest(kept.rewritten_at, least(kept.invalidated_at, excluded.pushed_at))
 					when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
 					when kept.uncertain or kept.invalidated_at <= kept.bootstrap_at then kept.rewritten_at
 					else kept.invalidated_at end

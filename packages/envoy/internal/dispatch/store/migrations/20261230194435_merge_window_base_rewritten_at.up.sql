@@ -7,17 +7,15 @@
 -- later uncertain move does not send the lists that the rewrite dropped back to the allowance.
 --
 -- Additive: the release before names its columns of merge_window_base_force_pushes and never reads
--- this one, and a nullable column with no default is a catalog change. A row whose last recorded
--- move was confirmed takes that move's invalidation as its last confirmed rewrite; the table holds
--- one row a branch. A row that release writes leaves the column as it was, so its lists keep that
--- release's handling until the next mark, and rollback is the image alone. The change holds
--- merge_window_base_force_pushes ACCESS EXCLUSIVE, and its wait for that lock stops at 3 s, so the
--- table's reads and writes queue behind it no longer than that.
+-- this one, and a nullable column with no default is a catalog change that rewrites no row. The
+-- reads take a row whose last move was confirmed as rewritten at its invalidated_at, so a row that
+-- release writes, or wrote before this column, needs no backfill, and rollback is the image alone.
+-- The catalog change holds merge_window_base_force_pushes ACCESS EXCLUSIVE for its catalog write,
+-- and its wait for that lock stops at 3 s, so the table's reads and writes queue behind it no longer
+-- than that.
 
 set local lock_timeout = '3s';
 alter table merge_window_base_force_pushes add column rewritten_at timestamptz;
-update merge_window_base_force_pushes set rewritten_at = invalidated_at
-where not uncertain and (bootstrap_at is null or invalidated_at > bootstrap_at);
 
 do $$
 begin
