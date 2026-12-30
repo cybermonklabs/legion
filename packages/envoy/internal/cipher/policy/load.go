@@ -197,6 +197,8 @@ const (
 	// by anything but their lowercase sign-in email, or names a service the deployment does not
 	// register (ParseRequesters).
 	ReasonRequestersMalformed = "requesters-malformed"
+	ReasonRequesterRoleMalformed = "requester-role-malformed"
+	ReasonRequesterRoleSource    = "requester-role-source"
 	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
 	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
 	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
@@ -740,7 +742,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	}
 	raw, tagged := tags[TagProxy]
 	if !tagged {
-		s.ProfileDigest = scopesDigest(s.Scopes)
+		s.ProfileDigest = requesterRoleDigest(scopesDigest(s.Scopes), s.RequesterRole)
 		return "", ""
 	}
 	kind := proxyrules.Rules{Kinds: file.Kinds()}.Kind(raw)
@@ -755,7 +757,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 		return ReasonProxyMaxGrant, why
 	}
 	s.Proxy, s.Way = kind.Name, way
-	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes)
+	s.ProfileDigest = requesterRoleDigest(proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes), s.RequesterRole)
 	return nameKindFault(*s)
 }
 
@@ -781,7 +783,7 @@ func nameKindFault(s Secret) (reason, detail string) {
 // owner tag as the load reads it (ownerTag), so a secret with no owner tag is refused
 // ReasonOwnerTagMissing as the load refuses it, and an owner is held to its name's namespace under
 // p's (namespaceFault); its max-grant, default-grant and type tags, the type with
-// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
+// the old kind tag beside it, frozen into its Source (grantAndType), its requester-role tag, and its proxy-narrowed and
 // proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
 // and hold its name to that kind (nameKindFault). It answers the reason and detail the load
 // refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
@@ -803,6 +805,9 @@ func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string)
 	}
 	if _, reason = grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
+	}
+	if reason, detail = requesterRoleTag(&s, tags); reason != "" {
+		return Secret{}, reason, detail
 	}
 	if reason, detail = proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
@@ -907,6 +912,21 @@ func ownershipOf(owner string) ownerKind {
 	return ownerService
 }
 
+func requesterRoleTag(s *Secret, tags map[string]string) (reason, detail string) {
+	role, tagged := tags[TagRequesterRole]
+	if !tagged {
+		return "", ""
+	}
+	if !ValidRequesterRole(role) {
+		return ReasonRequesterRoleMalformed, "requester-role must be one lowercase role label"
+	}
+	if s.Type() != TypeGoogleServiceAccount || tags[TagTier] != TierAgent || s.ownership != ownerGroup {
+		return ReasonRequesterRoleSource, "requester-role requires a group-owned agent-tier google-service-account source"
+	}
+	s.RequesterRole = role
+	return "", ""
+}
+
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
 // proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
 // refusal of the word-name or namespace rule. Its name is the one its slug gives back
@@ -956,6 +976,9 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		} else if err != nil {
 			return Secret{}, ReasonGitHubOwnersMalformed, "", nil
 		}
+	}
+	if reason, detail := requesterRoleTag(&s, ls.Tags); reason != "" {
+		return Secret{}, reason, detail, nil
 	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
 	// back off the Source grantAndType froze it into. The admin and scopes tags are

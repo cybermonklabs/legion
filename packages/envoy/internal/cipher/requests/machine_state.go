@@ -565,7 +565,9 @@ type Machine struct {
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
 	// and grants (PendingForApprover, GrantsForApprover). A nil reader admits nobody to a group.
-	Groups record.Directory
+	Groups            record.Directory
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
 	missRereads     *ratelimit.Keyed
 	missRereadsOnce sync.Once
@@ -761,12 +763,12 @@ type enrollmentRow struct {
 // person now (unmappedPersonPod) is marked too; a service's pod and a machine's own session, made
 // for no person, are never marked.
 func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
-	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
+	return m.requesterFor(ctx, q, m.principalOf(e), e, facts, false)
 }
 
 // requesterFor combines the authenticated principal with live withheld names and restriction
 // facts. Policy and request.created audit use the same person and service.
-func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
+func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts, checkPlacement bool) (policy.Requester, error) {
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
 	}
@@ -781,7 +783,14 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
+	requester := policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}
+	if checkPlacement && !requester.Restricted {
+		requester.PlacementRole, err = m.placementRole(ctx, q, e, requester.Operator)
+		if err != nil {
+			return policy.Requester{}, err
+		}
+	}
+	return facts.requester(requester), nil
 }
 
 // rosterMoved is a decision refused because its roster reading names another person than the
@@ -1138,7 +1147,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	judgeBounded := false
 	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts, namesNeedPlacement(set, names))
 		if err != nil {
 			return Request{}, err
 		}
@@ -1210,7 +1219,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			return Request{}, err
 		}
 	}
-	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
+	requester, err := m.requesterFor(ctx, tx, principal, enr, facts, namesNeedPlacement(set, names))
 	if err != nil {
 		return Request{}, err
 	}
@@ -3155,7 +3164,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
-		requester, err := m.requester(ctx, tx, enr, facts)
+		requester, err := m.requesterFor(ctx, tx, m.principalOf(enr), enr, facts, namesNeedPlacement(set, identifiers))
 		if err != nil {
 			return Decision{}, false, err
 		}

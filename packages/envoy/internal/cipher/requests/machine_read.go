@@ -425,7 +425,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
-		own, err := m.requester(ctx, m.Store.Pool, *enr, projectFacts{})
+		own, err := m.requesterFor(ctx, m.Store.Pool, m.principalOf(*enr), *enr, projectFacts{}, namesNeedPlacement(set, names))
 		if err != nil {
 			return releaseReads{}, err
 		}
@@ -2237,7 +2237,7 @@ candidates:
 		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
-			if requester, err = m.requesterFor(ctx, tx, principal, enr, facts); err != nil {
+			if requester, err = m.requesterFor(ctx, tx, principal, enr, facts, namesNeedPlacement(set, sorted)); err != nil {
 				return "", err
 			}
 			// Create read Dispatch's project answers before this transaction: past their bound
