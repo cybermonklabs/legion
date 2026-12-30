@@ -209,7 +209,7 @@ func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
 	session := "ses-0000000000000000000000000001"
-	w.server.newIssueOverride.Store(&newIssueSettings{Session: session})
+	w.server.newIssueOverride.Store(&newIssueSettings{Label: "from-the-bar", Session: session})
 	startChangePlanner(t, w.server, &scriptedDecisions{}, newIssueWriter)
 
 	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject}))
@@ -217,6 +217,9 @@ func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 	made := w.filed(t, newIssueTitle)
 	if got, want := w.routeOf(t, made.key), "session:"+session; got != want {
 		t.Fatalf("the filed issue's route is %q, want %q", got, want)
+	}
+	if labels := w.labelsOf(t, made.key); len(labels) != 1 || labels[0] != "from-the-bar" {
+		t.Fatalf("the filed issue carries %v, want the deployment's label", labels)
 	}
 	if notes := w.notes(t, path); !strings.Contains(notes, "Routed "+made.key) {
 		t.Fatalf("the run's notes are %q, want the route it set", notes)
@@ -539,9 +542,22 @@ func TestAFilingWritesNoSpecOverTheSpecItsIssueHolds(t *testing.T) {
 			made := w.filed(t, newIssueTitle)
 			written := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/issues/"+made.key+"/artifacts", map[string]string{"name": "spec.md", "content": tc.held}, "")
 			requireCommandStatus(t, "write the spec of the filed issue by hand", written, http.StatusCreated)
+			versions := func() int {
+				t.Helper()
+				var versions int
+				if err := w.db.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
+					where a.issue_key = $1`, made.key).Scan(&versions); err != nil {
+					t.Fatal(err)
+				}
+				return versions
+			}
+			held := versions()
 			runChangePlanner(t, w.server)
 
 			w.ends(t, path)
+			if after := versions(); after != held {
+				t.Fatalf("the documents of %s hold %d versions after the run, want the %d it held", made.key, after, held)
+			}
 			if spec := w.specOf(t, made.key); strings.TrimSpace(spec) != strings.TrimSpace(tc.held) {
 				t.Fatalf("the spec of %s is %q, want the spec it held, %q", made.key, spec, tc.held)
 			}
