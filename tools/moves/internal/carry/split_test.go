@@ -292,7 +292,7 @@ func splitTreeOf(t testing.TB, r *gitx.Repo, rev string, m manifest.Manifest, wh
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded.Patches, loaded.BazelFormat = nil, false
+	loaded.Patches, loaded.BazelFormat, loaded.BiomeFormat = nil, false, false
 	split, err := transform.Apply(ctx, r, tree, loaded.Manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -1061,6 +1061,9 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 				o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
 				if o.err != nil || o.code != 2 {
 					t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
+				}
+				if !bazelFormat && strings.Contains(o.stdout, "FORMATTING PENDING") {
+					t.Fatalf("a map with no formatter must not report FORMATTING PENDING on a patch conflict:\n%s", o.stdout)
 				}
 				if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
 					t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)

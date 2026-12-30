@@ -1,0 +1,14 @@
+# nats-level-repeated-offer: a login service whose connection name says its levels twice counts as one that offers the last.
+# package: ./natslevel/
+# must fail: TestAConnectionNameSaysWhichLevelsItsServiceOffers
+--- a/packages/envoy/natslevel/level.go
++++ b/packages/envoy/natslevel/level.go
+@@ -81,7 +81,7 @@
+ 		first, last, _ := strings.Cut(text, "-")
+ 		low, lowOK := ParseNumber(first)
+ 		high, highOK := ParseNumber(last)
+-		if offers || !lowOK || !highOK || low > high {
++		if !lowOK || !highOK || low > high {
+ 			return 0, 0, false
+ 		}
+ 		lowest, highest, offers = low, high, true
