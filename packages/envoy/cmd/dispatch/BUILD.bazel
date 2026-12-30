@@ -483,6 +483,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
         cases = [
+            "TestASearchIndexStepLetsAnAutomaticVacuumFinish",
             "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
             "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
         ],

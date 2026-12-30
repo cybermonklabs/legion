@@ -18,8 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -488,12 +487,12 @@ func TestTheSettlerRetriesWhileAnotherRepositoryHasAPendingCIReceipt(t *testing.
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 	ctx, pool := t.Context(), rig.Database.Pool
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
 	receipts, err := client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
