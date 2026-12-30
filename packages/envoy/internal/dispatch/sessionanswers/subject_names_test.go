@@ -38,19 +38,13 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			f.issue("AN-1", 1, "Both forms", nil, nil)
 			forms := []string{contracts.LegacyAgentSubject(session), form}
 			f.rowless = true
-			catchUp := func() {
-				t.Helper()
-				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-					t.Fatal(err)
-				}
-			}
 			written := make([]*writtenComment, len(forms))
 			for index, form := range forms {
 				written[index] = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the flaky test next.", at: at})
 				f.commentCreated(written[index], form)
 			}
 			f.send()
-			catchUp()
+			catchUp(t, f)
 
 			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
 			if err != nil {
@@ -123,7 +117,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: next.ID})
 			}
 			f.send()
-			catchUp()
+			catchUp(t, f)
 			change := f.changesSince(t, session, cursor)
 			f.requireChanged(t, session, change.Changed, wanted...)
 			if len(change.Removed) > 0 {
