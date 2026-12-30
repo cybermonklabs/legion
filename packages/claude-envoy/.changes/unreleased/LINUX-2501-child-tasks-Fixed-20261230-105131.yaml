@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In the live view of a Claude Code session, the pinned to-do list now shows the changes a
+  subagent makes with TaskCreate and TaskUpdate, live and after the plugin starts again, in the
+  order Claude Code applied them. Before, the list stayed as it was until the session itself read
+  it with TaskList. A subagent's call that failed changes nothing, and a call read twice applies
+  once. A task a subagent creates shows at once, but a later TaskUpdate of that task changes the
+  list only after the session's next TaskList, because Claude Code records the new task's number
+  only in its words.
+time: 2026-12-30T10:51:31Z
+custom:
+  Issue: LINUX-2501
