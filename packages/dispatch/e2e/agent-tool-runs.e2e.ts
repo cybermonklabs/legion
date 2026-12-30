@@ -165,3 +165,54 @@ test("finished commands fold into one line across replies, a press opens it in p
     await context.close();
   }
 });
+
+test("a command a person opened from the keyboard keeps the focus when the next command ends and folds it into a run", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  const now = Date.now();
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: frames(now).slice(0, 5), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const view = frontLiveView(page);
+    const turn = view.locator('[data-message-id="a1"]');
+    const lint = (scope: Locator) =>
+      scope
+        .getByTestId("agent-tool-call")
+        .filter({ hasText: "Run lint" })
+        .getByTestId("agent-tool-header");
+    await expect(turn.getByTestId("agent-tool-call")).toHaveCount(2);
+    await expect(view.getByTestId("agent-tool-run")).toHaveCount(0);
+    await lint(turn).focus();
+    await page.keyboard.press("Enter");
+    await expect(lint(turn)).toHaveAttribute("aria-expanded", "true");
+    await expect(lint(turn)).toBeFocused();
+
+    await publishAgentStreamFrame(session.session_id, { ...ended(Date.now(), "build", 6, true) });
+    const run = turn.getByTestId("agent-tool-run");
+    await expect(run.getByTestId("agent-tool-run-header")).toHaveText("Ran 2 commands1 failed");
+    await expect(run.getByTestId("agent-tool-run-header")).toHaveAttribute("aria-expanded", "true");
+    await expect(lint(run)).toHaveAttribute("aria-expanded", "true");
+    await expect(lint(run)).toBeFocused();
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

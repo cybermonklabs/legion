@@ -5,9 +5,9 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamFrame, AgentStreamPart, AgentStreamToolResult } from "@legion/contracts";
-import { cleanup, type RenderResult, screen, within } from "@testing-library/react";
+import { act, cleanup, type RenderResult, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, StrictMode } from "react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -441,4 +441,137 @@ test("a run does not fold across text, reasoning, a person's message or missing 
     "Run three",
     "Run four",
   ]);
+});
+
+function rowHeader(scope: HTMLElement | Document, title: string): HTMLElement {
+  return within(rowNamed(scope, title)).getByTestId("agent-tool-header");
+}
+
+function runHeader(scope: HTMLElement): HTMLElement {
+  return within(within(scope).getByTestId("agent-tool-run")).getByTestId("agent-tool-run-header");
+}
+
+test.each([
+  ["", (tree: ReactNode) => tree],
+  [" under StrictMode", (tree: ReactNode) => <StrictMode>{tree}</StrictMode>],
+])(
+  "a row a person opened from the keyboard keeps the focus when the next call folds it into a run%s",
+  async (_mode, wrap) => {
+    const calls = [command("lint"), command("build")];
+    jest.useFakeTimers();
+    jest.setSystemTime(6_000);
+    const view = render(wrap(drawn([reply(...calls)], [ended("lint")])));
+    act(() => rowHeader(document, "Run lint").focus());
+    await user().keyboard("{Enter}");
+    expect(within(rowNamed(document, "Run lint")).queryByTestId("agent-tool-body")).not.toBeNull();
+    expect(rowHeader(document, "Run lint")).toHaveFocus();
+
+    view.rerender(wrap(drawn([reply(...calls)], [ended("lint"), ended("build")])));
+    const run = screen.getByTestId("agent-tool-run");
+    expect(within(rowNamed(run, "Run lint")).queryByTestId("agent-tool-body")).not.toBeNull();
+    expect(rowHeader(run, "Run lint")).toHaveFocus();
+  }
+);
+
+test("a closed row that holds the focus hands it to its run's line when it folds into the run", () => {
+  const calls = [command("lint"), command("build")];
+  const view = draw(calls, [ended("lint")]);
+  act(() => rowHeader(document, "Run lint").focus());
+
+  redraw(view, calls, [ended("lint"), ended("build")]);
+  const line = runHeader(document.body);
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(line).toHaveFocus();
+});
+
+test("a fold takes no focus from the message box, nor from the page after the person left the row", async () => {
+  const calls = [command("lint"), command("build"), command("test")];
+  const view = draw(calls, [ended("build")]);
+  act(() => rowHeader(document, "Run build").focus());
+  await user().keyboard("{Enter}");
+  const box = within(screen.getByTestId("agent-composer")).getByRole("textbox");
+  act(() => box.focus());
+
+  redraw(view, calls, [ended("build"), ended("test")]);
+  expect(runLine(screen.getByTestId("agent-tool-run"))).toEqual(["Ran 2 commands", "done"]);
+  expect(box).toHaveFocus();
+
+  act(() => rowHeader(document, "Run build").focus());
+  act(() => rowHeader(document, "Run build").blur());
+  redraw(view, calls, [ended("build"), ended("test"), ended("lint")]);
+  expect(runLine(screen.getByTestId("agent-tool-run"))).toEqual(["Ran 3 commands", "done"]);
+  expect(within(rowNamed(document, "Run build")).queryByTestId("agent-tool-body")).not.toBeNull();
+  expect(document.body).toHaveFocus();
+});
+
+test.each(["a closed", "an open"])(
+  "%s run's line keeps the focus when an earlier call ends and becomes the run's first",
+  async (state) => {
+    const open = state === "an open";
+    const calls = [command("lint"), command("build"), command("test")];
+    const view = draw(calls, [ended("build"), ended("test")]);
+    act(() => runHeader(document.body).focus());
+    if (open) await user().keyboard("{Enter}");
+    const shown = open ? ["Run build", "Run test"] : [];
+    expect(rowTitles(screen.getByTestId("agent-tool-run"))).toEqual(shown);
+
+    redraw(view, calls, [ended("build"), ended("test"), ended("lint")]);
+    const run = screen.getByTestId("agent-tool-run");
+    expect(runLine(run)).toEqual(["Ran 3 commands", "done"]);
+    expect(rowTitles(run)).toEqual(open ? ["Run lint", ...shown] : []);
+    expect(runHeader(document.body)).toHaveFocus();
+  }
+);
+
+test("a row in a later reply keeps the focus when it joins a run that starts in an earlier reply", async () => {
+  const turns = [reply(command("lint")), reply(command("build"))];
+  const view = drawTurns(turns, [ended("build")]);
+  act(() => rowHeader(turnElement("a2"), "Run build").focus());
+  await user().keyboard("{Enter}");
+
+  view.rerender(drawn(turns, [ended("build"), ended("lint")]));
+  expect(within(turnElement("a2")).queryAllByTestId("agent-tool-call")).toEqual([]);
+  expect(rowHeader(turnElement("a1"), "Run build")).toHaveFocus();
+});
+
+test("a run's line that holds the focus hands it to the first call's row when a gap splits the run", () => {
+  const turns = [reply(command("lint")), reply(command("build"))];
+  const results = [ended("lint"), ended("build")];
+  const view = drawTurns(turns, results);
+  act(() => runHeader(turnElement("a1")).focus());
+
+  const gap = { beforeMessageId: "a2", kind: "unavailable" as const };
+  view.rerender(drawn(turns, results, new Map([["a2", gap]])));
+  expect(screen.queryAllByTestId("agent-tool-run")).toEqual([]);
+  expect(rowHeader(turnElement("a1"), "Run lint")).toHaveFocus();
+});
+
+test("a control inside an open row keeps the focus when the row folds into a run", async () => {
+  const calls = [command("lint"), command("build")];
+  const view = draw(calls, [ended("lint")]);
+  await user().click(rowHeader(document, "Run lint"));
+  act(() => within(rowNamed(document, "Run lint")).getByTestId("agent-tool-raw").focus());
+
+  redraw(view, calls, [ended("lint"), ended("build")]);
+  const run = screen.getByTestId("agent-tool-run");
+  expect(within(rowNamed(run, "Run lint")).getByTestId("agent-tool-raw")).toHaveFocus();
+});
+
+test("of two views that show the same calls, the focus stays in the view that held it", async () => {
+  const calls = [command("lint"), command("build")];
+  const views = (results: Omit<AgentStreamToolResult, "at">[]) => (
+    <>
+      <div data-testid="first-view">{drawn([reply(...calls)], results)}</div>
+      <div data-testid="second-view">{drawn([reply(...calls)], results)}</div>
+    </>
+  );
+  jest.useFakeTimers();
+  jest.setSystemTime(6_000);
+  const view = render(views([ended("lint")]));
+  act(() => rowHeader(screen.getByTestId("second-view"), "Run lint").focus());
+  await user().keyboard("{Enter}");
+
+  view.rerender(views([ended("lint"), ended("build")]));
+  const second = screen.getByTestId("second-view");
+  expect(rowHeader(within(second).getByTestId("agent-tool-run"), "Run lint")).toHaveFocus();
 });
