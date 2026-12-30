@@ -188,8 +188,8 @@ func TestAWrittenSendWhoseCallerEndedItIsNoWindowEnd(t *testing.T) {
 			base, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			parent := &cancelledOnItsNextCheck{Context: base, cancel: cancel}
-			client := New("http://listener.invalid", sendIdentity(t), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-				WithHTTPClient(&http.Client{Transport: parentCancellingTransport{parent: parent, beforeItsFail: row.beforeItsFail}}))
+			client := New("http://listener.invalid", sendIdentity(t), withLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+				withHTTPClient(&http.Client{Transport: parentCancellingTransport{parent: parent, beforeItsFail: row.beforeItsFail}}))
 			_, err := client.Send(parent, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
 			if err == nil || errors.Is(err, ErrReceiptTimeout) || errors.Is(err, ErrCallWindow) || !errors.Is(err, ErrUnreachable) {
 				t.Fatalf("a written send whose caller ended it = %v, want ErrUnreachable and neither ErrReceiptTimeout nor ErrCallWindow", err)

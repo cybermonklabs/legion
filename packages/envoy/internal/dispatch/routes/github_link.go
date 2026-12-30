@@ -51,6 +51,7 @@ const (
 	githubLinkMaxBody           = 16 << 10
 	githubLinkMaxState          = 2048
 	githubLinkCompletionTimeout = 2*githuboauth.Timeout + 15*time.Second
+	githubLinkRevokeTimeout     = 10 * time.Second
 )
 
 const githubLinkTTL = githubLinkMaxAge * time.Second
@@ -86,6 +87,7 @@ func setNoStoreNoReferrer(header http.Header) {
 }
 
 func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
+	api.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
 		return
@@ -253,6 +255,7 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, req *http.Request) {
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
+	api.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
@@ -262,18 +265,13 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkUnconfigured, "GitHub account linking is not configured on this server")
 		return
 	}
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		identity.WriteError(w, req, apirefusal.V1, err)
-		return
-	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	if !verified {
-		apirefusal.Write(w, req, apirefusal.V1, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
-		return
-	}
 	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
-	if err := req.ParseForm(); err != nil {
+	unreadable := req.ParseForm()
+	email, principal, ok := r.requireLinkPerson(w, req)
+	if !ok {
+		return
+	}
+	if unreadable != nil {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkParamsInvalid, "the completion's form could not be read")
 		return
 	}
@@ -316,6 +314,10 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeGitHubLinkFailure(w, req, email, "read the account at /user", err)
 		return
 	}
+	if _, _, ok := r.requireLinkPerson(w, req.WithContext(work)); !ok {
+		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
+		return
+	}
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
@@ -333,6 +335,20 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
 	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+}
+
+func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool) {
+	email, principal, verified, err := r.browserPrincipal(req)
+	if err != nil {
+		identity.WriteError(w, req, apirefusal.V1, err)
+		return "", auth.Principal{}, false
+	}
+	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	if !verified {
+		apirefusal.Write(w, req, apirefusal.V1, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
+		return "", auth.Principal{}, false
+	}
+	return email, principal, true
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
@@ -370,6 +386,8 @@ func writeGitHubLinkFailure(w http.ResponseWriter, req *http.Request, email, wha
 }
 
 func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, token string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubLinkRevokeTimeout)
+	defer cancel()
 	if err := client.Revoke(ctx, token); err != nil {
 		slog.Warn("dispatch: GitHub did not revoke the token of a GitHub account link that was not kept", apirefusal.LogFields(err)...)
 	}
@@ -393,7 +411,7 @@ func (r *router) principalOf(req *http.Request, email string) (auth.Principal, b
 	if !ok {
 		return auth.Principal{}, false, nil
 	}
-	return principals.Principal(req, email)
+	return core.TimePrincipal(principals, req, email)
 }
 
 func (r *router) sourceGeneration(req *http.Request) *int64 {

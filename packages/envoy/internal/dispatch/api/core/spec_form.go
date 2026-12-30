@@ -35,14 +35,8 @@ const (
 const ActRead specform.Act = "read"
 
 type SpecForm struct {
-	Roots    []string     `json:"-" dispatch:"private"`
-	Origins  text.Origins `json:"-" dispatch:"private"`
-	snapshot bool
-}
-
-func (f SpecForm) OnSnapshot() SpecForm {
-	f.snapshot = true
-	return f
+	Roots   []string     `json:"-" dispatch:"private"`
+	Origins text.Origins `json:"-" dispatch:"private"`
 }
 
 type specScope struct {
@@ -330,13 +324,13 @@ func (r *specFormRefusal) body(name string) SpecFormError {
 	return body
 }
 
-func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, lock pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	var result specFormResult
 	if len(f.Roots) == 0 && act != ActRead {
 		return result, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: !f.snapshot && (act == specform.ActApproval || act == specform.ActParentApproval),
+		form: f, q: q, lock: lock,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}
@@ -376,8 +370,8 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, documents []model.A
 }
 
 // refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
-func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	result, err := f.SpecFormOf(ctx, q, documents, act)
+func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, lock pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	result, err := f.SpecFormOf(ctx, q, lock, documents, act)
 	if err != nil {
 		return specFormResult{}, err
 	}
@@ -392,7 +386,7 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, documents []mod
 }
 
 // (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
-func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, lock pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
 		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
@@ -408,7 +402,7 @@ func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, request *mod
 		}
 	}
 	if state == "approved" {
-		if _, err := f.RefuseSpecForm(ctx, q, documents, specform.ActApproval); err != nil {
+		if _, err := f.RefuseSpecForm(ctx, q, lock, documents, specform.ActApproval); err != nil {
 			return nil, err
 		}
 	}
@@ -423,7 +417,7 @@ func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 			return false, err
 		}
 	}
-	_, err := f.ApprovalDocuments(ctx, tx, request, document, "approved")
+	_, err := f.ApprovalDocuments(ctx, tx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
 		return true, nil
@@ -434,7 +428,7 @@ func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 type specFormJudge struct {
 	form           SpecForm
 	q              Queryer
-	lock           bool
+	lock           pgx.Tx
 	skip           map[string]bool
 	base           *specform.Context
 	namesByProject map[string][]string

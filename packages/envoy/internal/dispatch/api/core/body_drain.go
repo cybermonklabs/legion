@@ -21,7 +21,6 @@ func UploadTooLarge(storage string) *apicode.Refused {
 	return Errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
 }
 
-// writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
 func (s *Server) uploadRefusal(err error) error {
 	if errors.Is(err, ErrUploadTooLarge) {
 		return UploadTooLarge(s.Deps.LargeFileStorage)

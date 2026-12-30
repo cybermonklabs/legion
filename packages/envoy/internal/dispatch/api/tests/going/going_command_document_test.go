@@ -314,7 +314,7 @@ func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{testserver.CommandSuggestTool, testserver.CommandDocumentEditTool} {
 		t.Run(tool, func(t *testing.T) {
-			f := testserver.SeedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{
+			f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{
 				DocumentSocket: true, Settle: apitest.PastTheRun,
 			}))
 			documents := api.ServerDepsForTest(f.Server).Docs.(testserver.ContentWriteRecorder).Service

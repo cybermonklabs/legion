@@ -39,7 +39,7 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 	ctx, cancel := context.WithCancel(ctx)
 	socket := &core.LiveSocket{
 		Conn:       conn,
-		Ctx:        ctx,
+		Ctx:        accesslog.EndsWithItsClient(ctx),
 		Cancel:     cancel,
 		Credential: credential,
 		Queue:      make(chan any, core.LiveSocketQueue),
@@ -121,8 +121,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
-	if ended := socketCheckEndOf(r); ended != nil {
-		s.WriteAuthenticationError(w, r, s.socketCheckRefusal(r, ended))
+	if s.refusedBySocketCheck(w, r) {
 		return
 	}
 	if err != nil {

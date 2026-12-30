@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -141,8 +142,8 @@ func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(issue).Event("workflow.wait.declared", ask.Author,
-		map[string]any{"wait_id": id, "ask_id": askID, "ask_revision": wait.AskRevision}))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(issue).Event("", ask.Author, nil), ask.Author,
+		model.WorkflowWaitDeclaredEventPayload{WaitID: id, AskID: askID, AskRevision: wait.AskRevision}))
 	if err != nil {
 		return err
 	}

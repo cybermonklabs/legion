@@ -58,6 +58,18 @@ func (k *BrokerSocketKept) Set(until time.Time) {
 	k.mu.Unlock()
 }
 
+func (s *Server) CallerStillResolves(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return s.BrokerTokenCheck(r)
+	}
+	_, _, err := s.OptionalActor(WithoutResolvedCaller(r))
+	return err
+}
+
+func WithoutResolvedCaller(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ResolvedCallerKey{}, nil))
+}
+
 func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }
@@ -82,10 +94,8 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
-	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
-			return model.Actor{}, false, err
-		}
+	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err

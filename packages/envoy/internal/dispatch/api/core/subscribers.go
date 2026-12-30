@@ -258,7 +258,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	asTheSession, noted, sessionErr := s.ResolveBearerSession(r, caller, named)
 	switch {
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
-		NoteActorSession(r, noted, named)
+		noteActorSession(r, noted, named)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
@@ -288,14 +288,6 @@ func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (
 		return model.Actor{}, false
 	}
 	return s.SubscriptionRemover(w, r, input.Actor)
-}
-
-type SubscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id"`
-	By             model.Actor `json:"by"`
-	Topics         []string    `json:"topics"`
-	RequestEventID int64       `json:"request_event_id,omitempty"`
-	Reported       bool        `json:"reported,omitempty"`
 }
 
 type UnsubscribeAnswer struct{}
@@ -379,8 +371,8 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, own.Event("subscription.remove_requested", actor,
-		SubscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: topics}))
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
 	}
