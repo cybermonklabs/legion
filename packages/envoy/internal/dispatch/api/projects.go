@@ -146,6 +146,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return createdProject{}, false
 	}
+	holdListedProject(r.Context(), core.ViewerFrom(r.Context()), created.Key)
 	s.Publish(r.Context(), event)
 	return createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}, true
 }

@@ -25,8 +25,8 @@ const (
 	visibleHolder = "holder-of-the-public-project"
 	unknownHolder = "holder-that-nobody-knows"
 
-	fullOutsider    = "bob"
-	limitedOutsider = "carol"
+	fullOutsider    = "bob@example.com"
+	limitedOutsider = "carol@example.com"
 )
 
 type shownRosterRig struct {

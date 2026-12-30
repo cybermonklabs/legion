@@ -16,7 +16,7 @@ import (
 
 func TestAnAsksRecipientReadsItsProject(t *testing.T) {
 	t.Parallel()
-	const limitedInsider, unknown = "dave", "nobody"
+	const limitedInsider, unknown = "dave@example.com", "nobody@example.com"
 	rig := newShownRosterRig(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, limitedInsider, "restricted", apitest.PrivateTestProject)
 	pool := rig.Served.Deps.Store.Pool

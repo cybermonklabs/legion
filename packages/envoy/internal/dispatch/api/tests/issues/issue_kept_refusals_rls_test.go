@@ -307,7 +307,7 @@ func TestAStatusConflictNamesNoIssueItsReaderMayNotSee(t *testing.T) {
 		}})
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+visible+"/status-change", nil)
 		response := httptest.NewRecorder()
-		api.ServerWriteStatusChangeRefusalForTest(rig.Served, response, request.WithContext(core.WithHeldViewerForTest(mounted, viewer)), conflict, nil)
+		api.ServerWriteStatusChangeRefusalForTest(rig.Served, response, request.WithContext(core.WithHeldViewerForTest(rig.Served.RequestContext(mounted), viewer)), conflict, nil)
 		apitest.RequireTaken(t, "a conflict that names "+unlisted, response, http.StatusConflict)
 		return response.Body.String()
 	}

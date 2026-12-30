@@ -107,6 +107,7 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+	lazy.preparedHold.Store(nil)
 	lazy.hold.Store(&viewer)
 }
 
