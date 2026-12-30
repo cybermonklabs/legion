@@ -20,6 +20,7 @@
 #   FAULT held CASE ISSUE       prints {"pod": UID, "reason": TEXT}: the daemon's last word on why it does not
 #                               replace the pod yet, or null
 #   FAULT told CASE ISSUE       prints {"architect": [TEXT...], "worker": [TEXT...]}: what each was told of a refusal
+#                               worker also holds each refusal that the worker's own dispatch command printed
 #
 # Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case.
 set -euo pipefail
@@ -50,10 +51,11 @@ judge() {
     ([$refused[0][]?, $answered[0].reports[]?, $end[0].reports[]? | {key, attempt, launch, why: (.answer // "" | fromjson? | select(.code != null))}]
       | unique_by(which)) as $refusals |
     ([$refusals[] | select(which == ($saved | which)) | .why] | first) as $reason |
+    any($waits[] | which; IN($disk[0].reports[]? | which)) as $kept |
     [
       if all($pod, $disk[0].pod; type == "string" and . != "") and $waits != [] and all($d[]; .receipt == null) then
-        (if $case == "replaced" and $disk[0].pod != $pod then "the pod was replaced while its report had no answer" else empty end),
-        (if ($case == "replaced" or $disk[0].pod == $pod) and any($d[]; . as $w | any($waits[]; .attempt == $w.id and .launch < $w.launches))
+        (if $case == "replaced" and $disk[0].pod != $pod and ($kept | not) then "the pod was replaced while its report had no answer" else empty end),
+        (if ($disk[0].pod == $pod or ($case == "replaced" and ($kept | not))) and any($d[]; . as $w | any($waits[]; .attempt == $w.id and .launch < $w.launches))
           then "an agent started again while its report had no answer" else empty end)
       else empty end
     ] as $early |
@@ -63,6 +65,7 @@ judge() {
         then "UNKNOWN the ID of the pod is missing" else empty end),
       (if any($d[]; .id == $saved.attempt and .launches == $saved.launch) | not
         then "UNKNOWN the saved report of the first launch is missing" else empty end),
+      (if $disk[0].pod != $pod then "UNKNOWN the pod changed during the fault" else empty end),
       (if any($d[]; .receipt != null) then "UNKNOWN the fault did not keep the report from Dispatch" else empty end),
       (if any(($a + $l)[]; .receipt != null and (.status == null or .from == null))
         then "UNKNOWN the status or the launch of a receipt is missing" else empty end),
@@ -77,7 +80,6 @@ judge() {
       (if [$t.architect, $t.worker | type] != ["array", "array"] then "UNKNOWN what the agents were told is missing" else empty end)
     ] as $missing |
     if $missing != [] then $missing[] else
-    (if $disk[0].pod != $pod then "the pod changed while its report had no answer" else empty end),
     (if any($answered[0].reports[]; .answer == null) then "a report still has no answer" else empty end),
     (if $case == "replaced" and $end[0].pod == $pod then "the pod was not replaced after its report had an answer" else empty end),
     (if any($end[0].reports[]?; which == ($saved | which) and .answer == null) then "the report has no answer on the new pod" else empty end),
@@ -165,12 +167,13 @@ self_test() {
   expect away "from launch 2" later.json '[{"id":"a","launches":1,"receipt":"r","from":2,"status":"applied"}]'
   expect away "" later.json '[{"id":"a","launches":1,"receipt":"r","from":1,"status":"accepted"}]'
   expect away "UNKNOWN the status" after.json '[{"id":"a","launches":1,"receipt":"r","from":1}]'
-  expect replaced "the pod was replaced while" disk-during.json '{"pod":"q","reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}' held.json null disk-after.json '{"pod":"q","reports":[]}'
+  expect replaced "the pod was replaced while" disk-during.json '{"pod":"q","reports":[{"key":"l","attempt":"a","launch":2,"answer":null}]}' held.json null
+  expect replaced "UNKNOWN no replacement" disk-during.json '{"pod":"q","reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}' held.json null disk-after.json '{"pod":"q","reports":[]}'
   expect replaced "the pod was replaced while" disk-during.json '{"pod":"q","reports":[]}' held.json null disk-after.json '{"pod":"q","reports":[]}'
   expect replaced "an agent started again while" disk-during.json '{"pod":"q","reports":[]}' during.json '[{"id":"a","launches":2,"receipt":null}]'
   expect away "an agent started again while" during.json '[{"id":"a","launches":2,"receipt":null}]'
   expect away "UNKNOWN the saved report" disk-during.json '{"pod":"q","reports":[]}' during.json '[{"id":"a","launches":2,"receipt":null}]'
-  expect away "the pod changed while" disk-during.json '{"pod":"q","reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}'
+  expect away "UNKNOWN the pod changed during" disk-during.json '{"pod":"q","reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}'
   expect replaced "UNKNOWN the ID of the pod" disk-during.json '{"reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}'
   expect replaced "UNKNOWN no replacement" held.json null
   expect replaced "UNKNOWN no replacement" held.json '{"pod":"p","reason":"a worker of the pod is busy"}'

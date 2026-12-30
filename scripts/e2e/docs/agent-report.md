@@ -15,6 +15,7 @@ Call it as `scripts/e2e/agent-report.sh --program NAME --case CASE --spec-file F
 
 - `replaced`: the same, and a planned replacement of the pod is due in that time.
   The daemon must hold the replacement because of the report, and replace the pod after the report has its answer.
+  A pod whose disk outlives it is replaced at once, so the run shows nothing about the case and exits 2.
 
 `AGENT_REPORT_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault, and it reads the workflow from the staging Dispatch, the reports on the pod's disk, the daemon's reason for keeping the pod and what each agent was told; the head of the script has its calls.
