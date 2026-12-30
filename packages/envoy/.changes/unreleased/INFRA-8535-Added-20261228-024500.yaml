@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session's token also gives it its own heartbeat to the read service,
+  `envoy.catchup.v1.heartbeat.session.<id>.<context id>`, and the replies to it,
+  `_INBOX_envoy.session.<id>.<context id>.catchup.>`. A client that subscribes there needs an auth
+  service of this release, since NATS refuses the subscription under an older one.
+time: 2026-12-28T02:45:00Z
+custom:
+  Issue: INFRA-8535

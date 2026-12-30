@@ -1140,7 +1140,8 @@ A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
 The three grants:
 
-- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and of the same subject under each of the six calls of a role's holder; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
+- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, of the same subject under each of the six calls of a role's holder, and of its own heartbeat to the read service, `envoy.catchup.v1.heartbeat.session.<session>.<context id>`; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, of the read service's replies, `_INBOX_envoy.session.<session>.<context id>.catchup.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
+  It holds no subscription to the whole reply prefix, so a client asks for the replies of one service at a time.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets none of these, and neither does a session about which the broker's answer names no authority.
   Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
 
