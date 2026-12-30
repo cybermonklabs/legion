@@ -98,6 +98,29 @@ function subagents(seq: number, ...rows: AgentStreamSubagent[]): AgentStreamFram
   return { kind: "subagents", seq, subagents: rows, v: 1 };
 }
 
+const TASK_CALL: AgentStreamFrame = {
+  kind: "message",
+  message: {
+    at: 600,
+    id: "a-task",
+    parts: [
+      {
+        argsText: JSON.stringify({ prompt: "Map the relay" }),
+        kind: "subagent",
+        status: "in_progress",
+        toolCallId: "call-task",
+        toolName: "task",
+        type: "tool-call",
+        view: { kind: "subagent", tasks: [{ title: "Map the relay" }] },
+      },
+    ],
+    role: "assistant",
+    streaming: false,
+  },
+  seq: 2,
+  v: 1,
+};
+
 function page(frames: AgentStreamFrame[], earlier?: string): PageAnswer {
   return {
     frames,
@@ -306,28 +329,7 @@ describe("a subagent's transcript", () => {
     const view = openLiveView((before) =>
       before === CURSOR ? page([CHILD_PROMPT, CHILD_ANSWER]) : page([])
     );
-    view.frame({
-      kind: "message",
-      message: {
-        at: 600,
-        id: "a-task",
-        parts: [
-          {
-            argsText: JSON.stringify({ prompt: "Map the relay" }),
-            kind: "subagent",
-            status: "in_progress",
-            toolCallId: "call-task",
-            toolName: "task",
-            type: "tool-call",
-            view: { kind: "subagent", tasks: [{ title: "Map the relay" }] },
-          },
-        ],
-        role: "assistant",
-        streaming: false,
-      },
-      seq: 2,
-      v: 1,
-    });
+    view.frame(TASK_CALL);
     view.frame(subagents(3, scout({ toolCallId: "call-task" })));
     const parentThread = await screen.findByTestId("agent-thread");
     const line = await within(parentThread).findByTestId("agent-subagent-line");
@@ -337,6 +339,46 @@ describe("a subagent's transcript", () => {
     const child = await screen.findByRole("region", { name: /Transcript of Map the relay/u });
     await within(child).findByText("The relay passes pages through.");
     expect(view.reads()).toEqual([CURSOR]);
+  });
+
+  test("a child that ended keeps its end on its call's line after it leaves the list, runs again when it resumes, and a remembered run never wins over an end the result carries", async () => {
+    const view = openLiveView(() => page([]));
+    const scouting = (seq: number, state: AgentStreamSubagent["state"]): AgentStreamFrame => ({
+      kind: "tool-result",
+      result: {
+        at: 700,
+        endedAt: 700,
+        isError: false,
+        output: "Started Scout",
+        status: "completed",
+        toolCallId: "call-task",
+        toolName: "task",
+        view: {
+          children: [{ agent: "task", id: "Scout", state, title: "Map the relay" }],
+          kind: "subagent",
+        },
+      },
+      seq,
+      v: 1,
+    });
+    view.frame(TASK_CALL);
+    view.frame(scouting(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    const parentThread = await screen.findByTestId("agent-thread");
+    const line = () => within(parentThread).getByTestId("agent-subagent-line");
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · running"));
+
+    view.frame(subagents(5, scout({ state: "completed", toolCallId: "call-task" })));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+    view.frame(subagents(6));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+
+    view.frame(subagents(7, scout({ toolCallId: "call-task" })));
+    expect(line()).toHaveTextContent("Map the relay · task · running");
+
+    view.frame(scouting(8, "completed"));
+    view.frame(subagents(9));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
   });
 
   test("Escape and the browser's Back each go back to the parent", async () => {
