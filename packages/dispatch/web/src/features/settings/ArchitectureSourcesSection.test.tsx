@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -615,6 +615,44 @@ test("the sources' box takes tabindex -1 while a source is listed, and none whil
     expect(emptyBox?.hasAttribute("tabindex")).toBe(false);
   } finally {
     page.restore();
+  }
+});
+
+test("while one source refreshes only its Refresh is busy, and Refresh of every other source is held and says why", async () => {
+  const user = userEvent.setup();
+  const server = sourceServer([architectureSource, { ...architectureSource, repo: "acme/infra" }]);
+  const answer = Promise.withResolvers<never>();
+  const sync = spyOn(api, "syncArchitectureSource").mockReturnValue(answer.promise);
+  const page = await sourcesOf(server.list, server.put, server.remove);
+  const refresh = (repo: string) =>
+    page.section.getByRole<HTMLButtonElement>("button", {
+      name: `Refresh architecture source ${repo} for CORE`,
+    });
+  try {
+    await page.section.findByRole("cell", { name: "acme/infra" });
+    await user.click(refresh("acme/infra"));
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
+    expect(refresh("acme/infra")).toHaveAttribute("aria-busy", "true");
+    expect(refresh("acme/infra")).toHaveTextContent("Refreshing…");
+    expect(refresh("acme/infra")).not.toHaveAccessibleDescription();
+
+    const other = refresh("legion/arch");
+    expect(heldNotDisabled(other, "Refresh legion/arch")).toBe(true);
+    expect(other).not.toHaveAttribute("aria-busy");
+    expect(other).toHaveAccessibleDescription("Another source is refreshing.");
+    act(() => other.focus());
+    await user.keyboard("{Enter}");
+    await user.click(other);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(other).toHaveFocus();
+
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    await waitFor(() => expect(other).not.toHaveAttribute("aria-disabled"));
+    expect(other).not.toHaveAccessibleDescription();
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    page.restore();
+    sync.mockRestore();
   }
 });
 

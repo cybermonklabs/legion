@@ -130,12 +130,6 @@ func EndsWithConnection(ctx context.Context, conn *nats.Conn) (context.Context, 
 	return connWatch{conn: conn, life: lifeOf(conn).settled()}.bound(ctx)
 }
 
-func (c *Client) lifeEndGateForTest() {
-	if c != nil && c.lifeEndGate != nil {
-		c.lifeEndGate()
-	}
-}
-
 func lostWithConnection(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), ErrRequestLostWithConnection)
 }

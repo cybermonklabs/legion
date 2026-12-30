@@ -1229,8 +1229,9 @@ func noSlotValue(chosen pair) string {
 
 // carryRead is what one read of readCarried's, made on ctx, answers for the calls that depend on
 // the grant: a refusal of this grant ends them, in the status, code and words every other call of
-// that grant is refused with, and anything else is a read that did not happen, which grantRefusal
-// has logged and which ends nothing.
+// that grant is refused with, and anything else ends nothing: a read that did not happen, which
+// grantRefusal has logged, or a Google account whose token is live or being minted, which it answers
+// 409. The broker ends the grant for a live one, and the next connection read finds that.
 //
 // What tells the two apart is grantRefusal's own answer and not the error, because the two do
 // not always agree: a mint whose upstream could not be asked reaches here as an ErrMintFailed,
