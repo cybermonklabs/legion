@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
+func (m *Machine) requesterForNames(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts, set *policy.Set, names []string) (policy.Requester, error) {
+	requester, err := m.requesterFor(ctx, q, principal, e, facts)
+	if err != nil || requester.Restricted || !namesNeedPlacement(set, names) {
+		return requester, err
+	}
+	requester.PlacementRole, err = m.placementRole(ctx, q, e, requester.Operator)
+	return requester, err
+}
+
 func namesNeedPlacement(set *policy.Set, names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return set.Secrets[name].RequesterRole != "" })
 }

@@ -90,6 +90,16 @@ func TestRoleReaderRequestUsesTheVerifiedPodPair(t *testing.T) {
 	pod := personPod{person: groupMember, service: podperson.LoginService, account: placementSubject}
 	enrollment, key := pod.enrollAs(t, f.m.Store, "fixture-pod", placementIssuer)
 	checkPlacementRequest(t, askPlacementReader(t, f.m, enrollment, key), true)
+	if _, err := f.m.Store.Pool.Exec(t.Context(), `update launcher_credentials set expires_at=now()
+		where id=(select launcher_credential_id from enrollments where id=$1)`, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	request := askPlacementReader(t, f.m, enrollment, key)
+	checkPlacementRequest(t, request, true)
+	decision, _, _, err := f.m.JudgePolicy(t.Context(), enrollment, placementReader)
+	if err != nil || decision.Outcome != policy.Automatic {
+		t.Fatalf("JudgePolicy with a live Pod enrollment after launcher expiry = %+v, %v; want automatic", decision, err)
+	}
 	f.m.PodRequesterRoles = map[[2]string]string{{"https://other.example.com", placementSubject}: "engineering", {placementIssuer, placementSubject + "-other"}: "engineering"}
 	checkPlacementRequest(t, askPlacementReader(t, f.m, enrollment, key), false)
 	ordinary := f.ask(t, enrollment, key, "TEAM_TOKEN")

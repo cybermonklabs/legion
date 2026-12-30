@@ -763,12 +763,12 @@ type enrollmentRow struct {
 // person now (unmappedPersonPod) is marked too; a service's pod and a machine's own session, made
 // for no person, are never marked.
 func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
-	return m.requesterFor(ctx, q, m.principalOf(e), e, facts, false)
+	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
 }
 
 // requesterFor combines the authenticated principal with live withheld names and restriction
 // facts. Policy and request.created audit use the same person and service.
-func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts, checkPlacement bool) (policy.Requester, error) {
+func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
 	}
@@ -783,14 +783,7 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	requester := policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}
-	if checkPlacement && !requester.Restricted {
-		requester.PlacementRole, err = m.placementRole(ctx, q, e, requester.Operator)
-		if err != nil {
-			return policy.Requester{}, err
-		}
-	}
-	return facts.requester(requester), nil
+	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
 }
 
 // rosterMoved is a decision refused because its roster reading names another person than the
@@ -1147,7 +1140,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	judgeBounded := false
 	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts, namesNeedPlacement(set, names))
+		requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1219,7 +1212,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			return Request{}, err
 		}
 	}
-	requester, err := m.requesterFor(ctx, tx, principal, enr, facts, namesNeedPlacement(set, names))
+	requester, err := m.requesterForNames(ctx, tx, principal, enr, facts, set, names)
 	if err != nil {
 		return Request{}, err
 	}
@@ -3164,7 +3157,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
-		requester, err := m.requesterFor(ctx, tx, m.principalOf(enr), enr, facts, namesNeedPlacement(set, identifiers))
+		names := make([]string, len(requested))
+		for i, secret := range requested {
+			names[i] = secret.name
+		}
+		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, facts, set, names)
 		if err != nil {
 			return Decision{}, false, err
 		}
