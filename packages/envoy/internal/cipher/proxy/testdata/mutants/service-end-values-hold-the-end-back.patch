@@ -1,0 +1,15 @@
+# service-end-values-hold-the-end-back: what the grant's own row says ends its calls only once the grant's values are read
+# package: ./internal/cipher/proxy/
+# must fail: TestAWatchReadThatWaitsForValuesEndsWhatItAlreadyKnows/a_name_that_left_the_grant
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -481,8 +481,8 @@
+ 	reading.grant, reading.checked = grant, s.values.checkedUnder(grant.GrantID, s.grants.PolicyVersion())
+ 	reading.heldUntil, reading.cut = s.carryHold(ctx, grant.Operator, read.heldUntil)
+ 	reading.live, reading.decided = reading.heldUntil != nil, reading.cut != nil
+-	publish(&reading)
+ 	if reading.decided || !read.values {
++		publish(&reading)
+ 		return
+ 	}
+ 	valued := reading

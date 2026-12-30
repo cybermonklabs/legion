@@ -11,6 +11,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"strconv"
@@ -61,10 +62,11 @@ type grantValues struct {
 	grant string
 	gen   uint64
 
-	// read is the read itself: two connections of one grant arriving together take it in turn,
-	// and the second reads what the first answered rather than running the release checks
-	// again.
-	read sync.Mutex
+	// read is the read itself: two connections of one grant arriving together take its one place
+	// in turn, and the second reads what the first answered rather than running the release checks
+	// again. It is a channel, so that a wait for it ends with its caller's context: a watch read
+	// that waited on another read's upstream would hold back the next read of its grant.
+	read chan struct{}
 
 	// mu guards the fields below up to the cache's, and is never held across a read of the
 	// broker: a reread that drops a name (DropName) runs on the pod's own reread path and must
@@ -78,6 +80,9 @@ type grantValues struct {
 	// version is the policy version that read ran under, as the broker answered it with the
 	// values (AirlockValues).
 	version string
+	// checked is the policy version the grant's release checks last passed under, also where the
+	// read they were made for then failed (requests.ChecksPassedError).
+	checked string
 	// drops counts the drops this grant has seen, and keptAt the count values was read at.
 	// They differ exactly while the held answer is older than the last reread of one of its
 	// names, which is what makes the next request read again - a read that began before a
@@ -258,6 +263,26 @@ func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecr
 	c.entries.Set(c.count)
 }
 
+// passed notes that the grant's release checks passed under version.
+func (g *grantValues) passed(version string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checked = version
+}
+
+// checkedUnder is whether the release checks of grantID have passed on this pod under version. A
+// value that runs out under one policy version calls for no new check, so such a grant stands
+// however long its values cannot be read again.
+func (c *valueCache) checkedUnder(grantID, version string) bool {
+	held := c.entry(grantID)
+	if held == nil {
+		return false
+	}
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	return held.checked == version
+}
+
 // drop takes name out of this grant's values and leaves every other name of it in place.
 func (g *grantValues) drop(name string) {
 	g.mu.Lock()
@@ -337,7 +362,7 @@ func (g *grantValues) expireHanded(now time.Time) bool {
 // spent (requests.HandedValues.GiveBack), since nobody holds that value now.
 func (g *grantValues) clear() {
 	g.mu.Lock()
-	g.values, g.version, g.gone = nil, "", true
+	g.values, g.version, g.checked, g.gone = nil, "", "", true
 	handed := g.handed
 	g.handed = nil
 	g.mu.Unlock()
@@ -417,7 +442,7 @@ func (c *valueCache) take(grant requests.AirlockConnection, now time.Time) *gran
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return &grantValues{grant: grant.GrantID, used: now, gone: true, at: -1}
+		return &grantValues{grant: grant.GrantID, read: make(chan struct{}, 1), used: now, gone: true, at: -1}
 	}
 	if held, ok := c.grants[grant.GrantID]; ok {
 		if now.After(held.used) {
@@ -425,7 +450,7 @@ func (c *valueCache) take(grant requests.AirlockConnection, now time.Time) *gran
 		}
 		return held
 	}
-	held := &grantValues{grant: grant.GrantID, gen: c.gens.Add(1), used: now}
+	held := &grantValues{grant: grant.GrantID, read: make(chan struct{}, 1), gen: c.gens.Add(1), used: now}
 	if grant.Expires != nil {
 		held.ends = *grant.Expires
 	}
@@ -697,8 +722,12 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 		return values, nil
 	}
 
-	held.read.Lock()
-	defer held.read.Unlock()
+	select {
+	case held.read <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for another read of the grant's values: %w", ctx.Err())
+	}
+	defer func() { <-held.read }()
 	now = s.clock.Now()
 	values, drops, fresh := held.held(now, version, s.keepValues)
 	if fresh {
@@ -716,8 +745,13 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 		values, readVersion, err = s.grants.AirlockValues(ctx, grant.GrantID)
 	}
 	if err != nil {
+		var after *requests.ChecksPassedError
+		if errors.As(err, &after) {
+			held.passed(after.Version)
+		}
 		return nil, err
 	}
+	held.passed(readVersion)
 	if values == nil {
 		// A grant that released no airlock name at all: held as an answer, so the release
 		// checks run once for it too.
