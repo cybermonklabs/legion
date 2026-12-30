@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -37,7 +38,17 @@ func caseLog(pkg, test, verdict string) string {
 }
 
 func packageLog(pkg, verdict, events string) string {
-	return eventLine("start", pkg, "") + events + eventLine(verdict, pkg, "")
+	summary := "ok  \t" + pkg + "\t0.125s\n"
+	if verdict == "fail" {
+		summary = "FAIL\t" + pkg + "\t0.125s\n"
+	} else if verdict == "skip" {
+		summary = "?   \t" + pkg + "\t[no test files]\n"
+	}
+	return eventLine("start", pkg, "") + events + outputEvent(pkg, summary) + eventLine(verdict, pkg, "")
+}
+
+func outputEvent(pkg, output string) string {
+	return `{"Action":"output","Package":"` + pkg + `","Output":` + strconv.Quote(output) + "}\n"
 }
 
 func failingBaseline() string {
@@ -463,17 +474,16 @@ func TestReceiptRejectsCachedPackage(t *testing.T) {
 		{"padded", []string{"ok  \t" + newPackage + "\t(cached)\n"}},
 		{"coverage", []string{"ok  \t" + newPackage + "\t(cached)\tcoverage: 100.0% of statements\n"}},
 		{"split", []string{"ok  \t", newPackage + "\t(cached)\n"}},
+		{"after_unterminated_output", []string{"noise", "ok  \t" + newPackage + "\t(cached)\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			events := caseLog(newPackage, failedCase, "pass") + caseLog(newPackage, skippedCase, "skip")
+			events := caseLog(newPackage, failedCase, "pass") + caseLog(newPackage, skippedCase, "skip") +
+				outputEvent(newPackage, "PASS\n")
 			for _, output := range tc.output {
-				raw, err := json.Marshal(map[string]string{"Action": "output", "Package": newPackage, "Output": output})
-				if err != nil {
-					t.Fatal(err)
-				}
-				events += string(raw) + "\n"
+				events += outputEvent(newPackage, output)
 			}
-			rows, _, _ := compareFixture(t, 2, defaultMap(), packageLog(newPackage, "pass", events))
+			candidate := eventLine("start", newPackage, "") + events + eventLine("pass", newPackage, "")
+			rows, _, _ := compareFixture(t, 2, defaultMap(), candidate)
 			wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
 		})
 	}
@@ -483,4 +493,34 @@ func TestReceiptRejectsReplayWithoutPackageStart(t *testing.T) {
 	_, replay, _ := strings.Cut(failingBaseline(), "\n")
 	rows, _, _ := compareFixture(t, 2, defaultMap(), replay)
 	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+}
+
+func TestReceiptRequiresCompleteUncachedPackageEvidence(t *testing.T) {
+	for _, verdict := range []string{"pass", "fail"} {
+		t.Run(verdict, func(t *testing.T) {
+			started := eventLine("start", newPackage, "") +
+				caseLog(newPackage, failedCase, verdict) + caseLog(newPackage, skippedCase, "skip")
+			for _, log := range []string{
+				started,
+				started + eventLine(verdict, newPackage, ""),
+				started + outputEvent(newPackage, "ok  \t"+newPackage+"\t0.125s\n") + eventLine("fail", newPackage, ""),
+			} {
+				rows, _, _ := compareFixture(t, 2, defaultMap(), log)
+				wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+			}
+		})
+	}
+}
+
+func TestReceiptRejectsBorrowedStartAfterTestEvents(t *testing.T) {
+	candidate := strings.Replace(passingCandidate(), "1970-01-01T00:00:00Z", "1970-01-01T00:02:00Z", 1)
+	rows, _, _ := compareFixture(t, 2, defaultMap(), candidate)
+	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+}
+
+func TestReceiptUsesFinalPackageSummary(t *testing.T) {
+	events := caseLog(newPackage, failedCase, "pass") + caseLog(newPackage, skippedCase, "pass") +
+		outputEvent(newPackage, "ok  \t"+newPackage+"\t(cached)\n")
+	rows, _, _ := compareFixture(t, 0, defaultMap(), packageLog(newPackage, "pass", events))
+	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
 }

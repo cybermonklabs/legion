@@ -43,32 +43,32 @@ func (o *observation) problem() string {
 }
 
 type packageRun struct {
-	file                         string
-	firstLine                    int
-	started, failedBuild, cached bool
-	namedFailure                 bool
-	startTime, terminal          string
-	outputLine                   strings.Builder
-	tests                        map[string]*observation
+	file                     string
+	firstLine                int
+	startTime                time.Time
+	failedBuild, beforeStart bool
+	namedFailure             bool
+	terminal, summary        string
+	summaryPart, summaryTest string
+	tests                    map[string]*observation
 }
 
 func (r *packageRun) complete() bool {
-	return r.started && r.terminal != "" && !r.failedBuild && !r.cached
+	return !r.startTime.IsZero() && !r.beforeStart && !r.failedBuild && r.terminal != "" && r.terminal == r.summary
 }
 
 func (r *packageRun) record(e testEvent, line int) {
+	r.beforeStart = r.beforeStart || !r.startTime.IsZero() && !e.at.IsZero() && e.at.Before(r.startTime)
+	switch {
+	case e.action == "output":
+		r.recordSummary(e)
+	case e.name == "" && terminal(e.action):
+		r.terminal, r.failedBuild = e.action, e.failedBuild
+		r.summaryPart = ""
+	default:
+		r.summary, r.summaryPart = "", ""
+	}
 	if e.name == "" {
-		if e.action == "output" && !r.cached {
-			r.outputLine.WriteString(e.output)
-			if strings.HasSuffix(e.output, "\n") {
-				summary := strings.Fields(r.outputLine.String())
-				r.cached = len(summary) >= 3 && summary[0] == "ok" && summary[1] == e.pkg && summary[2] == "(cached)"
-				r.outputLine.Reset()
-			}
-		}
-		if terminal(e.action) {
-			r.terminal, r.failedBuild = e.action, e.failedBuild
-		}
 		return
 	}
 	o := r.tests[e.name]
@@ -84,6 +84,47 @@ func (r *packageRun) record(e testEvent, line int) {
 		r.namedFailure = r.namedFailure || e.action == "fail" && o.start != 0
 		o.ambiguous = o.ambiguous || o.end != 0
 		o.end, o.terminal = line, e.action
+	}
+}
+
+func (r *packageRun) recordSummary(e testEvent) {
+	output := e.output
+	if !strings.HasPrefix(output, "ok  \t") && !strings.HasPrefix(output, "ok\t") &&
+		!strings.HasPrefix(output, "FAIL\t") && !strings.HasPrefix(output, "?   \t") {
+		if r.summaryPart == "" || r.summaryTest != e.name {
+			r.summary, r.summaryPart = "", ""
+			return
+		}
+		output = r.summaryPart + output
+	}
+	r.summary, r.summaryPart = "", ""
+	line, complete := strings.CutSuffix(output, "\n")
+	if !complete {
+		// The converter can split a long import path across output events.
+		// Keep only enough room for the path and Go's status and timing fields.
+		if len(output) <= len(e.pkg)+64 {
+			r.summaryPart, r.summaryTest = output, e.name
+		}
+		return
+	}
+	line = line[strings.LastIndexByte(line, '\n')+1:]
+	fields := strings.Fields(line)
+	if len(fields) < 3 || fields[1] != e.pkg {
+		return
+	}
+	if fields[0] == "?" && strings.Join(fields[2:], " ") == "[no test files]" {
+		r.summary = "skip"
+		return
+	}
+	elapsed, err := time.ParseDuration(fields[2])
+	if err != nil || elapsed < 0 || !strings.HasSuffix(fields[2], "s") {
+		return
+	}
+	switch fields[0] {
+	case "ok":
+		r.summary = "pass"
+	case "FAIL":
+		r.summary = "fail"
 	}
 }
 
@@ -135,8 +176,9 @@ func validName(name string) bool {
 
 type testEvent struct {
 	testID
-	action, time, output string
-	failedBuild          bool
+	action, output string
+	at             time.Time
+	failedBuild    bool
 }
 
 func readEvent(raw []byte) (testEvent, error) {
@@ -155,19 +197,24 @@ func readEvent(raw []byte) (testEvent, error) {
 	}
 	pkg, _ := fields["Package"].(string)
 	name, _ := fields["Test"].(string)
-	timestamp, hasTime := fields["Time"].(string)
+	timestamp, _ := fields["Time"].(string)
 	_, hasTestField := fields["Test"]
 	_, hasTimeField := fields["Time"]
-	if !validName(pkg) || hasTestField && !validName(name) || hasTimeField && !hasTime {
+	if !validName(pkg) || hasTestField && !validName(name) {
 		return testEvent{}, invalid
+	}
+	var at time.Time
+	if hasTimeField {
+		at, err = time.Parse(time.RFC3339Nano, timestamp)
+		if err != nil {
+			return testEvent{}, invalid
+		}
 	}
 	switch action {
 	case "start":
-		start, err := time.Parse(time.RFC3339Nano, timestamp)
-		if hasTestField || err != nil {
+		if hasTestField || at.IsZero() {
 			return testEvent{}, invalid
 		}
-		timestamp = start.UTC().Format(time.RFC3339Nano)
 	case "run", "pause", "cont", "bench":
 		if !hasTestField {
 			return testEvent{}, invalid
@@ -181,7 +228,7 @@ func readEvent(raw []byte) (testEvent, error) {
 		return testEvent{}, invalid
 	}
 	_, failedBuild := fields["FailedBuild"]
-	return testEvent{testID: testID{pkg, name}, action: action, time: timestamp, output: output, failedBuild: failedBuild}, nil
+	return testEvent{testID: testID{pkg, name}, action: action, at: at, output: output, failedBuild: failedBuild}, nil
 }
 
 type log struct {
@@ -216,9 +263,9 @@ func readLog(path string) (log, error) {
 		}
 		runs := result.packages[e.pkg]
 		if e.action == "start" || len(runs) == 0 || runs[len(runs)-1].terminal != "" {
-			run := &packageRun{file: path, firstLine: line, started: e.action == "start", tests: make(map[string]*observation)}
-			if run.started {
-				run.startTime = e.time
+			run := &packageRun{file: path, firstLine: line, tests: make(map[string]*observation)}
+			if e.action == "start" {
+				run.startTime = e.at
 			}
 			runs = append(runs, run)
 			result.packages[e.pkg] = runs
@@ -245,7 +292,7 @@ func baselineCases(historical log) ([]baselineCase, error) {
 	for pkg, runs := range historical.packages {
 		for _, r := range runs {
 			if !r.complete() {
-				return nil, fmt.Errorf("%s:%d: baseline package %s requires start and package terminal events from a built test", r.file, r.firstLine, pkg)
+				return nil, fmt.Errorf("%s:%d: baseline package %s requires a start, a final uncached summary and a matching package terminal", r.file, r.firstLine, pkg)
 			}
 			for name, o := range r.tests {
 				id := testID{pkg, name}
@@ -473,7 +520,7 @@ func currentLogs(paths []string, baseline log) (map[string][]*packageRun, error)
 		for pkg, runs := range loaded.packages {
 			for _, r := range runs {
 				for _, original := range baseline.packages[pkg] {
-					if original.startTime != "" && original.startTime == r.startTime {
+					if !original.startTime.IsZero() && original.startTime.Equal(r.startTime) {
 						return nil, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
 					}
 				}
@@ -538,7 +585,7 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 	if problem := exact.problem(); problem != "" {
 		return "UNKNOWN", problem, nil
 	}
-	if !r.started || r.cached {
+	if !r.complete() {
 		return "UNKNOWN", "incomplete-package", nil
 	}
 	switch {
@@ -719,9 +766,11 @@ and an equivalence reference. When the reviewed replacement covers a failed
 or skipped subtest absent from the current test, list its full historical
 name in replaces_subtests. The comparison map cannot supply this evidence.
 
-Use complete, unbatched stdout from go test -json -count=1. The command
-writes one JSON object per historical fail or skip root in terminal line
-order. Use independent run records to identify the source of each log.
+Use complete, unbatched stdout from go test -json -count=1. Outcomes require
+a package start, the final uncached Go summary and a matching package
+terminal. The command writes one JSON object per historical fail or skip
+root in terminal line order. Establish each log's source and provenance
+from independent run records.
 
 Exit 0 for a complete inventory in inventory-only mode or all cases passing
 in comparison mode. Exit 1 for failures or skips when every case has an
