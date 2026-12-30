@@ -232,7 +232,7 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 			accounts: []kubernetes.AccountEntry{
 				{Account: workerAccount, Job: jobList(t, project), Session: "example-a>example-b"},
 				{Account: jobAccount, Job: jobList(t, project), Session: "example-b>example-c"},
-			}, names: "account entry 2"},
+			}, names: `"example-b"`},
 		{name: "a job account's list that holds one name twice",
 			accounts: []kubernetes.AccountEntry{{Account: jobAccount, Job: jobList(t, project), Session: "example-a>example-b>example-a"}}, names: `"example-a" twice`},
 		{name: "a job account's list with an empty name",

@@ -185,11 +185,12 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	if from > 0 {
 		readThrough = from - 1
 	}
-	handed, handedAtProbe := 0, -1
 	forget := r.clock.NewTimer(revisionsForgetEvery)
 	defer forget.Stop()
 	probe := r.clock.NewTimer(revisionsProbeEvery)
 	defer probe.Stop()
+	silent := r.clock.NewTimer(kvwatch.BackoffScanIdleTimeout)
+	defer silent.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -200,14 +201,6 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			current, err := sameStream(ctx, kv, state)
 			if err != nil {
 				return err
-			}
-			if read != nil {
-				if handed == handedAtProbe {
-					slog.Info("cistore: the CI record revision watch reads again; it was handed nothing from one probe to the next before it caught up",
-						"from", from, "through", readThrough, "records", len(read))
-					return nil
-				}
-				handedAtProbe = handed
 			}
 			r.mu.Lock()
 			moved := r.watched && current.MaxAge != r.maxAge
@@ -226,6 +219,12 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		case <-forget.C():
 			r.forget(r.clock.Now())
 			forget.Reset(revisionsForgetEvery)
+		case <-silent.C():
+			if read == nil || len(watcher.Updates()) > 0 {
+				continue
+			}
+			return fmt.Errorf("cistore: the watch of the CI records' revisions delivered nothing for %s before it caught up: %w",
+				kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
@@ -240,7 +239,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 				}
 				continue
 			}
-			handed++
+			silent.Reset(kvwatch.BackoffScanIdleTimeout)
 			if entry != nil {
 				see(read, entry)
 				readThrough, behind = max(readThrough, entry.Revision()), entry.Delta() > 0
@@ -250,6 +249,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			if !marked || behind {
 				continue
 			}
+			silent.Stop()
 			if r.attaching != nil {
 				r.attaching()
 			}
