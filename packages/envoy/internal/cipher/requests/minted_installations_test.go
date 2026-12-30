@@ -240,8 +240,8 @@ func TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositor
 				}
 			}
 
-			// The scope itself holds the profile's repositories, each once, whatever the target
-			// repeated: the stored token reaches those and no other.
+			// The scope keeps the profile's repository list, including its spellings,
+			// whether or not the target repeats a repository.
 			served := m.Policy.Get().Secrets["TOKENS_REPO"]
 			names := repositoryNames(profile.repositories)
 			for _, repositories := range [][]string{names, append(slices.Clone(names), names[0])} {
