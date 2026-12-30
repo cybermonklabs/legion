@@ -32,7 +32,7 @@ func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	gate := &proofCreateGate{entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan error, 1)}
-	held := spentProofs{kv: bus.NewKeyValue(gatedProofLegacy{KeyValue: kv.Legacy(), gate: gate}, gatedProofJS{KeyValue: kv.WatchHandle(), gate: gate}, kv.Streams())}
+	held := newSpentProofs(bus.NewKeyValue(gatedProofLegacy{KeyValue: kv.Legacy(), gate: gate}, gatedProofJS{KeyValue: kv.WatchHandle(), gate: gate}, kv.Streams()))
 	const jti, htu = "jti-given-up-create", listenerBrokerOrigin + "/v1/sessions"
 	ctx, giveUp := context.WithCancel(t.Context())
 	defer giveUp()
@@ -48,7 +48,7 @@ func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	}
 	close(gate.release)
 	sent := testwait.Receive(t, "the held send's answer once it went on", (<-chan error)(gate.returned))
-	again, err := spentProofs{kv: kv}.CheckAndSetDPoPProofUsed(t.Context(), jti, "", "", http.MethodGet, htu, time.Time{})
+	again, err := newSpentProofs(kv).CheckAndSetDPoPProofUsed(t.Context(), jti, "", "", http.MethodGet, htu, time.Time{})
 	if err != nil || again {
 		t.Fatalf("the proof whose create its request gave up on reads (spent %v, %v) once that create's held send went on (it answered %v); want unspent: the create landed after its request answered, so the retry of that proof is refused as a replay", again, err, sent)
 	}
@@ -69,7 +69,8 @@ func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t 
 	release := sync.OnceFunc(func() { close(gate.release) })
 	t.Cleanup(release)
 	fake := clocktest.New(time.Now())
-	held := spentProofs{kv: bus.NewKeyValue(gatedProofLegacy{KeyValue: kv.Legacy(), gate: gate}, gatedProofJS{KeyValue: kv.WatchHandle(), gate: gate}, kv.Streams()), clock: fake}
+	held := newSpentProofs(bus.NewKeyValue(gatedProofLegacy{KeyValue: kv.Legacy(), gate: gate}, gatedProofJS{KeyValue: kv.WatchHandle(), gate: gate}, kv.Streams()))
+	held.clock = fake
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-whose-proof-create-is-not-answered"
