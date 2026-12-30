@@ -1729,14 +1729,16 @@ interface ReadStub<Answer> {
 async function landHeld<Answer>(
   read: ReadStub<Answer>,
   queryKey: QueryKey,
-  land: () => void
+  land: () => void,
+  rereads = 1
 ): Promise<(answer: Answer) => void> {
   const made = read.mock.calls.length;
   const reread = Promise.withResolvers<Answer>();
   read.mockImplementation(() => heldRead(queryKey, reread.promise));
   land();
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(made + 1));
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(made + rereads));
   await settleReads();
+  expect(read).toHaveBeenCalledTimes(made + rereads);
   return reread.resolve;
 }
 
@@ -3666,8 +3668,11 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       expectRefusedHoldingFocus(answer);
 
       focus.start();
-      const answerReread = await landHeld(reads.read, ["ask-thread", ask.id], () =>
-        answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
+      const answerReread = await landHeld(
+        reads.read,
+        ["ask-thread", ask.id],
+        () => answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" })),
+        2
       );
       expect(answer.isConnected).toBe(true);
       expect((await radioOf(scope, "Ship")).checked).toBe(true);
