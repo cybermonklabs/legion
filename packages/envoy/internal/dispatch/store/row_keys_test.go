@@ -183,7 +183,7 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	defer copier.Rollback(ctx)
 	copied := make(chan error, 1)
 	go func() {
-		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]any{"repo": "org/repo"}), copier.Commit(ctx))
+		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]string{"repo": "org/repo"}), copier.Commit(ctx))
 	}()
 	copierPID := copier.Conn().PgConn().PID()
 	testwait.Eventually(t, "the copy to wait for the row that the fill holds", func() bool {
@@ -206,17 +206,16 @@ func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
 	t.Parallel()
 	for _, input := range []struct {
 		parent string
-		row    map[string]any
+		row    map[string]string
 	}{
-		{parent: `repo_projects; drop table projects`, row: map[string]any{"repo": "org/repo"}},
-		{parent: "absent_relation", row: map[string]any{"id": "missing"}},
-		{parent: "key_fills", row: map[string]any{"table_name": "issues"}},
-		{parent: "people", row: map[string]any{"login": "carol"}},
-		{parent: "graph_edges", row: map[string]any{"from_id": "x"}},
-		{parent: "meaning_vectors_default", row: map[string]any{"project_key": "ALPHA"}},
+		{parent: `repo_projects; drop table projects`, row: map[string]string{"repo": "org/repo"}},
+		{parent: "absent_relation", row: map[string]string{"id": "missing"}},
+		{parent: "key_fills", row: map[string]string{"table_name": "issues"}},
+		{parent: "people", row: map[string]string{"login": "carol"}},
+		{parent: "graph_edges", row: map[string]string{"from_id": "x"}},
+		{parent: "meaning_vectors_default", row: map[string]string{"project_key": "ALPHA"}},
 		{parent: "request_keys"},
 		{parent: "repo_projects"},
-		{parent: "repo_projects", row: map[string]any{"repo": func() {}}},
 	} {
 		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
 			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
