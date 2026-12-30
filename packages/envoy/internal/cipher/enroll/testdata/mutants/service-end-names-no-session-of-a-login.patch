@@ -1,0 +1,15 @@
+# service-end-names-no-session-of-a-login: the answer does not say how many sessions run under a retired login.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/the_login_of_a_pod_and_not_what_it_started
+# must fail: TestWhatAnEndEnds/each_login_of_an_account
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -201,7 +201,7 @@
+ func (s *Service) inspectEnd(ctx context.Context, tx pgx.Tx, end serviceends.End, account string, met *Inspection) error {
+ 	for i := range met.Logins {
+ 		if err := tx.QueryRow(ctx, `select count(*) from enrollments where launcher_credential_id = $1 and revoked_at is null
+-			and enrollment_lease_live(lease_expires_at)`, met.Logins[i].ID).Scan(&met.Logins[i].Sessions); err != nil {
++			and enrollment_lease_live(lease_expires_at)`, met.Logins[i].ID).Scan(new(int64)); err != nil {
+ 			return err
+ 		}
+ 	}

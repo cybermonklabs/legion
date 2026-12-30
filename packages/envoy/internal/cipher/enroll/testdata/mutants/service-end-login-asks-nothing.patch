@@ -1,0 +1,18 @@
+# service-end-login-asks-nothing: a pod or a machine logs in after its end.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_pods_login
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_pods_login
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_machines_login
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_machines_login
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -242,9 +242,6 @@
+ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenLogin) (uuid.UUID, error) {
+ 	from := s.loginOrigin(&login.Subject, login.PodUID, time.Time{})
+ 	from.Issued = login.Issued
+-	if err := serviceends.Admit(ctx, tx, from); err != nil {
+-		return uuid.Nil, err
+-	}
+ 	var operator *string
+ 	if login.Operator != "" {
+ 		operator = new(record.CanonicalLogin(login.Operator))
