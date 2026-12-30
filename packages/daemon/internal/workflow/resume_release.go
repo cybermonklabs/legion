@@ -7,8 +7,48 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	var keys []record.RoleRunKey
+	roots := make(map[claim.Token]record.Issue)
+	for _, root := range owners.issues {
+		if _, runs := owners.running[root.Key]; !runs || root.Project != e.cfg.Project || !record.InWorkflow(root) ||
+			!record.HeldFor(root, record.HoldTaskStopped) || root.Hold.From != phase.Accepting {
+			continue
+		}
+		token, err := record.OwnerClaim(root)
+		if err != nil {
+			return err
+		}
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(token) {
+			continue
+		}
+		roots[token] = root
+		keys = append(keys, record.RunKey(token, root, claim.RoleArchitect))
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	runs, err := e.store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		run := runs[key.Token()]
+		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() || run.StartQueued() {
+			continue
+		}
+		root := roots[key.Token()]
+		start := record.ReleaseStoppedStart(root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect))
+		if err := e.enqueue(ctx, tx, root.Key, start); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 type OutOfWorkflowStart struct {
 	Look      *record.ProductionCheck

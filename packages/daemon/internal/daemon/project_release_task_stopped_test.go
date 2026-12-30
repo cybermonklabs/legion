@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -152,8 +153,9 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		t.Fatalf("seed %s at the owner acceptance: %v", issue.Key, err)
 	}
 	openTree(t, rig.pool, "LEGION", issue.Tree)
-	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	cfg := config.Config{Project: "LEGION", AdmissionCap: 2}
+	engine, admission, handlers := composeWorkflow(rig.records, cfg, workflow.Config{Project: cfg.Project,
+		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, workflowtest.Core, rig.clock.Now, quietLogger())
 	const task = "default"
 	stop := intake.TaskStopped{Issue: issue.Key, Task: task, By: architect.Token, Generation: issue.Generation}
 	if result, err := intake.ApplyFact(ctx, rig.pool, "test", "stop", stop, engine); err != nil || result.Refusal != nil {
@@ -203,18 +205,74 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
 		t.Fatalf("store the architect's claim as the release left it: %v", err)
 	}
-	if result, err := intake.ApplyFact(ctx, rig.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || result.Refusal != nil {
-		t.Fatalf("the boot = %+v, %v; want it taken", result.Refusal, err)
+	control := issue
+	control.Key, control.Tree, control.Phase = "LEGION-209", "LEGION-209", phase.Admitted
+	controlToken := mustClaimToken(t, control.Key, claim.RoleArchitect)
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, rig.records, control, control.Phase); err != nil {
+			return err
+		}
+		if err := rig.records.PutSlot(ctx, tx, record.Slot{Issue: control.Key, Index: 1, AdmittedAt: rig.clock.Now()}); err != nil {
+			return err
+		}
+		return rig.records.PutPhase(ctx, tx, record.PhaseRow{Issue: control.Key, Role: claim.RoleArchitect,
+			Claim: controlToken, Entry: 2, EntryTask: "Take up the admitted root.", EntryRaisedAt: rig.clock.Now()})
+	}); err != nil {
+		t.Fatalf("seed the admitted root whose architect is owed an entry: %v", err)
 	}
-	var starts []record.SuperviseRequest
-	for _, start := range startRequestsOf(t, rig.pool, issue.Key) {
-		if of, err := start.ClaimOf("legion", issue.Key); err == nil && of == architect.Token {
-			starts = append(starts, start)
+	openTree(t, rig.pool, cfg.Project, control.Tree)
+	for _, key := range []string{issue.Key, control.Key} {
+		if before := startRequestsOf(t, rig.pool, key); len(before) != 0 {
+			t.Fatalf("%s has a start before boot: %+v", key, before)
 		}
 	}
-	if len(starts) != 1 || !starts[0].RuleResume {
-		t.Fatalf("the boot's starts of the architect = %+v, want one, resumed by rule: no stopped task leaves the architect to its restart", starts)
+	listed := []dispatch.IssueSummary{
+		{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank, HandedOver: true,
+			Labels: []string{"legion"}, ResolvedRepo: issue.Repo, LastSeq: 1},
+		{Key: control.Key, Title: control.Title, Status: control.Status, Rank: control.Rank, HandedOver: true,
+			Labels: []string{"legion"}, ResolvedRepo: control.Repo, LastSeq: 1},
 	}
+	boot := &workflowRuntime{pool: rig.pool, records: rig.records, bootStore: rig.st, dispatchProject: cfg.Project,
+		engine: engine, admission: admission, handlers: handlers, log: quietLogger(), gatedSteps: engine.GatedSteps(),
+		dispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: listed},
+		caughtUp: map[string]struct{}{caughtUpKey(control): {}}}
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		for _, item := range listed {
+			if item.Key == key {
+				return dispatch.WorkflowSnapshot{Issue: key, Project: cfg.Project, Revision: item.LastSeq,
+					Status: item.Status, Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+			}
+		}
+		t.Errorf("native admission unexpectedly read %s", key)
+		return dispatch.WorkflowSnapshot{}, nil
+	}, func(string) {})
+	if err := boot.reconcileTaskAdmissionAtBoot(ctx); err != nil {
+		t.Fatalf("native startup admission: %v", err)
+	}
+	for _, id := range []int64{1, 2} {
+		if err := boot.booted(ctx, id); err != nil {
+			t.Fatalf("boot %d: %v", id, err)
+		}
+	}
+	if err := boot.repairOwnersAcceptances(ctx); err != nil {
+		t.Fatalf("repair owner acceptances: %v", err)
+	}
+	controlStarts := startRequestsOf(t, rig.pool, control.Key)
+	if len(controlStarts) != 1 || controlStarts[0].Entry != 2 {
+		t.Fatalf("boot queued %+v for %s, want one start at entry 2", controlStarts, controlToken)
+	}
+	if of, err := controlStarts[0].ClaimOf(architect.Project, control.Key); err != nil || of != controlToken {
+		t.Fatalf("the admitted root's start resolves to %s, %v, want %s", of, err, controlToken)
+	}
+	t.Logf("boot queued one start for %s at entry 2", controlToken)
+	starts := startRequestsOf(t, rig.pool, issue.Key)
+	if len(starts) != 1 || !starts[0].RuleResume {
+		t.Fatalf("boot queued %+v for release-stopped %s held from acceptance, want one start resumed by rule", starts, architect.Token)
+	}
+	if of, err := starts[0].ClaimOf(architect.Project, issue.Key); err != nil || of != architect.Token {
+		t.Fatalf("the accepting root's start resolves to %s, %v, want %s", of, err, architect.Token)
+	}
+	t.Logf("boot queued one start for release-stopped %s held from acceptance", architect.Token)
 
 	topic := notify.RoleTopicPrefix + string(architect.Token)
 	rig.publisher.setAbsent(topic)
