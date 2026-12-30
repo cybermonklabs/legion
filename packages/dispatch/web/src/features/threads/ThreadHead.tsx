@@ -157,7 +157,7 @@ export function ThreadHead({
                     issueKey: issue.key,
                     priority: shownPriority,
                   },
-            word: ask === undefined ? undefined : askUrgency(ask.urgency),
+            word: ask?.state === "open" ? askUrgency(ask.urgency) : undefined,
           },
         }}
       />
