@@ -1275,11 +1275,11 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 	if b.events[key] == nil {
 		b.events[key] = map[int64]json.RawMessage{}
 	}
-	if _, fed := b.fed[key]; fed {
+	if b.numberedIssueHistoryLocked(key) {
 		seq := liveEventSeq(b.t, key, event)
 		for held, stored := range b.events[key] {
 			if held != id && liveEventSeq(b.t, key, stored) == seq {
-				b.t.Errorf("the fed log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
+				b.t.Errorf("the numbered log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
 			}
 		}
 	}
@@ -1502,8 +1502,12 @@ func (b *liveDispatch) reviewsOf(artifact string) string {
 func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.numberedIssueHistoryLocked(key)
+}
+
+func (b *liveDispatch) numberedIssueHistoryLocked(key string) bool {
 	_, fed := b.fed[key]
-	return fed || b.numberedHistory
+	return key != "" && (fed || b.numberedHistory)
 }
 
 func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWriter) {

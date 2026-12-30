@@ -335,7 +335,7 @@ func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, lifecycleFact *intake.DispatchIssue) error {
+func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, lifecycleFact *intake.DispatchIssue, readEvent taskIssueEventRead) error {
 	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
@@ -343,7 +343,7 @@ func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot di
 	if lifecycleFact != nil {
 		issue = *lifecycleFact
 	} else {
-		fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+		fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 		if err != nil {
 			return err
 		}
@@ -394,7 +394,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
 	}
-	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
+	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
