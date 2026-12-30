@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,7 @@ func newLegacyPollingState(t *testing.T, database *store.Store) (s *startupState
 			GitHubAPIBase:           github.URL,
 			VerdictAppID:            ciReconcileVerdictApp,
 		},
+		log: &switchedLines{direct: os.Stderr},
 	}, natsURL
 }
 

@@ -12,6 +12,7 @@ go_test(
         "advances_relation_test.go",
         "agents_known_mention_test.go",
         "channel_readers_test.go",
+        "ci_reconcile_history_owner_test.go",
         "ci_reconcile_passes_test.go",
         "closed_settlement_hooks_test.go",
         "closed_settlement_reopen_approval_hooks_test.go",
