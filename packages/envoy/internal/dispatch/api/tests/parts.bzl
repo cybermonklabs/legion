@@ -169,6 +169,11 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "board_visibility_test": _part(
+        ["board_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,

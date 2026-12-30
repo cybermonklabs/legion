@@ -671,6 +671,8 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 
 var ServedAtForTest = servedAt
 
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
+
 var ServerActingPersonForTest = (*server).ActingPerson
 
 var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
