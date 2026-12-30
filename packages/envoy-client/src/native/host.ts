@@ -13,15 +13,20 @@ interface CopyItem {
   readonly envelope: Envelope;
 }
 
+interface UnreadableItem {
+  readonly kind: "unreadable";
+  readonly mail: RoleMailCopy;
+}
+
 interface GapItem {
   readonly kind: "gap";
   readonly at: number;
 }
 
-export type RoleItem = CopyItem | GapItem;
+export type RoleItem = CopyItem | UnreadableItem | GapItem;
 
-type GapWord = "handled" | "handled-before" | "not-now";
-export type HostWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
+type SavedWord = "handled" | "handled-before" | "not-now";
+export type HostWord = SavedWord | "never" | { readonly never: AgentInputRefusalCase };
 
 export type HoldNotice =
   | { readonly kind: "held" }
@@ -32,7 +37,6 @@ export type HoldNotice =
 export type RoleNotice =
   | HoldNotice
   | { readonly kind: "newer"; readonly mail: RoleMailCopy; readonly format: number }
-  | { readonly kind: "unreadable"; readonly copy: string }
   | { readonly kind: "silent"; readonly since: number }
   | { readonly kind: "answers" };
 
@@ -41,9 +45,16 @@ export interface RoleName {
   readonly project: string;
 }
 
+/** A message that cannot be read comes without its content, and is refused only after the host has
+ *  saved its word on it: a program that ends in between gets it again. */
 export type RoleGiven = { readonly role: RoleName } & (
   | (CopyItem & { readonly answer: (word: HostWord) => void })
-  | (GapItem & { readonly answer: (word: GapWord) => void })
+  | {
+      readonly kind: "unreadable";
+      readonly copy: string;
+      readonly answer: (word: SavedWord) => void;
+    }
+  | (GapItem & { readonly answer: (word: SavedWord) => void })
 );
 
 export type SessionNotice =

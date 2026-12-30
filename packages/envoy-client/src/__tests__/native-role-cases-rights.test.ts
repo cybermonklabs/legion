@@ -128,6 +128,31 @@ describe("rights", () => {
     }
   });
 
+  test("A2, 2: each claim is answered held and each page claim_again for ten minutes, and the line names a page", async () => {
+    const bench = newBench();
+    let isPage = false;
+    bench.service.instead = (verb) =>
+      verb === "catchup" && !isPage
+        ? encodeRoleCatchupAnswer({ result: "claim_again" })
+        : undefined;
+    bench.start();
+    await bench.run(MINUTE);
+    bench.service.store("m1", { push: false });
+    await bench.run(9 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer held", "reviewer silent"]);
+    const line = `role reviewer of ACME( \\(epoch \\d+\\))?`;
+    const waited = "a page of its mail since \\S+";
+    expect(bench.logged).toEqual([
+      expect.stringMatching(new RegExp(`^error: ${line} waits for ${waited}$`)),
+    ]);
+    isPage = true;
+    await bench.run(2 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer answers", "m1, maybe again"]);
+    expect(bench.logged.slice(1)).toEqual([
+      expect.stringMatching(new RegExp(`^info: ${line} moves again. It waited for ${waited}$`)),
+    ]);
+  });
+
   test("A3: new rights reread buffered mail and keep open calls and receipts", async () => {
     const bench = await heldWithOpen(...Array.from({ length: 16 }, (_, i) => `m${i + 1}`));
     const epoch = epochOf(bench);
