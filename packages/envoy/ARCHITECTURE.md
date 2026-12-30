@@ -608,6 +608,25 @@ The three share one module, which pins their dependency versions, and one image;
   Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
   No handler calls one yet.
 
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  Its reader must see every project whose issues claim a pull request that the row is about.
+  Where no own word of the pull request names an issue, or those words are not read yet, the reader must also be a full member to whom the repository is not closed.
+  A repository is closed to a reader when a project that they cannot see names it and no project that they see holds it as its default repository, a source or an issue's repository.
+  The closed repositories come from the live links, read as the owner once for each statement, so a changed link needs no rewrite of the rows.
+  Each row stores its target projects and two flags of the rule; a null flag means that the row is not filled, and full members alone read it.
+  A viewer given as SQL expressions brings its own two repository lists, and the renderer refuses one without them: the functions that read the transaction's settings answer an empty list there, which would admit a hidden row.
+
+- A limited member who is signed in by a credential of their own also reads the shared lens catalogue: its live entries, the live sources that those entries name now, their present values and their present `constrained_by` relations.
+  Each such row belongs to the deployment and repeats nothing of a project, a person or a session, and a row without keys counts as none of these.
+  This gives no write of a catalogue row.
+  A relation that the member may read or write otherwise can end at an entry or a source of the catalogue; its own home, author, other targets and copied content keep their conditions.
+  An entry that an operator adds takes the same rule at once.
+
+- `dispatch_issue_inherited_values` runs as the owner and gives a request the inherited values of an issue that it sees.
+  It names a strategic priority only where the policy on `priority_nodes` shows it, and a source that the reader cannot see not at all.
+  The kept counts of open asks stay private to the owner: a request gets a count only where it may read every source of it (`refs/kept_counts.go`).
+  The graph view asks whether an endpoint exists through a function that runs as its caller, and only the role of a request gets an answer from the function behind it.
+
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   Complete pull-request attribution reads use `OwnerAttributesPullRequests`; storing a head and its dependent events requires the separate `OwnerStoresPullRequestHeads`.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.

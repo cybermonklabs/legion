@@ -1081,6 +1081,7 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+The step `decision_link_signers` gives no key: it signs the link from a decision to the agent that made it with that agent, where somebody else signed it, and the stamp of `graph_tuples` takes the agent's project from the signer.
 A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
 
 `key_fill_control` holds one row: `paused` says whether that job may run, `duty` and `wal_bytes_per_second` give its pace, and `watched_until` says how long somebody watches it.

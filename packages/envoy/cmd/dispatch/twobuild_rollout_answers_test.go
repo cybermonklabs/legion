@@ -28,7 +28,7 @@ import (
 const (
 	rolloutOwnersStep  = 20261229080403
 	rolloutStepBefore  = 1
-	rolloutCloses      = 20261230221046 // takes the rights on rolloutClosedTable
+	rolloutCloses      = 20261230221047 // takes the rights on rolloutClosedTable
 	rolloutClosedTable = "backlink_pending"
 	rolloutOwnerRole   = "the tables' owner"
 	rolloutOutsider    = "bob@example.com"

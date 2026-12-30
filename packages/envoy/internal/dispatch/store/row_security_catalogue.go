@@ -194,7 +194,7 @@ func SharedCatalogueMigrations() ([]RowSecurityMigration, error) {
 			fmt.Fprintf(&down, "drop policy %s on %s;\n", policy.Name, relation)
 		}
 		migrations = append(migrations, RowSecurityMigration{
-			Name: fmt.Sprintf("202612290812%02d_shared_catalogue_%s", index, table), Up: up.String(), Down: down.String(),
+			Name: fmt.Sprintf("202612302212%02d_shared_catalogue_%s", index, table), Up: up.String(), Down: down.String(),
 		})
 	}
 	return migrations, nil
