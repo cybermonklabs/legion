@@ -212,7 +212,7 @@ func directiveValueNamesIDs(attribute pmdoc.BlockAttributeSchema) bool {
 }
 
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
-	clauses := []string{`n.visibility = 'author'`}
+	clauses := []string{}
 	if hasProjectKey {
 		clauses = append(clauses, `n.project_key = any($1::text[])`)
 	}
