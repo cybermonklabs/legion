@@ -619,6 +619,7 @@ type AirlockConnection struct {
 	Operator         string
 	RequirePodProof  bool
 	LegacyOwnerUntil time.Time
+	ProvedPod        podperson.ProvedPod
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -825,7 +826,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
-	conn.RequirePodProof, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+	conn.RequirePodProof, conn.LegacyOwnerUntil, conn.ProvedPod, err = m.verifyRecipientPod(ctx, enr, AirlockPodToken(ctx))
 	if err != nil {
 		return AirlockConnection{}, err
 	}

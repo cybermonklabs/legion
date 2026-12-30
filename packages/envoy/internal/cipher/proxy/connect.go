@@ -190,7 +190,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		},
 	})
 	connection := net.Conn(decrypted)
-	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, podToken: podToken, caller: user, grant: grant, cut: cut})
+	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, podToken: podToken, pod: grant.ProvedPod, caller: user, grant: grant, cut: cut})
 	s.track(connection)
 	if !s.innerLn.hand(connection) {
 		// The drain closed the listener between the hijack and here.

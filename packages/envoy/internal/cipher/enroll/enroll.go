@@ -1264,41 +1264,56 @@ func (s *Service) readManagedBinding(ctx context.Context, enrollmentID string) (
 
 // VerifyRecipient rechecks the worker and launch on a credential delivery under a proved enrollment.
 func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token string) (bool, error) {
-	binding, err := s.readManagedBinding(ctx, enrollmentID)
-	if err != nil || binding.recipient == nil {
-		return false, err
-	}
-	if token == "" {
-		return true, podperson.ErrManagedPodProofRequired
-	}
-	claims, err := s.verifyPodToken(ctx, token)
-	if errors.Is(err, ErrPodTokenExpired) && podperson.EstablishedConnection(ctx) {
-		return true, s.checkBoundRecipient(ctx, binding)
-	}
-	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		return true, err
-	}
-	if err != nil {
-		return true, podperson.ErrManagedPodUnverified
-	}
-	_, err = s.checkManagedRecipient(ctx, token, claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient)
-	if errors.Is(err, podperson.ErrPodGone) {
-		return true, podperson.ErrManagedPodUnverified
-	}
-	return true, err
+	_, managed, err := s.VerifyRecipientPod(ctx, enrollmentID, token)
+	return managed, err
 }
 
-func (s *Service) checkBoundRecipient(ctx context.Context, binding managedBinding) error {
-	claims := identity.PodClaims{Subject: loginOperator(binding.subject), PodUID: binding.uid, Issuer: s.issuerName(binding.issuer)}
-	if !s.matchesManagedRecipient(claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient) {
+// VerifyRecipientPod is VerifyRecipient that also answers the Pod a live token proved.
+func (s *Service) VerifyRecipientPod(ctx context.Context, enrollmentID, token string) (podperson.ProvedPod, bool, error) {
+	binding, err := s.readManagedBinding(ctx, enrollmentID)
+	if err != nil || binding.recipient == nil {
+		return podperson.ProvedPod{}, false, err
+	}
+	if token == "" {
+		return podperson.ProvedPod{}, true, podperson.ErrManagedPodProofRequired
+	}
+	claims, err := s.verifyPodToken(ctx, token)
+	if proved, established := podperson.ProvedPodOf(ctx); established && errors.Is(err, ErrPodTokenExpired) {
+		return podperson.ProvedPod{}, true, s.checkBoundRecipient(ctx, binding, proved)
+	}
+	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		return podperson.ProvedPod{}, true, err
+	}
+	if err != nil {
+		return podperson.ProvedPod{}, true, podperson.ErrManagedPodUnverified
+	}
+	_, err = s.checkManagedRecipient(ctx, token, claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient)
+	switch {
+	case errors.Is(err, podperson.ErrPodGone):
+		return podperson.ProvedPod{}, true, podperson.ErrManagedPodUnverified
+	case err != nil:
+		return podperson.ProvedPod{}, true, err
+	}
+	return s.provedPod(binding), true, nil
+}
+
+func (s *Service) provedPod(binding managedBinding) podperson.ProvedPod {
+	return podperson.ProvedPod{
+		Issuer: s.issuerName(binding.issuer), Subject: loginOperator(binding.subject),
+		Namespace: binding.recipient.Namespace, Name: binding.recipient.Pod, UID: binding.uid,
+	}
+}
+
+func (s *Service) checkBoundRecipient(ctx context.Context, binding managedBinding, proved podperson.ProvedPod) error {
+	claims := identity.PodClaims{Subject: proved.Subject, PodUID: proved.UID, Issuer: proved.Issuer}
+	if !s.matchesManagedRecipient(claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient) ||
+		proved != s.provedPod(binding) {
 		return podperson.ErrManagedPodUnverified
 	}
 	current, err := s.Persons.BoundManagedRecipient(ctx, claims, binding.recipient)
 	switch {
-	case errors.Is(err, podperson.ErrPodGone):
-		return podperson.ErrManagedPodUnverified
 	case err != nil:
-		return err
+		return fmt.Errorf("%w (%v)", podperson.ErrManagedPodUnverified, err)
 	case !sameRecipient(current, binding.recipient):
 		return podperson.ErrManagedPodUnverified
 	}

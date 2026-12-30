@@ -204,7 +204,11 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podTo
 	}
 	g, ok := w.watches[key]
 	if !ok {
-		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(podperson.WithEstablishedConnection(context.Background()), podToken))
+		watch := context.Background()
+		if podToken != "" {
+			watch = podperson.WithProvedPod(watch, call.info.pod)
+		}
+		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(watch, podToken))
 		g = &grantWatch{
 			key:         key,
 			placeholder: placeholder,
