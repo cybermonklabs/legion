@@ -74,6 +74,7 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
+	presence                     *presenceWriter
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -897,15 +898,16 @@ func main() {
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
+	presenceWrites := newPresenceWrites(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic fan-outs skipped for a session past the live window; the message is stored for the session either way")
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
-	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit with the Envoy-Origin-Subject header it may not lose")
+	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Outcomes for Legion project take receipts after the holder's session answers done. Covers eligible forwards of role messages sent under the proved daemon's own session and the first live forward of its kept anonymous role message with a reserved outbox key. Results are stored, refused, or not_stored at the frame's twentieth delivery.")
-	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit with the Envoy-Origin-Subject header it may not lose; by result: stored, or refused for good and not sent again")
+	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
@@ -945,6 +947,7 @@ func main() {
 		mux.Handle(hook.path, webhookGate)
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
+	rolePassStands := newRolePassGauge(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
@@ -1336,7 +1339,7 @@ func main() {
 	var sockets *relaySockets
 	if edge != nil {
 		socketsClient := openStartConnection(logger, start, "relay socket connection failed; retrying", "relay socket connection failed", relaySocketsRefusedLine, func() (*bus.Client, error) {
-			return connectRelaySockets(cfg, edge, start.options())
+			return connectRelaySockets(cfg, edge, start)
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 		sockets.records = records
@@ -1449,6 +1452,7 @@ func main() {
 		relaySockets:         sockets,
 		repositories:         repositories,
 		privateProjects:      private,
+		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
 		registrationBudget:   storeRequestWait(),
 
@@ -1485,6 +1489,7 @@ func main() {
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
@@ -1614,6 +1619,7 @@ type listenerParts struct {
 	profile     *http.Server
 	client      *bus.Client
 	lane        roleLane
+	rolePass    *rolePass
 	delivery    *sessionDelivery
 	relays      *sessionRelays
 	sockets     *relaySockets
@@ -1667,6 +1673,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if loops.stop != nil {
 		loops.stop()
 	}
+	parts.rolePass.drain()
 	parts.rewrites.stopping()
 	if parts.stopWakes != nil {
 		parts.stopWakes()
@@ -1688,6 +1695,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	shutdownErr := parts.server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
+	}
+	if !parts.rolePass.await(shutdownCtx) {
+		logger.Warn("role sends handed over still running at shutdown")
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)

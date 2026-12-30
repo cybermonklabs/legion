@@ -187,6 +187,8 @@ go_library(
         "role_keep_sweep.go",
         "role_lane.go",
         "role_lane_refusal.go",
+        "role_pass.go",
+        "role_pass_send.go",
         "role_takeover.go",
         "send_role.go",
         "sender_limit.go",
@@ -194,6 +196,7 @@ go_library(
         "session_consumer_sweep.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_presence.go",
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
@@ -255,6 +258,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
+        "//packages/envoy/presence",
         "//packages/envoy/roleholder",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
@@ -830,6 +834,7 @@ go_test(
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
         "copy_on_dispatch_form_test.go",
+        "copy_outgrows_limit_test.go",
         "copy_scope_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
@@ -1240,6 +1245,7 @@ go_test(
         "role_handover_pending_counter_test.go",
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
+        "role_holder_unread_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -1273,6 +1279,10 @@ go_test(
         "role_late_forward_unread_test.go",
         "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
+        "role_pass_dispatch_test.go",
+        "role_pass_rig_test.go",
+        "role_pass_start_test.go",
+        "role_pass_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
         "role_renewal_set_test.go",
@@ -1343,6 +1353,8 @@ go_test(
         "session_fresh_malformed_test.go",
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
+        "session_presence_rig_test.go",
+        "session_presence_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",
@@ -1532,6 +1544,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
@@ -1644,6 +1657,17 @@ go_tagged_test(
     tags = [],
 )
 
+# A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
+_MULTIPROCESS_ALONE = [
+    "connections",
+    "kill_delivery",
+    "roll_topic_delivery",
+    "roll_topic_writes",
+    "short_drop",
+    "stop_order",
+    "stop_with_frames",
+]
+
 # keep
 go_test_part(
     name = "listener_multiprocess_state_test",
@@ -1689,6 +1713,7 @@ go_test_part(
         ],
         deadline = 60,
         shared = True,
+        tags = ["x86_64"] + (["exclusive-if-local"] if group in _MULTIPROCESS_ALONE else ["cpu:2"]),
     )
     for group, cases in [
         (

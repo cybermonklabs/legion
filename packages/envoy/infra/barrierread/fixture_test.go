@@ -198,8 +198,7 @@ func kubeconfig(server string) string {
 	return fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %s}\nusers:\n- name: example\n  user: {token: example-token}\n", server)
 }
 
-// hubLevel is the login level that a caller of a read who names nothing needs.
-const hubLevel = 2
+const hubLevel = 3
 
 func levelReading() census.Reading {
 	r := census.Reading{Hub: census.Hub{Namespace: "example-hub", StatefulSet: hubStatefulSet, UID: "example-uid", Generation: 2}, StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000"}

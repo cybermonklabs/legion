@@ -2,11 +2,13 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/natsgrant"
@@ -168,6 +170,10 @@ func earlyFamilyName(label string) string {
 		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
 	case "BrokerWake":
 		return "kind:broker-wake"
+	case "RoleStorage":
+		return "kind:role-storage"
+	case "CatchupStore":
+		return "kind:catchup-store"
 	}
 	return name
 }
@@ -237,7 +243,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
 		exported := earlyFamilyBuilder(t, name)
-		if _, listener := listeners[name]; listener || name == "Host" || name == "Edge" {
+		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:catchup-store"}, name) {
 			requireEarlyFamilyDenies(t, name, grant, exported)
 			continue
 		}
@@ -249,8 +255,8 @@ func TestEarlyFamilyGrants(t *testing.T) {
 
 func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant.Permissions) {
 	t.Helper()
-	require.Equal(t, built.PublishDeny, denied.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
-	added := 0
+	require.True(t, slices.Equal(built.PublishDeny, denied.PublishDeny[:len(built.PublishDeny)]), "%s keeps its own denies: %q", name, denied.PublishDeny)
+	added := make(map[string]bool)
 	for _, row := range earlyFamilyRows() {
 		count := 0
 		for _, deny := range denied.PublishDeny {
@@ -259,7 +265,11 @@ func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant
 			}
 		}
 		want := 1
-		if slices.Contains(row.writers, name) {
+		covered := slices.ContainsFunc(slices.Concat(built.PublishDeny, slices.Collect(maps.Keys(added))), func(deny string) bool {
+			return natsserver.SubjectMatchesFilter(row.deny, deny)
+		})
+		reached := slices.ContainsFunc(built.Publish, func(allow string) bool { return natsserver.SubjectsCollide(allow, row.deny) })
+		if slices.Contains(row.writers, name) || covered || !reached {
 			want = 0
 		}
 		if slices.Contains(built.PublishDeny, row.deny) {
@@ -269,10 +279,10 @@ func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant
 			require.Equal(t, want, count, "%s's deny of %s", name, row.deny)
 		})
 		if want == 1 && !slices.Contains(built.PublishDeny, row.deny) {
-			added++
+			added[row.deny] = true
 		}
 	}
-	require.Len(t, denied.PublishDeny, len(built.PublishDeny)+added, "%s", name)
+	require.Len(t, denied.PublishDeny, len(built.PublishDeny)+len(added), "%s", name)
 	unheard := slices.Clone(built.SubscribeDeny)
 	if slices.Contains(built.Subscribe, "notifications.>") {
 		unheard = append(unheard, "notifications.envoy.list.>")
@@ -307,19 +317,20 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-wake)",
-		"DaemonGenerationGrant(legion-go-FIXTURE-wake-project)", "DaemonGenerationGrant(legion-go-fixture-answers)",
+		"DaemonGenerationGrant(legion-go-fixture-answers)",
 		"Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
-		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
+		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
@@ -339,12 +350,17 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 
 	require.ElementsMatch(t, earlyFamilyCaptures(), natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), builders))
-	for _, narrow := range []struct{ deny, narrower string }{
-		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.*"},
-		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"},
-		{"notifications.envoy.notice.>", "notifications.envoy.notice._.*"},
+	for _, narrow := range []struct {
+		deny, narrower string
+		open           []string
+	}{
+		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.*", []string{"notifications.envoy.ownerwake.>"}},
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>", []string{
+			"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.hold.barrier",
+		}},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice._.*", []string{"notifications.envoy.notice.>"}},
 	} {
-		wantDenied := slices.DeleteFunc(earlyFamilyCaptures(), func(capture string) bool { return capture == narrow.deny })
+		wantDenied := slices.DeleteFunc(earlyFamilyCaptures(), func(capture string) bool { return slices.Contains(narrow.open, capture) })
 		require.ElementsMatch(t, wantDenied, natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), narrowedBuilders(narrow.deny, narrow.narrower)))
 	}
 

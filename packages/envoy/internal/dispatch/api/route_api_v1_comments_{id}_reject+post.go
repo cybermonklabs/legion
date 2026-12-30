@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -24,5 +25,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
-	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.ShapedComment{}, Request: core.ActorInput{}, OptionalRequest: true},
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: core.ActorInput{}, OptionalRequest: true},
 })

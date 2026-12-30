@@ -22,7 +22,7 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	subjects := map[string][]string{
-		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
+		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1"},
 		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":                         {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
@@ -71,7 +71,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope"},
 		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},
 		"notifications.envoy.mailbox.session.>":                {"notifications.envoy.mailbox.session.example.ses_a"},
-		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.0.example"},
+		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.hold.barrier"},
 		"$KV.envoy_waiting_items.>":                            {"$KV.envoy_waiting_items.example"},
 		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
 		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.readiness"},
@@ -202,6 +202,11 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantDispatch))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
+	inboxes := map[string]string{
+		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
+		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
+		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
 	for _, builder := range natsgrant.Builders() {
@@ -210,6 +215,13 @@ func TestEarlyFamilyServer(t *testing.T) {
 	}
 	server := testnats.StartGranted(t, users...)
 	admin := testnats.Connect(t, server.AdminURL)
+	connected := func(name string) (*nats.Conn, <-chan error) {
+		var options []nats.Option
+		if inbox := inboxes[name]; inbox != "" {
+			options = append(options, nats.CustomInboxPrefix(inbox))
+		}
+		return intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
+	}
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
@@ -230,8 +242,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		require.Equal(t, name, string(last.Data), "%s", subject)
 	}
 
-	for _, name := range six {
-		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
+	refused := func(name string, conn *nats.Conn, errs <-chan error) {
 		for _, row := range earlyFamilyRows() {
 			if slices.Contains(row.writers, name) {
 				continue
@@ -241,6 +252,14 @@ func TestEarlyFamilyServer(t *testing.T) {
 				require.False(t, stored(subject), "%s's %s is stored", name, subject)
 			}
 		}
+	}
+	for _, name := range six {
+		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
+		refused(name, conn, errs)
+	}
+	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore} {
+		conn, errs := connected("kind:" + kind)
+		refused("kind:"+kind, conn, errs)
 	}
 	writer, writerErrs := intakeSeedConnection(t, server.URL(), seeds["writer"])
 	for _, row := range earlyFamilyRows() {
@@ -283,19 +302,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 				require.False(t, reaches, "%s, a writer of %s, is allowed it and no sample subject is both", name, row.capture)
 				continue
 			}
-			var options []nats.Option
-			if strings.HasPrefix(name, "Operator") {
-				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
-			} else if name == "kind:"+natsgrant.KindBrokerWake {
-				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
-			}
-			if name == "WithinProjects(Daemon)" {
-				options = append(options, nats.CustomInboxPrefix(natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon")))
-			}
-			if name == "Edge" {
-				options = append(options, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("fixture")))
-			}
-			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
+			conn, errs := connected(name)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
 		}
@@ -306,11 +313,19 @@ func TestEarlyFamilyServer(t *testing.T) {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
-	for name, held := range map[string][]string{
-		"Operator(held)": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
+	for name, written := range map[string][]string{
+		"Operator(held)": {
+			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
+			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
+		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
+		"kind:" + natsgrant.KindRoleStorage: {
+			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
+			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.example",
+		},
 	} {
-		for _, subject := range held {
+		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}

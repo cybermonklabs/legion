@@ -69,8 +69,7 @@ func (f fakeReleases) Compare(context.Context, string, string) (barrierread.Comp
 }
 func (fakeReleases) TagCommit(context.Context, string) (string, error) { return readCommit, nil }
 
-// readLevel is the login level that a read needs whose caller names nothing.
-const readLevel = 2
+const readLevel = 3
 
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()

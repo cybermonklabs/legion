@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An envelope may carry the source `program`, under which a program of the deployment publishes on the topics under `notifications.team.program.`. A reader that does not know the source refuses the message, so every reader takes this release before the first program publishes.
+  The shared table of sources, now at version 7, takes `program` on those topics alone, and takes no other source there. A program's dedupe key counts only for its own topic, so its message never hides one of Dispatch, GitHub, a daemon, an agent or another program under the same key. Both the durable path and the live relay end a message on a program's topic when its envelope names another topic. A matching message reaches its follower, and its `role` field never causes the relay to copy it to a role's kept lane.
+time: 2026-12-29T06:30:00Z
+custom:
+    Issue: INFRA-7057

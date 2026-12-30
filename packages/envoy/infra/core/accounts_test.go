@@ -137,11 +137,11 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
-	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"`
+	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that hold the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
 	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
-	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
+	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {

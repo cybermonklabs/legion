@@ -3,12 +3,12 @@
 # must fail: TestEarlyFamilyGrants
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -158,7 +158,7 @@
+@@ -207,7 +207,7 @@
  	case FamilyGrantDispatch:
  		name = "Dispatch"
  	case FamilyGrantEdge:
 -		name = "Edge"
 +		return p
- 	}
- 	if name == "" {
- 		return p
+ 	case FamilyGrantRoleStorage:
+ 		name = writerRoleStorage
+ 	case FamilyGrantCatchupStore:
