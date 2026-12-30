@@ -19,10 +19,14 @@ bun_case_timeout_args() {
         [[ "$timeout" =~ ^[1-9][0-9]{0,9}$ ]] && ((timeout < 4294967296)) ||
           { printf 'Bun case cap: --timeout must be a positive integer literal, got %s\n' "$timeout" >&2; return 2; }
         explicit=true ;;
-      -t|--test-name-pattern|--preload|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay)
+      -t|--test-name-pattern|--preload|-r|--require|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay|--env-file|--loader|--define|--conditions|--coverage-dir|--coverage-reporter|--concurrent-test-glob|--tsconfig-override)
         capped_args+=("$arg")
         if [[ "$arg" != *=* ]]; then
           [ "$#" -gt 0 ] || { printf 'Bun case cap: %s requires a value\n' "$arg" >&2; return 2; }
+          if [[ "${1%%=*}" == --timeout ]]; then
+            printf 'Bun case cap: %s expects its value before --timeout\n' "$arg" >&2
+            return 2
+          fi
           capped_args+=("$1")
           shift
         fi ;;

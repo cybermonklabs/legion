@@ -14,6 +14,19 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
 
+mkdir "$work/bin"
+export INVENTORY_TIMEOUT_REAL
+INVENTORY_TIMEOUT_REAL=$(command -v timeout)
+export TIMEOUT_LOG=$work/timeouts
+cat > "$work/bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$TIMEOUT_LOG"
+exec "$INVENTORY_TIMEOUT_REAL" "$@"
+STUB
+chmod +x "$work/bin/timeout"
+export PATH="$work/bin:$PATH"
+
 echo "case: apostrophes in the candidate's exclusion reasons"
 reader=$work/read-exclusions.sh
 sed '/^scratch=/,$d' "$script_dir/test-inventory.sh" > "$reader"
@@ -160,6 +173,10 @@ base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$#" > "$RULE_LOG.count"
+if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
+  printf 'changed\n' >> bazel/query-input.py
+fi
 if [[ -v EXPECT_BUN_ARTIFACT ]]; then
   [[ $LEGION_BUN_RECEIPTS == "$EXPECT_BUN_ARTIFACT" && $LEGION_BUN_RECEIPT_SIDE == head &&
      $LEGION_BUN_RECEIPT_PACKAGES == "$EXPECT_BUN_ARTIFACT/packages.json" &&
@@ -167,8 +184,13 @@ if [[ -v EXPECT_BUN_ARTIFACT ]]; then
 else
   [[ ! -v LEGION_BUN_RECEIPTS && ! -v LEGION_BUN_RECEIPT_SIDE && ! -v LEGION_BUN_RECEIPT_PACKAGES ]]
 fi
+if [[ ${EXPECT_LIVE_INVENTORY:-} == yes && ${PWD##*/} == candidate && ${1:-} != --rules ]]; then
+  query_file=$(mktemp)
+  printf '//...\n' > "$query_file"
+  "$BAZEL" query --output=streamed_jsonproto "--query_file=$query_file" >/dev/null
+fi
 "$BAZEL" build //a:tool
-if [[ $(<bazel/query-input.py) != '# candidate' ]]; then
+if [[ $(<bazel/query-input.py) != "${EXPECTED_CANDIDATE_SOURCE:-# candidate}" ]]; then
   printf '%s\n' '{"file":"bazel/query-input.py","message":"the checker read dirty source bytes"}' > "$LEGION_INVENTORY_FINDINGS"
   echo "test inventory: complete"
   exit 1
@@ -182,11 +204,11 @@ cp "$script_dir/bun/"{registration-mode.sh,registrations.ts} "$root/bazel/bun/"
 printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" add -- bazel/casecap bazel/bun
 git -C "$root" commit -q -am "change the checker"
-printf '# dirty\n' > "$root/bazel/query-input.py"
 
 : > "$STUB_LOG"
 : > "$RULE_LOG"
 : > "$QUERY_LOG"
+printf '# dirty\n' > "$root/bazel/query-input.py"
 status=0
 output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   LEGION_BUN_RECEIPTS=stale LEGION_BUN_RECEIPT_SIDE=head LEGION_BUN_RECEIPT_PACKAGES=stale \
@@ -197,6 +219,7 @@ caches() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $3 }' "
 scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 
 echo "case: a change to a checker file"
+check "the committed candidate gets both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the base checker uses the saved graph without querying again" "$(is "$(commands base-tree)" "build info")"
 check "the candidate checker uses a detached tree without querying again" "$(is "$(commands candidate-tree)" build)"
 check "the trusted head checker uses the saved graph without querying again" "$(is "$(commands head-tree)" "build info")"
@@ -219,6 +242,91 @@ check "a source-only run reports the absent native evidence once" \
 check "the dirty checkout itself was left intact" "$(is "$(<"$root/bazel/query-input.py")" '# dirty')"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
+printf '# candidate\n' > "$root/bazel/query-input.py"
+
+warm_rules=$work/warm-base.rules
+printf '%s\n' '{"type":"RULE","rule":{"name":"//a:base_test","ruleClass":"sh_test"}}' > "$warm_rules"
+run_live_inventory() {
+  local comparison=$1
+  env -u LEGION_TARGET_BAZEL -u LEGION_BUN_WORKFLOW_ARTIFACT \
+    BAZEL="$work/bazel" LEGION_INVENTORY_BAZEL="$work/bazel" LEGION_BASE_SHA="$comparison" \
+    EXPECT_LIVE_INVENTORY=yes bash -c 'cd -- "$1" && exec bash bazel/check-inventory.sh --base-rules "$2"' \
+    inventory "$root" "${2:-$warm_rules}"
+}
+
+echo "case: both live workflows pass the captured base graph unchanged"
+: > "$QUERY_LOG"
+: > "$STUB_LOG"
+: > "$RULE_LOG"
+: > "$TIMEOUT_LOG"
+status=0
+output=$(run_live_inventory "$base" 2>&1) || status=$?
+check "the warm route accepts the absolute graph" "$(is "$status" 0)"
+check "the warm route queries just the exact candidate snapshot" \
+  "$(is "$(cut -f2 "$QUERY_LOG")" candidate)"
+check "the live checkout uses both graphs without querying again" "$(is "$(commands candidate)" build)"
+check "the clean live checkout gets both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the trusted replays used the warm base graph" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
+check "every warm replay lets the workflow own its process group" \
+  "$(is "$(grep -c -E '^--kill-after=10s --foreground 360 bash bazel/test-inventory.sh' "$TIMEOUT_LOG" || true)" 3)"
+check "the supplied base graph remains available to the workflow" "$(contains "$(<"$warm_rules")" '//a:base_test')"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: warm mode with an unchanged checker queries the candidate and uses the saved base"
+: > "$QUERY_LOG"
+: > "$TIMEOUT_LOG"
+sed 's|//a:base_test|//a:candidate_test|' "$warm_rules" > "$work/warm-head.rules"
+status=0
+output=$(run_live_inventory "$(git -C "$root" rev-parse HEAD)" "$work/warm-head.rules" 2>&1) || status=$?
+check "the unchanged checker accepts the live invocation" "$(is "$status" 0)"
+check "only the live candidate is queried" "$(is "$(cut -f1 "$QUERY_LOG")" "$root")"
+check "the unchanged checker gets only the saved base graph" "$(is "$(<"$RULE_LOG.count")" 2)"
+check "the unchanged checker also runs in the workflow process group" \
+  "$(is "$(grep -c -E '^--kill-after=10s --foreground 360 bash bazel/test-inventory.sh' "$TIMEOUT_LOG" || true)" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: an ignored source changes the candidate graph"
+printf '*.LOCAL.*\n' >> "$root/.git/info/exclude"
+touch "$root/extra.LOCAL.foo_test.go"
+: > "$QUERY_LOG"
+status=0
+output=$(run_live_inventory "$base" 2>&1) || status=$?
+check "Git status ignores the extra source" "$(is "$(git -C "$root" status --porcelain)" '')"
+check "the ignored source prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the ignored source causes a new working-tree query" \
+  "$(is "$(grep -c -F "$root"$'\t' "$QUERY_LOG" || true)" 1)"
+check "the fresh candidate query succeeds" "$(is "$status" 0)"
+rm "$root/extra.LOCAL.foo_test.go"
+
+echo "case: an edit during the candidate inventory invalidates the saved graph"
+status=0
+output=$(EDIT_DURING_INVENTORY=yes EXPECTED_CANDIDATE_SOURCE=$'# candidate\nchanged' \
+  run_live_inventory "$base" 2>&1) || status=$?
+check "the candidate started with both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the checker refuses the stale result" "$(is "$status" 1)"
+check "the checker explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output" || true)" 1)"
+printf '# candidate\n' > "$root/bazel/query-input.py"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the working tree no longer matches the captured candidate"
+printf '# dirty\n' > "$root/bazel/query-input.py"
+: > "$RULE_LOG"
+: > "$RULE_LOG.count"
+status=0
+output=$(EXPECTED_CANDIDATE_SOURCE='# dirty' run_live_inventory "$base" 2>&1) || status=$?
+check "the dirty candidate runs without saved graphs" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the committed replays still use the captured candidate and comparison base" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
+check "checking the working tree still succeeds" "$(is "$status" 0)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+printf '# candidate\n' > "$root/bazel/query-input.py"
+
+echo "case: relative base graph operands are a usage error"
+status=0
+output=$(cd "$work" && bash "$root/bazel/check-inventory.sh" --base-rules warm-base.rules 2>&1) || status=$?
+check "the relative base graph is refused as usage" "$(is "$status" 2)"
+check "the usage names both accepted options" "$(contains "$output" '--base-rules ABSOLUTE_FILE | --bun-artifact DIRECTORY')"
 
 echo "case: an older base's checker uses the trusted compiler and queries its own comparison graph"
 : > "$STUB_LOG"
@@ -285,6 +393,17 @@ check "artifact replay does not report source-only coverage" \
   "$(is "$(grep -c '^Bun runtime registration comparison did not run\.' <<< "$output" || true)" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
+echo "case: the explicit artifact argument resolves relative to the caller"
+: > "$QUERY_LOG"
+status=0
+output=$(cd "$work" && env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL \
+  BAZEL="$work/bazel" LEGION_BASE_SHA="$base" LEGION_BUN_REQUIRE_ARTIFACT=1 \
+  LEGION_BUN_WORKFLOW_ARTIFACT=stale EXPECT_BUN_ARTIFACT="$artifact" \
+  bash "$root/bazel/check-inventory.sh" --bun-artifact artifact 2>&1) || status=$?
+check "the explicit artifact replaces the environment default" "$(is "$status" 0)"
+check "the explicit artifact also avoids graph queries" "$(is "$(<"$QUERY_LOG")" '')"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
 echo "case: workflow mode refuses stale evidence"
 status=0
 output=$(env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
@@ -293,6 +412,49 @@ output=$(env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" LEGION
 check "the consumer rejects a different workflow attempt" "$(contains "$output" 'different workflow run or attempt')"
 check "stale evidence stops before any inventory replay" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
 check "stale evidence fails the check" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the action-budget mode requires evidence even without the workflow flag"
+status=0
+output=$(env -u LEGION_BUN_WORKFLOW_ARTIFACT -u LEGION_BUN_REQUIRE_ARTIFACT BAZEL="$work/bazel" \
+  LEGION_BASE_SHA="$base" bash "$root/bazel/check-inventory.sh" --bun-action-budgets 2>&1) || status=$?
+check "the action check gives a missing-evidence finding" "$(contains "$output" 'the required workflow capture artifact is missing')"
+check "missing evidence fails the action check" "$(is "$status" 1)"
+check "the missing-evidence action check makes no query" "$(is "$(<"$QUERY_LOG")" '')"
+
+cat > "$root/bazel/casecap/bun_action_timeouts.py" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+artifact = Path(os.environ["EXPECT_BUN_ARTIFACT"])
+assert os.environ["LEGION_BUN_RECEIPTS"] == str(artifact)
+assert os.environ["LEGION_BUN_RECEIPT_SIDE"] == "head"
+assert os.environ["LEGION_BUN_RECEIPT_PACKAGES"] == str(artifact / "packages.json")
+assert sys.argv[1:] == ["--rules", str(artifact / "head.rules"), "--base-rules", str(artifact / "base.rules")]
+Path(os.environ["LEGION_INVENTORY_FINDINGS"]).touch()
+print("action comparison received the two saved graphs")
+print("test inventory: complete")
+PY
+git -C "$root" add -- bazel/casecap/bun_action_timeouts.py
+git -C "$root" commit -q -m "adopt the action comparison"
+base=$(git -C "$root" rev-parse HEAD)
+printf 'input\n' > "$root/notes.txt"
+git -C "$root" add -- notes.txt
+git -C "$root" commit -q -m "change a non-checker input"
+head=$(git -C "$root" rev-parse HEAD)
+artifact=$work/action-artifact
+(cd "$root" && env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" \
+  python3 -I bazel/casecap/capture_bun_registrations.py --base "$base" --head "$head" \
+  --workflow-artifact --out "$artifact")
+: > "$QUERY_LOG"
+status=0
+output=$(env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  EXPECT_BUN_ARTIFACT="$artifact" bash "$root/bazel/check-inventory.sh" --bun-action-budgets \
+  --bun-artifact "$artifact" 2>&1) || status=$?
+check "the verified action check passes" "$(is "$status" 0)"
+check "the action check uses the saved rule graphs" "$(contains "$output" 'action comparison received the two saved graphs')"
+check "the verified action check makes no query" "$(is "$(<"$QUERY_LOG")" '')"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

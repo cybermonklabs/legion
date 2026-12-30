@@ -285,6 +285,7 @@ tool_harness_test(
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
         ".github/workflows/ci.yaml",
+        "//bazel:workflow-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

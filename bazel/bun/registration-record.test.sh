@@ -327,6 +327,50 @@ EOF
   run matrix-single --parallel=2 "${entries[0]}"
 )
 
+capped_launch_default() (
+  export BUN_REGISTRATION_TEST_DIRECT=1 BUN_REGISTRATION_TEST_DIRECTORY=pkg/capped-default
+  local normalizer=$runfiles/_main/bazel/bun/case-timeout.sh status=0
+  local -a command=(--env-file fixture.env ./explicit.test.ts --preload=./clock.ts)
+  bash "$normalizer" --env-file --timeout=20000 "${command[@]:1}" > "$scratch/ambiguous-timeout.log" 2>&1 ||
+    status=$?
+  test "$status" -eq 2
+  grep -F -- '--env-file expects its value before --timeout' "$scratch/ambiguous-timeout.log"
+  bash "$normalizer" "${command[@]}" --timeout=20000 > "$scratch/normalized-timeout.args"
+  local -a normalized
+  mapfile -d '' -t normalized < "$scratch/normalized-timeout.args"
+  test "${#normalized[@]}" -eq 5
+  test "${normalized[1]}" = fixture.env
+  test "${normalized[4]}" = --timeout=20000
+  mkdir -p "$pkg/capped-default"
+  cat > "$pkg/capped-default/explicit.test.ts" <<'EOF'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "bun:test";
+const command = readFileSync("/proc/self/cmdline", "utf8").split("\0");
+assert.ok(command.includes("--timeout=60000"), `expected capped Bun launch: ${command}`);
+test("explicit deadline", () => {}, 5000);
+EOF
+  (
+    export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/capped-ordinary
+    export LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//pkg:recorder
+    unset LEGION_BUN_REGISTRATIONS
+    mkdir -p "$TEST_TMPDIR"
+    export XML_OUTPUT_FILE=$TEST_TMPDIR/junit.xml
+    bash "$runner" bun - "$BUN_REGISTRATION_TEST_DIRECTORY" \
+      --junit --case-cap-checker check - _main/bazel/bun/case-caps.ts \
+      -- bun test --timeout 70000 ./explicit.test.ts
+  )
+  run capped-recorder --timeout 70000 ./explicit.test.ts
+  REGISTRATION_CAPPED_RECEIPT="$scratch/capped-recorder/outputs/registrations.json" \
+    "$runfiles/bun" --no-env-file -e '
+import assert from "node:assert/strict";
+const result = await Bun.file(process.env.REGISTRATION_CAPPED_RECEIPT).json();
+assert.deepEqual(result.arguments, ["--timeout", "70000", "./explicit.test.ts"]);
+assert.deepEqual(result.rows.map(({ name, default: initial, timeout }) => [name, initial, timeout]),
+  [["explicit deadline", 60000, 5000]]);
+'
+)
+
 ordered_default_events() (
   export BUN_REGISTRATION_TEST_DIRECT=1 BUN_REGISTRATION_TEST_DIRECTORY=pkg/ordered-defaults
   mkdir -p "$pkg/ordered-defaults"
@@ -415,6 +459,11 @@ if [ "${1:-}" = --dom ]; then
   exit
 fi
 
+if [ "${1:-}" = --capped-launch ]; then
+  capped_launch_default
+  exit
+fi
+
 if [ "${1:-}" = --red ]; then
   if run uninstrumented ./a.test.ts > "$scratch/red.log" 2>&1; then
     echo 'wanted the original runner to execute the configured hook and fail' >&2
@@ -458,6 +507,7 @@ run nested-suites ./nested-suites.test.ts
 implicit_global_capture
 native_defaults
 timeout_precedence_matrix
+capped_launch_default
 ordered_default_events
 inert_discovery
 weighted_shard

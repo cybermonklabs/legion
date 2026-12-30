@@ -89,11 +89,15 @@ tool_harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "bazel",
+        "casecap.bun_action_timeouts_test",
         "casecap.bun_timeouts_test",
         "casecap.capture_bun_registrations_test",
         "casecap.registrations_test",
     ],
     data = [
+        "bun-action-timeout-ast.cjs",
+        "bun_action_timeouts.py",
+        "bun_action_timeouts_test.py",
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "bun_timeouts_test.py",

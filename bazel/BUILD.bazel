@@ -11,6 +11,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["workflow-inventory.sh"],
+    visibility = ["//:__pkg__"],
+)
+
 # graph.py of //bazel/casecap imports ratchet_moves, so each package with a target that reads
 # graph.py sees it.
 exports_files(

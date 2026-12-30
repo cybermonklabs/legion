@@ -32,7 +32,7 @@ bun_registration_mode() {
     if [ "${#bun_args[@]}" -gt 0 ]; then printf '%s\0' "${bun_args[@]}"; fi
   } > "$state/arguments" || return $?
   local LEGION_BUN_REGISTRATION_TIMEOUT=
-  set -- "${bun_args[@]}"
+  set -- "${capped_args[@]}"
   while [ "$#" -gt 0 ]; do
     arg=$1
     option=${arg%%=*}

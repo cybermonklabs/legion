@@ -1,0 +1,615 @@
+"""Check recorded Bun action budgets against the trusted comparison base."""
+
+import argparse
+import hashlib
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+import tomllib
+from collections import Counter, defaultdict
+from pathlib import Path, PurePosixPath
+
+from bazel_patterns import RuleGraph, bazel_args
+from casecap.bun_timeouts import (
+    DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, runner_env,
+    shaped_manifests, timeout_compiler, tracked_files, workspace_exports,
+)
+from casecap.graph import EXCEPTIONS, read_rows
+from casecap.registrations import compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity
+
+CHECKER = Path(__file__).resolve().parent
+FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
+VALUE_FLAGS = frozenset((
+    "--timeout", "--preload", "-r", "--require", "-t", "--test-name-pattern", "--path-ignore-patterns",
+    "--timings", "--parallel-delay", "--max-concurrency", "--shard", "--seed", "--env-file", "--loader",
+    "--define", "--conditions", "--coverage-dir", "--coverage-reporter", "--concurrent-test-glob",
+    "--tsconfig-override",
+))
+_RECEIPT_DRIVER = "bazel/casecap/capture_bun_registrations.py"
+_RECORDER_PATHS = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
+_FIXTURE_HOOK_BOUNDS = {
+    ("packages/activity/server/surfaces/overview/deploys.test.ts", None, ("beforeAll",)): 20_000,
+}
+
+
+def command_timeout(words, *, enforce=True, runtime=False):
+    timeout = DEFAULT_MS
+    args = iter(words)
+    for arg in args:
+        flag, equals, value = arg.partition("=")
+        if flag in FLAGS and enforce:
+            raise ValueError(f"{flag} is not allowed in a capped Bun run")
+        if flag in VALUE_FLAGS and not equals:
+            value = next(args, "")
+            if value.partition("=")[0] == "--timeout":
+                raise ValueError(f"{flag} expects its value before --timeout")
+        if flag == "--timeout":
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 2**32:
+                raise ValueError(f"--timeout must be a positive integer literal, got {value!r}")
+            if enforce and not runtime and int(value) > MAX_MS:
+                raise ValueError(f"--timeout exceeds {MAX_MS} ms: {value}")
+            timeout = int(value)
+    return timeout
+
+
+def track_words(words):
+    """Bun's paths, path ignores, and preloads, not operands of other flags."""
+    includes, excludes, preloads = [], [], []
+    args = iter(words)
+    for word in args:
+        flag, equals, value = word.partition("=")
+        if flag in VALUE_FLAGS and not equals:
+            value = next(args, "")
+        if flag == "--path-ignore-patterns":
+            excludes.append(value)
+        elif flag in ("--preload", "-r", "--require"):
+            preloads.append(value)
+        elif not word.startswith("-"):
+            includes.append(word.lstrip("./"))
+    return includes, excludes, preloads
+
+
+def preload_paths(directory, words, files, exports):
+    config = str(PurePosixPath(directory) / "bunfig.toml")
+    settings = tomllib.loads(files.get(config, ""))
+    declared = settings.get("test", {}).get("preload", settings.get("preload", []))
+    if isinstance(declared, str):
+        declared = [declared]
+    if not isinstance(declared, list) or any(not isinstance(name, str) for name in declared):
+        raise ValueError(f"{config}: Bun test preload must name source files")
+    paths = []
+    for name in (*declared, *track_words(words)[2]):
+        if name in exports:
+            paths.append(exports[name])
+        elif SOURCE.search(name) and not name.startswith(("@", "/")):
+            paths.append(posixpath.normpath(posixpath.join(directory, name)))
+    return tuple(dict.fromkeys(paths))
+
+
+def parse_sources(sources, compiler):
+    if not sources:
+        return {}
+    raw = subprocess.check_output(
+        ["node", str(CHECKER / "bun-action-timeout-ast.cjs"), str(compiler)],
+        input=json.dumps(sources), text=True,
+    )
+    return json.loads(raw)
+
+
+def syntax_inputs(old_files, old, head, *, positions=None):
+    before_points, after_points = positions or ({}, {})
+    paths = old.keys() | head.keys()
+    result, before, after = {}, {}, {}
+    for path in paths:
+        if not SOURCE.search(path):
+            continue
+        current = head.get(path)
+        prior = old.get(path, current if path in old_files else None)
+        for rev, text, ids, points in (
+            ("base", prior, before, before_points), ("head", current, after, after_points),
+        ):
+            requested = points.get(path, ())
+            if text is not None and (requested or "bun:test" in text
+                                     or "setDefaultTimeout" in text or "jest.setTimeout" in text):
+                unique = path if prior == current else f"{rev}:{path}"
+                previous = result.get(unique, [path, text, ()])
+                result[unique] = [path, text, sorted(set(previous[2]) | set(requested))]
+                ids[path] = unique
+    return result, before, after
+_BUN_RUNFILE = "$(rlocationpath @bun//:bun)"
+_RUNFILE_WORD = re.compile(r"\$\(rlocationpath [^()\s]+\)")
+_RUNNER_OPTIONS = {
+    "--junit": 0, "--case-cap-checker": 3, "--check": 1, "--tmpdir-left-empty": 0,
+    "--output-file": 1, "--checkout": 0, "--git-index": 1, "--git-index-ids": 0,
+    "--runfile-kinds": 1, "--store-in-copy": 0, "--overlay": 1,
+}
+
+
+def literal_bazel_words(arguments):
+    """Apply Bazel's Bourne tokenizer after expanding only literal `$$` references."""
+    words = []
+    for argument in arguments:
+        # Hide escaped dollars from bazel_args' preservation of location expressions.
+        if "\0" in argument:
+            raise ValueError("NUL in a Bun command argument")
+        literal = argument.replace("$$", "\0")
+        if "$" in literal:
+            raise ValueError(f"unresolved Bazel expansion in Bun command argument {argument!r}")
+        words.extend(word.replace("\0", "$") for word in bazel_args((literal,)))
+    return words
+
+
+def runner_argv(graph, runner):
+    """Find the command boundary after consuming the runner's own option operands."""
+    raw = graph.values(runner, "args")
+    args = []
+    for attribute in raw[raw.index(_BUN_RUNFILE):]:
+        if _RUNFILE_WORD.fullmatch(attribute):
+            args.append((attribute, True))
+        else:
+            args.extend((word, False) for word in literal_bazel_words((attribute,)))
+    if len(args) < 5 or args[2][1] or not args[2][0]:
+        raise ValueError("Bun runner has no literal directory and command")
+    index = 3
+    while index < len(args) and args[index] != ("--", False):
+        option, expansion = args[index]
+        if expansion or option not in _RUNNER_OPTIONS:
+            raise ValueError(f"unproved Bun runner option {option!r}")
+        index += 1 + _RUNNER_OPTIONS[option]
+    if index >= len(args) - 1:
+        raise ValueError("Bun runner has no command after --")
+    command = args[index + 1:]
+    if any(expansion for _, expansion in command):
+        raise ValueError("unresolved Bazel runfile expansion in Bun command")
+    return args[2][0], [word for word, _ in command], tuple(args[:index])
+
+
+def runner_command(graph, runner, files):
+    directory, command, _ = runner_argv(graph, runner)
+    manifest = str(PurePosixPath(directory) / "package.json")
+    return directory, command_words(command, files.get(manifest, "{}"))
+
+
+def graph_commands(graph, files, problems, *, unresolved=None, side=""):
+    for rule in graph.tests():
+        if ("--junit" not in graph.values(rule, "args")
+                and "bun-case-cap" not in graph.values(rule, "tags")):
+            continue
+        label = rule
+        try:
+            runner = expanded_bun_runner(graph, rule)
+            label = runner_env(graph, runner).get("LEGION_CASE_CAP_TARGET", rule)
+            if label == rule and rule.endswith("_service") and graph.rules[rule].kind == "service_test":
+                label = rule.removesuffix("_service")
+            directory, words = runner_command(graph, rule, files)
+            yield label, directory, words
+        except (ValueError, KeyError, IndexError) as error:
+            if unresolved is not None:
+                unresolved.add(label)
+            problems.append(f"UNKNOWN: {side}{label}: {error}")
+
+
+def read_caps(text, targets):
+    cases = defaultdict(list)
+    for (target, runner, case), row in read_rows(text.encode(), EXCEPTIONS, labels=targets).items():
+        if runner == "bun":
+            cases[(target, *json.loads(case))].append(row.cap * 1000)
+    return cases
+
+
+def fixture_family(path, call):
+    if call["kind"] != "hook" or not call.get("directStatement"):
+        return None
+    return path, call.get("registrationContext"), tuple(json.loads(call["key"])[:-1])
+
+
+def fixture_site_bound(call, family, fixture_limit, family_counts):
+    if fixture_limit is not None and family_counts[family] == 1:
+        expected = json.dumps([[title, 1] for title in family[2][:-1]], separators=(",", ":"))
+        if call.get("suitePlacement") == expected and json.loads(call["key"])[-1] == 1:
+            return fixture_limit
+    return None
+
+
+def fixture_placements(path, calls):
+    families = [fixture_family(path, call) for call in calls]
+    counts = Counter(families)
+    grants = {}
+    for call, family in zip(calls, families, strict=True):
+        bound = fixture_site_bound(call, family, _FIXTURE_HOOK_BOUNDS.get(family), counts)
+        if bound is not None:
+            grants[(path, call["line"], call["column"])] = family, bound
+    return grants
+
+
+def fixture_hook_grants(ids, scanned):
+    grants = {}
+    for path in {key[0] for key in _FIXTURE_HOOK_BOUNDS} & ids.keys():
+        calls = scanned[ids[path]]["calls"]
+        placements = fixture_placements(path, calls)
+        for call in calls:
+            address = path, call["line"], call["column"]
+            if address in placements and milliseconds(call["literal"]):
+                family, bound = placements[address]
+                scope = call.get("scopeSite")
+                if scope is not None or len(family[2]) == 1:
+                    grants[address] = family, bound, call["literal"], (path, *scope) if scope else None
+    return grants
+
+
+def receipt_tree(ref):
+    return subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{tree}}"], text=True).strip()
+
+
+def recorder_digest(ref):
+    members = [subprocess.check_output(["git", "show", f"{ref}:{name}"]) for name in _RECORDER_PATHS]
+    return hashlib.sha256(b"\0".join(members)).hexdigest()
+
+
+def action_sources(graph, target):
+    return {label[2:].replace(":", "/", 1).lstrip("/") for label in graph.sources(graph.deps([target]))}
+
+
+def worker_count(words):
+    width = 0
+    arguments = iter(enumerate(words))
+    for index, argument in arguments:
+        flag, equals, value = argument.partition("=")
+        if flag == "--parallel":
+            if width or (equals and not re.fullmatch(r"[1-9][0-9]{0,8}", value)):
+                raise ValueError("unsupported Bun parallel width")
+            if not equals and index + 1 < len(words) and words[index + 1].isdigit():
+                raise ValueError("separated numeric --parallel operand is unsupported")
+            width = int(value) if equals else 2
+        elif flag in VALUE_FLAGS and not equals:
+            next(arguments, None)
+    return width
+
+
+def committed_setters(path, preload, worker, ids, scanned, *, suite_scopes=None):
+    calls = [call for call in scanned.get(ids.get(path), {}).get("calls", ()) if call["kind"] == "default"]
+    for call in sorted(calls, key=lambda item: item["phaseRegistration"]["scopes"]):
+        mode = call.get("preloadMode")
+        if mode == "parallel" and not worker:
+            continue
+        bound = call["resolved"]
+        site = path, call["line"], call["column"]
+        if mode == "suite" and suite_scopes is not None:
+            suite_scopes[site] = call["phaseRegistration"]["scopes"]
+        elif mode not in {"always", "parallel"}:
+            raise ValueError(f"{path}:{call['line']}: unsupported dynamic Bun default")
+        if not milliseconds(bound):
+            raise ValueError(f"{path}:{call['line']}: unsupported dynamic Bun default")
+        yield site, preload, bound
+
+
+def leading_imported_default(graph, target, entry, record, rows, ids, scanned):
+    """Prove a single default transition before the first registration in the entry."""
+    if graph is None or not rows or record["setters"][0]["position"] != 0 or any(row["preload"] for row in rows):
+        return None
+    leading = scanned.get(ids.get(entry), {}).get("leadingImport")
+    if leading is None:
+        return None
+    module, name = leading["binding"]
+    if not module.startswith(("./", "../")):
+        return None
+    members = action_sources(graph, target)
+    if entry not in members:
+        return None
+    stem = posixpath.normpath(posixpath.join(posixpath.dirname(entry), module))
+    suffixes = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts", ".json")
+    matches = members & ({stem} | {stem + suffix for suffix in suffixes} |
+                         {f"{stem}/index{suffix}" for suffix in suffixes})
+    if len(matches) != 1:
+        return None
+    helper, = matches
+    exports = scanned.get(ids.get(helper), {}).get("phaseExports")
+    if not exports or name not in exports["functions"]:
+        return None
+    function = exports["functions"][name]
+    bound = leading["number"]
+    const = leading["constant"]
+    if const is not None and const[0] == module:
+        bound = exports["constants"].get(const[1])
+    first = rows[0]
+    if (not milliseconds(bound) or first["kind"] != "hook" or first["name"] != function["name"]
+            or first["suite"] or source_site(first) != (helper, *function["hook"])
+            or first["caller"] != [entry, *leading["caller"]]):
+        return None
+    origins = {row["site"][0] for row in rows if row["site"] is not None}
+    if not origins <= members:
+        return None
+    return [((helper, *function["setter"]), False, bound)], origins - {entry}
+
+
+def committed_registrations(paths, ids, scanned, setters, *, later_sources=None, suite_order=False):
+    calls, required = {}, {}
+    for path in (*paths, *sorted(later_sources or ())):
+        preload = path in paths[:-1]
+        setters_in_phase = [site for site, is_preload, _ in setters if is_preload == preload]
+        for call in scanned.get(ids.get(path), {}).get("calls", ()):
+            if call["kind"] not in {"row", "hook"}:
+                continue
+            declaration = path, call["line"], call["column"]
+            execution = call["phaseRegistration"]
+            table = execution["table"]
+            site = (path, *table["site"]) if table is not None else declaration
+            calls[site] = call
+            if path not in paths:
+                continue
+            if setters_in_phase:
+                count = execution["calls"]
+                if count == 0:
+                    required[site] = 0
+                    continue
+                # Bun can evaluate a suite callback after the surrounding module statements.
+                deferred = (len(execution["scopes"]) > 1 if suite_order and not preload else
+                            execution["scopes"] and (
+                                preload or any(setter[0] == path and declaration < setter for setter in setters_in_phase)
+                            ))
+                if count is None or deferred or (call["table"] and table is None):
+                    if later_sources is not None and not preload:
+                        continue
+                    raise ValueError(f"{path}:{call['line']}: cannot establish committed {call['kind']} "
+                                     "registrations against the Bun default setters")
+                required[site] = table["count"] if table is not None else count
+            elif not call["table"] and call["directStatement"] and call["suitePlacement"] == "[]":
+                required[site] = 1
+    return calls, required
+
+
+def registration_origin(row, calls, required, setters, *, single_phase=False):
+    origin = source_site(row)
+    call = calls.get(origin)
+    if (call is None or (not single_phase and call["registrationContext"] is not None) or call["kind"] != row["kind"]
+            or (row["kind"] == "hook" and json.loads(call["key"])[-2] != row["name"])
+            or (row["kind"] == "row" and not (call["computed"] or call["table"])
+                and call["id"][-1] != row["name"])):
+        site = setters[0][0]
+        raise ValueError(f"{row['entry']}: cannot establish registration order against the Bun default setter at "
+                         f"{site[0]}:{site[1]}")
+    if origin in required:
+        committed_scope = [(origin[0], *position) for position in call["phaseRegistration"]["scopes"]]
+        if committed_scope != [source_site(scope) for scope in row["suite"]]:
+            raise ValueError(f"{origin[0]}:{origin[1]}: recorded registration has a different committed suite")
+    declared = call["resolved"]
+    if (call["raw"] is not None and not milliseconds(declared)) or declared != row["operand"]:
+        raise ValueError(f"{origin[0]}:{origin[1]}: recorded registration operand differs from the committed call")
+    return origin
+
+
+def position_before(row, origin, setter, files_by_phase, suite_scopes):
+    site, preload, _ = setter
+    origin_is_preload = origin[0] in files_by_phase[True]
+    if row["preload"] != origin_is_preload:
+        raise ValueError(f"{row['entry']}: recorded registration differs from its committed preload phase")
+    if origin_is_preload != preload:
+        return origin_is_preload
+    order = files_by_phase[preload]
+    if origin[0] != site[0]:
+        return order[origin[0]] < order[site[0]]
+    if not preload and suite_scopes:
+        return (suite_scopes.get(origin, []), origin[1:]) < (suite_scopes.get(site, []), site[1:])
+    return tuple(origin[1:]) < site[1:]
+
+
+def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
+    directory, words = command
+    if ("" if directory == "." else directory, list(words)) != (receipt["directory"], receipt["arguments"]):
+        raise ValueError("discovered Bun command differs from the committed rule graph")
+    initial = min(command_timeout(words, enforce=False), MAX_MS)
+    width = worker_count(words)
+    multiple = len(receipt["entries"]) > 1
+    if multiple and "--no-isolate" in words:
+        raise ValueError("shared worker state after --no-isolate is unsupported")
+    worker = multiple and width > 1
+    preload_events = [event for path in preloads for event in committed_setters(path, True, worker, ids, scanned)]
+    if multiple and not width and preload_events:
+        raise ValueError("serial Bun resets the preload default between entries")
+    rows_by_entry = defaultdict(list)
+    for row in receipt["rows"]:
+        rows_by_entry[row["entry"]].append(row)
+    for record in receipt["defaults"]:
+        entry = record["entry"]
+        if record["worker"] != worker:
+            raise ValueError(f"{entry}: observed Bun worker mode differs from the command and selection")
+        if entry in preloads:
+            raise ValueError(f"{entry}: selected Bun entry also runs as a preload")
+        suite_scopes = {}
+        expected = preload_events + list(committed_setters(entry, False, worker, ids, scanned,
+                                                           suite_scopes=suite_scopes))
+        actual = [(tuple(item["site"]), item["preload"], item["timeout"]) for item in record["setters"]]
+        rows = rows_by_entry[entry]
+        later_sources = None
+        if not expected and not multiple and len(actual) == 1:
+            proof = leading_imported_default(graph, receipt["target"], entry, record, rows, ids, scanned)
+            if proof is not None:
+                expected, later_sources = proof
+        if actual != expected:
+            raise ValueError(f"{entry}: Bun default setters differ from the committed source and preload order")
+        if expected:
+            paths = (*preloads, entry)
+            extra = None if later_sources is None else later_sources - set(paths)
+            calls, required = committed_registrations(paths, ids, scanned, expected, later_sources=extra,
+                                                       suite_order=bool(suite_scopes))
+            if suite_scopes:
+                suite_scopes.update((site, call["phaseRegistration"]["scopes"]) for site, call in calls.items())
+            files_by_phase = {True: {path: index for index, path in enumerate(preloads)}, False: {entry: 0}}
+            origins = [registration_origin(row, calls, required, expected, single_phase=later_sources is not None)
+                       for row in rows]
+            counts = Counter(origins)
+            for site, count in required.items():
+                if counts[site] != count:
+                    raise ValueError(f"{entry}: missing or repeated committed {calls[site]['kind']} registrations at "
+                                     f"{site[0]}:{site[1]}")
+        for index, row in enumerate(rows):
+            seen = 1 if later_sources is not None else 0
+            if not seen:
+                for event, item in zip(expected, record["setters"], strict=True):
+                    precedes = not position_before(row, origins[index], event, files_by_phase, suite_scopes)
+                    if precedes != (item["position"] <= index):
+                        raise ValueError(f"{entry}: recorded registration has a different phase or order from its "
+                                         "committed Bun default setter")
+                    seen += precedes
+            limit = expected[seen - 1][2] if seen else initial
+            if row["default"] != limit:
+                raise ValueError(f"{entry}: recorded Bun default {row['default']} ms differs from {limit} ms "
+                                 "at the registration")
+    return preload_events[-1][2] if preload_events else initial
+
+
+def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=None):
+    base_graph, head_graph = graphs
+    before_ids, old_launches = before_sources
+    after_ids, new_launches = after_sources
+    base, head = receipts
+    hook_grants = fixture_hook_grants(after_ids, scanned)
+    thresholds = {}
+    for target, receipt in base.items():
+        command, preloads = old_launches[target]
+        try:
+            thresholds[target] = action_defaults(receipt, command, preloads, before_ids, scanned, graph=base_graph)
+        except ValueError as error:
+            yield f"UNKNOWN: base {target}: {error}"
+    for target, receipt in head.items():
+        command, preloads = new_launches[target]
+        try:
+            limit = action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
+            if target in thresholds or target not in base:
+                threshold = thresholds.get(target, DEFAULT_MS)
+                if limit > threshold:
+                    yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
+                yield from compare_target(base.get(target), receipt, threshold, hook_grants=hook_grants, case_caps=caps)
+        except ValueError as error:
+            yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
+
+
+def receipt_packages():
+    path = os.environ.get("LEGION_BUN_RECEIPT_PACKAGES")
+    if path is None:
+        return None
+    packages = json.loads(Path(path).read_bytes())
+    if not isinstance(packages, list) or not all(isinstance(package, str) for package in packages):
+        raise ValueError("UNKNOWN: invalid Bun registration package scope")
+    return set(packages)
+
+
+def runtime_targets(targets, packages):
+    return {target for target in targets if packages is None or target[2:].partition(":")[0] in packages}
+
+
+
+def launch_inputs(graph, files, problems, side):
+    unknown = set()
+    commands = {
+        target: (directory, words)
+        for target, directory, words in graph_commands(graph, files, problems, unresolved=unknown, side=f"{side} ")
+    }
+    if not commands and not unknown:
+        raise ValueError(f"no Bun commands in the {side} graph")
+    return commands, unknown
+
+
+def check(graph, base, previous_graph, problems):
+    try:
+        if not base or previous_graph is None:
+            raise ValueError("the trusted base or its Bun rule graph is missing")
+        receipt_root = os.environ.get("LEGION_BUN_RECEIPTS")
+        if not receipt_root:
+            raise ValueError("the required Bun registration artifact is missing")
+
+        revisions = base, "HEAD"
+        tracked = tuple(tracked_files(revision) for revision in revisions)
+        manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
+        old, head = (
+            shaped_manifests(git_files(revision, {path for path in paths if PurePosixPath(path).name in manifests},
+                                       problems), problems, f"{revision}:")
+            for revision, paths in zip(revisions, tracked, strict=True)
+        )
+        graphs = previous_graph, graph
+        before_commands, unresolved_base = launch_inputs(previous_graph, old, problems, "base")
+        after_commands, unresolved_head = launch_inputs(graph, head, problems, "head")
+        for target, (_, words) in after_commands.items():
+            if target in unresolved_base:
+                continue
+            try:
+                before = command_timeout(before_commands.get(target, ("", ()))[1], enforce=False)
+                after = command_timeout(words, runtime=True)
+            except ValueError as error:
+                problems.append(f"{target}: {error}")
+                continue
+            if after > before:
+                problems.append(f"{target}: --timeout rose from {before} to {after} ms")
+
+        packages = receipt_packages()
+        selected = (runtime_targets(commands.keys() | unknown, packages) for commands, unknown in (
+            (before_commands, unresolved_base), (after_commands, unresolved_head)
+        ))
+        bundle = Path(receipt_root)
+        workflow_file = bundle / "workflow.json"
+        identity = workflow_identity() if workflow_file.exists() or workflow_file.is_symlink() else None
+        if identity is None and os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError("the Bun artifact has no workflow binding")
+        receipts = read_bundle(
+            bundle, os.environ.get("LEGION_BUN_RECEIPT_SIDE"),
+            *(receipt_tree(revision) for revision in revisions), *selected,
+            recorder_digest=recorder_digest(base if _RECEIPT_DRIVER in tracked[0] else "HEAD"),
+            allow_empty=packages is not None, workflow=identity,
+        )
+        unavailable = unresolved_base | unresolved_head
+        receipts = tuple({target: receipt for target, receipt in side.items() if target not in unavailable}
+                         for side in receipts)
+        positions = source_positions(*receipts)
+        sources = positions[0].keys() | positions[1].keys() | {key[0] for key in _FIXTURE_HOOK_BOUNDS}
+        launches = []
+        for commands, side, files in zip((before_commands, after_commands), receipts, (old, head), strict=True):
+            exports = workspace_exports(files)
+            launch = {target: (commands[target], preload_paths(*commands[target], files, exports)) for target in side}
+            sources.update(path for _, preloads in launch.values() for path in preloads)
+            launches.append(launch)
+        for revision, paths, files in zip(revisions, tracked, (old, head), strict=True):
+            files.update(git_files(revision, sources & paths, problems))
+        inputs, before_ids, after_ids = syntax_inputs(tracked[0], old, head, positions=positions)
+        scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
+        caps = read_caps(head.get(str(EXCEPTIONS), ""), after_commands.keys() | unresolved_head)
+        problems.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
+                                         scanned, graphs=graphs, caps=caps))
+        if packages is not None:
+            print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")
+        print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        message = str(error)
+        problems.append(message if message.startswith("UNKNOWN:") else f"UNKNOWN: {message}")
+
+
+def read_rules(path):
+    if not path.is_absolute():
+        raise ValueError(f"Bun rule graph needs an absolute path: {path}")
+    with open(path, encoding="utf-8") as rules:
+        return RuleGraph(line for line in rules if line.strip())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rules", type=Path, required=True)
+    parser.add_argument("--base-rules", type=Path, required=True)
+    args = parser.parse_args()
+    problems = []
+    try:
+        check(read_rules(args.rules), os.environ.get("LEGION_BASE_SHA"), read_rules(args.base_rules), problems)
+    except (OSError, ValueError) as error:
+        problems.append(f"UNKNOWN: {error}")
+    with open(os.environ["LEGION_INVENTORY_FINDINGS"], "w", encoding="utf-8") as findings:
+        for message in problems:
+            findings.write(json.dumps({"file": "", "message": message}) + "\n")
+            escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error::Bun action budget: {escaped}")
+    print("test inventory: complete")
+    return bool(problems)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
