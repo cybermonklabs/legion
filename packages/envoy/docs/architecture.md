@@ -284,7 +284,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Publisher sources and stored topics: `ENVOY_LISTENER_SOURCE_CHECK=true` enables both checks; empty, unset and `false` leave them off, and every other value refuses startup naming the variable.
   One switch reaches the listener and bus so the source rule and its origin-header size rule cannot differ.
   The relay checks before takeover or delivery, the role lane before forwarding or keeping, the durable reader before holding, waking or handing off, the takeover and handover passes before copying, and the kept drain before forwarding.
-  The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, every `notifications.legion.` subject but a project's controller notice lane, and the lanes that only the listener or another reader of its own reads (`bus.ListenerOwnLaneOf`, `bus.IsReaderOwnLane`).
+  The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, every `notifications.legion.` subject but a project's controller notice lane, every `private.` subject, and the lanes that only the listener or another reader of its own reads (`bus.ListenerOwnLaneOf`, `bus.IsReaderOwnLane`).
   With the switch on, the send and publish routes answer `400` before storing, waking or handing over any request that the source rule would refuse.
   The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.

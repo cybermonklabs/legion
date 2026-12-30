@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -176,4 +178,49 @@ func TestSourceRuleUnsetRetainsTopicAndRoleMarkRouting(t *testing.T) {
 	}
 	requireSourceRuleCount(t, rig.harness, "forged_source", "dispatch", 0)
 	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 0)
+}
+
+func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	client := sourceRuleClient(t, url, true)
+	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: 20 * time.Millisecond, relay: newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)})
+	owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	other := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	for sid, project := range map[string]string{privOwner: "PRIV", privIntruder: "INFRA"} {
+		requireStatus(t, rig.subscribe(t, rig.namedToken(sid, project), sid, contracts.DispatchRecordTopicPrefix+">"), http.StatusOK, "the record interest of "+sid)
+	}
+	rig.makePrivate(t, "PRIV")
+	bustest.CarryPrivateRecords(t, client.JS())
+	public := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "plan.recorded")
+	private := contracts.PrivateSubject("PRIV", public)
+	record := func(source, topic string) contracts.Envelope {
+		item := listenerTestEnvelope(topic, "private-record-"+id.New())
+		item.Source = source
+		item.Payload = payloadJSON(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}))
+		return item
+	}
+	var genuine []contracts.Envelope
+	for _, topic := range []string{public, private} {
+		for _, source := range []string{"github", "dispatch"} {
+			stored, copied := record(source, topic), record(source, topic)
+			sourceRuleStore(t, client, private, stored, "")
+			sourceRuleStore(t, client, contracts.LegacyAgentSubject(privOwner), copied, private)
+			if source == "dispatch" {
+				genuine = append(genuine, stored, copied)
+			}
+		}
+	}
+	update := contracts.PrivateSubject("PRIV", "notifications.dispatch.issue.PRIV.PRIV-1.updated")
+	sourceRuleStore(t, client, contracts.LegacyAgentSubject(privOwner), record("dispatch", update), update)
+	requireFrames(t, owner.receive(t, len(genuine)), genuine...)
+	rig.noneThroughMarker(t, owner, privOwner)
+	rig.noneThroughMarker(t, other, privIntruder)
+	for source, refused := range map[string]int64{"github": 6, "dispatch": 1} {
+		requireSourceRuleCount(t, rig.harness, "forged_source", source, refused)
+		if got := sourceRuleCountOn(t, rig.harness, "forged_source", source, "relay"); got != refused {
+			t.Errorf("the relays of both sessions refused %d messages under %s, want %d", got, source, refused)
+		}
+	}
+	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "dispatch", 0)
 }
