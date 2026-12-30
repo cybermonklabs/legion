@@ -7,7 +7,8 @@ import (
 	"fmt"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ErrNoGoodValue says that every value which a bucket still has of a key is spoiled, and that a good one
@@ -66,28 +67,14 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 }
 
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {
-	subject, request, err := subjectsRequest(kv.Bucket(), key, 0)
-	if err != nil {
-		return 0, 0, err
-	}
-	reply, err := RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-	if err != nil {
-		return 0, 0, err
-	}
-	page, err := decodeSubjectsPage(reply.Data)
+	page, err := kv.subjectsPageAt(ctx, key, 0)
 	if err == nil {
 		err = AnsweredByLeader(page.Cluster, page.Config.Replicas)
-	}
-	var stream struct {
-		Config jetstream.StreamConfig `json:"config"`
-	}
-	if err == nil {
-		err = json.Unmarshal(reply.Data, &stream)
 	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("list the values of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
 	}
-	return int(page.State.Subjects[subjectsPrefix(kv.Bucket())+key]), int(stream.Config.MaxMsgsPerSubject), nil
+	return int(page.State.Subjects[subjectsPrefix(kv.Bucket())+key]), int(page.Config.MaxMsgsPerSubject), nil
 }
 
 // valueFromLeader reads the first value of key from a revision on, or its newest value for 0.
@@ -139,6 +126,7 @@ func (kv KeyValue) askLeader(ctx context.Context, call, key string, ask, answer 
 		return named(err)
 	}
 	if refused.Error != nil {
+		eventline.APIErrorCode("KeyValue.askLeader", call, int(refused.Error.ErrorCode))
 		return refused.Error
 	}
 	if err := json.Unmarshal(reply.Data, answer); err != nil {
