@@ -1398,6 +1398,23 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		})
 	}
 
+	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
+	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
+		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
+	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
+	if !slices.Equal(absent, absentAt) {
+		t.Errorf("with events that do not decode the issue's events at the cut name %v absent, want %v as before", absent, absentAt)
+	}
+	if before, after := apitest.AskObjects(eventsAt)[answered], apitest.AskObjects(undecoded)[answered]; len(before) == 0 || len(after) != len(before) {
+		t.Fatalf("the answered ask stands %d times in the events at the cut and %d times once they do not decode", len(before), len(after))
+	}
+	for _, ask := range apitest.AskObjects(undecoded)[answered] {
+		requireParts(t, ask.Path, ask.Object, absent)
+		if count, given := ask.Object["referenced_by_count"]; given {
+			t.Errorf("%s/referenced_by_count at the cut is %v, want it left out", ask.Path, count)
+		}
+	}
+
 	for _, read := range []struct{ name, target string }{
 		{"reply blocks in the issue's comments", issue + "/comments"},
 		{"reply blocks in the ask with options", "/api/v1/asks/" + withOptions},
