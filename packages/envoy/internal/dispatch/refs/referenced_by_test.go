@@ -57,10 +57,7 @@ var (
 	referencedByReaders = []referencedByReader{
 		referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession, referencedByAllAlice, referencedByAllBob,
 	}
-	referencedBySurfaces = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
-	// A list's pages are read for each of these halves of referencedByReaders in a test of its
-	// own, so that each test stays under the time one test may take; each half holds a reader who
-	// reads PRIV, one who does not and one whose viewer reads every row.
+	referencedBySurfaces     = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
 	referencedByFirstReaders = []referencedByReader{referencedByAlice, referencedByUnlistedSession, referencedByAllBob}
 	referencedByOtherReaders = []referencedByReader{referencedByBob, referencedByListingSession, referencedByAllAlice}
 )

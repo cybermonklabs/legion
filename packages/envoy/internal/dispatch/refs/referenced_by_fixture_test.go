@@ -244,11 +244,8 @@ const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
-	// A later release stores a post to one session as a comment with no issue and no document, on a
-	// schema without comments_one_owner, and this build's loaders resolve neither it nor its blocks.
-	// The seed's transaction cannot drop the constraint once it holds a comment's pending triggers.
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
-		t.Fatalf("drop comments_one_owner, as that release's schema does: %v", err)
+		t.Fatalf("drop comments_one_owner, which a later release's schema does not have: %v", err)
 	}
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
