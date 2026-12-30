@@ -53,71 +53,193 @@ async function expectPhoneHeadLine(card: Locator) {
   expect(actions.x + actions.width, "actions fit before the kind").toBeLessThanOrEqual(kind.x);
 }
 
-for (const [width, cardWidth] of [[1440], [1440, 704], [1440, 705]] as const) {
-  test(`at ${width} px a ${cardWidth === undefined ? "wide" : `${cardWidth} px`} card keeps the 44 px head and 28 px controls`, async ({
+async function rect(locator: Locator) {
+  const { x, y, width, height } = await locator.evaluate((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  return { x, y, width, height, right: x + width, bottom: y + height };
+}
+
+const HEAD_ORDER = ["mark", "urgency", "status", "replied", "issue", "actions", "steps", "kind"];
+
+for (const [width, cardWidth] of [[1440], [1440, 703], [1024], [768]] as const) {
+  test(`at ${width} px ${cardWidth === undefined ? "the" : `a ${cardWidth} px`} card's head is one 44 px line in the card's order, its controls 28 px high`, async ({
     page,
   }) => {
     const card = await open(page, width, `outside${cardWidth ? `&cardWidth=${cardWidth}` : ""}`);
-    const line = await box(card.locator("[data-card-head-line]"));
-    expect(line.width).toBeGreaterThanOrEqual(704);
+    const line = await rect(card.locator("[data-card-head-line]"));
     if (cardWidth !== undefined) expect(line.width).toBe(cardWidth);
     expect(line.height).toBe(44);
     let right = line.x;
-    for (const name of ["issue", "urgency", "status", "actions", "kind"]) {
-      const rect = await box(place(card, name));
-      expect(rect.y).toBeGreaterThanOrEqual(line.y);
-      expect(rect.bottom).toBeLessThanOrEqual(line.bottom);
-      expect(rect.x, `${name} follows the preceding place`).toBeGreaterThanOrEqual(right);
-      right = rect.right;
+    for (const name of HEAD_ORDER) {
+      const part = await rect(place(card, name));
+      expect(part.y, `${name} is on the head's line`).toBeGreaterThanOrEqual(line.y);
+      expect(part.bottom, `${name} is on the head's line`).toBeLessThanOrEqual(line.bottom);
+      expect(part.x, `${name} follows the part before it`).toBeGreaterThanOrEqual(right);
+      right = part.right;
     }
-    const buttons = card.locator("[data-place=actions] button");
-    await expect(buttons).toHaveCount(2);
-    for (const control of await buttons.all()) expect((await box(control)).height).toBe(28);
-    expect((await box(place(card, "issue").getByRole("link"))).height).toBe(28);
-    const priority = await box(place(card, "urgency").getByText("P1", { exact: true }));
-    const urgency = await box(place(card, "urgency").getByText("High", { exact: true }));
-    expect(priority.right).toBeLessThanOrEqual(urgency.x);
-    expect(urgency.y + urgency.height / 2).toBeCloseTo(priority.y + priority.height / 2, 0);
-    const kind = place(card, "kind");
-    expect(line.right - right).toBeCloseTo(16, 0);
-    const mark = await box(kind.locator("[data-kind-mark]"));
+    expect(line.right - right, "the kind's mark ends the line").toBeCloseTo(16, 0);
+    const mark = await box(place(card, "kind").locator("[data-kind-mark]"));
     expect(mark.y - line.y).toBeCloseTo(12, 0);
-    await expect(kind.locator("[data-kind-mark]")).toBeVisible();
+    await expect(card.getByRole("combobox")).toHaveCSS("height", "28px");
+    await expect(place(card, "issue").getByRole("link")).toHaveCSS("height", "28px");
+    const buttons = place(card, "actions").getByRole("button");
+    expect(await buttons.count()).toBeGreaterThanOrEqual(3);
+    for (const button of await buttons.all()) await expect(button).toHaveCSS("height", "28px");
     const size = (locator: Locator) =>
       locator.evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize));
-    expect(await size(kind)).toBeLessThanOrEqual(await size(place(card, "issue")));
+    expect(await size(place(card, "kind"))).toBeLessThanOrEqual(await size(place(card, "issue")));
   });
 }
 
-for (const [width, surface] of [
-  [1440, "outside&cardWidth=703"],
-  [1024, "outside"],
-  [768, "outside"],
-] as const) {
-  test(`at ${width} px a narrow card splits the head but keeps 28 px controls`, async ({
-    page,
-  }) => {
-    const card = await open(page, width, surface);
-    const line = await box(card.locator("[data-card-head-line]"));
-    expect(line.width).toBeLessThan(704);
-    if (width === 1440) expect(line.width).toBe(703);
-    const issue = await box(place(card, "issue").getByRole("link"));
-    const kind = await box(place(card, "kind").locator("[data-kind-mark]"));
-    expect(kind.y).toBeGreaterThanOrEqual(issue.y);
-    expect(kind.bottom).toBeLessThanOrEqual(issue.bottom);
-    expect(kind.x).toBeGreaterThanOrEqual(issue.right);
-    let right = issue.x;
-    for (const name of ["urgency", "status", "actions"]) {
-      const control = await box(place(card, name));
-      expect(control.y, `${name} is on the second line`).toBeGreaterThanOrEqual(issue.bottom);
-      expect(control.x, `${name} follows the preceding place`).toBeGreaterThanOrEqual(right);
-      right = control.right;
+async function inMore(page: Page, card: Locator, name: string) {
+  await place(card, "actions").getByRole("button", { name: "More" }).click();
+  const menu = page.getByRole("menu", { name: "More" });
+  await expect(menu).toBeVisible();
+  return menu.getByRole("menuitem", { name, exact: true });
+}
+
+const LIMITS: readonly {
+  readonly rule: string;
+  readonly rem: number;
+  readonly surface?: string;
+  readonly drawn: (page: Page, card: Locator, full: boolean) => Promise<void>;
+}[] = [
+  {
+    rule: "the replied chip keeps its words, and is the agent's mark below",
+    rem: 72,
+    drawn: async (_page, card, full) => {
+      const chip = place(card, "replied");
+      await expect(chip.getByText("Rae replied", { exact: true })).toHaveCSS(
+        "position",
+        full ? "static" : "absolute"
+      );
+      const mark = chip.locator('[data-kind-glyph="agent"]');
+      await (full ? expect(mark).toBeHidden() : expect(mark).toBeVisible());
+    },
+  },
+  {
+    rule: "Assign to me stands in the head, and in More below",
+    rem: 64,
+    drawn: async (page, card, full) => {
+      const inHead = place(card, "actions").getByRole("button", { name: "Assign to me" });
+      await (full ? expect(inHead).toBeVisible() : expect(inHead).toHaveCount(0));
+      const item = await inMore(page, card, "Assign to me");
+      await expect(item).toHaveCount(full ? 0 : 1);
+      if (!full) {
+        await item.click();
+        await expect(actionResult(page)).toHaveText("Assigned");
+      }
+    },
+  },
+  {
+    rule: "the kind keeps its word, and is its mark alone below",
+    rem: 51,
+    drawn: async (_page, card, full) => {
+      await expect(place(card, "kind").getByText("Question", { exact: true })).toHaveCSS(
+        "position",
+        full ? "static" : "absolute"
+      );
+      await expect(place(card, "kind").locator("[data-kind-mark]")).toBeVisible();
+    },
+  },
+  {
+    rule: "Snooze keeps its word, and is its clock alone below",
+    rem: 40,
+    drawn: async (_page, card, full) => {
+      const snooze = place(card, "actions").getByRole("button", { name: "Snooze" });
+      await expect(snooze.getByText("Snooze", { exact: true })).toHaveCSS(
+        "position",
+        full ? "static" : "absolute"
+      );
+      await expect(snooze.locator("svg")).toBeVisible();
+    },
+  },
+  {
+    rule: "a snoozed head keeps the snooze's date, and drops it below",
+    rem: 36,
+    surface: "&snooze=indefinite",
+    drawn: async (_page, card, full) => {
+      await expect(
+        place(card, "actions").getByText("Snoozed until you clear it", { exact: true })
+      ).toHaveCSS("position", full ? "static" : "absolute");
+    },
+  },
+  {
+    rule: "the priority keeps its arrow, and drops it below",
+    rem: 33,
+    drawn: async (_page, card, full) => {
+      const arrow = place(card, "urgency").locator("[data-priority-chevron]");
+      await (full ? expect(arrow).toBeVisible() : expect(arrow).toBeHidden());
+    },
+  },
+  {
+    rule: "Pin stands in the head, and in More below",
+    rem: 28,
+    drawn: async (page, card, full) => {
+      const inHead = place(card, "actions").getByRole("button", { name: "Pin" });
+      await (full ? expect(inHead).toBeVisible() : expect(inHead).toHaveCount(0));
+      const item = await inMore(page, card, "Pin");
+      await expect(item).toHaveCount(full ? 0 : 1);
+      if (!full) {
+        await item.click();
+        await expect(actionResult(page)).toHaveText("Pinned");
+      }
+    },
+  },
+  {
+    rule: "the head keeps 8 px between its parts, and 4 px below",
+    rem: 26,
+    drawn: async (_page, card, full) => {
+      const gap = full ? "8px" : "4px";
+      await expect(place(card, "urgency").locator("..")).toHaveCSS("column-gap", gap);
+      await expect(place(card, "status")).toHaveCSS("column-gap", gap);
+      await expect(place(card, "actions")).toHaveCSS("column-gap", gap);
+      await expect(place(card, "kind")).toHaveCSS("column-gap", gap);
+    },
+  },
+];
+
+for (const { rule, rem, surface = "", drawn } of LIMITS) {
+  test(`from ${rem} rem of head ${rule}`, async ({ page }) => {
+    for (const [width, full] of [
+      [rem * 16, true],
+      [rem * 16 - 1, false],
+    ] as const) {
+      const card = await open(page, 1440, `outside&cardWidth=${width}${surface}`);
+      expect((await box(card.locator("header"))).width).toBe(width);
+      await drawn(page, card, full);
     }
-    await expect(card.getByRole("combobox")).toHaveCSS("height", "28px");
-    for (const button of await place(card, "actions").getByRole("button").all())
-      await expect(button).toHaveCSS("height", "28px");
   });
 }
+
+test("on a phone the mark and the issue have a line of their own, the kind at its end, and the controls follow below in the card's order", async ({
+  page,
+}) => {
+  const card = await open(page, 390, "outside");
+  const issue = await box(place(card, "issue"));
+  const mark = await box(place(card, "mark"));
+  const link = await box(place(card, "issue").getByRole("link", { name: issueName }));
+  const kind = await box(place(card, "kind"));
+  expect(mark.y).toBeGreaterThanOrEqual(issue.y);
+  expect(mark.bottom).toBeLessThanOrEqual(issue.bottom);
+  expect(mark.right, "the mark comes before the issue").toBeLessThanOrEqual(link.x);
+  expect(kind.x, "the kind ends the issue's line").toBeGreaterThanOrEqual(issue.right);
+  expect(kind.y + kind.height / 2).toBeCloseTo(issue.y + issue.height / 2, 0);
+  let right = 0;
+  for (const name of ["urgency", "status", "replied", "actions"]) {
+    const part = await box(place(card, name));
+    expect(part.y, `${name} is below the issue`).toBeGreaterThanOrEqual(issue.bottom);
+    expect(part.x, `${name} follows the part before it`).toBeGreaterThanOrEqual(right);
+    right = part.right;
+  }
+  const actions = place(card, "actions");
+  await expect(actions.getByRole("button", { name: "Assign to me" })).toHaveCount(0);
+  await expect(actions.getByRole("button", { name: "Pin" })).toHaveCount(0);
+  await expect(await inMore(page, card, "Assign to me")).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeVisible();
+});
 
 test("an ordinary phone card keeps eight pixels of padding above and below its two lines", async ({
   page,
@@ -165,14 +287,17 @@ test("phone strip owns the issue and navigation; actions and attribution keep th
   expect(byline.height).toBe(36);
   expect((await box(card.locator("[data-card-avatar]"))).width).toBe(20);
   expect((await box(card.getByTestId("card-question"))).y).toBeGreaterThanOrEqual(byline.bottom);
-  for (const name of ["Snooze", "Dismiss", "More", "Pin"]) {
+  for (const name of ["Snooze", "Dismiss", "More"]) {
     const action = await box(place(card, "actions").getByRole("button", { name }));
     expect(action.y).toBe(line.y);
     expect(action.bottom).toBe(line.bottom);
     expect(action.right).toBeLessThanOrEqual(line.right);
   }
+  await expect(place(card, "actions").getByRole("button", { name: "Pin" })).toHaveCount(0);
   await card.getByRole("button", { name: "Snooze" }).click();
-  await expect(card.getByText("Snoozed until you clear it")).toBeVisible();
+  await expect(
+    card.locator("[data-card-snooze-room]").getByText("Snoozed until you clear it")
+  ).toBeVisible();
   expect((await box(card.locator("[data-card-byline]"))).y).toBe(byline.y);
   await card.getByRole("button", { name: "Dismiss" }).click();
   await expect(actionResult(page)).toHaveText("Dismissed");
@@ -336,77 +461,50 @@ test("the kind uses the port's glyph and word, including a card without an issue
   expect((await box(card.locator("[data-card-head-line]"))).right).toBeCloseTo(word.right + 16, 0);
 });
 
-test("an ordinary kind without an issue stays readable until the card is narrower than 22 rem", async ({
-  page,
-}) => {
-  for (const [width, painted] of [
-    [351, false],
-    [352, true],
-    [360, true],
-  ] as const) {
-    const card = await open(page, 1440, `no-issue&cardWidth=${width}`);
+for (const surface of ["outside", "item"] as const) {
+  test(`on a phone the kind keeps its word only where half the head stays for the title: ${surface} approval`, async ({
+    page,
+  }) => {
+    const sidePadding = 12;
+    const card = await open(page, 767, `${surface}&kind=approval&cardWidth=600`);
+    await page.evaluate(() => document.fonts.ready);
     const kind = place(card, "kind");
-    expect((await box(card.locator("header"))).width).toBe(width);
-    await expect(kind.locator('[data-kind-mark] [data-kind-glyph="question"]')).toBeVisible();
-    const word = kind.getByText("Question", { exact: true });
-    await expect(word).toHaveCSS("position", painted ? "static" : "absolute");
-  }
-});
-
-test("an approval without an issue still measures whether its kind word fits", async ({ page }) => {
-  const card = await open(page, 1440, "no-issue&kind=approval&cardWidth=352");
-  const kind = place(card, "kind");
-  await expect(kind.locator('[data-kind-mark] [data-kind-glyph="approval"]')).toBeVisible();
-  await expect(kind.getByText("Approval request", { exact: true })).toHaveCSS(
-    "position",
-    "absolute"
-  );
-});
-
-for (const [screenWidth, faceHeight, sidePadding] of [
-  [767, 36, 12],
-  [768, 28, 16],
-] as const) {
-  for (const surface of ["outside", "item"] as const) {
-    test(`kind-room boundary: ${surface} approval above ${faceHeight} px controls`, async ({
-      page,
-    }) => {
-      const card = await open(page, screenWidth, `${surface}&kind=approval&cardWidth=600`);
-      await page.evaluate(() => document.fonts.ready);
-      const kind = place(card, "kind");
-      const word = kind.getByText("Approval request", { exact: true });
-      await expect(word).toHaveCSS("position", "static");
-      const approvalWidth = (await box(kind)).width;
-      const minimum = Math.ceil(
-        surface === "outside"
-          ? 2 * (approvalWidth + (await box(card.locator("[data-card-issue-key]"))).width + 8) +
-              4 * sidePadding
-          : 2 * approvalWidth + 2 * sidePadding
+    const word = kind.getByText("Approval request", { exact: true });
+    await expect(word).toHaveCSS("position", "static");
+    const approvalWidth = (await box(kind)).width;
+    const issue = place(card, "issue");
+    const beside = (await box(issue.locator("[data-card-issue-title]"))).x - (await box(issue)).x;
+    const minimum = Math.ceil(
+      surface === "outside"
+        ? 2 * (approvalWidth + beside + 8) + 4 * sidePadding
+        : 2 * approvalWidth + 2 * sidePadding
+    );
+    const line = card.locator("[data-card-head-line]");
+    const action = place(card, "actions").getByRole("button", { name: "More" });
+    await expect(action).toHaveCSS("height", "36px");
+    for (const [offset, position] of [
+      [-4, "absolute"],
+      [4, "static"],
+    ] as const) {
+      const width = minimum + offset;
+      await card.evaluate((node, width) => {
+        node.style.width = `${width}px`;
+      }, width);
+      expect((await box(line)).width).toBe(width);
+      const title = await box(issue);
+      expect((await box(action)).y, "controls are on the second row").toBeGreaterThanOrEqual(
+        title.bottom
       );
-      const line = card.locator("[data-card-head-line]");
-      const issue = place(card, "issue");
-      const action = place(card, "actions").getByRole("button", { name: "More" });
-      await expect(action).toHaveCSS("height", `${faceHeight}px`);
-      for (const [offset, position] of [
-        [-4, "absolute"],
-        [4, "static"],
-      ] as const) {
-        const width = minimum + offset;
-        await card.evaluate((node, width) => {
-          node.style.width = `${width}px`;
-        }, width);
-        expect((await box(line)).width).toBe(width);
-        const title = await box(issue);
-        expect((await box(action)).y, "controls are on the second row").toBeGreaterThanOrEqual(
-          title.bottom
-        );
-        expect((await box(kind)).y, "kind is on the title row").toBe(title.y);
-        await expect
-          .soft(word, `kind word at ${width} px (boundary ${minimum} px)`)
-          .toHaveCSS("position", position);
-      }
-    });
-  }
+      const mark = await box(kind);
+      expect(mark.y + mark.height / 2, "kind is on the title row").toBeCloseTo(
+        title.y + title.height / 2,
+        0
+      );
+      await expect
+        .soft(word, `kind word at ${width} px (boundary ${minimum} px)`)
+        .toHaveCSS("position", position);
+    }
+  });
 }
 
 test("an absent kind draws no empty mark frame", async ({ page }) => {
@@ -431,7 +529,7 @@ test.describe("coarse pointer", () => {
           return { start: x - inset, end: x + width + inset };
         })
       );
-    expect(hits).toHaveLength(4);
+    expect(hits).toHaveLength(3);
     let right = 0;
     for (const hit of hits) {
       expect(hit.end - hit.start).toBeGreaterThanOrEqual(44);
@@ -453,6 +551,47 @@ test.describe("coarse pointer", () => {
     expect(issue.y - line.y, "coarse outside phone top padding").toBe(4);
     expect(line.bottom - actions.bottom, "coarse outside phone bottom padding").toBe(0);
   });
+
+  for (const [width, least] of [
+    [1024, 7],
+    [390, 6],
+  ] as const) {
+    test(`at ${width} px a finger presses each control of the head over 44 by 44 px, clear of the others`, async ({
+      page,
+    }) => {
+      const card = await open(page, width, "outside");
+      const { count, misses } = await card.locator("[data-card-head-line]").evaluate((line) => {
+        const controls = [...line.querySelectorAll<HTMLElement>("button, a[href], label")].filter(
+          (control) =>
+            !(control.tagName === "BUTTON" && control.closest("label") !== null) &&
+            control.getClientRects().length > 0
+        );
+        const missed: string[] = [];
+        for (const control of controls) {
+          const face = control.getBoundingClientRect();
+          const across = Math.max(face.width, 44) / 2 - 1;
+          const down = Math.max(face.height, 44) / 2 - 1;
+          const x = face.x + face.width / 2;
+          const y = face.y + face.height / 2;
+          for (const [dx, dy] of [
+            [-across, -down],
+            [across, -down],
+            [-across, down],
+            [across, down],
+          ] as const) {
+            const hit = document.elementFromPoint(x + dx, y + dy);
+            if (hit === null || !control.contains(hit))
+              missed.push(
+                `${control.getAttribute("aria-label") ?? control.textContent} at ${dx},${dy}: ${hit?.outerHTML.slice(0, 120)}`
+              );
+          }
+        }
+        return { count: controls.length, misses: missed };
+      });
+      expect(count, "the head's controls").toBeGreaterThanOrEqual(least);
+      expect(misses).toEqual([]);
+    });
+  }
 });
 
 for (const width of [1440, 1024, 390]) {

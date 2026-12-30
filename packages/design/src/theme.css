@@ -45,6 +45,17 @@
 }
 
 @theme {
+  --container-card-head-replied-word: 72rem;
+  --container-card-head-assign: 64rem;
+  --container-card-head-kind-word: 51rem;
+  --container-card-head-snooze-word: 40rem;
+  --container-card-head-snooze-date: 36rem;
+  --container-card-head-priority-arrow: 33rem;
+  --container-card-head-pin: 28rem;
+  --container-card-head-full-gaps: 26rem;
+}
+
+@theme {
   --color-canvas: var(--color-slate-50);
   --color-surface: var(--color-white);
   --color-surface-recessed: var(--color-white);

@@ -54,7 +54,6 @@ function takesCompact(band: HTMLElement, controls: HTMLElement, title?: string):
       columnGap(kind) +
       words.getBoundingClientRect().width,
     outer: band.clientWidth,
-    sameLine: false,
     showIssue: issue !== null,
     title: drawnTitle == null || !title ? undefined : wordsWidth(drawnTitle, title),
     width:

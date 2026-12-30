@@ -35,8 +35,9 @@ export function Page() {
   const [priority, setPriority] = useState<0 | 1 | 2 | 3 | null>(inherited ? null : 1);
   const [priorityWrite, setPriorityWrite] = useState<"pending" | "failed">();
   const [showingOriginal, setShowingOriginal] = useState(false);
-  const [snoozed, setSnoozed] = useState(false);
+  const [snoozed, setSnoozed] = useState(params.get("snooze") === "indefinite");
   const [pinned, setPinned] = useState(false);
+  const [marked, setMarked] = useState(false);
   const narrow = useSyncExternalStore(subscribeToPhoneSize, () => matchMedia(phone).matches);
   const surface = params.get("card");
   const width = params.get("cardWidth");
@@ -140,41 +141,45 @@ export function Page() {
         <CardHeader
           {...(headerIssue === undefined ? {} : { issue: headerIssue })}
           placement={reading ? "phone-strip" : "head"}
-          urgency={urgency}
-          {...(params.get("kind") === "none"
+          {...(reading
             ? {}
-            : params.get("kind") === "approval"
-              ? { kind: { kind: "approval" as const, word: "Approval request" } }
-              : { kind: { kind: "question" as const, word: "Question" } })}
-          who={{ author: { kind: "person", name: "Alice" } }}
-          time={{ relative: "2 hours ago", full: "2026-12-18 10:30 UTC" }}
+            : { mark: { label: "Mark CORE-1", checked: marked, onCheckedChange: setMarked } })}
+          urgency={urgency}
           status={{
             issue: { domain: "issue", state: "todo" },
             ...(!reading || closed ? { record: { word: "Answered" } } : {}),
             ...byline,
           }}
-          {...(snoozed ? { snooze: { kind: "indefinite" as const } } : {})}
-          actions={[
-            {
+          {...(reading ? {} : { replied: "Rae" })}
+          actions={{
+            ...(reading
+              ? {}
+              : {
+                  assign: {
+                    kind: "button" as const,
+                    label: "Assign to me",
+                    onPress: () => setResult("Assigned"),
+                  },
+                }),
+            snooze: {
               kind: "button",
               label: "Snooze",
-              compact: "snooze",
               onPress: () => {
                 setSnoozed((value) => !value);
                 setResult("Snoozed");
               },
             },
-            ...(reading
-              ? [
-                  {
-                    kind: "button" as const,
-                    label: "Dismiss",
-                    compact: "text" as const,
-                    onPress: () => setResult("Dismissed"),
-                  },
-                ]
-              : []),
-            {
+            dismiss: { kind: "button", label: "Dismiss", onPress: () => setResult("Dismissed") },
+            pin: {
+              kind: "button",
+              label: pinned ? "Unpin" : "Pin",
+              pressed: pinned,
+              onPress: () => {
+                setPinned((value) => !value);
+                setResult(pinned ? "Unpinned" : "Pinned");
+              },
+            },
+            more: {
               kind: "menu",
               label: "More",
               items: [
@@ -182,18 +187,24 @@ export function Page() {
                 { label: "Unavailable", disabled: true, onPress: () => setResult("Invalid press") },
               ],
             },
-            ...(reading
-              ? [
-                  {
-                    kind: "button" as const,
-                    label: pinned ? "Unpin" : "Pin",
-                    compact: "pin" as const,
-                    pressed: pinned,
-                    onPress: () => setPinned((value) => !value),
-                  },
-                ]
-              : []),
-          ]}
+          }}
+          {...(reading
+            ? {}
+            : {
+                steps: {
+                  previous: () => setResult("Previous"),
+                  next: () => setResult("Next"),
+                  list: { hidden: false, onToggle: () => setResult("List") },
+                },
+              })}
+          {...(params.get("kind") === "none"
+            ? {}
+            : params.get("kind") === "approval"
+              ? { kind: { kind: "approval" as const, word: "Approval request" } }
+              : { kind: { kind: "question" as const, word: "Question" } })}
+          who={{ author: { kind: "person", name: "Alice" } }}
+          time={{ relative: "2 hours ago", full: "2026-12-18 10:30 UTC" }}
+          {...(snoozed ? { snooze: { kind: "indefinite" as const } } : {})}
         />
         <p data-testid="card-question">
           {badge !== "toggle"
