@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -408,6 +406,10 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
+}
+
+func unreadable(err error) bool {
+	return errors.Is(err, bus.ErrUnreadableSubject)
 }
 
 func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {

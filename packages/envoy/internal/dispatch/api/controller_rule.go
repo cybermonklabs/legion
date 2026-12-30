@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,9 +40,6 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 	if !addressed || !provesControllerSession(caller) {
 		return controllerAdmission{}, false, nil
 	}
-	if q == nil {
-		return controllerAdmission{}, false, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
-	}
 	project, _, err := resolve(ctx, q, path)
 	if err != nil || project == "" {
 		return controllerAdmission{}, false, err
@@ -69,11 +65,7 @@ func (s *server) gateControllerRule(route core.ApiRoute, handler http.HandlerFun
 		if !ok {
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
-		admission, err := s.controllerScopeRefusal(r.Context(), q, caller, &mounted, r)
+		admission, err := s.controllerScopeRefusal(r.Context(), s.Database(), caller, &mounted, r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

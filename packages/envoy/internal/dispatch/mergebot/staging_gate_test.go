@@ -392,6 +392,14 @@ func (r *failingGateCIRead) Read(ctx context.Context, repo, head string) (cieven
 	return r.store.Read(ctx, repo, head)
 }
 
+func (r *failingGateCIRead) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	if r.unavailable.Load() && slices.Contains(refs, cievents.HeadRef{Repo: stagingRepo, SHA: ciGateHead}) {
+		r.failures.Add(1)
+		return nil, errors.New("the CI record read failed")
+	}
+	return r.store.ReadHeads(ctx, refs)
+}
+
 func (r *failingGateCIRead) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	if owner+"/"+repo != stagingRepo || sha != ciGateHead {
 		return cirecord.State{}, false, nil

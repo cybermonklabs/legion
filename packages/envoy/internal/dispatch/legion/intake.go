@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -486,9 +485,7 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
 	}
-	var head struct {
-		Project string `json:"project"`
-	}
+	var head StateMessageHead
 	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
 		return msg.Subject, &envelope, true
 	}

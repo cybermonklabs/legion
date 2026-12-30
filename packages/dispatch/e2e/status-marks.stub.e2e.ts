@@ -236,7 +236,10 @@ async function expectReferenceIcons(
   }
   expect(drawn.size, `${where}: one icon for each status`).toBe(SHOWN.length);
   if (process.env.STATUS_MEDIA) {
-    await page.screenshot({ path: `${process.env.STATUS_MEDIA}/references-${where}.png`, fullPage: true });
+    await page.screenshot({
+      path: `${process.env.STATUS_MEDIA}/references-${where}.png`,
+      fullPage: true,
+    });
   }
 }
 
@@ -274,7 +277,10 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
         const row = table.getByRole("row").filter({ has: page.getByText(key, { exact: true }) });
         const mark = row.locator(`[data-list-part="status"] svg[data-status-glyph="${status}"]`);
         await revealStatusMark(mark);
-        await page.screenshot({ animations: "disabled", path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png` });
+        await page.screenshot({
+          animations: "disabled",
+          path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png`,
+        });
       }
     } finally {
       await restore();
