@@ -303,7 +303,15 @@ func TestAHubPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
 	database := storetest.Open(t)
 	seed := func(count int) []model.Event {
 		t.Helper()
-		rows, err := database.Pool.Query(t.Context(), `
+		pastTriggers, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("seed %d events: %v", count, err)
+		}
+		defer pastTriggers.Rollback(t.Context())
+		if _, err := pastTriggers.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			t.Fatalf("seed %d events: %v", count, err)
+		}
+		rows, err := pastTriggers.Query(t.Context(), `
 			insert into events (seq, type, actor, payload, notify)
 			select 0, 'test.seeded', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, $1::int)
 			returning id, created_at`, count)
@@ -314,6 +322,9 @@ func TestAHubPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
 			return event, row.Scan(&event.ID, &event.CreatedAt)
 		})
 		if err != nil {
+			t.Fatalf("seed %d events: %v", count, err)
+		}
+		if err := pastTriggers.Commit(t.Context()); err != nil {
 			t.Fatalf("seed %d events: %v", count, err)
 		}
 		return seeded
