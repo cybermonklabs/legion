@@ -161,9 +161,9 @@ func TestABatchThatComputesPastTheIdleLimitOfATransactionStoresItsVersion(t *tes
 	t.Parallel()
 	const idle = 400 * time.Millisecond
 	for _, row := range []struct {
-		name  string
-		bound time.Duration
-	}{{"in a pass with a deadline", time.Minute}, {"in a pass with no deadline", 0}} {
+		name         string
+		bound, limit time.Duration
+	}{{"in a pass with a deadline", time.Minute, time.Minute}, {"in a pass with no deadline", 0, 5 * time.Minute}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			db := store.OpenLatestMigratedTestStore(t)
@@ -191,16 +191,17 @@ func TestABatchThatComputesPastTheIdleLimitOfATransactionStoresItsVersion(t *tes
 					compute()
 				}
 			})
+			started := time.Now()
 			var deadline time.Time
 			if row.bound != 0 {
-				deadline = time.Now().Add(row.bound)
+				deadline = started.Add(row.bound)
 			}
 			ctx := testwait.Context(t)
 			var fill store.TaskRunStartsFill
 			ended := make(chan error, 1)
 			go func() {
 				var err error
-				fill, err = (&store.TaskRunStartsFiller{}).Fill(ctx, impatient, time.Now, deadline)
+				fill, err = (&store.TaskRunStartsFiller{}).Fill(ctx, impatient, func() time.Time { return started }, deadline)
 				ended <- err
 			}()
 			testwait.Receive(t, "the pass to read its first text", computing)
@@ -208,6 +209,15 @@ func TestABatchThatComputesPastTheIdleLimitOfATransactionStoresItsVersion(t *tes
 			release()
 			if err := testwait.Receive(t, "the pass to end once its first version is computed", ended); err != nil || fill.Filled != 2 || !fill.Ended {
 				t.Fatalf("the pass whose first version took %s to compute returned %+v, %v; want that version and the later document filled, and the end", 3*idle, fill, err)
+			}
+			var limits []string
+			for _, statement := range trace.since(0) {
+				if strings.HasPrefix(statement.SQL, "set local idle_in_transaction_session_timeout") {
+					limits = append(limits, statement.SQL)
+				}
+			}
+			if want := []string{store.AllowIdleSetting(row.limit)}; !slices.Equal(slices.Compact(limits), want) {
+				t.Errorf("the pass let its batches sit idle by %q, want each by %q", limits, want)
 			}
 			for _, document := range []string{slow, later} {
 				requireRunStarts(t, db, document, history, nil, "after the pass")

@@ -336,7 +336,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A task attempt keeps the number of its team issue's last event at its start (`team_seq` in its stored definition).
   A close of that issue as cancelled stops the attempt's launches only where it came after that event.
-  An attempt with no `team_seq`, which an earlier build made or whose team issue was closed at its start, is stopped by every such close.
+  For an attempt with no `team_seq`, which an earlier build made or whose team issue was closed at its start, every such close counts, whatever its number.
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.

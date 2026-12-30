@@ -1975,6 +1975,8 @@ of 128 versions), so a server that takes over after another dies starts from wha
   group by 1 order by 1;
   ```
 
+  Only the rows up to the schema version that the running build reads are owed to it.
+
   The repair logs
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version that an older build writes after
