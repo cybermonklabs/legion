@@ -24,6 +24,14 @@ cat > "$work/dd" <<'SH'
 set -eu
 [[ $1 == "if=$TEST_TMPDIR/clickhouse" && $2 == of=/dev/null && $3 == bs=1M && $5 == count=2 && $6 == status=none ]]
 touch "$TEST_TMPDIR/reads/${4#skip=}"
+case ${READER_TEST:-} in
+  fail) [[ $4 != skip=0 ]] || exit 5 ;;
+  stall)
+    trap '' TERM
+    touch "$TEST_TMPDIR/started/${4#skip=}"
+    exec sleep 15
+    ;;
+esac
 SH
 cat > "$work/restore" <<'SH'
 #!/usr/bin/env bash
@@ -47,14 +55,24 @@ check 'a failed restore does not mark the server ready' "$(is "$(test ! -f "$wor
 status=0
 CLICKHOUSE_HTTP_PORT=8003 SERVER_EXIT=29 launch || status=$?
 check 'the launcher returns the server exit code' "$(is "$status" 29)"
-cat > "$work/timeout" <<'SH'
+warning='ClickHouse: could not finish reading the server program before startup'
+READER_TEST=fail CLICKHOUSE_HTTP_PORT=8004 launch 2>"$work/warning"
+check 'one failed reader warns but does not prevent restore' "$(is "$(grep -Fxq "$warning" "$work/warning" && test -f "$work/clickhouse-8004/.restored" && echo yes)" yes)"
+cat > "$work/stat" <<'SH'
 #!/usr/bin/env bash
-set -eu
-[[ $1 == -k && $2 == 1s && $3 == 8s ]]
-touch "$TEST_TMPDIR/interrupted"
-exit 124
+exit 5
 SH
-chmod +x "$work/timeout"
-CLICKHOUSE_HTTP_PORT=8004 launch
-check 'a bounded read that times out does not prevent the restore' "$(is "$(test -f "$work/interrupted" && test -f "$work/clickhouse-8004/.restored" && echo yes)" yes)"
+chmod +x "$work/stat"
+status=0
+CLICKHOUSE_HTTP_PORT=8005 SERVER_EXIT=29 launch 2>/dev/full || status=$?
+check 'a failed warning write preserves the server exit and the restore' "$(is "$(test "$status" = 29 && test -f "$work/clickhouse-8005/.restored" && echo yes)" yes)"
+rm "$work/stat"
+mkdir "$work/started"
+(
+  flock -x 9
+  READER_TEST=stall CLICKHOUSE_HTTP_PORT=8006 launch
+) 9>"$work/lock" 2>"$work/timeout-warning"
+check 'all readers entered the real timeout' "$(is "$(find "$work/started" -type f | wc -l)" 16)"
+check 'a timeout warns and still restores the store' "$(is "$(grep -Fxq "$warning" "$work/timeout-warning" && test -f "$work/clickhouse-8006/.restored" && echo yes)" yes)"
+check 'readers that ignore TERM release the inherited lock' "$(is "$(flock -n "$work/lock" true && echo yes)" yes)"
 summary 'ClickHouse starts with its program in memory and keeps its readiness checks'

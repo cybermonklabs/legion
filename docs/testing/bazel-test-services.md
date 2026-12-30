@@ -128,7 +128,8 @@ A later `Start` in the same binary, for example under `-test.count` or in a seco
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
 On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
-The launcher stops the extra read after eight seconds and starts the server even if the read fails.
+After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
+The server starts even if a reader fails or the launcher cannot write the warning.
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
