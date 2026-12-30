@@ -162,39 +162,22 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 	})
 }
 
-type claimPauseClock struct {
-	*clocktest.Fake
-	paused chan struct{}
-}
-
-func newClaimPauseClock() *claimPauseClock {
-	return &claimPauseClock{Fake: clocktest.New(time.Now()), paused: make(chan struct{})}
-}
-
-func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error {
-	if pause != bus.KeptRoleClaimWindow {
-		return c.Fake.Sleep(ctx, pause)
-	}
-	select {
-	case c.paused <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return c.Fake.Sleep(ctx, pause)
-}
-
-func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
+func endedOrAsleep(t *testing.T, sleeps *clocktest.Fake, ended <-chan error) (wakes time.Time, end handoverEnd) {
 	t.Helper()
-	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
+	testwait.Eventually(t, "the handover to end or to sleep before it looks again", func() bool {
 		select {
 		case err := <-ended:
-			return handoverEnd{err: err}, true
-		case <-clk.paused:
-			return handoverEnd{paused: true}, true
+			end = handoverEnd{err: err}
+			return true
 		default:
-			return handoverEnd{}, false
 		}
+		armed := sleeps.Armed()
+		if end.paused = len(armed) != 0; end.paused {
+			wakes = slices.MinFunc(armed, time.Time.Compare)
+		}
+		return end.paused
 	})
+	return wakes, end
 }
 
 func (l *keptLaneUnderClaim) keys() []string {
