@@ -1217,7 +1217,7 @@ stays, with "[Request interrupted by user]" below it, and after any work of the 
 stays. From 2.1.326 on, a `/clear` or the end of the process can drop a row that waits; before, the
 row stands in the transcript already. The mod keeps each row until a request carried it. The rows
 that waited when a step began count once its first piece shows that a request went out (a failed
-request brings one too), once the step is still open after 0.1 seconds (`UNSENT_STEP_MS`), or once
+request brings one too), once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`), or once
 its turn ends without an abort. A step that an Escape during a compaction ends sends no request and
 brings no piece, so its rows go on waiting. A Stop before the first piece cannot tell the two apart,
 so the mod lets go of a person's message in that step: with host records its person hears that the
