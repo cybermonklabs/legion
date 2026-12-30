@@ -95,6 +95,10 @@ type TaskLaunch struct {
 	Launch  uint64 `json:"launch"`
 }
 
+// PlantedLaunch is a plant (INFRA-9347): an exported type of an imported package that an intake
+// fact type embeds, so the walk can read it only from this tree's export data.
+type PlantedLaunch struct{ TaskLaunch }
+
 type TaskLaunchProof struct {
 	TeamRun   string `json:"team_run"`
 	BindingID string `json:"binding_id"`

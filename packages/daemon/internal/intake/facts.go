@@ -39,6 +39,14 @@ type DispatchReport struct {
 
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
+// PlantedImportFact is a plant (INFRA-9347): a fact type through the method it promotes from
+// DispatchReport, beside claim.PlantedLaunch, a type this tree adds to an imported package.
+// Vocabulary does not name it, so the vocabulary walk must fail on it.
+type PlantedImportFact struct {
+	claim.PlantedLaunch
+	DispatchReport
+}
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
