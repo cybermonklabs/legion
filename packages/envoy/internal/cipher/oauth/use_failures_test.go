@@ -46,7 +46,7 @@ func TestEachFailureOfTheSessionUseSenderIsLoggedOnceAtItsStartAndOnceAtItsEnd(t
 		{name: "the older accounts cannot be read", table: "oauth_historical_principals",
 			started: "broker: reading the accounts of older sessions failed",
 			ended:   "broker: reading the accounts of older sessions succeeds again"},
-		{name: "the answer cannot be stored", table: "oauth_pending_seals",
+		{name: "the answer cannot be stored", table: "oauth_restore_closures",
 			started: "broker: storing Dispatch's answer to the session uses failed",
 			ended:   "broker: storing Dispatch's answer to the session uses succeeds again"},
 		{name: "Dispatch is unavailable", status: http.StatusServiceUnavailable, unanswered: 2,
