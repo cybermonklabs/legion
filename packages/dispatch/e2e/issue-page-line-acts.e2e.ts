@@ -238,9 +238,10 @@ test("New thread's list of agents scrolls, presses none of its two-line rows tog
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({ project: "CORE", title: "Twelve agents to choose from" });
-  const sessions = Array.from({ length: 12 }, (_, at) =>
-    listedSession(`session-${at}`, `Agent ${at}`)
-  );
+  const sessions = Array.from({ length: 12 }, (_, at) => ({
+    ...listedSession(`session-${at}`, `Agent ${at}`),
+    roles: [],
+  }));
   await setLiveSessions(sessions);
   const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
   try {
