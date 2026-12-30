@@ -101,9 +101,17 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
-	r.checkpoint("the stopped launch stays out of the queue at boot")
+	_, booted := (&workflowRuntime{dispatchProject: r.cfg.Project}).bootFact(2)
+	bootEvents := []string{booted, bootPassEvent(r.cfg.Project, 2)}
+	testwait.Eventually(t, "the second boot and its first task roster pass to finish", func() bool {
+		return len(textRows(t, r.st.Pool(), `select event_id from processed_events where source = 'daemon' and event_id = any($1)`, bootEvents)) == len(bootEvents)
+	})
 	controller.d = r.d
 	controller.registerController()
+	r.checkpoint("the stopped launch stays out of the queue at boot")
+	if c := r.d.claim(stopped.key.claim); !claimHeldIn(c, supervise.StateQueued, nil) || r.rt.launchesOf(stopped.key.claim) != 0 {
+		t.Fatalf("the claim after boot is %s with %d launches, want queued with no launch before retry", c.State, r.rt.launchesOf(stopped.key.claim))
+	}
 	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
 	due = r.checkpoint("the controller's retry returns to its place after daemon restart")
@@ -113,6 +121,7 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.turnOut()
 	r.turnOut()
 	r.before(stopped, later)
+	r.judge(stopped.out)
 }
 
 func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.T) {
