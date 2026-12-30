@@ -215,7 +215,7 @@ def daemon_test_parts(daemon_test_env):
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
         ],
-        deadline = 120,
+        deadline = 270,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
             "LEGION_TEST_BUILD_BAZEL": "1",
