@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -43,6 +44,23 @@ var treeIssueChildrenStatement = issueChildrenSelect(
 
 var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + visibleTreeIssue("i")
 var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + visibleTreeIssue("c") + ` group by c.parent_key`
+
+func visibleTreeBlockers(ctx context.Context, q core.Queryer, blockers []string, reader any, project []byte) (map[string]bool, error) {
+	visible := make(map[string]bool)
+	if len(blockers) == 0 {
+		return visible, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, treeIssueVisibleBlockers, blockers, reader, project)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, key := range keys {
+		visible[key] = true
+	}
+	return visible, err
+}
 
 func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked treeQuery) {
 	answer, err := s.issueChildBranch(r, who, key, asked)
@@ -105,24 +123,9 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	for _, edge := range planNeeds {
 		blockers = append(blockers, edge.Target)
 	}
-	allowed := make(map[string]bool)
-	if len(blockers) > 0 {
-		rows, err = tx.Query(ctx, treeIssueVisibleBlockers, blockers, reader, project)
-		if err != nil {
-			return displaymodel.IssueTreeRead{}, err
-		}
-		for rows.Next() {
-			var k string
-			if err := rows.Scan(&k); err != nil {
-				rows.Close()
-				return displaymodel.IssueTreeRead{}, err
-			}
-			allowed[k] = true
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return displaymodel.IssueTreeRead{}, err
-		}
+	allowed, err := visibleTreeBlockers(ctx, tx, blockers, reader, project)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
 	}
 	counts := make(map[string]int, len(ids))
 	if len(ids) > 0 {
