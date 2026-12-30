@@ -26,13 +26,6 @@ import (
 
 const closedRootOfTheChild = "LEGION-200"
 
-type duringPromotion func()
-
-func (during duringPromotion) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
-	during()
-	return intake.Result{}, nil
-}
-
 func architectEntryAndSlots(t *testing.T, h *harness) (entry int64, slots int) {
 	t.Helper()
 	if err := h.store.Pool().QueryRow(t.Context(), `select
@@ -94,7 +87,7 @@ func childArchitectOfAClosedRoot(t *testing.T) (*harness, liveClaim, []intake.Ha
 func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testing.T) {
 	h, architect, handlers := childArchitectOfAClosedRoot(t)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	ask := duringPromotion(func() {
+	ask := applyFunc(func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
 		go func() {
 			answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/claims/task",
 				map[string]string{"claimToken": string(architect.token), "sessionId": architect.session, "secret": architect.secret}, nil)
@@ -102,19 +95,15 @@ func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testin
 		testwait.Eventually(t, "the request to wait for the promotion, or to end", func() bool {
 			return len(answered) == 1 || h.store.Pool().FactGateWaiting() == 1
 		})
+		return intake.Result{}, nil
 	})
 	if result, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "todo-of-the-child", intake.DispatchIssue{Key: "LEGION-208",
 		ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: "the child", Parent: closedRootOfTheChild, Rank: "B",
 		HandedOver: true, PersonActor: "smoke", StatusChanged: true}, append(handlers, ask)...); err != nil || result.Refusal != nil {
 		t.Fatalf("move LEGION-208 to todo = %+v, %v; want it taken", result.Refusal, err)
 	}
-	select {
-	case got := <-answered:
-		if got.Code != http.StatusOK {
-			t.Fatalf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
-		}
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
-		t.Fatal("the request did not end after the promotion")
+	if got := testwait.Receive(t, "the request to end after the promotion", answered); got.Code != http.StatusOK {
+		t.Fatalf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
 	}
 	entry, slots := architectEntryAndSlots(t, h)
 	if promoted, held := recordedChild(t, h, "LEGION-208"), architect.claimNow(t); promoted.Tree != "LEGION-208" || promoted.Generation != 2 || slots != 1 || held.State != supervise.StateReady {
