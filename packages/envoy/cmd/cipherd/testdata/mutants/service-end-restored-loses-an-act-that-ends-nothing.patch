@@ -1,0 +1,13 @@
+# service-end-restored-loses-an-act-that-ends-nothing: an act that ends nothing is in no count, so the counts do not add up to the file's lines.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -205,7 +205,6 @@
+ 	var record string
+ 	switch act := fields[api.ActField]; act {
+ 	case api.ActHoldChanged:
+-		l.otherActs++
+ 		return nil
+ 	case api.ActPodEnded:
+ 		record, _ = fields[api.ActPodField].(string)

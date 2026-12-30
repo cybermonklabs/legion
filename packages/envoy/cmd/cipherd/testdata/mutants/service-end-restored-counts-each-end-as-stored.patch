@@ -1,0 +1,15 @@
+# service-end-restored-counts-each-end-as-stored: an end that the database had already is counted as stored.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+# must fail: TestStoredEndsAcrossCopiesAndRestores/the-brokers-database-from-a-backup
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -250,7 +250,7 @@
+ 		fmt.Fprintf(w, "    %s\n", person)
+ 	}
+ 	fmt.Fprintf(w, "lines %q: %d\n", api.OperatorActMessage, l.acts())
+-	fmt.Fprintf(w, "  ends stored: %d\n", len(stored))
++	fmt.Fprintf(w, "  ends stored: %d\n", len(l.ends))
+ 	for _, end := range stored {
+ 		what := "pod"
+ 		if end.Kind == serviceends.KindAccount {

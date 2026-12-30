@@ -4,8 +4,8 @@
 # must fail: TestARestoredBackupGivesNoRight/no_right_of_the_backup_is_served
 --- a/packages/envoy/cmd/cipherd/end_restored_rights.go
 +++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
-@@ -110,7 +110,7 @@
- 		if ended, err = enrollments.EndRestoredRights(ctx, tx, revoked); err != nil {
+@@ -116,7 +116,7 @@
+ 		if ended, err = enrollments.EndRestoredRights(ctx, tx, log.keys, log.ends); err != nil {
  			return err
  		}
 -		return requests.RecordWriter{}.ExpireLogins(ctx, tx, time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC))

@@ -1,0 +1,15 @@
+# service-end-restored-takes-any-account: an end is stored for an account that no token names.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_account_without_its_address
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_account_with_its_kind_before_it
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -215,7 +215,7 @@
+ 		end.Kind = serviceends.KindPod
+ 	case api.ActAccountEnded:
+ 		record, _ = fields[api.ActAccountField].(string)
+-		if err := google.AccountRefusal(api.ActAccountField, record, record); err != nil {
++		if err := google.AccountRefusal(api.ActAccountField, record, record); err != nil && record == "-" {
+ 			return fmt.Errorf("ends no account: %w", err)
+ 		}
+ 		end.Kind = serviceends.KindAccount
