@@ -14,6 +14,12 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+group=${1:-all}
+case $group in
+  all | pins | calls | modules) ;;
+  *) echo "unknown test group: $group" >&2; exit 2 ;;
+esac
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/ci-selection-inputs.py"
 work=$(mktemp -d)
@@ -92,83 +98,87 @@ shared_with() {
   git -C "$work" reset -q --hard HEAD^
 }
 
-echo "case: a change to ci.yaml"
-check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
+if [[ $group == all || $group == pins ]]; then
+  echo "case: a change to ci.yaml"
+  check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
 
-echo "case: a change to ci-full.yaml"
-check "names ci-full.yaml" "$(is "$(shared_after ci-full.yaml)" .github/workflows/ci-full.yaml)"
+  echo "case: a change to ci-full.yaml"
+  check "names ci-full.yaml" "$(is "$(shared_after ci-full.yaml)" .github/workflows/ci-full.yaml)"
 
-echo "case: a change to main-cache.yaml"
-check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/workflows/main-cache.yaml)"
+  echo "case: a change to main-cache.yaml"
+  check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/workflows/main-cache.yaml)"
 
-echo "case: a change to a workflow that runs no Bazel test"
-check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
+  echo "case: a change to a workflow that runs no Bazel test"
+  check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
 
-echo "case: tool pins that the job's own steps do not read"
-check "a comment names nothing" "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "")"
-check "the digest of a tool that tests run names nothing" \
-  "$(is "$(shared_after_pins '/name: jj$/{n;s/a/b/}')" "")"
-for row in "${retired_rows[@]}"; do
-  check "the digest of retired $row names nothing" \
-    "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "")"
-done
-check "a new row that nobody reads names nothing" \
-  "$(is "$(shared_after_pins 's/^tools:$/&\n  - name: nobody\n    digest: aaaa/')" "")"
-check "a deleted download without a second source names nothing" \
-  "$(is "$(shared_after_pins '/gitleaks/,+1d')" "")"
+  echo "case: tool pins that the job's own steps do not read"
+  check "a comment names nothing" "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "")"
+  check "the digest of a tool that tests run names nothing" \
+    "$(is "$(shared_after_pins '/name: jj$/{n;s/a/b/}')" "")"
+  for row in "${retired_rows[@]}"; do
+    check "the digest of retired $row names nothing" \
+      "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "")"
+  done
+  check "a new row that nobody reads names nothing" \
+    "$(is "$(shared_after_pins 's/^tools:$/&\n  - name: nobody\n    digest: aaaa/')" "")"
+  check "a deleted download without a second source names nothing" \
+    "$(is "$(shared_after_pins '/gitleaks/,+1d')" "")"
 
-echo "case: tool pins that the job's own steps read"
-for row in "${step_rows[@]}"; do
-  check "the digest of $row names the pins" \
-    "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "$pins")"
-done
-check "the digest of a row that a shared script fetches names the pins" \
-  "$(is "$(shared_after_pins '/name: docker$/{n;s/a/b/}')" "$pins")"
-check "the digest of a row that a shared script names through a variable names the pins" \
-  "$(is "$(shared_after_pins '/name: compose$/{n;s/a/b/}')" "$pins")"
-check "another registry names the pins" "$(is "$(shared_after_pins 's/example/other/')" "$pins")"
-check "a new top-level key names the pins" "$(is "$(shared_after_pins '1i mirror: example.com')" "$pins")"
+  echo "case: tool pins that the job's own steps read"
+  for row in "${step_rows[@]}"; do
+    check "the digest of $row names the pins" \
+      "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "$pins")"
+  done
+  check "the digest of a row that a shared script fetches names the pins" \
+    "$(is "$(shared_after_pins '/name: docker$/{n;s/a/b/}')" "$pins")"
+  check "the digest of a row that a shared script names through a variable names the pins" \
+    "$(is "$(shared_after_pins '/name: compose$/{n;s/a/b/}')" "$pins")"
+  check "another registry names the pins" "$(is "$(shared_after_pins 's/example/other/')" "$pins")"
+  check "a new top-level key names the pins" "$(is "$(shared_after_pins '1i mirror: example.com')" "$pins")"
+fi
 
-echo "case: calls whose row the script finds"
-found() {
-  check "$1" "$(is "$(shared_with "$helper" "${@:3}")" "$2")"
-}
-found "a literal in quotes" "$pins" "ci_tools_fetch 'compose' \"\$1\""
-found "a variable in braces" "$pins" 'tool="compose"' 'digest=$(ci_tools_digest "${tool}")'
-found "each literal of a variable" "$pins" 'tool=compose' '[ -z "$1" ] || tool=docker' 'ci_tools_fetch "$tool" "$2"'
-found "a call in a comment names nothing" "" '# ci_tools_fetch reads compose' 'ci_tools_fetch docker "$1"'
+if [[ $group == all || $group == calls ]]; then
+  echo "case: calls whose row the script finds"
+  found() {
+    check "$1" "$(is "$(shared_with "$helper" "${@:3}")" "$2")"
+  }
+  found "a literal in quotes" "$pins" "ci_tools_fetch 'compose' \"\$1\""
+  found "a variable in braces" "$pins" 'tool="compose"' 'digest=$(ci_tools_digest "${tool}")'
+  found "each literal of a variable" "$pins" 'tool=compose' '[ -z "$1" ] || tool=docker' 'ci_tools_fetch "$tool" "$2"'
+  found "a call in a comment names nothing" "" '# ci_tools_fetch reads compose' 'ci_tools_fetch docker "$1"'
 
-echo "case: a call whose row the script cannot find, after one whose row it can"
-lost() {
-  check "$1 selects every target" \
-    "$(is "$(shared_with "$helper" 'ci_tools_fetch docker "$1"' "${@:2}")" "//...")"
-}
-lost "a variable that the script never sets" 'ci_tools_fetch "$tool" "$2"'
-lost "a variable that is also set to no literal" 'tool=docker' '[ -z "$3" ] || tool=$3' 'ci_tools_fetch "$tool" "$2"'
-lost "a variable that a loop also sets" 'tool=docker' 'for tool in compose; do ci_tools_fetch "$tool" "$2"; done'
-lost "a variable that its expansion also sets" '[ -z "$3" ] || tool=docker' ': "${tool:=compose}"' 'ci_tools_fetch "$tool" "$2"'
-lost "a name that is part literal" 'ci_tools_fetch "com$3" "$2"'
-lost "a literal with more after its quotes" 'ci_tools_fetch "docker"$3 "$2"'
-lost "a call without an argument" 'for tool in $(ci_tools_rows); do echo "$tool"; done'
-lost "a row that the pins do not hold" 'ci_tools_fetch podman "$2"'
+  echo "case: a call whose row the script cannot find, after one whose row it can"
+  lost() {
+    check "$1 selects every target" \
+      "$(is "$(shared_with "$helper" 'ci_tools_fetch docker "$1"' "${@:2}")" "//...")"
+  }
+  lost "a variable that the script never sets" 'ci_tools_fetch "$tool" "$2"'
+  lost "a variable that is also set to no literal" 'tool=docker' '[ -z "$3" ] || tool=$3' 'ci_tools_fetch "$tool" "$2"'
+  lost "a variable that a loop also sets" 'tool=docker' 'for tool in compose; do ci_tools_fetch "$tool" "$2"; done'
+  lost "a variable that its expansion also sets" '[ -z "$3" ] || tool=docker' ': "${tool:=compose}"' 'ci_tools_fetch "$tool" "$2"'
+  lost "a name that is part literal" 'ci_tools_fetch "com$3" "$2"'
+  lost "a literal with more after its quotes" 'ci_tools_fetch "docker"$3 "$2"'
+  lost "a call without an argument" 'for tool in $(ci_tools_rows); do echo "$tool"; done'
+  lost "a row that the pins do not hold" 'ci_tools_fetch podman "$2"'
 
-echo "case: a variable of a step, whose workflow or another step sets it"
-step=.github/actions/setup-bazel/step.yml
-check "in the environment of the step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
-  '    - env: {tool: compose}' '      run: "[ -z $1 ] || tool=docker; ci_tools_fetch $tool $2"')" "//...")"
-check "in another step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
-  '    - run: tool=docker' '    - run: ci_tools_fetch $tool $2')" "//...")"
+  echo "case: a variable of a step, whose workflow or another step sets it"
+  step=.github/actions/setup-bazel/step.yml
+  check "in the environment of the step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
+    '    - env: {tool: compose}' '      run: "[ -z $1 ] || tool=docker; ci_tools_fetch $tool $2"')" "//...")"
+  check "in another step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
+    '    - run: tool=docker' '    - run: ci_tools_fetch $tool $2')" "//...")"
 
-echo "case: tool pins that the script cannot read"
-sed -i 's/ci_tools_/pins_/' "$work/$helper" "$work"/.github/{workflows/{ci,main-cache}.yaml,actions/setup-bazel/action.yml}
-check "steps without a call of the reader select every target" \
-  "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "//...")"
-git -C "$work" reset -q --hard "$base"
-check "a deleted bazel row selects every target" "$(is "$(shared_after_pins '/name: bazel$/,+1d')" "//...")"
-check "a broken file selects every target" "$(is "$(shared_after_pins 's/^tools:/tools: [/')" "//...")"
-check "a tool without a name selects every target" "$(is "$(shared_after_pins 's/name: jj/id: jj/')" "//...")"
-check "a second row of one name selects every target" \
-  "$(is "$(shared_after_pins 's/name: jj/name: bazel/')" "//...")"
+  echo "case: tool pins that the script cannot read"
+  sed -i 's/ci_tools_/pins_/' "$work/$helper" "$work"/.github/{workflows/{ci,main-cache}.yaml,actions/setup-bazel/action.yml}
+  check "steps without a call of the reader select every target" \
+    "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "//...")"
+  git -C "$work" reset -q --hard "$base"
+  check "a deleted bazel row selects every target" "$(is "$(shared_after_pins '/name: bazel$/,+1d')" "//...")"
+  check "a broken file selects every target" "$(is "$(shared_after_pins 's/^tools:/tools: [/')" "//...")"
+  check "a tool without a name selects every target" "$(is "$(shared_after_pins 's/name: jj/id: jj/')" "//...")"
+  check "a second row of one name selects every target" \
+    "$(is "$(shared_after_pins 's/name: jj/name: bazel/')" "//...")"
+fi
 
 # shared_after_module <file> <sed expression>: what an edit of the file names, where the module
 # below, its include and a .bazelrc have held these lines since before the change.
@@ -231,31 +241,33 @@ whole() {
   check "$1 names MODULE.bazel" "$(is "$(shared_after_module MODULE.bazel "$2")" MODULE.bazel)"
 }
 
-echo "case: MODULE.bazel statements that only define or import repositories"
-narrowed "a comment in the module" '1i # A comment.'
-narrowed "a new version of a go_deps module" 's/v1\.0\.0/v1.1.0/'
-narrowed "a go_deps repository imported" 's/use_repo(go_deps, "com_example_a")/use_repo(go_deps, "com_example_a", "com_example_b")/'
-narrowed "an attribute of a repository rule's call" 's/\["migrations"\]/["migrations", "seeds"]/'
-narrowed "a new call of a repository rule" '$a change_base(name = "seeds_base", paths = ["seeds"])'
-narrowed "a tag of this module's own extension" 's/commit = "aaaa"/commit = "bbbb"/'
+if [[ $group == all || $group == modules ]]; then
+  echo "case: MODULE.bazel statements that only define or import repositories"
+  narrowed "a comment in the module" '1i # A comment.'
+  narrowed "a new version of a go_deps module" 's/v1\.0\.0/v1.1.0/'
+  narrowed "a go_deps repository imported" 's/use_repo(go_deps, "com_example_a")/use_repo(go_deps, "com_example_a", "com_example_b")/'
+  narrowed "an attribute of a repository rule's call" 's/\["migrations"\]/["migrations", "seeds"]/'
+  narrowed "a new call of a repository rule" '$a change_base(name = "seeds_base", paths = ["seeds"])'
+  narrowed "a tag of this module's own extension" 's/commit = "aaaa"/commit = "bbbb"/'
 
-echo "case: MODULE.bazel statements that Bazel-diff cannot follow"
-whole "a bazel_dep version" 's/0\.65\.0/0.66.0/'
-whole "a new override" '$a single_version_override(module_name = "rules_go", patches = ["//:go.patch"])'
-whole "a registered toolchain" 's/linux_amd64/linux_arm64/'
-whole "the order of two registered toolchains" '/register_toolchains("@zig_sdk/{h;d};/register_toolchains("@sdk/G'
-whole "a tag of another module's extension that the script does not list" 's|//:nogo|//:other_nogo|'
-whole "a use_repo of another module's extension that the script does not list" '/^go_sdk\.nogo/a use_repo(go_sdk, "go_toolchains")'
-whole "the call of a repository rule that a toolchain is registered from" 's/sdk(name = "sdk", version = "1")/sdk(name = "sdk", version = "2")/'
-whole "the call of a repository rule that the .bazelrc names" 's/runner(name = "runner", version = "1")/runner(name = "runner", version = "2")/'
-whole "a binding that moves a tag to another module's extension" 's|"//bazel:releases.bzl"|"@other//:releases.bzl"|'
-whole "a repository rule's call without a literal name" '$a change_base(name = NAME, paths = ["seeds"])'
-whole "a statement the script cannot read" '$a GO_VERSION = "1.25"'
+  echo "case: MODULE.bazel statements that Bazel-diff cannot follow"
+  whole "a bazel_dep version" 's/0\.65\.0/0.66.0/'
+  whole "a new override" '$a single_version_override(module_name = "rules_go", patches = ["//:go.patch"])'
+  whole "a registered toolchain" 's/linux_amd64/linux_arm64/'
+  whole "the order of two registered toolchains" '/register_toolchains("@zig_sdk/{h;d};/register_toolchains("@sdk/G'
+  whole "a tag of another module's extension that the script does not list" 's|//:nogo|//:other_nogo|'
+  whole "a use_repo of another module's extension that the script does not list" '/^go_sdk\.nogo/a use_repo(go_sdk, "go_toolchains")'
+  whole "the call of a repository rule that a toolchain is registered from" 's/sdk(name = "sdk", version = "1")/sdk(name = "sdk", version = "2")/'
+  whole "the call of a repository rule that the .bazelrc names" 's/runner(name = "runner", version = "1")/runner(name = "runner", version = "2")/'
+  whole "a binding that moves a tag to another module's extension" 's|"//bazel:releases.bzl"|"@other//:releases.bzl"|'
+  whole "a repository rule's call without a literal name" '$a change_base(name = NAME, paths = ["seeds"])'
+  whole "a statement the script cannot read" '$a GO_VERSION = "1.25"'
 
-echo "case: a module include and a module that does not parse"
-check "an edit of the include names the include" \
-  "$(is "$(shared_after_module bazel/tools/tools.MODULE.bazel 's|/tool"|/tool2"|')" bazel/tools/tools.MODULE.bazel)"
-check "a module that does not parse selects every target" \
-  "$(is "$(shared_after_module MODULE.bazel 's/^module(/module((/')" "//...")"
+  echo "case: a module include and a module that does not parse"
+  check "an edit of the include names the include" \
+    "$(is "$(shared_after_module bazel/tools/tools.MODULE.bazel 's|/tool"|/tool2"|')" bazel/tools/tools.MODULE.bazel)"
+  check "a module that does not parse selects every target" \
+    "$(is "$(shared_after_module MODULE.bazel 's/^module(/module((/')" "//...")"
+fi
 
 summary "ci-selection-inputs.py shared"

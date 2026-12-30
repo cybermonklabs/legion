@@ -330,24 +330,35 @@ _CI_REQUIRED_PARTS = [
     )] + _CI_REQUIRED_PARTS
 ]
 
+_SELECTION_INPUT_GROUPS = ["pins", "calls", "modules"]
+
 # keep
-tool_harness_test(
+[
+    tool_harness_test(
+        name = "ci_selection_inputs_%s_test" % group,
+        size = "small",
+        src = ".github/scripts/ci-selection-inputs.test.sh",
+        args = [group],
+        data = [
+            ".github/actions/setup-bazel/action.yml",
+            ".github/scripts/ci-selection-inputs.py",
+            ".github/workflows/ci.yaml",
+            ".github/workflows/ci-full.yaml",
+            ".github/workflows/main-cache.yaml",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for group in _SELECTION_INPUT_GROUPS
+]
+
+test_suite(
     name = "ci_selection_inputs_test",
-    size = "small",
-    src = ".github/scripts/ci-selection-inputs.test.sh",
-    data = [
-        ".github/actions/setup-bazel/action.yml",
-        ".github/scripts/ci-selection-inputs.py",
-        ".github/workflows/ci.yaml",
-        ".github/workflows/ci-full.yaml",
-        ".github/workflows/main-cache.yaml",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
+    tests = [":ci_selection_inputs_%s_test" % group for group in _SELECTION_INPUT_GROUPS],
 )
 
 # keep
