@@ -174,7 +174,7 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	w := watch(t, foreign)
 	// A cache of its own: Go knows a compiler by its version alone, so in the one that all tests share, what go test says
 	// below would depend on which test compiled first.
-	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+ownCache(t))
 	withCompiler(&cc, "1.2", "2")(w.host)
 	w.settled()
 	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
@@ -182,7 +182,7 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 		t.Errorf("the test fails with another compiler that says the same version, and the engine says %q", lines)
 	}
 	was := w.goTest("TestForeign")
-	w.env = append(w.env, "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "GOCACHE="+ownCache(t))
 	if now := w.goTest("TestForeign"); was != "PASS" || now != "FAIL" {
 		t.Errorf("go test says %s, and %s from an empty cache; want PASS and FAIL", was, now)
 	}
@@ -200,7 +200,7 @@ func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
 	}
 	header("2")
 	w := watch(t, foreign)
-	w.env = append(w.env, "CGO_ENABLED=1", "CPATH="+dir, "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "CGO_ENABLED=1", "CPATH="+dir, "GOCACHE="+ownCache(t))
 	withC("#include <count.h>\nstatic int count(void) { return COUNT; }\n")(w.host)
 	w.settled()
 	header("1")
@@ -208,7 +208,7 @@ func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
 		t.Errorf("the test fails with another header, and the engine says %q", lines)
 	}
 	was := w.goTest("TestForeign")
-	w.env = append(w.env, "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "GOCACHE="+ownCache(t))
 	if now := w.goTest("TestForeign"); was != "PASS" || now != "FAIL" {
 		t.Errorf("go test says %s, and %s from an empty cache; want PASS and FAIL", was, now)
 	}

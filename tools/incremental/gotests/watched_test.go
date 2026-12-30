@@ -771,7 +771,7 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 // Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. So nothing of the cache is
 // left out for a test below which any go test was, however that was started and whatever else it was told.
 func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
-	cache, own, kept, built := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
+	cache, own, kept, built := ownCache(t), ownCache(t), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
 	program := cacheProgram(t)
 	goroot := madeUpGo(t, func(text []byte) []byte { return text })
 	path := filepath.Dir(goroot)
@@ -896,7 +896,7 @@ func TestOuter(t *testing.T) {
 	}
 }
 `})
-	cache := t.TempDir() // Another test does not lose its results.
+	cache := ownCache(t) // Another test does not lose its results.
 	w.unset = append(w.unset, "GOCACHE")
 	w.env = append(w.env, "GOCACHE="+cache)
 	w.args = append(w.args, ".")

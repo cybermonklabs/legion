@@ -29,7 +29,11 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(testwait.Run(m))
+	code, err := warmed(func() int { return testwait.Run(m) })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	os.Exit(code)
 }
 
 // host stands in for the engine: it holds one record for each unit and compares answers, as the
@@ -416,6 +420,9 @@ var proofFiles = sync.OnceValues(func() (map[string][]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(keep)
+	if err := takeWarm(keep, warmProofs); err != nil {
+		return nil, err
+	}
 	settings, err := settingsOf(context.Background(), keep)
 	if err != nil {
 		return nil, err
