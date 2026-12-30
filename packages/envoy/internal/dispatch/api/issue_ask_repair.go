@@ -188,12 +188,10 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		if err != nil {
 			return repair, err
 		}
-		withdrawal, unindexed, err := s.AskUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
+		withdrawal, err := s.AskUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
 		if err != nil {
 			return repair, err
 		}
-		// kept for one release: roll-window-attributes
-		repair.Swept = len(unindexed)
 		if _, events, err = withdrawal.Write(documentCtx, ledger); err != nil {
 			return repair, err
 		}

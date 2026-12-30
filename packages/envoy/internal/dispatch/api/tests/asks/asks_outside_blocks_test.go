@@ -436,45 +436,30 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 
 func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name  string
-		roll  bool
-		shows string
-	}{
-		{name: "one build serves", shows: "copied_from="},
-		{name: "two builds serve", roll: true, shows: `state="open"`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newOutsideRig(t)
-			if test.roll {
-				apitest.RegisterTwoBuilds(t, rig.database)
-			}
-			alice := apitest.OutsidePerson("alice")
-			issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
-			rig.Settle(t, issue.Spec)
-			copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
-			rig.Settle(t, copied)
-			alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
-				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
-			rig.Settle(t, issue.Spec)
-			shown := func() string {
-				t.Helper()
-				return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
-			}
-			before := shown()
-			if !strings.Contains(before, test.shows) {
-				t.Fatalf("the copy reads %s before the close, want %s in it", before, test.shows)
-			}
+	rig := newOutsideRig(t)
+	alice := apitest.OutsidePerson("alice")
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
+	rig.Settle(t, issue.Spec)
+	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
+	rig.Settle(t, copied)
+	alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
+		map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
+	rig.Settle(t, issue.Spec)
+	shown := func() string {
+		t.Helper()
+		return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
+	}
+	before := shown()
+	if !strings.Contains(before, "copied_from=") {
+		t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
+	}
 
-			for _, status := range []string{"done", "todo"} {
-				alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": status}, http.StatusOK)
-			}
+	for _, status := range []string{"done", "todo"} {
+		alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": status}, http.StatusOK)
+	}
 
-			if after := shown(); after != before {
-				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
-			}
-		})
+	if after := shown(); after != before {
+		t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
 	}
 }
 
@@ -515,13 +500,11 @@ func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
 	}
 }
 
-// While an older build serves, the close of an issue shows in its documents how each question ended.
-// It takes that from the question's row, which an older build reads too, and not from the graph.
 func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	alice := apitest.OutsidePerson("alice")
-	issue := apitest.CreateOutsideIssue(t, rig.handler, "SWEEP", "Closed beside an older build",
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "SWEEP", "Closed with its rows and its graph at odds",
 		"A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?")+"\n\n"+apitest.OutsideAskBlock("day", "Which day?"))
 	rig.Settle(t, issue.Spec)
 	asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all")
@@ -529,7 +512,6 @@ func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+answered+"/state",
 		map[string]any{"state": "answered", "text": "North.", "expected_edited_at": nil}, http.StatusOK)
 	apitest.PutAsksAtOdds(t, rig.database, answered, open)
-	apitest.RegisterTwoBuilds(t, rig.database)
 
 	alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
 

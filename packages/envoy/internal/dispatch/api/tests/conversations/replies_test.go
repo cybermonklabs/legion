@@ -425,7 +425,6 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.BlockAskHandler(t)
-	apitest.RegisterTwoBuilds(t, database)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block race", "decision", apitest.TransportAsk, "Which transport?")
 	anchored := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Say which.", "anchor": map[string]any{"artifact": "spec", "quote": "Which transport"},

@@ -209,7 +209,6 @@ func (a *Asks) keepBlock(ctx context.Context, ask, closed asks.Ask, who model.Ac
 	if err := a.Docs.SettleCopiesOf(ctx, ask); err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	return a.Docs.KeepAskBlockInStep(ctx, closed, who)
 }
