@@ -282,6 +282,14 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 			writeJSON(w, map[string]any{"state": "unrecognized"})
 		case "GRANTED_WITHOUT_REQUEST_ID":
 			writeJSON(w, map[string]any{"state": "granted", "grant_id": "grant-without-request"})
+		case "PENDING_WITHOUT_REQUEST_ID":
+			writeJSON(w, map[string]any{"state": "pending"})
+		case "PENDING_EMPTY_REQUEST_ID":
+			writeJSON(w, map[string]any{"state": "pending", "request_id": ""})
+		case "DENIED_WITHOUT_REQUEST_ID":
+			writeJSON(w, map[string]any{"state": "denied"})
+		case "DENIED_EMPTY_REQUEST_ID":
+			writeJSON(w, map[string]any{"state": "denied", "request_id": ""})
 		case "WAITING_ME":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -1390,6 +1398,40 @@ func TestRequestRefusesAGrantWithoutARequestID(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&counters.createRequest); got != 2 {
 		t.Fatalf("broker got %d request calls, want 2", got)
+	}
+}
+
+func TestRequestRefusesPendingOrDeniedWithoutARequestID(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, counters := fakeBroker(t)
+	defer broker.Close()
+	keyDir := newKeyDir(t)
+
+	for _, name := range []string{
+		"PENDING_WITHOUT_REQUEST_ID", "PENDING_EMPTY_REQUEST_ID",
+		"DENIED_WITHOUT_REQUEST_ID", "DENIED_EMPTY_REQUEST_ID",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []struct {
+				name string
+				args []string
+			}{
+				{name: "plain"},
+				{name: "json", args: []string{"--json"}},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					args := append([]string{"request", name}, mode.args...)
+					stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil, args...)
+					if exit != 1 || stdout != "" || !strings.Contains(stderr, "without a request ID") {
+						t.Fatalf("%s was not refused: exit %d, stdout %q, stderr %q", name, exit, stdout, stderr)
+					}
+				})
+			}
+		})
+	}
+	if got := atomic.LoadInt32(&counters.createRequest); got != 8 {
+		t.Fatalf("broker got %d request calls, want 8", got)
 	}
 }
 

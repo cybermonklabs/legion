@@ -882,14 +882,13 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	switch result.State {
-	case "granted":
-		if result.RequestID == "" {
-			fmt.Fprintln(stderr, "agent-secrets request: the broker returned a grant without a request ID")
-			return 1
-		}
-	case "pending", "denied":
+	case "granted", "pending", "denied":
 	default:
 		fmt.Fprintln(stderr, "agent-secrets request: the broker returned an unexpected request state")
+		return 1
+	}
+	if result.RequestID == "" {
+		fmt.Fprintln(stderr, "agent-secrets request: the broker returned a reply without a request ID")
 		return 1
 	}
 	if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
@@ -1270,13 +1269,12 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	releaseSource := src()
+	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
 	if helper, ok := signer.(*helperSigner); ok {
 		if err := helper.checkSelection(); err != nil {
 			return sessionFailed(stderr, "agent-secrets", err)
 		}
 	}
-	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), releaseSource)
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 		return 1
