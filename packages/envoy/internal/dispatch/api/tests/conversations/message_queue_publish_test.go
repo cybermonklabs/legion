@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,7 +40,7 @@ import (
 
 func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
 	t.Helper()
-	recorder, ok := deps.AgentPublisher.(*api.AgentPublishRecorder)
+	recorder, ok := deps.AgentPublisher.(*conversations.AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
@@ -119,8 +121,8 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 		"body": "Can you pick up the deploy?", "delivery": "steer",
 	}, "alice")
 	message := requireCreatedMessage(t, response)
-	if err := testserver.RelayOnce(t, exiting, database, message.ID); !errors.Is(err, api.ErrQueuedPublishNotStartedAtExitForTest) {
-		t.Fatalf("the exiting process's relay answered %v, want the exit cutoff %v", err, api.ErrQueuedPublishNotStartedAtExitForTest)
+	if err := testserver.RelayOnce(t, exiting, database, message.ID); !errors.Is(err, conversations.ErrQueuedPublishNotStartedAtExitForTest) {
+		t.Fatalf("the exiting process's relay answered %v, want the exit cutoff %v", err, conversations.ErrQueuedPublishNotStartedAtExitForTest)
 	}
 	if got := testserver.MessageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
 		got[0].State != model.DeliveryStatePending || got[0].SessionID != "ghost" || got[0].Error != nil ||
@@ -280,7 +282,7 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 			if err != nil {
 				t.Error(err)
 			}
-			ack, err := client.PublishEnrolledDirectSend(r.Context(), item, sent.DirectSend, "epoch")
+			ack, err := client.PublishEnrolledDirectSend(r.Context(), item.Topic, item, bus.StoredMsgID(item), sent.DirectSend, "epoch")
 			if err != nil {
 				t.Errorf("store the listener's send: %v", err)
 			}
@@ -915,6 +917,55 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		refusals int
+		want     string
+	}{
+		{name: "the small copy is taken", refusals: 1, want: model.DeliveryStateQueued},
+		{name: "the small copy is refused too", refusals: 2, want: model.DeliveryStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.StoppedAndLive(t)
+			copies := make(chan contracts.Envelope, 3)
+			handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.Url,
+				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+					copies <- envelope
+					if len(copies) <= tc.refusals {
+						return false, fmt.Errorf("a queued copy: %w", bus.ErrTooLarge)
+					}
+					return false, nil
+				}),
+			})
+			message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{
+				"body": strings.Repeat("a", 2*model.StandInFieldBytes), "delivery": "steer",
+			}, "alice"))
+			attempt := testserver.QueuedAttempt(t, database, message.ID)
+			if attempt.State != tc.want {
+				t.Fatalf("the attempt settled %#v, want %s", attempt, tc.want)
+			}
+			if len(copies) != 2 {
+				t.Fatalf("Dispatch published %d copies, want the whole one and the small one", len(copies))
+			}
+			whole, small := <-copies, <-copies
+			assertQueuedEnvelope(t, whole, "ghost", message, 1, "steer")
+			assertQueuedEnvelope(t, small, "ghost", message, 1, "steer")
+			want := whole
+			want.Payload = model.StandInFrame(whole.Payload)
+			if !reflect.DeepEqual(small, want) || small.Payload == whole.Payload {
+				t.Fatalf("the second copy is %#v, want the first with its payload left out", small)
+			}
+			if tc.want == model.DeliveryStateQueued && (attempt.EnvelopeID == nil || *attempt.EnvelopeID != whole.EventID) {
+				t.Errorf("the attempt names envelope %v, want %s", attempt.EnvelopeID, whole.EventID)
+			}
+		})
+	}
 }
 
 // A targeted message's relay reads its clock again after its fallback renews the attempt's claim,

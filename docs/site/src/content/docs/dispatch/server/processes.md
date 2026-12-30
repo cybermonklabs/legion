@@ -40,7 +40,7 @@ A restart of a step-on process without `worker`, such as an `api` pod, repairs n
 
 A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
-Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
+Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conversations/messages.go`, enforced in `api/conversations/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
@@ -58,7 +58,6 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
-  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
   If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
@@ -77,7 +76,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
   A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
-  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
+  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/core/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - These times, which one process writes and another compares, come from the database's clock:
@@ -277,14 +276,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - This build serves and creates manifest version 25.
+  - This build serves and creates manifest version 26.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
+  - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.
+    A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
+    Where a process of 25 replaces the whole text, the link is lost.
+    A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
+
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
     A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
+    A page that sends no `schema_creatable` is admitted read-only: the version it presents is one it fetched, which does not say what the page itself can keep.
 
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
@@ -379,8 +384,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   It takes no lock on `server_processes` or `dashboard_builds`.
   After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
   Let the transactions its error lists finish, then retry the same migrate or boot command.
-  An older `dispatch-migrate` reading this migration from an external directory requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use the current runner or let those transactions finish and retry.
+  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
+  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
   An isolated fresh copy needs no newer tool.
 
 

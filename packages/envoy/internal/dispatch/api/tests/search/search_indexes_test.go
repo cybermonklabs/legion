@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -74,8 +75,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		mark = ""
 	}
 	names := built["search_items_name_bm25"] && built["search_items_name_bm25_issue"] && built["search_items_name_bm25_document"]
-	shared := built[core.SearchBM25IndexForTest]
-	wantIssue, wantComment := built["search_items_bm25_issue"] || names || shared, built["search_items_bm25_comment"] || shared
+	wantIssue, wantComment := built["search_items_bm25_issue"] || names, built["search_items_bm25_comment"]
 	for _, path := range searchIndexPaths {
 		for _, kind := range []string{"", "comment", "issue"} {
 			for _, keywordsOnly := range []string{"true", "false"} {
@@ -169,8 +169,8 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 
 // With any one of the search indexes missing and every other built, as when one build failed and
 // left its index INVALID for the next try to build again, a search of the present answers from the
-// others (requireAnswersFrom): the issue through its title, its own bm25 index or the one over every
-// kind, whichever is there, and the comment through one of the two bm25 indexes.
+// others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
+// there, and the comment once its own index is.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
@@ -282,7 +282,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		search.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	query := url.Values{"q": {"orrery"}, "project": {"RIDXT"}, "keywords_only": {"true"}}.Encode()
 	for try := 1; try <= 2; try++ {
@@ -345,7 +345,7 @@ func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		search.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the try that graph builds stopped", 1)
 	if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing == 0 {

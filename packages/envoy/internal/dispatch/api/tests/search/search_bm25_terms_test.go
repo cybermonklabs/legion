@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -86,8 +86,8 @@ func requireTermsScoresAsText(tb testing.TB, name string, scores map[string]term
 		switch {
 		case !ok || score.counts == nil || score.text == nil:
 			tb.Errorf("%s: comment %s has no score from its counts or its text (%+v)", name, id, score)
-		case *score.text == 0 || math.Abs(*score.counts-*score.text) > core.SearchBM25StoredScoreErrorForTest*math.Abs(*score.text):
-			tb.Errorf("%s: comment %s scores %v from its counts and %v from its text, want them within %v", name, id, *score.counts, *score.text, core.SearchBM25StoredScoreErrorForTest)
+		case *score.text == 0 || math.Abs(*score.counts-*score.text) > 1e-4*math.Abs(*score.text):
+			tb.Errorf("%s: comment %s scores %v from its counts and %v from its text, want them within 1e-4", name, id, *score.counts, *score.text)
 		}
 	}
 }
@@ -203,7 +203,7 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	t.Parallel()
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	narrow := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
@@ -215,7 +215,7 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	if len(withTerms[core.SearchBM25NarrowForTest]) != 7 || loops != 3 {
 		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[core.SearchBM25NarrowForTest], loops)
 	}
-	noFallback := strings.ReplaceAll(narrow, ", "+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+")", ")")
+	noFallback := strings.Replace(narrow, ", "+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+")", ")", 1)
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}

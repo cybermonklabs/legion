@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
 func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
@@ -56,7 +57,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	committed, err := api.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
+	committed, err := issues.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
 	if err != nil {
 		t.Fatalf("make the delivery-rank cutover: %v", err)
 	}
@@ -66,6 +67,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	if committed != nil {
 		committed()
 	}
+	apitest.RequireProjectUpdateRecorded(t, database, "PLAIN2")
 	oneBoardOrder := "one_board_order"
 	for _, route := range routes {
 		created(route.path, "AFTER"+route.suffix, &oneBoardOrder)
@@ -113,6 +115,8 @@ func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 		if carried != want {
 			t.Errorf("create %s at %s appended project.created carrying %q, want visibility %s", key, path, carried, want)
 		}
+		payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"project.created-writer.json",
+			apitest.RecordedProject(t, database, key, map[string]any{"visibility": want}))
 	}
 	for _, route := range routes {
 		created(route.path, "OPEN"+route.suffix, model.ProjectPublic)

@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -314,6 +316,17 @@ func eachFilteredBudget(t *testing.T, check func(t *testing.T, kind, project str
 	}
 }
 
+func eachFilteredBudgetTogether(t *testing.T, world func(t *testing.T) *filteredWorld, check func(t *testing.T, w *filteredWorld, kind, project string)) {
+	t.Helper()
+	run, wait := apitest.SideBySide(t)
+	for _, kind := range filteredKinds {
+		for _, project := range []string{filteredFar, ""} {
+			run(fmt.Sprintf("%s, %s", kind, filteredScope(project)), func(t *testing.T) { check(t, world(t), kind, project) })
+		}
+	}
+	wait()
+}
+
 func (w *filteredWorld) requireFilteredBoundary(t *testing.T, of filteredSearchOf, target string, share time.Duration, plan func(sleep time.Duration) filteredBudgetPlan) {
 	t.Helper()
 	t.Run("released before the boundary", func(t *testing.T) {
@@ -344,10 +357,12 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 	const allowance = 30 * time.Second
 	t.Run("the time left and the slices waiting", func(t *testing.T) {
 		t.Parallel()
-		w := newFilteredWorld(t)
-		filteredOnConn0(w)
-		tuneFilteredBudget(w, allowance, 0)
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, func(t *testing.T) *filteredWorld {
+			w := newFilteredWorld(t)
+			filteredOnConn0(w)
+			tuneFilteredBudget(w, allowance, 0)
+			return w
+		}, func(t *testing.T, w *filteredWorld, kind, project string) {
 			const share = 2 * time.Second
 			left := filteredLeft(share, filteredWaiting(project, filteredFar), 1)
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), filteredFar, share, func(sleep time.Duration) filteredBudgetPlan {
@@ -360,11 +375,13 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 	})
 	t.Run("two connections taking items", func(t *testing.T) {
 		t.Parallel()
-		w := newFilteredWorld(t)
-		filteredBesideFirstHelper(w)
-		tuneFilteredBudget(w, allowance, 0)
-		holdFilteredBudgetLock(t, w)
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, func(t *testing.T) *filteredWorld {
+			w := newFilteredWorld(t)
+			filteredBesideFirstHelper(w)
+			tuneFilteredBudget(w, allowance, 0)
+			holdFilteredBudgetLock(t, w)
+			return w
+		}, func(t *testing.T, w *filteredWorld, kind, project string) {
 			share := 4 * time.Second
 			if project != "" {
 				share = 2 * time.Second
@@ -399,11 +416,13 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 	})
 	t.Run("a share that tightens between two statements of one slice", func(t *testing.T) {
 		t.Parallel()
-		w := newFilteredWorld(t)
-		filteredBesideFirstHelper(w)
-		tuneFilteredBudget(w, allowance, 0)
-		holdFilteredBudgetLock(t, w)
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, func(t *testing.T) *filteredWorld {
+			w := newFilteredWorld(t)
+			filteredBesideFirstHelper(w)
+			tuneFilteredBudget(w, allowance, 0)
+			holdFilteredBudgetLock(t, w)
+			return w
+		}, func(t *testing.T, w *filteredWorld, kind, project string) {
 			const first, moved = 7 * time.Second, 3 * time.Second
 			target := filteredLast(project)
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), target, first-moved-core.MeaningShareReserveForTest, func(sleep time.Duration) filteredBudgetPlan {
@@ -418,10 +437,12 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 	t.Run("an allowance smaller than the share", func(t *testing.T) {
 		t.Parallel()
 		const allowance = 2 * time.Second
-		w := newFilteredWorld(t)
-		filteredOnConn0(w)
-		tuneFilteredBudget(w, allowance, 0)
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, func(t *testing.T) *filteredWorld {
+			w := newFilteredWorld(t)
+			filteredOnConn0(w)
+			tuneFilteredBudget(w, allowance, 0)
+			return w
+		}, func(t *testing.T, w *filteredWorld, kind, project string) {
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), filteredFar, allowance, func(sleep time.Duration) filteredBudgetPlan {
 				return filteredBudgetPlan{before: []filteredBudgetStep{
 					{path: core.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, sleep: sleep},
@@ -453,10 +474,12 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 	} {
 		t.Run("the pass times out "+on.name, func(t *testing.T) {
 			t.Parallel()
-			w := newFilteredWorld(t)
-			on.serve(w)
-			tuneFilteredBudget(w, allowance, 0.5)
-			eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+			eachFilteredBudgetTogether(t, func(t *testing.T) *filteredWorld {
+				w := newFilteredWorld(t)
+				on.serve(w)
+				tuneFilteredBudget(w, allowance, 0.5)
+				return w
+			}, func(t *testing.T, w *filteredWorld, kind, project string) {
 				of := w.budgetSearch(t, kind, project)
 				run := w.budgetRun(t, filteredBudgetPlan{before: []filteredBudgetStep{
 					{path: core.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRoleForTest{on.role}, sleep: 3 * time.Second},
@@ -476,10 +499,12 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 		})
 		t.Run("the code read times out "+on.name, func(t *testing.T) {
 			t.Parallel()
-			w := newFilteredWorld(t)
-			on.serve(w)
-			tuneFilteredBudget(w, allowance, 0)
-			eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+			eachFilteredBudgetTogether(t, func(t *testing.T) *filteredWorld {
+				w := newFilteredWorld(t)
+				on.serve(w)
+				tuneFilteredBudget(w, allowance, 0)
+				return w
+			}, func(t *testing.T, w *filteredWorld, kind, project string) {
 				of := w.budgetSearch(t, kind, project)
 				run := w.budgetRun(t, filteredBudgetPlan{before: []filteredBudgetStep{
 					{path: core.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRoleForTest{on.role}, sleep: allowance + time.Second},
@@ -525,19 +550,19 @@ func (w *filteredWorld) requireLaterFilteredSearch(t *testing.T, of filteredSear
 	requireFilteredPass(t, got, of.kind, core.MeaningFilteredCompleteForTest)
 }
 
-func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, api.SearchRecordReadForTest, map[string]int64) {
+func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, apiMoveSearch.SearchRecordReadForTest, map[string]int64) {
 	t.Helper()
 	w.mu.Lock()
 	w.searches++
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := api.ParseSearchKindsForTest([]string{of.kind})
+	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{of.kind})
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
 	}
 	parameters := core.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
-		Limit: api.SearchMaxLimitForTest, Viewer: filteredReader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
+		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: filteredReader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	before := searchDegradedCounts(t, w.registry)
 	ctx, cancel := context.WithCancel(core.WithHeldViewer(t.Context(), (*core.SearchParametersViewerForTest(&parameters))))
@@ -577,9 +602,6 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 		for _, kind := range filteredKinds {
 			t.Run(filteredScope(project)+", "+kind, func(t *testing.T) {
 				t.Parallel()
-				w := newFilteredWorld(t)
-				filteredOnConn0(w)
-				tuneFilteredBudget(w, allowance, 0)
 				sides := []budgetSide{
 					{name: "within A_f − P", far: 4 * time.Second},
 					{name: "past A_f − P", far: 6 * time.Second, omitted: []string{filteredFar}},
@@ -591,8 +613,12 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 						{name: "the later slice past its share", far: 4 * time.Second, near: 3*time.Second + core.MeaningShareReserveForTest/2, omitted: []string{filteredNear}},
 					}
 				}
+				start, wait := apitest.SideBySide(t)
 				for _, side := range sides {
-					t.Run(side.name, func(t *testing.T) {
+					start(side.name, func(t *testing.T) {
+						w := newFilteredWorld(t)
+						filteredOnConn0(w)
+						tuneFilteredBudget(w, allowance, 0)
 						plan := filteredBudgetPlan{
 							before: []filteredBudgetStep{
 								{path: core.MeaningFilteredPassForTest, attempt: 1, left: 19 * time.Second, hold: true},
@@ -633,6 +659,7 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 						w.requireAnswer(t, got, w.budgetAnswer(kind, project, of.filter, w.code, side.omitted...), cause)
 					})
 				}
+				wait()
 			})
 		}
 	}
@@ -664,18 +691,20 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 			},
 		}
 	}
-	world := func(t *testing.T, allowance time.Duration, fraction float64) *filteredWorld {
-		t.Helper()
-		w := newFilteredWorld(t)
-		filteredBesideFirstHelper(w)
-		tuneFilteredBudget(w, allowance, fraction)
-		holdFilteredBudgetLock(t, w)
-		return w
+	world := func(allowance time.Duration, fraction float64, tune func(*filteredWorld)) func(*testing.T) *filteredWorld {
+		return func(t *testing.T) *filteredWorld {
+			t.Helper()
+			w := newFilteredWorld(t)
+			filteredBesideFirstHelper(w)
+			tuneFilteredBudget(w, allowance, fraction)
+			tune(w)
+			holdFilteredBudgetLock(t, w)
+			return w
+		}
 	}
 	t.Run("a fallback held past its slice's deadline", func(t *testing.T) {
 		t.Parallel()
-		w := world(t, 8*time.Second, 0.5)
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, world(8*time.Second, 0.5, func(*filteredWorld) {}), func(t *testing.T, w *filteredWorld, kind, project string) {
 			of := w.budgetSearch(t, kind, project)
 			run := w.budgetRun(t, withFallback(5*time.Second, filteredBudgetStep{path: core.MeaningFilteredFallbackForTest, project: filteredFar, attempt: 1, sleep: 6 * time.Second}))
 			got := w.search(t, of)
@@ -689,11 +718,7 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 	})
 	t.Run("a fallback that completes before its slice's deadline", func(t *testing.T) {
 		t.Parallel()
-		w := world(t, 8*time.Second, 0.5)
-		w.mu.Lock()
-		w.depth = 3
-		w.mu.Unlock()
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, world(8*time.Second, 0.5, func(w *filteredWorld) { w.depth = 3 }), func(t *testing.T, w *filteredWorld, kind, project string) {
 			of := w.budgetSearch(t, kind, project)
 			for _, read := range filteredProjects(project) {
 				if walked := w.walk(kind, read, of.filter); len(walked) != w.depth {
@@ -712,12 +737,11 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 	})
 	t.Run("no share left when the fallback would start", func(t *testing.T) {
 		t.Parallel()
-		w := world(t, 8*time.Second, 0.5)
-		reserve := (*api.ServerSearchBoundForTest(w.served)) / 2
-		w.served.MeaningShareReserve = reserve
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, world(8*time.Second, 0.5, func(w *filteredWorld) {
+			w.served.MeaningShareReserve = (*api.ServerSearchBoundForTest(w.served)) / 2
+		}), func(t *testing.T, w *filteredWorld, kind, project string) {
 			of, target := w.budgetSearch(t, kind, project), filteredLast(project)
-			run := w.budgetRun(t, withFallback(3*time.Second, filteredBudgetStep{path: core.MeaningFilteredFallbackForTest, project: target, attempt: 1, left: reserve}))
+			run := w.budgetRun(t, withFallback(3*time.Second, filteredBudgetStep{path: core.MeaningFilteredFallbackForTest, project: target, attempt: 1, left: w.served.MeaningShareReserve}))
 			got := w.search(t, of)
 			run.requireFired(t)
 			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOutForTest)
@@ -729,8 +753,7 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 	})
 	t.Run("a code read and its retry", func(t *testing.T) {
 		t.Parallel()
-		w := world(t, 4*time.Second, 0)
-		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
+		eachFilteredBudgetTogether(t, world(4*time.Second, 0, func(*filteredWorld) {}), func(t *testing.T, w *filteredWorld, kind, project string) {
 			of := w.budgetSearch(t, kind, project)
 			run := w.budgetRun(t, filteredBudgetPlan{
 				before: []filteredBudgetStep{

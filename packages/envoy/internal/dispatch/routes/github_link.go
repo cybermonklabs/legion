@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -340,7 +341,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
@@ -384,7 +385,7 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 }
 
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
-	email, err := api.TimeSignIn(r.ctx.Identity, req)
+	email, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}

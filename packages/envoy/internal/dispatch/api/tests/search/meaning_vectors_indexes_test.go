@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -29,7 +29,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `create or replace function public.meaning_vectors_partition_name(p_key text) returns text
 		language plpgsql strict as $$
 		begin
-		  if current_query() like '%select p.key, public.meaning_vectors_partition_name(p.key)%' then
+		  if current_query() like '%select p.key, exists (select from pg_class c%' then
 		    raise exception 'controlled partition list failure';
 		  end if;
 		  return 'meaning_vectors_p_' || pg_catalog.lower(p_key);
@@ -39,7 +39,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err == nil || !strings.Contains(err.Error(), "controlled partition list failure") {
 		t.Fatalf("control: partition maintenance error = %v", err)
 	}
-	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	for _, kind := range store.MeaningGraphKinds {
 		name := store.MeaningGraphName("meaning_vectors_p_vect", kind.Key)
 		var valid bool

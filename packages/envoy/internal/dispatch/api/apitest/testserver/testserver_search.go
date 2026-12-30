@@ -15,7 +15,7 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) api.SearchDepsInput {
-	return api.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues, SearchKindLists: options.SearchKindLists}
+	return api.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
@@ -27,8 +27,6 @@ func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTe
 	(*api.ServerSlotWaitForTest(served)) = options.SlotWait
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)
-	served.KeywordListWideRows = options.KeywordListWideRows
-	served.KeywordListScanCounts = options.KeywordListScanCounts
 	served.MeaningVectorExactWindows = options.MeaningVectorExactWindows
 	served.MeaningWalkSettings = options.MeaningWalkSettings
 	served.MeaningGraphTuning = options.MeaningGraphTuning

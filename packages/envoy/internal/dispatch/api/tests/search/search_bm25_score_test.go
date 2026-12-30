@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -175,9 +176,9 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 			index, indexScores, text, textScores)
 	}
 
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lodestar", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, KindLists: true})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	shallow, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, core.SearchKindsCandidateKindsForTest(comments), 0, core.SearchBM25WideForTest, withRescore(core.SearchBM25ProductionDepthsForTest, 2))
 	for _, read := range []struct {
 		name, text string
@@ -205,17 +206,13 @@ func bm25Padding(words int) string {
 }
 
 func bm25BodyList(read core.SearchBM25ReadForTest) []string {
-	return bm25List(read, core.SearchListKeywordForTest)
-}
-
-func bm25List(read core.SearchBM25ReadForTest, name string) []string {
-	var rows []string
+	var body []string
 	for at, list := range core.SearchBM25ReadListsForTest(&read) {
-		if list == name {
-			rows = append(rows, core.SearchBM25ReadKindsForTest(&read)[at]+" "+core.SearchBM25ReadIdsForTest(&read)[at])
+		if list == core.SearchListKeywordForTest {
+			body = append(body, core.SearchBM25ReadKindsForTest(&read)[at]+" "+core.SearchBM25ReadIdsForTest(&read)[at])
 		}
 	}
-	return rows
+	return body
 }
 
 func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
@@ -343,7 +340,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 		t.Fatal(err)
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing, KindLists: true})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
 	loops := bm25TextReadLoops(t, plan)
 	read := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
@@ -390,7 +387,7 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, ok := api.ParseSearchKindsForTest([]string{"comment"})
+	kinds, ok := search.ParseSearchKindsForTest([]string{"comment"})
 	if !ok {
 		t.Fatal("comment kind is not accepted")
 	}
@@ -417,7 +414,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, ok := api.ParseSearchKindsForTest([]string{"issue"})
+	kinds, ok := search.ParseSearchKindsForTest([]string{"issue"})
 	if !ok {
 		t.Fatal("issue kind is not accepted")
 	}
@@ -457,7 +454,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, ok := api.ParseSearchKindsForTest([]string{"issue"})
+	kinds, ok := search.ParseSearchKindsForTest([]string{"issue"})
 	if !ok {
 		t.Fatal("issue kind is not accepted")
 	}

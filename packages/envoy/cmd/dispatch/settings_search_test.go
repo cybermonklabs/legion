@@ -93,20 +93,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value}, `DISPATCH_SEARCH_ADDED_ISSUES="`+value+`" (expected on or off)`)
 		}
 	},
-	"DISPATCH_SEARCH_KEYWORD_LIST": func(t *testing.T) {
-		for value, kinds := range map[string]bool{"": false, "one": false, "kinds": true} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value})
-			if boot.SearchKindLists != kinds {
-				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: SearchKindLists = %v, want %v", value, boot.SearchKindLists, kinds)
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchKindLists != kinds {
-				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: the router is handed SearchKindLists = %v, want %v", value, options.SearchKindLists, kinds)
-			}
-		}
-		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
-			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value}, `DISPATCH_SEARCH_KEYWORD_LIST="`+value+`" (expected one or kinds)`)
-		}
-	},
 })
 
 // The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both

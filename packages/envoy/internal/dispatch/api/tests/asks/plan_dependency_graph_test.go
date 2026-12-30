@@ -79,19 +79,19 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 		t.Cleanup(restore)
 	}
 
-	t.Run("staged need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("staged need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		got := tour.Serve(consumer.Selection(t, candidate, 2, task))
 		apitest.AssertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
 		consumer.AssertSelected(t, consumer.Plan)
 	})
-	t.Run("enabled need at version 26", func(t *testing.T) {
-		withWriter(t, 26)
+	t.Run("enabled need at version 27", func(t *testing.T) {
+		withWriter(t, 27)
 		apitest.WantStatus(t, "select the same qualified need", tour.Serve(consumer.Selection(t, candidate, 2, task)), http.StatusOK)
 		consumer.AssertSelected(t, candidate)
 	})
-	t.Run("retained need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("retained need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		consumer.Plan = candidate
 		apitest.EditToVersion(t, tour.Handler, consumer.Issue.Document, 2, map[string]any{
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
@@ -250,7 +250,7 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 						select count(*) from events e join delivery_intents d on d.event_id = e.id
 						where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
 						  and e.payload->>'body' like '%' || $3 || '%'
-					`, waiting.Issue.Key, "role:"+api.LegionRoleTokenOfForTest(waiting.Issue.Key, "architect"), producer.Need("target")).Scan(&notices); err != nil {
+					`, waiting.Issue.Key, "role:"+core.LegionRoleTokenOfForTest(waiting.Issue.Key, "architect"), producer.Need("target")).Scan(&notices); err != nil {
 						t.Fatal(err)
 					}
 					if notices != 1 {
@@ -297,7 +297,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				apitest.GraphTask("one", ref), apitest.GraphTask("two", ref))), http.StatusOK)
 			testserver.SetDefaultRepository(t, handler, core.LegionProjectOfForTest(waiter.Issue.Key), "acme/source")
 			apitest.SetIssueStatus(t, handler, waiter.Issue.Key, "backlog")
-			before := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
+			before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
 				waiter.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 			if before.PlanCustody == nil || !before.PlanCustody.Ready {
 				t.Fatalf("missing open plan custody on the waiting issue: %+v", before.PlanCustody)
@@ -311,7 +311,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			apitest.WantStatus(t, "record the taking team’s replacement architect", taker.Call(t, http.MethodPut,
 				"/role-holder-session-set", taker.Daemon,
 				map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect}}}), http.StatusOK)
-			role := api.LegionRoleTokenOfForTest(taker.Issue.Key, "architect")
+			role := core.LegionRoleTokenOfForTest(taker.Issue.Key, "architect")
 			listener.Claim(role, architect, true)
 			current := taker.Worker(t, architect)
 			if test.privateDependency {
@@ -441,7 +441,7 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 				t.Fatalf("got %d removal notices for the same dependency after replay, want one", len(notices))
 			}
 			notice := notices[0]
-			if role := "role:" + api.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
+			if role := "role:" + core.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
 				t.Fatalf("got mentions %+v, want the waiting issue's own architect %s", notice.Mentions, role)
 			}
 			if example.makePrivate {
@@ -1156,9 +1156,9 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 			apitest.WantStatus(t, "read the containing issue", apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 				"/api/v2/issues/"+containing, nil, "bob"), want)
 		}
-		readWorkflow := func(caller testserver.TourCaller) api.IssueWorkflowSnapshotForTest {
+		readWorkflow := func(caller testserver.TourCaller) core.IssueWorkflowSnapshotForTest {
 			t.Helper()
-			snapshot := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiter as a limited reader",
+			snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiter as a limited reader",
 				w.qualified.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 			if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ID != "work" {
 				t.Fatalf("the public workflow omitted its waiting task: %+v", snapshot.Tasks)
@@ -1183,7 +1183,7 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 		take["dependency_inputs"] = slot.DependencyInputs
 		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the waiting task while the containing issue is public",
 			w.qualified.Call(t, http.MethodPost, "/tasks/"+task+"/take", w.qualified.Daemon, take), http.StatusOK))
-		storedInputs := func(snapshot api.IssueWorkflowSnapshotForTest) []workflowstore.TaskDependencyResult {
+		storedInputs := func(snapshot core.IssueWorkflowSnapshotForTest) []workflowstore.TaskDependencyResult {
 			t.Helper()
 			attempt := apitest.TaskAttemptIn(t, *snapshot.TaskWorkflow, grant.Attempt)
 			return attempt.Definition.DependencyInputs

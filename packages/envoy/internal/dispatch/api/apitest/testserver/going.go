@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +22,7 @@ type GoingRig struct {
 	Database *store.Store
 }
 
-func (rig GoingRig) Record(t *testing.T, words string) api.GoingRequestForTest {
+func (rig GoingRig) Record(t *testing.T, words string) going.GoingRequestForTest {
 	t.Helper()
 	request, err := api.ServerRecordGoingRequestForTest(rig.Server, context.Background(), apitest.GoingAsker, "TEST", words)
 	if err != nil {
@@ -63,4 +66,28 @@ func (rig GoingRig) Stage(t *testing.T, requestID string, created, ends time.Tim
 	`, requestID, created, ends); err != nil {
 		t.Fatalf("stage the run: %v", err)
 	}
+}
+
+// GoingCall is the request that one call of a going action makes, and the catalogue row it takes.
+type GoingCall struct {
+	Route core.GoingRoute
+	Path  string
+	Body  map[string]any
+}
+
+// GoingCallOf is the request of a call that session makes of action, at the catalogue's row that
+// the arguments fill.
+func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[string]any, session string) (GoingCall, error) {
+	entry, held := catalogue.Lookup(action)
+	if !held {
+		return GoingCall{}, fmt.Errorf("the catalogue holds no action %s", action)
+	}
+	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, arguments), core.CheckGoingOneOf(action, arguments)); reason != "" {
+		return GoingCall{}, fmt.Errorf("%s: %s", action, reason)
+	}
+	route, path, chosen := core.ChooseGoingRoute(entry, arguments, session)
+	if !chosen {
+		return GoingCall{}, fmt.Errorf("%s: %s", action, core.GoingNoRouteReason(entry))
+	}
+	return GoingCall{Route: route, Path: path, Body: core.GoingRequestBody(entry, route, arguments)}, nil
 }

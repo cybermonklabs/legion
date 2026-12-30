@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,27 +29,23 @@ var (
 )
 
 func (s *server) judgeIssuePatch(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	body := step.Decoded.Body.(patchIssueV2Input)
+	body := step.Decoded.Body.(apiissues.PatchIssueV2Input)
 	key := step.Path.PathValue("key")
 	if body.ExternalLinks != nil && len(*body.ExternalLinks) > 0 {
 		if tooLarge, err := s.linksPastTheBound(ctx, q, key, step); err != nil || tooLarge != nil {
 			return tooLarge, err
 		}
 	}
-	if body.isStatusChange() {
-		input, err := body.statusChangeInput()
+	if body.IsStatusChange() {
+		input, err := body.StatusChangeInput()
 		if err != nil {
 			return nil, err
 		}
 		return s.judgeIssueStatusChange(ctx, q, caller, key, input)
 	}
-	var gates []core.IssueDesignGate
-	if body.DesignGates != nil {
-		valid, err := designGatesOf(*body.DesignGates, nil)
-		if err != nil {
-			return nil, err
-		}
-		gates = valid
+	gates, err := body.CheckedDesignGates(nil)
+	if err != nil {
+		return nil, err
 	}
 	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
@@ -96,17 +93,17 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q core.Queryer, cal
 	if err != nil {
 		return nil, err
 	}
-	plan, _, err := s.planStatusChangeOn(ctx, q, key, change, writer, issueWriteLocks(read.Steps(change)), nil, &caller.Viewer)
+	plan, _, err := (&apiissues.Server{Server: s.Server}).PlanStatusChangeOn(ctx, q, key, change, writer, apiissues.IssueWriteLocks(read.Steps(change)), nil, &caller.Viewer)
 	if err != nil {
 		return nil, err
 	}
-	for closing, edit := range change.ClosingSteps(key, plan.steps) {
+	for closing, edit := range change.ClosingSteps(key, plan.Steps) {
 		if checks, err := s.CloseChecksAtCall(ctx, q, closing, edit); err != nil || checks != nil {
 			return checks, err
 		}
 	}
-	if plan.conflict != nil {
-		return nil, plan.conflict
+	if plan.Conflict != nil {
+		return nil, plan.Conflict
 	}
 	if change.DryRun {
 		return nil, nil
@@ -114,13 +111,13 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q core.Queryer, cal
 	if change.Status == "done" && change.ExpectedSeq != nil {
 		return statusChangeSettlesAtCall(), nil
 	}
-	run := &statusChangeRun{server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.Actor)}
+	run := &apiissues.StatusChangeRun{Server: s.Server, Key: key, Change: change, Writer: writer, CallerName: apiissues.StatusChangeCallerName(writer.Actor)}
 	var fence *core.IssueWriteFence
 	if change.ExpectedSeq != nil {
-		fence = run.resumed.Fence(*change.ExpectedSeq)
+		fence = run.Resumed.Fence(*change.ExpectedSeq)
 	}
-	for index, step := range plan.steps {
-		if found, err := s.JudgeIssueWrite(ctx, q, caller, run.call(step, fence, nil), index > 0); err != nil || found != nil {
+	for index, step := range plan.Steps {
+		if found, err := s.JudgeIssueWrite(ctx, q, caller, run.Call(step, fence, nil), index > 0); err != nil || found != nil {
 			return found, err
 		}
 	}
@@ -128,13 +125,13 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q core.Queryer, cal
 }
 
 func (s *server) judgeIssueClaim(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(claimIssueInput)
+	input := step.Decoded.Body.(apiissues.ClaimIssueInput)
 	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
 	if input.Force {
-		if err := fieldScopeRefusal(caller.Credential, model.ScopePerson); err != nil {
+		if err := apiissues.FieldScopeRefusal(caller.Credential, model.ScopePerson); err != nil {
 			return nil, err
 		}
 	}
@@ -142,7 +139,7 @@ func (s *server) judgeIssueClaim(ctx context.Context, q core.Queryer, caller cor
 	if err != nil {
 		return nil, err
 	}
-	return claimAtCall(claimTakeRefusal(before, writer.Actor, takeRule(input.Force), core.Judgement{Holder: before.Claim}, time.Now()))
+	return claimAtCall(apiissues.ClaimTakeRefusal(before, writer.Actor, apiissues.TakeRule(input.Force), core.Judgement{Holder: before.Claim}, time.Now()))
 }
 
 func (s *server) judgeIssueRelease(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
@@ -154,7 +151,7 @@ func (s *server) judgeIssueRelease(ctx context.Context, q core.Queryer, caller c
 	if err != nil || before.Claim == nil {
 		return nil, err
 	}
-	rule := releaseRule(caller.Credential.Holds(model.ScopePerson))
+	rule := apiissues.ReleaseRule(caller.Credential.Holds(model.ScopePerson))
 	return claimAtCall(core.ClaimBlockedBy(before.Claim, writer.Actor, rule, core.Judgement{Holder: before.Claim}, time.Now()))
 }
 

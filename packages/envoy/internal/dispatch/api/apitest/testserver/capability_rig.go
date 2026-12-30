@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -145,7 +146,7 @@ func NewCapabilityServingRig(t *testing.T, options TestServerOptions, cookie boo
 
 func fixedPersonalToken(name string) string {
 	random := sha256.Sum256([]byte("capability credential class " + name))
-	return api.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
+	return apiMoveAccess.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
 }
 
 var (
@@ -163,7 +164,7 @@ func WriteCredentialClassRows(ctx context.Context, database *store.Store) error 
 	}{{"agent_read_tokens", readOnlyPersonalToken, []string{model.ScopeRead}}, {"agent_tokens", WritingPersonalToken, []string{model.ScopePerson}}} {
 		hash := sha256.Sum256([]byte(token.plaintext))
 		if _, err := database.Pool.Exec(ctx, `insert into `+token.table+` (owner, name, token_hash, prefix, scopes) values ($1, $2, $3, $4, $5)`,
-			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(api.PersonalAgentTokenPrefix):len(api.PersonalAgentTokenPrefix)+api.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
+			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(apiMoveAccess.PersonalAgentTokenPrefix):len(apiMoveAccess.PersonalAgentTokenPrefix)+apiMoveAccess.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
 			return fmt.Errorf("write a personal token: %w", err)
 		}
 	}
@@ -382,58 +383,22 @@ func (rig CapabilityRig) Send(t *testing.T, class apitest.CredentialClass, body 
 	return answered
 }
 
-type capabilityCallDoer struct {
-	t            *testing.T
-	twin         *BrokerTokenRig
-	class        apitest.CredentialClass
-	added        map[string]any
-	method, path string
-}
-
-func (doer *capabilityCallDoer) Do(request *http.Request) (*http.Response, error) {
-	body := map[string]any{}
-	if request.Body != nil {
-		read, err := io.ReadAll(request.Body)
-		if err != nil {
-			return nil, err
-		}
-		if len(read) > 0 {
-			if err := json.Unmarshal(read, &body); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if actor := doer.class.Actor(); actor != nil {
-		body["actor"] = actor
-	}
-	for name, value := range doer.added {
-		body[name] = value
-	}
-	outgoing := doer.class.Request(doer.t, request.Method, request.URL.EscapedPath(), body)
-	doer.method, doer.path = outgoing.Method, outgoing.URL.EscapedPath()
-	return doer.twin.Serve(outgoing).Result(), nil
-}
-
 func (rig CapabilityRig) MakeCall(t *testing.T, class apitest.CredentialClass, command string, arguments, added map[string]any) apitest.CallResult {
 	t.Helper()
-	doer := &capabilityCallDoer{t: t, twin: rig.Call, class: class, added: added}
-	caller := core.GoingCaller{
-		Catalogue: api.ServerGoingV2ForTest(rig.Call.Served), BaseURL: apitest.TestServerURL, Session: class.Session,
-		Doer: doer,
-	}
-	response, err := caller.Do(t.Context(), command, arguments)
+	call, err := GoingCallOf(api.ServerGoingV2ForTest(rig.Call.Served), command, arguments, class.Session)
 	if err != nil {
 		t.Fatalf("%s's call of %s: %v", class.Name, command, err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	read, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read %s's call of %s: %v", class.Name, command, err)
+	if actor := class.Actor(); actor != nil {
+		call.Body["actor"] = actor
 	}
-	result := apitest.CallResult{Status: response.StatusCode, Body: string(read), Method: doer.method, Path: doer.path}
-	if response.StatusCode >= http.StatusBadRequest {
+	maps.Copy(call.Body, added)
+	request := class.Request(t, call.Route.Method, call.Path, call.Body)
+	response := rig.Call.Serve(request)
+	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
+	if response.Code >= http.StatusBadRequest {
 		var refusal apitest.RefusalAnswer
-		_ = json.Unmarshal(read, &refusal)
+		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 		result.Code = refusal.Code
 	}
 	return result

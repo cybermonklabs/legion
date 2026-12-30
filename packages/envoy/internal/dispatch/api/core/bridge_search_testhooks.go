@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -182,64 +181,7 @@ func RelatedStageReasonForTest(v *relatedStage) string { return v.reason }
 
 var RelatedTermsSQLForTest = relatedTermsSQL
 
-func ScanBM25ReadForTest(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
-	if len(rows.FieldDescriptions()) == 6 {
-		return scanKeywordList(rows, engine)
-	}
-	return scanBM25Read(rows, engine)
-}
-
-type SearchKeywordListDepthsForTest struct {
-	Rows, Scan, KindRows, KindScan int
-	CountsKinds                    bool
-}
-
-var SearchKeywordListProductionDepthsForTest = SearchKeywordListDepthsForTest{
-	Rows: searchKeywordListProductionDepths.rows, Scan: searchKeywordListProductionDepths.scan,
-	KindRows: searchKeywordListProductionDepths.kindRows, KindScan: searchKeywordListProductionDepths.kindScan,
-}
-
-func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true})
-}
-
-func SearchParametersKeywordListReadForTest(p SearchParameters, path searchBM25Path, depths SearchKeywordListDepthsForTest) string {
-	read, _ := p.keywordListRead(path, depths.depths(), searchQueryParts{words: true, conditions: true})
-	return read
-}
-
-func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
-	return searchKeywordListDepths{rows: d.Rows, scan: d.Scan, kindRows: d.KindRows, kindScan: d.KindScan, countsKinds: d.CountsKinds}
-}
-
-var SearchKeywordListScoreForTest = searchKeywordListScore
-
-const SearchKeywordListRowsReachedForTest = searchKeywordListRowsReached
-
-const SearchKeywordListReadOrderForTest = searchKeywordListReadOrder
-
-const (
-	SearchKeywordListScanForTest     = searchKeywordListScan
-	SearchKeywordListKindScanForTest = searchKeywordListKindScan
-)
-
-func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin, kindLists bool) (reads, keywordPages, meaningPages []string) {
-	set := kinds.statementsAround(missing, builtin, !kindLists)
-	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
-		reads = append(reads, texts[:]...)
-	}
-	for _, texts := range set.builtinRead {
-		reads = append(reads, texts[:]...)
-	}
-	reads = append(reads, set.bm25Count, set.bm25CountSeveral, set.bm25CountUntil, set.bm25CountSeveralUntil)
-	keywordPages = []string{set.keyword, set.keywordSeveral, set.keywordUntil, set.keywordSeveralUntil}
-	for _, forms := range []*searchMeaningForms{&set.searchMeaningForms, set.bound} {
-		for _, form := range forms.forms() {
-			meaningPages = append(meaningPages, *form.text)
-		}
-	}
-	return reads, keywordPages, meaningPages
-}
+var ScanBM25ReadForTest = scanBM25Read
 
 const SearchAccessTestMarkerForTest = searchAccessTestMarker
 
@@ -301,8 +243,6 @@ func SearchBM25DepthsRescoreForTest(v *searchBM25Depths) *int { return &v.rescor
 
 var SearchBM25FiltersForTest = searchBM25Filters
 
-var SearchBM25CountLabelForTest = searchBM25CountLabel
-
 var SearchBM25LabelForTest = searchBM25Label
 
 var SearchBM25NameQueryForTest = searchBM25NameQuery
@@ -311,8 +251,6 @@ const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 
 var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
 
-var SearchBM25OwnerFilterOfForTest = searchBM25OwnerFilterOf
-
 func SearchBM25ParamsCountForTest(v *searchBM25Params) int { return v.count }
 
 var SearchBM25ParamsForForTest = searchBM25ParamsFor
@@ -320,6 +258,8 @@ var SearchBM25ParamsForForTest = searchBM25ParamsFor
 type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
+
+func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
 
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
@@ -365,9 +305,9 @@ func SearchBM25ReadKindsForTest(v *searchBM25Read) []string { return v.kinds }
 
 func SearchBM25ReadListsForTest(v *searchBM25Read) []string { return v.lists }
 
-func SearchBM25ReadPathForTest(v *searchBM25Read) string { return v.path.name }
-
 func SearchBM25ReadMatchedForTest(v *searchBM25Read) **int64 { return &v.matched }
+
+func SearchBM25ReadPathForTest(v *searchBM25Read) string { return v.path }
 
 const SearchBM25ReadOrderForTest = searchBM25ReadOrder
 
@@ -376,8 +316,6 @@ var SearchBM25ReadParamsForTest = searchBM25ReadParams
 var SearchBM25ReadSQLForTest = searchBM25ReadSQL
 
 var SearchBM25TermsScoreForTest = searchBM25TermsScore
-
-const SearchBM25StoredScoreErrorForTest = searchBM25StoredScoreError
 
 var SearchBM25TextScoreForTest = searchBM25TextScore
 
@@ -543,8 +481,6 @@ var SearchRowKindsForTest = SearchRowKinds
 
 const SearchSeveralProjectsForTest = searchSeveralProjects
 
-const SearchReadersProjectsForTest = searchReadersProjects
-
 const SearchShapeKeywordBusyForTest = searchShapeKeywordBusy
 
 const SearchShapeKeywordDegradedForTest = searchShapeKeywordDegraded
@@ -635,9 +571,7 @@ type SearchStepClockFieldsForTest struct {
 	Started time.Time
 }
 
-func SearchStepClockFinishBM25ForTest(step searchStepClock, ctx context.Context, err error, path string) {
-	step.finishBM25(ctx, err, searchReadPath{name: path})
-}
+var SearchStepClockFinishBM25ForTest = searchStepClock.finishBM25
 
 func SearchStepClockStartedForTest(v *searchStepClock) *time.Time { return &v.started }
 
@@ -963,6 +897,8 @@ func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.
 
 func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
 
+var MeaningVectorParamsNextForTest = meaningVectorParams.next
+
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
@@ -1107,6 +1043,14 @@ func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meanin
 	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, atCut: f.AtCut, graph: f.Graph}
 }
 
+type MeaningVectorParamsFieldsForTest struct {
+	First int
+}
+
+func NewMeaningVectorParamsForTest(f MeaningVectorParamsFieldsForTest) *meaningVectorParams {
+	return &meaningVectorParams{first: f.First}
+}
+
 type RelatedMeaningSlotFieldsForTest struct {
 	Slots meaningSlots
 }
@@ -1168,6 +1112,8 @@ type FillStateForTest = fillState
 const FillUnreadForTest = fillUnread
 
 var MeaningArmColumnNamesForTest = meaningArmColumnNames
+
+var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
@@ -1284,6 +1230,8 @@ const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
 var MeaningVectorMessageArmForTest = meaningVectorMessageArm
 
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
+
+var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 

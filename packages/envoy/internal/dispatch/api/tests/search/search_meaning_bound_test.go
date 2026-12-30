@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -484,7 +485,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
 			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
 		begin
-			if current_query() like 'select read.*, numnode%from (select case when not q.operators%' then
+			if current_query() like 'select case when not q.operators%' then
 				perform ended_words.end_statement();
 			end if;
 			return query select * from pg_catalog.ts_debug(config, document);
@@ -635,7 +636,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	checked := core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer)
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		healthy = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -645,7 +646,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := apitest.HoldMeaningStatements(t, database)
 	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		suggestions = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -757,7 +758,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
-	api.RefreshEverySearchTermStats(context.Background(), database.Pool)
+	apiMoveSearch.RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len((*core.SearchStatementsByKindsForTest))
 	texts, keywordTexts := map[string]string{}, map[string]bool{}
@@ -798,9 +799,6 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		count := core.SearchStatementsBm25CountForTest(own)
 		authors := core.SearchBM25AuthorCountForTest(count)
 		for path := range core.SearchBM25PathsForTest {
-			if path == core.SearchBM25WideForTest && core.SearchKindsCandidateKindsForTest(set) == 0 {
-				continue
-			}
 			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = count
 		}
 		authorRead := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
@@ -952,8 +950,6 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				switch {
 				case second:
 					why = boundLeftBetween(seen, firstAt, at, first)
-				case seen[at].Sql == shape.statement && countOf[shape.read] == "":
-					why = boundLeftBetween(seen, readAt, at, searchReadName)
 				case seen[at].Sql == shape.statement:
 					why = boundLeftBetween(seen, thenAt, at, then)
 				}
@@ -961,11 +957,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				}
 			}
-			want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1}
-			if count := countOf[shape.read]; count != "" {
-				want[counts[count]] = 1
-			}
-			if !maps.Equal(ran, want) {
+			if want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1, counts[countOf[shape.read]]: 1}; !maps.Equal(ran, want) {
 				t.Fatalf("the search ran %v of search's %d statements, %d reads and %d counts, want %v", ran, len(texts), len(reads), len(counts), want)
 			}
 		})

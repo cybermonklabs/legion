@@ -11,7 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,7 +34,7 @@ func readSearchTotals(t *testing.T, handler http.Handler, target string) (search
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	if strings.HasPrefix(target, "/api/v2/") {
-		answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		answer := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		return searchTotalsReading{answer.Total, answer.Reachable, answer.TotalCapped}, len(answer.Items), answer.Degraded
 	}
 	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -60,8 +61,7 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // CAPB. A search of every project, and /api/v2's search naming both projects, counts 1,000 with
 // total_capped true; CAPA's 1,000 are the cap and no more, counted 1,000 with total_capped false;
 // CAPB's one is counted as it is. Every hit is a message and the meaning list holds none, since no
-// message has a window, so reachable is the depth of the keyword list wherever more messages match:
-// that of the list over every kind for every project, and of one kind for the two small projects.
+// message has a window, so reachable is the message list's depth wherever more messages match.
 // A count capped at 10,000, or not capped at all, answers 1,001 and total_capped false where 1,001
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
@@ -79,7 +79,7 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 	seedSextantMessagesBySQL(t, database, lone.Key, 1)
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
 
-	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: core.SearchKeywordListRows, capped: true}
+	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}
 	rows := []struct {
 		name   string
 		query  url.Values
@@ -90,8 +90,7 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 		{"CAPA, 1,000 matches", url.Values{"q": {"sextant"}, "project": {"CAPA"}}, false,
 			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth}},
 		{"CAPB, 1 match", url.Values{"q": {"sextant"}, "project": {"CAPB"}}, false, searchTotalsReading{total: 1, reachable: 1}},
-		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true,
-			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}},
+		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true, capped},
 	}
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		for _, row := range rows {

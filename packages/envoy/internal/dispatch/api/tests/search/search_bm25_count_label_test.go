@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func withoutCountLabel(t *testing.T, count, label string) string {
+func withoutCountLabel(t *testing.T, count string, scope core.SearchProjectScopeForTest) string {
 	t.Helper()
-	label += " and "
+	label := core.SearchBM25LabelForTest(scope) + " and "
 	if labels := strings.Count(count, label); labels != 1 {
 		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
 	}
@@ -36,7 +36,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
 		}
 		if unlabel {
-			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), core.SearchBM25LabelForTest(scope)), 1)
+			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
 		}
 		return apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 	}
@@ -44,7 +44,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
 	}
 	if unlabel {
-		count = withoutCountLabel(t, count, core.SearchBM25CountLabelForTest(scope, true))
+		count = withoutCountLabel(t, count, scope)
 	}
 	var matched int64
 	if err := database.Pool.QueryRow(ctx, count, core.SearchBM25CountArgumentsForTest(parameters, core.SearchBM25ReadEngineForTest(&read))...).Scan(&matched); err != nil {

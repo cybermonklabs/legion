@@ -38,7 +38,7 @@ var (
 func relatedMeaningBoundQuery(exclude string, seen int) string {
 	vectors := meaningVectorParams{first: seen + 4}
 	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
-		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, searchMeaningUnindexedKinds, seen, false))
+		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0))
 }
 
 func relatedOpener(matches, seen int) string {

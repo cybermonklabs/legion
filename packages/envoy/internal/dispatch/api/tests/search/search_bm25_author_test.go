@@ -15,10 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -27,7 +27,6 @@ import (
 func authorSearch(text, author string) core.SearchParametersForTest {
 	parameters := conditionSearch(text)
 	(*core.SearchParametersAuthorForTest(&parameters)) = author
-	*core.SearchParametersKindListsForTest(&parameters) = true
 	return parameters
 }
 
@@ -130,7 +129,7 @@ func TestAnAuthorsMatchesAreReadFromTheAuthorsItemsUpToTheCutoff(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorsItemsAreReadOnlyWhereTheCountSaysTheyCanAnswer(t *testing.T) {
 	t.Parallel()
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, row := range []struct {
 		name    string
 		kinds   core.SearchKindsForTest
@@ -165,7 +164,7 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 		w.Message(t, conditionMatch(times+1))
 	}
 	writeConditionDecoys(t, w, 10)
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, author := range []string{"", "alice", "bob", "nobody"} {
 		for _, text := range []string{"lantern keeper", "lantern", conditionPhrase, "keeper -lit", "the -ferry", "the"} {
 			for _, kinds := range []core.SearchKindsForTest{0, comments} {
@@ -226,8 +225,7 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 	}
 	apitest.DrainSearchItems(t, ctx, f.Database)
 	(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersAuthorForTest(&parameters)) = "lantern keeper", "alice"
-	*core.SearchParametersKindListsForTest(&parameters) = true
-	(*core.SearchParametersKindsForTest(&parameters)), _ = api.ParseSearchKindsForTest([]string{"comment"})
+	(*core.SearchParametersKindsForTest(&parameters)), _ = search.ParseSearchKindsForTest([]string{"comment"})
 	everything := parameters
 	(*core.SearchParametersViewerForTest(&everything)) = apitest.EveryProjectViewer
 	if path := testserver.SearchPathOf(t, f.Database, everything); path != core.SearchBM25NarrowForTest {
@@ -258,23 +256,6 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 	explaintest.RequireControlFails(t, "bob's read past alice's hidden matches without its owner filter", "the control",
 		"a read that hidden matches leave on the author's rows from one that they move to the ordered scan",
 		controlPlan, func(tb testing.TB) { requireAuthorBody(tb, "the control", controlPlan, "comment", true) })
-}
-
-func indexesOfAuthors(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and pg_get_indexdef(i.indexrelid) like '%author%' order by 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(names, store.SearchAuthorIndex) {
-		t.Fatalf("the indexes of search_items that hold the author are %v, want %s among them", names, store.SearchAuthorIndex)
-	}
-	return names
 }
 
 func requireCountReads(tb testing.TB, name string, plan json.RawMessage, most float64) {
@@ -316,11 +297,9 @@ func TestAnAuthorsCountReadsTheAuthorsItemsAndNotEveryHit(t *testing.T) {
 	}
 	requireCountReads(t, "the count of bob's matches", explain(), theirs)
 
-	for _, index := range indexesOfAuthors(t, database) {
-		dropSearchIndex(t, database, index)
-	}
+	dropSearchIndex(t, database, store.SearchAuthorIndex)
 	control := explain()
-	explaintest.RequireControlFails(t, "the count without an index that holds the author", "the control",
+	explaintest.RequireControlFails(t, "the count without "+store.SearchAuthorIndex, "the control",
 		"a count that read bob's items from one that read every hit of the word",
 		control, func(tb testing.TB) { requireCountReads(tb, "the control", control, theirs) })
 }

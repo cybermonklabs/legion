@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -93,7 +94,7 @@ func (s *server) planCapabilitySteps(caller core.RuleCaller, request capabilityC
 }
 
 func noDeclarationReason(command string) string {
-	for _, left := range goingToolsLeftOut {
+	for _, left := range apigoing.GoingToolsLeftOut {
 		if left.Tool == command {
 			return "the going catalogue leaves " + command + " out, so no declaration covers it: " + left.Reason
 		}
@@ -166,7 +167,7 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall,
 		values[placeholder] = called[argument].(string)
 	}
 	mounted := routeMountedAt(routes, route.Method, route.Pattern)
-	body := core.GoingRequestBody(entry, route, called, core.ApiV2)
+	body := core.GoingRequestBody(entry, route, called)
 	for _, name := range slices.Sorted(maps.Keys(called)) {
 		member := route.Members[name]
 		if member.Unsent != "" || (member.Joins && !core.GoingJoinStarted(body, member.To)) {

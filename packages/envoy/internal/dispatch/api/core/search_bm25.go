@@ -41,7 +41,6 @@ const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
 	words, must, status, author, since, until, seen, viewer, top, addIssue, count, vectors int
-	oneKeywordList                                                                         bool
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
@@ -74,17 +73,9 @@ func searchBM25Filters(projects searchProjectScope, kinds SearchKinds, p searchB
 }
 
 func searchBM25FiltersOn(projects searchProjectScope, kinds SearchKinds, p searchBM25Params, vector string) string {
-	return searchBM25FiltersBy(searchBM25OwnerFilter(projects, searchParam(p.viewer))+searchBM25KindFilter(kinds), p, vector)
-}
-
-func searchBM25FiltersOf(projects searchProjectScope, p searchBM25Params, vector string, kinds ...string) string {
-	return searchBM25FiltersBy(searchBM25OwnerFilterOf(projects, searchParam(p.viewer), kinds...), p, vector)
-}
-
-func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string {
 	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
-     and ` + owner + `
+     and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
      and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
      and ` + searchBM25AuthorFilter(p) + `
      and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
@@ -100,44 +91,25 @@ func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string
 }
 
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
-	return searchBM25OwnerFilterOf(projects, viewer, SearchIndexedKinds[:]...)
-}
-
-func searchBM25OwnerFilterOf(projects searchProjectScope, viewer string, kinds ...string) string {
-	var filter strings.Builder
-	filter.WriteString("(case s.kind")
-	for _, kind := range kinds {
-		filter.WriteString("\n\t  when " + store.QuoteLiteral(kind) + " then " + searchBM25OwnerTest(projects, viewer, kind))
-	}
-	return filter.String() + "\n\t  else false end)"
-}
-
-func searchBM25OwnerTest(projects searchProjectScope, viewer, kind string) string {
-	switch kind {
-	case "issue":
-		return `exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)`
-	case "document":
-		return `exists (select from artifacts a
+	return `(case s.kind
+	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
+	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
 	    join document_search d on d.artifact_id = a.id
 	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)`
-	case "comment":
-		return `exists (select from comments c
+	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)
+	  when 'comment' then exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id
-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
-	case "ask":
-		return `exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
+	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
+	  when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
 	    left join issues i on i.key = k.issue_key
 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
-	case "message":
-		return `exists (select from messages m join issues i on i.key = m.issue_key
-	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)`
-	}
-	return "false"
+	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
+	  when 'message' then exists (select from messages m join issues i on i.key = m.issue_key
+	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
+	  else false end)`
 }
 
 func searchBM25KindFilter(kinds SearchKinds) string {
@@ -233,7 +205,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, index, contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, index))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
@@ -258,7 +230,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
 
 func searchBM25Label(projects searchProjectScope) string {
-	return "(" + projects.ofItem() + ") is true"
+	return "(" + projects.of("s.project_key") + ") is true"
 }
 
 func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
@@ -489,8 +461,6 @@ func searchBM25Probe() string {
 		factor("1", "1"), factor("probe_piece.n", "probe_token.length"), factor("probe_own.n", "probe_token.length"),
 		store.QuoteLiteral("public."+searchBM25Index))
 }
-
-const searchBM25StoredScoreError = 1e-4
 
 func searchBM25TermsScore(kind, id string) string {
 	return fmt.Sprintf(`(select -coalesce((select sum(probe_stat.idf * %[4]s * probe_stat.qf)
@@ -730,12 +700,12 @@ func searchBM25Totals(projects searchProjectScope, kinds SearchKinds, p searchBM
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused_lists f
-    where ` + fusedWithItem(searchBM25Counted(searchBM25Label(projects), projects, kinds, p)) + `)`
+    where ` + fusedWithItem(searchBM25Counted(projects, kinds, p)) + `)`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	if p.vectors != 0 {
-		meets = searchBM25Counted(searchBM25Label(projects), projects, kinds, p)
+		meets = searchBM25Counted(projects, kinds, p)
 	}
 	unmatched := `(select count(*) from fused_lists f
     where not ` + fusedWithItem(meets) + `)`
@@ -758,36 +728,16 @@ func searchBM25MatchesOn(p searchBM25Params, vector string) string {
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and ` + vector + ` @@ ` + must + `::tsquery)`
 }
 
-func searchBM25Counted(label string, projects searchProjectScope, kinds SearchKinds, p searchBM25Params) string {
-	return label + ` and ` + searchBM25Matches(p) + searchBM25Filters(projects, kinds, p)
-}
-
-func searchBM25CountLabel(projects searchProjectScope, oneKeywordList bool) string {
-	if oneKeywordList {
-		return "(" + projects.ofItem() + ")"
-	}
-	return searchBM25Label(projects)
+func searchBM25Counted(projects searchProjectScope, kinds SearchKinds, p searchBM25Params) string {
+	return searchBM25Label(projects) + ` and ` + searchBM25Matches(p) + searchBM25Filters(projects, kinds, p)
 }
 
 func searchBM25CountSQL(projects searchProjectScope, kinds SearchKinds, p searchBM25Params) string {
-	labels := []string{searchBM25CountLabel(projects, p.oneKeywordList)}
-	if projects == searchReadersProjects {
-		labels = []string{searchItemListed, searchItemWithoutProject, `s.project_key <> all($2::text[]) and ` + searchItemWaiting}
-	}
-	arms := make([]string, len(labels))
-	for at, label := range labels {
-		arms[at] = `select 1 from search_items s where ` + searchBM25Counted(label, projects, kinds, p)
-		if kinds&(1<<searchCommentKind) == 0 {
-			arms[at] += ` and not ` + searchBM25StatusItem(p)
-		}
-	}
-	matches := strings.Join(arms, `
-  union all
-  `)
+	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
 	if kinds&(1<<searchCommentKind) == 0 {
-		matches += `
+		matches += ` and not ` + searchBM25StatusItem(p) + `
   union all
-  select 1 ` + searchBM25ProjectedComments(projects, p, "true", searchBM25FiltersOn(projects, 0, p, "")) + `
+  select 1 ` + searchBM25ProjectedComments(projects, p, "true") + `
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p)
 	}
 	return `select count(*) from (` + matches + `
@@ -795,10 +745,10 @@ func searchBM25CountSQL(projects searchProjectScope, kinds SearchKinds, p search
 }
 
 func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read) (searchBM25Read, error) {
-	if read.matched != nil || parameters.bm25Count() == "" {
+	if !parameters.countsAfter(read) {
 		return read, nil
 	}
-	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline, parameters.oneKeywordList() && read.plansReset)
+	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
@@ -806,14 +756,26 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read
 	return read, nil
 }
 
-func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time, forItsValues bool) (*int64, error) {
+func (p SearchParameters) countsAfter(read searchBM25Read) bool {
+	return read.matched == nil && p.bm25Count() != ""
+}
+
+func countBM25Recorded(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, outcome func(error) string) (searchBM25Read, error) {
+	if !parameters.countsAfter(read) {
+		return read, nil
+	}
+	clock := parameters.boundClock()
+	started := clock.Now()
+	read, err := countBM25(ctx, tx, parameters, read)
+	SearchTraceOf(ctx).recordPart(searchStepCount, clock.Now().Sub(started), outcome(err))
+	return read, err
+}
+
+func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (*int64, error) {
 	scan, reset := parameters.countScan()
 	batch := &pgx.Batch{}
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
-	}
-	if forItsValues {
-		store.QueueExec(batch, "plan the capped count for its values", searchCustomPlans)
 	}
 	var matched int64
 	batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
@@ -821,9 +783,6 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 	})
 	if reset != "" {
 		store.QueueExec(batch, "set the capped count's settings back", reset)
-	}
-	if forItsValues {
-		store.QueueExec(batch, "set the capped count's planning back", searchCustomPlansReset)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
@@ -840,7 +799,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
     from kinds
 ),
 legs as (
-  select * from ranked where ` + searchPageCut(p.oneKeywordList) + `
+  select * from ranked where pos <= $7
 ),
 ` + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
@@ -887,7 +846,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, meaningKinds, p.seen, p.oneKeywordList, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
+` + searchOwnWindowLegs(kinds, p.seen, p.vectors, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
@@ -896,7 +855,7 @@ const searchColonWordsText = `regexp_replace(` + searchFlagWordsText + `, '(?<=^
 
 const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
 
-const searchEngineReadingSQL = `select read.*, numnode(plainto_tsquery('english', read.ranked)) > 0 from (select case when not q.operators then regexp_replace(` + searchColonWordsText + `, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
+const searchEngineReadingSQL = `select case when not q.operators then regexp_replace(` + searchColonWordsText + `, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
             when querytree(q.full)::text = 'T' then ''
             else coalesce((select string_agg(w.token, ' ' order by w.at)
                              from (select distinct on (lower(d.token)) d.token, d.at
@@ -917,21 +876,12 @@ const searchEngineReadingSQL = `select read.*, numnode(plainto_tsquery('english'
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
           from (select websearch_to_tsquery('english', r.text) as full, r.text
-                  from (select ` + searchWebsearchText + ` as text) r) w) q) read(ranked, conditions, phrase, alternative, exclude, nodes)`
+                  from (select ` + searchWebsearchText + ` as text) r) w) q`
 
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
 	nodes               int
-	words               bool
-}
-
-type searchQueryParts struct{ words, conditions bool }
-
-var searchWordsAlone = searchQueryParts{words: true}
-
-func (e searchEngine) parts() searchQueryParts {
-	return searchQueryParts{words: e.words, conditions: e.conditions != ""}
 }
 
 func (e searchEngine) broadened() (broadened searchEngine, ok bool) {
@@ -948,7 +898,7 @@ type searchQuerier interface {
 
 func ReadSearchEngine(ctx context.Context, querier searchQuerier, q string) (searchEngine, error) {
 	var engine searchEngine
-	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.words); err != nil {
+	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
 	return engine, nil
@@ -979,8 +929,7 @@ type searchBM25Read struct {
 	deadline          time.Time
 	matched           *int64
 	broadened         bool
-	plansReset        bool
-	path              searchReadPath
+	path              string
 }
 
 func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) []any {
@@ -988,7 +937,7 @@ func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) 
 }
 
 func searchBM25FilterArguments(parameters SearchParameters, engine searchEngine) []any {
-	arguments := []any{engine.ranked, parameters.keywordProjectArgument(), engine.conditions, parameters.Status, parameters.Author, parameters.Since}
+	arguments := []any{engine.ranked, parameters.projectArgument(), engine.conditions, parameters.Status, parameters.Author, parameters.Since}
 	if parameters.Until != nil {
 		arguments = append(arguments, parameters.Until)
 	}
@@ -1009,9 +958,7 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine, n
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (searchBM25Read, error) {
-	read, err := readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
-	read.plansReset = true
-	return read, err
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
 }
 
 func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
@@ -1039,7 +986,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, parameters.keywordListReset(reset)+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
@@ -1096,13 +1043,9 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
-	read = searchBM25Read{engine: engine, path: searchReadPath{name: path}, matched: matched}
+	read = searchBM25Read{engine: engine, path: path, matched: matched}
 	if statement == "" {
 		return read, false, nil
-	}
-	if parameters.oneKeywordList() {
-		read, err = readKeywordList(ctx, tx, parameters, read, statement, names)
-		return read, true, err
 	}
 	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
@@ -1112,7 +1055,7 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}
-	answered.path, answered.matched = read.path, matched
+	answered.path, answered.matched = path, matched
 	return answered, true, nil
 }
 
@@ -1125,24 +1068,17 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 	if err != nil {
 		return "", "", false, err
 	}
-	read, names = p.bm25Read(ranked, engine.parts())
-	return p.readPathName(ranked), read, names, nil
+	read, names = p.bm25Read(ranked)
+	return ranked.String(), read, names, nil
 }
 
-func (p SearchParameters) bm25Read(path searchBM25Path, parts searchQueryParts) (read string, names bool) {
-	if p.oneKeywordList() && parts != searchWordsAlone {
-		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
-	}
+func (p SearchParameters) bm25Read(path searchBM25Path) (read string, names bool) {
 	statements := p.statements()
 	read = statements.bm25Read[path]
-	switch scope, until := p.keywordScope(), p.Until != nil; {
-	case scope == searchReadersProjects && until:
-		read = statements.bm25ReadReadersUntil[path]
-	case scope == searchReadersProjects:
-		read = statements.bm25ReadReaders[path]
-	case scope == searchSeveralProjects && until:
+	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
+	case several && until:
 		read = statements.bm25ReadSeveralUntil[path]
-	case scope == searchSeveralProjects:
+	case several:
 		read = statements.bm25ReadSeveral[path]
 	case until:
 		read = statements.bm25ReadUntil[path]
@@ -1150,24 +1086,13 @@ func (p SearchParameters) bm25Read(path searchBM25Path, parts searchQueryParts) 
 	return read, statements.bm25ReadNames[path]
 }
 
-func (p SearchParameters) countStatement(read searchBM25Read) string {
-	if read.matched != nil {
-		return ""
-	}
-	return p.bm25Count()
-}
-
 func (p SearchParameters) bm25Count() string {
 	statements := p.statements()
 	count, window := statements.bm25Count, searchSince
-	switch scope, until := p.keywordScope(), p.Until != nil; {
-	case scope == searchReadersProjects && until:
-		count, window = statements.bm25CountReadersUntil, searchUntil
-	case scope == searchReadersProjects:
-		count = statements.bm25CountReaders
-	case scope == searchSeveralProjects && until:
+	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
+	case several && until:
 		count, window = statements.bm25CountSeveralUntil, searchUntil
-	case scope == searchSeveralProjects:
+	case several:
 		count = statements.bm25CountSeveral
 	case until:
 		count, window = statements.bm25CountUntil, searchUntil
@@ -1184,11 +1109,6 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 		return searchBM25Author, nil
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil
-	case parameters.keywordScope() == searchReadersProjects:
-		if len(parameters.Viewer.Sees) == 0 {
-			return searchBM25Narrow, nil
-		}
-		return parameters.keywordListPath(ctx, tx, parameters.Viewer.Sees)
 	case parameters.projectScope() == searchOneProject && parameters.Project == "":
 		if parameters.Viewer.Restricted {
 			return searchBM25Narrow, nil
@@ -1198,9 +1118,6 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	projects := parameters.readableProjects()
 	if len(projects) == 0 {
 		return searchBM25Narrow, nil
-	}
-	if parameters.oneKeywordList() {
-		return parameters.keywordListPath(ctx, tx, projects)
 	}
 	var share float64
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {

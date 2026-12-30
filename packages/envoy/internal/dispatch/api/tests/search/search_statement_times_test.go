@@ -86,11 +86,12 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
 	testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
-	wantNames := []string{"statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
+	query := url.Values{"q": {searchAtCutQuery}}
+	wantNames := []string{"bm25_read", "statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
 		"statement_round_2", "statement_page", "statement_helpers", "statement"}
-	search := func(t *testing.T) map[string]time.Duration {
+	search := func(t *testing.T) (map[string]time.Duration, int) {
 		t.Helper()
-		target := armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}, "kind": {"issue", "document", "comment"}})
+		target := armsTarget("/api/v1/search", query)
 		response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", "dispatch/1.4.0 (statement-parts)"))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
@@ -106,25 +107,29 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		}
 		t.Logf("the stored record: %s", stored)
 		took, names := map[string]time.Duration{}, []string{}
-		for _, step := range searchRecordThroughAPI(t, w.handler, id).Steps {
-			if !strings.HasPrefix(step.Name, "statement") {
+		record := searchRecordThroughAPI(t, w.handler, id)
+		for _, step := range record.Steps {
+			if step.Name != "bm25_read" && !strings.HasPrefix(step.Name, "statement") {
 				continue
 			}
 			names = append(names, step.Name)
 			took[step.Name] = time.Duration(step.US) * time.Microsecond
-			if step.Outcome != "ok" || step.Path != "" || step.Calls != nil || step.Dropped != nil {
-				t.Errorf("the step %+v holds more than its name, its time and ok", step)
+			if step.Outcome != "ok" || (step.Path != "") != (step.Name == "bm25_read") || step.Calls != nil || step.Dropped != nil {
+				t.Errorf("the step %+v holds more than its name, its time and ok, and the keyword read's path", step)
 			}
 		}
 		if !slices.Equal(names, wantNames) {
-			t.Fatalf("the statement and its parts are %v, want %v", names, wantNames)
+			t.Fatalf("the keyword read, the statement and its parts are %v, want %v", names, wantNames)
 		}
-		return took
+		if record.Total == nil {
+			t.Fatal("the search records no total")
+		}
+		return took, *record.Total
 	}
 
 	t.Run("within the statement", func(t *testing.T) {
 		w.warmPool(t)
-		took := search(t)
+		took, _ := search(t)
 		sum := took["statement_count"] + took["statement_round_1"] + took["statement_round_2"] + took["statement_page"]
 		if sum > took["statement"] {
 			t.Errorf("the count, the rounds and the page took %s, past the statement's %s", sum, took["statement"])
@@ -154,7 +159,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 			return nil
 		}
 		parts.armed.Store(true)
-		took := search(t)
+		took, _ := search(t)
 		if walks < 1 || exacts < 2 || candidates < 1 {
 			t.Fatalf("the search ran %d walks, %d exact reads and %d candidate statements, want at least 1, 2 and 1", walks, exacts, candidates)
 		}
@@ -175,8 +180,15 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
 		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
-		wantNames = []string{"statement_count", "statement_page", "statement"}
+		wantNames = []string{"bm25_read", "statement_count", "statement_page", "statement"}
 		search(t)
+
+		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
+		query.Set("author", "bob")
+		wantNames = []string{"bm25_read", "statement_page", "statement"}
+		if _, total := search(t); total != 1 {
+			t.Errorf("the search by bob totals %d, want his one comment", total)
+		}
 	})
 }
 
@@ -341,49 +353,58 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 
 func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, project    string
-		builtin, counted bool
-	}{
-		{name: "BM25, whose scan counts"},
-		{name: "BM25 of one small project", project: "&project=KWTIME", counted: true},
-		{name: "built in", builtin: true, counted: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	for _, builtin := range []bool{false, true} {
+		t.Run(map[bool]string{false: "BM25", true: "built in"}[builtin], func(t *testing.T) {
 			parts := &statementPartClock{}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: parts,
 				Clock: clocktest.WithNow(clock.Real(), parts.now)})
-			apitest.CreateInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
-			if row.builtin {
+			issue := apitest.CreateInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
+			apitest.SearchComment(t, handler, issue.Key, "alice", "The foghorn is loud.")
+			apitest.SearchComment(t, handler, issue.Key, "bob", "The foghorn is quiet.")
+			if builtin {
 				apitest.SeedExec(t, database, "a database without pg_textsearch", `drop extension pg_textsearch cascade`)
 				served.SearchReadSettled.Store(nil)
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
-			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse&keywords_only=true"+row.project, "alice", ""))
-			id := apitest.SearchIDOf(t, "the keyword search", response)
-			api.ServerDetachedForTest(served).Wait()
-			record := oneSearchRecord(t, database, "id = $1::uuid", id)
-			var names []string
-			for _, step := range record.Steps {
-				if step.Name == "bm25_read" || strings.HasPrefix(step.Name, "statement") {
-					names = append(names, step.Name)
+			for _, row := range []struct {
+				name, filter string
+				names        []string
+				total        int
+			}{
+				{"the keyword search", "", []string{"bm25_read", "statement_count", "statement_page", "statement"}, 2},
+				{"the keyword search by bob", "&author=bob", []string{"bm25_read", "statement_page", "statement"}, 1},
+			} {
+				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=foghorn&keywords_only=true"+row.filter, "alice", ""))
+				id := apitest.SearchIDOf(t, row.name, response)
+				api.ServerDetachedForTest(served).Wait()
+				record := oneSearchRecord(t, database, "id = $1::uuid", id)
+				var names []string
+				for _, step := range record.Steps {
+					if step.Name == "bm25_read" || strings.HasPrefix(step.Name, "statement") {
+						names = append(names, step.Name)
+					}
+					if step.Name == "bm25_read" && builtin && step.Path != "builtin" {
+						t.Errorf("%s: the keyword read's path is %q, want builtin", row.name, step.Path)
+					}
 				}
-				if step.Name == "bm25_read" && row.builtin && step.Path != "builtin" {
-					t.Errorf("the keyword read's path is %q, want builtin", step.Path)
+				if !slices.Equal(names, row.names) {
+					t.Fatalf("%s records %v, want %v", row.name, names, row.names)
 				}
-			}
-			wantNames, wantTimes := []string{"bm25_read", "statement_page", "statement"}, map[string]time.Duration{"statement_page": pageMoves}
-			if row.counted {
-				wantNames, wantTimes["statement_count"] = slices.Insert(wantNames, 1, "statement_count"), countMoves
-			}
-			if !slices.Equal(names, wantNames) {
-				t.Fatalf("the keyword search records %v, want %v, without rounds", names, wantNames)
-			}
-			for name, want := range wantTimes {
-				got := time.Duration(stepUS(t, "the keyword search", record, name)) * time.Microsecond
-				if got < want || got >= want+time.Minute {
-					t.Errorf("%s took %s, want %s and less than a minute more", name, got, want)
+				if record.Total == nil {
+					t.Fatalf("%s records no total", row.name)
+				}
+				if *record.Total != row.total {
+					t.Errorf("%s totals %d, want %d", row.name, *record.Total, row.total)
+				}
+				for name, want := range map[string]time.Duration{"statement_count": countMoves, "statement_page": pageMoves} {
+					if !slices.Contains(row.names, name) {
+						continue
+					}
+					got := time.Duration(stepUS(t, row.name, record, name)) * time.Microsecond
+					if got < want || got >= want+time.Minute {
+						t.Errorf("%s: %s took %s, want %s and less than a minute more", row.name, name, got, want)
+					}
 				}
 			}
 		})

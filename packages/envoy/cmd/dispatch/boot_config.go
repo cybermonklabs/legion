@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -7,7 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -20,6 +20,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -51,6 +52,7 @@ type bootConfig struct {
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
+	SessionCopyForm               subjectnames.SessionCopyForm
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
 	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
@@ -181,8 +183,7 @@ type bootConfig struct {
 	MeaningSlots              int
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
-	SearchKindLists           bool
-	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	MeaningVectorsFillPacing  search.MeaningVectorsPacing
 	MeaningVectorPrewarm      core.MeaningVectorPrewarm
 	MeaningGraphBuild         store.GraphBuildBudget
 	SearchCoverageWindow      embedqueue.CoverageWindow

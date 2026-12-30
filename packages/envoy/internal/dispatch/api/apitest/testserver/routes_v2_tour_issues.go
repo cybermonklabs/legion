@@ -11,10 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -487,7 +488,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
 	}
-	decisions := apitest.DecodeBody[api.IssueDecisionsForTest](t, read).Decisions
+	decisions := apitest.DecodeBody[issues.IssueDecisionsForTest](t, read).Decisions
 	if len(decisions) != 1 {
 		t.Fatalf("the decisions of %s are %+v, want the one the tour wrote", issue.Key, decisions)
 	}
@@ -508,7 +509,7 @@ func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
 	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{api.IssueSubscriberBaseForTest(key) + ".>"}
+	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	tour.Listener.Mu.Unlock()
 	return session
 }

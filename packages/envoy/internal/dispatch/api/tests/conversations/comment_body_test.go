@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,12 +27,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (api.CommentBodyV2ForTest, string, int) {
+func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (conversations.CommentBodyV2ForTest, string, int) {
 	t.Helper()
 	return testserver.CommentBodyAnswerFor(t, step, response, true)
 }
 
-func describeBodyBlocks(blocks []api.CommentBodyBlockV2ForTest) string {
+func describeBodyBlocks(blocks []conversations.CommentBodyBlockV2ForTest) string {
 	parts := make([]string, len(blocks))
 	for index, block := range blocks {
 		parts[index] = fmt.Sprintf("%s:%d-%d:%s", block.ID, block.From, block.To, block.Text)
@@ -81,8 +82,8 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q at revision 1 with its three blocks",
 			read.ID, read.Body, etag, read.Indexed, describeBodyBlocks(read.Blocks), comment.ID, first)
 	}
-	if beta := read.Blocks[1]; beta != (api.CommentBodyBlockV2ForTest{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
-		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]api.CommentBodyBlockV2ForTest{beta}))
+	if beta := read.Blocks[1]; beta != (conversations.CommentBodyBlockV2ForTest{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
+		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]conversations.CommentBodyBlockV2ForTest{beta}))
 	}
 	withBlocks := apitest.DecodeBody[struct {
 		Blocks *displaymodel.ItemBlocks `json:"blocks"`
@@ -331,14 +332,15 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 		}()
 	}
 	var early *httptest.ResponseRecorder
-	testwait.Until(t, "both saves to wait on the comment's owner lock, or one to answer (the owner-lock waiters last read)", func() (int, bool) {
+	testwait.Until(t, "one save to wait in memory behind the other at the comment's owner lock, or one to answer (how many writes last waited at the lock and in memory)", func() ([2]int, bool) {
 		select {
 		case early = <-responses:
-			return 0, true
+			return [2]int{}, true
 		default:
 		}
-		waiting, _ := storetest.OwnerLockWaiters(t, database)
-		return waiting, waiting >= len(bodies)
+		atLock, _ := storetest.OwnerLockWaiters(t, database)
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return [2]int{atLock, inMemory}, atLock > 0 && inMemory >= len(bodies)-1
 	})
 	if early != nil {
 		t.Fatalf("a save answered %d %s while this test held the comment's owner lock", early.Code, early.Body.String())
@@ -453,7 +455,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, api.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, conversations.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

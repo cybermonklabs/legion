@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -72,6 +72,7 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 	if _, present := event["gated_steps"]; !present {
 		t.Fatalf("the project event carries %v, want the whole project row with its gated_steps", event)
 	}
+	apitest.RequireProjectUpdateRecorded(t, database, "CORE")
 
 	if answer := testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets"); answer.Repo == nil || *answer.Repo != "acme/widgets" {
 		t.Fatalf("the unchanged write answered %+v, want CORE still holding acme/widgets", answer)
@@ -168,7 +169,7 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	if person.Code != http.StatusOK {
 		t.Fatalf("a person: status=%d body=%s, want 200", person.Code, person.Body.String())
 	}
-	if answer := apitest.DecodeBody[api.ProjectDefaultRepositoryForTest](t, person); answer.Repo == nil || *answer.Repo != "acme/widgets" {
+	if answer := apitest.DecodeBody[access.ProjectDefaultRepositoryForTest](t, person); answer.Repo == nil || *answer.Repo != "acme/widgets" {
 		t.Fatalf("a person's write answered %+v, want acme/widgets", answer)
 	}
 

@@ -6,16 +6,12 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-const (
-	meaningSlotsSetting      = "DISPATCH_MEANING_SLOTS"
-	searchKeywordListSetting = "DISPATCH_SEARCH_KEYWORD_LIST"
-)
+const meaningSlotsSetting = "DISPATCH_MEANING_SLOTS"
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 91,
@@ -48,23 +44,8 @@ var _ = declareSettingGroup(settingGroup{
 				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, core.MeaningSlotConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
-		{Name: searchKeywordListSetting, Default: "`one`", Required: "no",
-			Description: fmt.Sprintf("Which keyword list a search of the present ranks. `one` makes one list over every kind that the search asks for: the best %[1]d items that the reader may read, or the best %[2]d of each kind where the search names kinds, each by its exact score, and of equal scores the newest first. Where the search has a condition or a filter, where its projects hold fewer than %[3]d items, or where it reads every project for a reader who may not read every one, each kind first gives its best %[2]d by the kind's own word statistics, and the list is made of those. `kinds` makes a list of the best %[2]d of each kind and gives the exact score to the best %[4]d of each. "+
-				"A server that ranks without pg_textsearch, or whose index over every kind is still being built, reads as with `kinds`. `kinds` is the way back from `one` and goes away once the answers of `one` are graded. Read once at boot; any other value stops the boot.",
-				core.SearchKeywordListRows, contracts.SearchKindDepth, core.SearchKeywordListWideRows, core.SearchBM25RescoreDepth)},
 	},
 })
-
-func searchKindLists(env settingValues) (bool, error) {
-	switch value := env.get(searchKeywordListSetting); value {
-	case "", "one":
-		return false, nil
-	case "kinds":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected one or kinds)", searchKeywordListSetting, value)
-	}
-}
 
 func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 	const poolSetting = "DISPATCH_POOL_SIZE_SHARED"

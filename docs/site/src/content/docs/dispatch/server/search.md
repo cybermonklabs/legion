@@ -30,13 +30,10 @@ Project-scoped keyword scans rely on stored project labels, and nothing moves an
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
-A row that the reader may not read never counts toward the cut of a keyword list, neither of the one list (`SearchKeywordListRows`) nor of one kind (`SearchKindDepth`).
+A row that the reader may not read never counts toward a kind's cut-off (`SearchKindDepth`).
 It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
 In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
-A restricted reader's search that names no project does so with the list of the projects that they may read (`searchReadersProjects`).
-There a row also passes that test when it has no project, as a comment on a conversation's own file, or when it waits in `search_items_queue`, because its label can then be older than its owner's project.
-Comments and asks on an issue or a document whose project was changed by hand in the database keep their old label until they are edited, so such a search, like one that names projects, can miss them.
 The capped count does so too, except for status comments where the reader may not read every project: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
 
 PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
@@ -93,48 +90,21 @@ pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or
 A pod stopped during that scan can leave its backend finishing the index build.
 A search reads every segment of a `bm25` index, and `worker` processes join segments beside the writes ([the store's rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases), "Joins of the bm25 indexes' segments").
 
-A search of the present reads one keyword list: the best 300 rows over every kind (`SearchKeywordListRows`), in the order of the exact scores of their texts.
-Equal scores go to the row written last, then to the lower id.
-Where the reader may read every project, a search of every project reads the list from the index over every kind.
-So does a search that names projects which together hold at least `SearchKeywordListWideRows` rows of `search_items`.
-A restricted reader's search that names no project counts as one that names the projects that they may read.
-A search of fewer rows, one with a condition, and one with a status, author or time filter read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
-A search that names kinds takes the best 100 of each kind, with no cut at 300.
-The count of rows holds only projects that the reader may read, so that rows of other projects do not choose the way of reading.
-A scan reads more rows than the list keeps, because the index scores a row by rounded numbers.
-Every row whose score lies near the last place is scored exactly before the cut, within a margin that also covers how far the score of a text's stored words may differ from the text's (`searchBM25StoredScoreError`).
-Inside the list, a row stands by the index's score where no different score lies within that margin of it, and is scored exactly where one does, so the order is that of the exact scores, and the other texts are not scored again.
-Rows that have the same score in the index, bit for bit, and hold each word of the search equally often have the same exact score, because the index and the exact score both take a text's length by its class (`search_items_bm25_fieldnorm`); one of them is scored for all.
-Where a row that the scan did not reach could still belong to the list, the search scans again, four times as deep, until none can or until it has read 6,400 rows (`SearchKeywordListDeepest`).
-Past 6,400 rows only rows of the last score are left out: the index chooses which of them come in, every better row stays, and the answer is whole.
-The scan over every kind reads on to 1,001 rows, or to its end, and counts them, so such a search sends no count of its own.
-Its total holds the rows whose `search` column matches, as a capped count does, and a row that the index names twice counts once.
-A search that names kinds, and one that reads the own index of each kind, sends a capped count of its own.
-A search with a condition sends none where its read has found every match: then no kind holds more than 100, and the read gives the number.
-Two exact scores closer than the index's rounding, about one part in 350,000 for two words, count as one score there.
-The step `bm25_read` of the search's record then has the outcome `row_bound`.
-A row that was saved a moment ago is scored by its text from the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out.
-This read turns pg_textsearch's cache of an index's memory off while it runs (`pg_textsearch.memtable_cache_enabled`), because searches and saves wait for each other on that cache's lock.
-The statements after it in the same transaction run with the server's setting again.
-`DISPATCH_SEARCH_KEYWORD_LIST=kinds` is the way back to the reads before that list: the best 100 of each kind, only the first 20 of them by their exact score, and the choice of the index by the share of the rows that the projects hold.
-
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
-Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold enough rows (`SearchKeywordListWideRows`, or with `DISPATCH_SEARCH_KEYWORD_LIST=kinds` the share `searchBM25WideShare`).
+Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold more than a small share of the rows (`searchBM25WideShare`).
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
 A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the first ranked text read of a search with a condition never takes the wide one.
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
-With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
+Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
 A search by an author runs its capped count before the read, because an ordered scan tests the author only on the rows it hands back, so it walks the whole list of a common word for an author with few of its rows.
 Where one kind is asked and the count is at most 100 (`contracts.SearchKindDepth`), or several are and the count did not end at its cap, the read looks at the author's rows first (`searchBM25AuthorFirst`), which the count has then visited already; otherwise it scans as before and does not build the author's bitmaps again.
 That choice is one for the whole search: where an author's search over several kinds reaches the count's cap, every kind is scanned as before, also a kind in which the author has few matches.
 The author's rows answer a kind only where they hold at most 100 matches, which the page takes whole: past that, the read has fetched up to 101 of them for nothing and scans the kind, because the scan's own scores choose the 100, and a score from the text differs from them for recently written rows.
 So past 100 matches of a kind a search costs what it did before: on a test database of 1.19 million generated items, an author with 227 items, of whose comments 124 to 177 held a common word, waited 12 to 14 s for a read of every kind, most of it in the scan of the comments.
 On production the reads of 139 such searches over one kind, in eight days of December 2026, took 0.9 s at most.
-With the one keyword list the same rule chooses the read, and the author's rows stand in place of the best 100 of the kind's index.
 `search_author_words` compares the author only to choose candidates, and the read's own filters decide each row, so a rule that hides an author belongs in those filters.
 Repeat a partial index's predicate in the scan that names it, even where another test implies it: PostgreSQL chooses a partial index only for a query that states its predicate.
-The capped count beside the one keyword list compares `project_key` with no `is true`, so that it finds a small project's rows in `search_items_search` by the project and the word together.
-In every ordered scan keep the project-label test written as `(…) is true`: PostgreSQL takes a bare `project_key = 'X'` as an equivalence class and adds it back behind the scan's other tests, among them the read of the row's vector.
+Keep the project-label test written as `(…) is true`: PostgreSQL takes a bare `project_key = 'X'` as an equivalence class and adds it back behind the scan's other tests, among them the read of the row's vector.
 Names have `bm25` indexes of their own because in an index of the whole text a name is a few words of a longer text, and BM25's length normalisation then lets a two-word message that holds the word score level with an issue titled with it.
 
 Keep each `offset 0` of the search statements.
@@ -144,7 +114,7 @@ Without those in the near-copy and related-item matches, it reads a small projec
 Keep the rescore (`searchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
 Measure from 1.7.0 on whether it is still needed.
 Rescoring cannot recover a candidate that an incorrect index score leaves outside the scan's limit.
-With a list for each kind on production, a rescore of the first 20 answered the reference top 10 in 516 of 519 lists, as a rescore of 50 did, and took 0.64 s at the median against 1.00 s; with no rescore, 513 lists were right.
+On production, a rescore of the first 20 answered the reference top 10 in 516 of 519 lists, as a rescore of 50 did, and took 0.64 s at the median against 1.00 s; with no rescore, 513 lists were right.
 
 Keep operator-condition candidates in one shared CTE: reading the condition separately for each kind repeats a phrase's heap recheck over the same candidates.
 The condition-word scan has `searchConditionWordsBudget` because cold heap reads can take much longer than warm counts (for 11 searches, 9 to 148 ms warm and, calculated at 0.687 ms a page, at most 3.3 to 36.8 s cold); an incomplete count must fall back to ordered scans.
@@ -158,7 +128,6 @@ The Boolean name scan avoids walking many partial name matches to find the few n
 Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.
 Stored word counts can spare a long candidate the parse of its whole text when it is scored.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
-A scan inside a CTE also scores the whole text of each row that it gives a second time.
 The literal query and scan settings also avoid pg_textsearch plans that return nonmatches at score zero or sort on one constant score.
 Boolean scans require `default_text_search_config = english`, because the left side of `@@` is parsed with that setting.
 Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compress_segments` off, as the `gcp:Dispatch` component does on the instance that it creates.
@@ -170,7 +139,7 @@ Dispatch's tests of BM25 run against 1.5.1.
 Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
 Deleted comments and messages need their own delete-mark check because the keyword worker runs after the delete commits, and an empty vector can still match a query of exclusions.
 On a database that ranks with BM25, the newest-items read of a conditions-only search of the present goes through the btree index, where it can stop at its limit before it has tested every matching row for visibility.
-The BM25 read, the capped count where one is sent and the page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
+The BM25 read, capped count and page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
 
 The embedding queue spaces its calls even when none is throttled, because back-to-back calls can trip a provider's rate limit even within its quota.
 Claim and settle a blank row under the same row lock so a concurrent text change cannot be settled as blank.
@@ -249,14 +218,15 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
 Until the fill is done, a search reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
 With the setting on, a search of the present finds comments and documents by meaning too; a search at a past time still finds them by their words alone.
-Each arm then reads only the partitions of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
+Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
+The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
 Where the fill's record cannot be read, a search leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
 
 `degraded: meaning_partial` says that a search left out part of its meaning half, so an item that shares no word with the query can be missing.
 A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
 The cause says which part, and where several apply, the first in this order is named:
 
-- `graph_missing`: a large project's comment or document graph is not built, or its rows still stand in the default partition.
+- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility.
 
 - `graph_cold`: a graph is not recorded as read into shared buffers, as after a restart of the database or a rebuild of the graph, until a pass of the prewarm has read it.
   An issue, ask or message graph in that state is still walked, so for those the cause says that the time for such walks ran out first.
@@ -267,12 +237,7 @@ The cause says which part, and where several apply, the first in this order is n
 
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
-A search of the present puts the best 100 items of each kind by meaning into one list, in order of similarity.
-A comment or document that the keyword half finds and that is not in that list goes into it by the similarity of its nearest window, and each item below it moves down one place.
-So it does not rank on its words alone where 100 nearer comments or documents fill the list, where its text changed after it was embedded, or where its project's graph is left out.
-For this the search takes the items that the keyword half finds in keyword order, and counts each window of these items that the reader may see, up to 250 for documents and 50 for comments.
-The windows of an item that is in the list already count too, although it keeps its one place.
-After the first item whose windows do not fit, no item of that kind goes into the list this way, and each one that is not in it ranks on its words alone.
+A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
 
 ### Meaning slots
 
@@ -349,8 +314,8 @@ In a search of the present, a walk of a graph of `embeddings` that ends short of
 On the graphs of `meaning_vectors`, a search of either time makes that check for issues, asks and messages, and keeps a short walk's rows for comments and documents.
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
-Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
-On a copy of a production export `search_items` is empty, so the keyword half measures nothing there.
+Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh` ([Measuring search on a corpus database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#measuring-search-on-a-corpus-database)).
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -404,15 +369,14 @@ A `shape` that ends in `+vectors` marks a search whose meaning arms read `meanin
 The step `cold_dropped` counts the walks of cold issue, ask and message graphs that the search never began because the time for them had ended; a reader gets the whole count, but only the pairs of its sample whose project they may see.
 A `filtered_pass` step runs within the time of the search's other steps, so leave it out of a sum of them.
 The parts of a `statement` step do not overlap and sum to at most its time: `statement_count`, `statement_page`, and with the vector arms on `statement_round_1` and `statement_round_2`.
-`statement_count` is there only where the search sent a count of its own; the scan that counts its own rows does so inside `bm25_read`.
+A search by an author counts before its keyword read, so its count's time is in `bm25_read` and it holds no `statement_count`; where an index that this needs is missing, it counts after the read, as any other search does.
 `statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
 `statement_slowest_walk` and `statement_slowest_exact` are the slowest single reads of round 1; they overlap the other steps, so leave them out of a sum of them.
 They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
 `statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read and the count, and while it waits for its embedding.
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
-The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
-A keyword search holds the page too, and the count where it sent one; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
+A keyword search holds the count and the page too; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
 `searchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.

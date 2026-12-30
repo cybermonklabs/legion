@@ -2401,7 +2401,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
     const cut =
-      "The pages reach only the best matches, 120 of the 250; narrow the query or name a project to reach the rest.";
+      "Each kind lists only its best 100 matches, so 120 of the 250 can be paged to; narrow the query or name a project to reach the rest.";
 
     const page = await search({ query: "astrolabe", limit: 2, offset: 20 });
     expect(page.text).toBe(

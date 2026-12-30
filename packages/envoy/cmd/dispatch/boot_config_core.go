@@ -1,6 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7180
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -17,9 +14,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -176,8 +175,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
-	boot.SearchKindLists, err = searchKindLists(env)
-	problems.invalid(searchKeywordListSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
@@ -359,7 +356,7 @@ func issueStreamBound(env settingValues) (time.Duration, error) {
 	}
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, issues.DefaultIssueStreamBound)
 	}
 	return value, nil
 }
@@ -509,11 +506,11 @@ func listenAddress(env settingValues) (string, error) {
 	return net.JoinHostPort(host, strconv.FormatInt(port, 10)), nil
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
-	pacing := api.DefaultMeaningVectorsPacing
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) search.MeaningVectorsPacing {
+	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
+		if err != nil || !(duty >= search.MeaningVectorsMinDuty && duty <= 1) {
 			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
 		} else {
 			pacing.Duty = duty

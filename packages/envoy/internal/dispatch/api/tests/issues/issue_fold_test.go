@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -180,7 +181,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			}
 			refoldClose := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+child+"/close", nil)
 			apitest.RequireTaken(t, "read the second committed close", refoldClose, http.StatusOK)
-			refold := apitest.DecodeBody[api.IssueCloseStateForTest](t, refoldClose)
+			refold := apitest.DecodeBody[issues.IssueCloseStateForTest](t, refoldClose)
 			if refold.CloseSequence <= int64(closeSeq) || refold.CloseSequence >= refold.Revision ||
 				proof.Events(t, "issue.closed") != 2 || proof.CloseRecords(t) != 0 {
 				t.Fatalf("second fold receipt %+v, want one newer cancellation before the claim release and no verified close request", refold)
@@ -476,6 +477,9 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 		if early, answered := storetest.WaitForQueuedBehind(t, gate, pid, fold); answered {
 			t.Fatalf("the fold answered %d %s before it waited for the owner lock of %s", early.Code, early.Body, child)
 		}
+		if created := rig.Issue(t, nil, "", ""); created != unborn {
+			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
+		}
 		locked := make(chan error, 1)
 		go func() {
 			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, apitest.BrokerTestProject)
@@ -489,9 +493,6 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 				testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
 			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
 			continue
-		}
-		if created := rig.Issue(t, nil, "", ""); created != unborn {
-			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
 		}
 		if err := gate.Commit(ctx); err != nil {
 			t.Fatal(err)

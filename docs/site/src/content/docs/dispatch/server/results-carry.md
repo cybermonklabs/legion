@@ -4,6 +4,9 @@ title: Carry a check result to a new commit
 
 Carry a pass only when the earlier check result still applies to the new commit.
 Dispatch does not compare the commits or carry a pass automatically.
+This holds after a merge of `main` too: a check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
+In a Legion issue, the merger decides when it made the merge, else the tester, else the reviewer.
+Until then, the merge gate lists the check as failing.
 
 ```sh
 dispatch result --issue DSP-1 --check k1 \

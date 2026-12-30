@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,7 +52,7 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixtu
 	t.Helper()
 	ctx := context.Background()
 	parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
-	statement := testserver.Bm25ReadOn(parameters, path)
+	statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
 	if rankedTitle {
 		statement = rankedTitleScansAlone(t, statement, parameters)
 	}
@@ -98,27 +100,21 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	if publicComment == "" {
 		t.Fatal("fixture has no public comment")
 	}
-	for i := range core.SearchKeywordListKindScanForTest + 1 {
+	for i := range contracts.SearchKindDepth + 1 {
 		apitest.SearchComment(t, f.Handler, "VAULT-1", "alice", fmt.Sprintf("%s%d", strings.Repeat(apitest.ProjectAccessWord+" ", 20), i))
 	}
 	viewer, err := access.Resolve(ctx, f.Database.Pool, model.BrowserActor("bob"))
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	kinds, _ := api.ParseSearchKindsForTest([]string{"comment"})
-	apitest.DrainSearchItems(t, ctx, f.Database)
-	for _, rows := range []string{"noted as unwritten", "written out"} {
-		if rows == "written out" {
-			spillSearchIndexes(t, f.Database)
-		}
-		for _, query := range []string{apitest.ProjectAccessWord, "the -ferryboat"} {
-			for path := range core.SearchBM25PathsForTest {
-				t.Run(fmt.Sprintf("%s on path %d, the rows %s", query, path, rows), func(t *testing.T) {
-					parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
-					statement := testserver.Bm25ReadOn(parameters, path)
-					requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
-				})
-			}
+	kinds, _ := search.ParseSearchKindsForTest([]string{"comment"})
+	for _, query := range []string{apitest.ProjectAccessWord, "the -ferryboat"} {
+		for path := range core.SearchBM25PathsForTest {
+			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
+				parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
+				statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
+				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
+			})
 		}
 	}
 }

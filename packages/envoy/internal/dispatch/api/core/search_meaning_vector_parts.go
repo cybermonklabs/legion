@@ -175,6 +175,11 @@ func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, ask
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
 
+func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
+	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
+		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
+}
+
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 
 type meaningItemKind int
@@ -371,7 +376,8 @@ func meaningGraphCurrentSQL(projects, key string) string {
 	return `select coalesce(bool_and(case when x.oid is null then false
                                     else x.oid = to_regclass(format('public.%I', x.relname))::oid
                                          and x.relfilenode = pg_relation_filenode(x.oid)
-                                         and c.relfilenode = pg_relation_filenode(c.oid) end), false) as current
+                                         and c.relfilenode = pg_relation_filenode(c.oid)
+                                         and pg_partition_root(c.oid) is not null end), false) as current
     from unnest(` + projects + `) k
     left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
     left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningGraphName("", key) + `'`

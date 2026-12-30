@@ -19,12 +19,16 @@ Rows of no project: two conversations, each a direct message SRV's owner sends a
 No route writes a comment or an ask on a conversation's file, a message between two people or one whose node names no party, so the test writes those in the database as an older build left them.
 
 The test logs the path and SHA-256 of the program each side runs, and fails where the two are one program, since a pair of its answers would then compare nothing.
+Both are production builds, without `-tags testhooks`.
+The test asks each one for the read check's hook route, and fails before its first subtest unless the answer is `404 NO_ROUTE`.
 
 Before it starts a server, the test holds its route list to the route declarations in `packages/envoy/internal/dispatch/api`: the `/api/v1` routes of the rule, each one's declared `/api/v2` successor, PUT `/api/v2/comments/{id}/body`, and each state, body form and row kind those routes take.
 A route, state, body form or row kind that the list lacks, or holds beyond them, fails it.
 
 Its `conversation-rule` subtest runs first.
-It asks the head's read check with each caller's own credential, through a test hook that a third process of the head's build serves on the head's database, since the two servers that answer the pairs start without `DISPATCH_TEST_HOOKS`.
+It asks the head's read check with each caller's own credential, through a test hook that a third process serves on the head's database, since the two servers that answer the pairs have no hook route.
+That process runs a second build of the head, with `-tags testhooks`, which `DISPATCH_TEST_HOOKED_BIN` names.
+The test fails unless the Go build information of the head's two builds differs in that tag alone, and the environments of their processes differ only in each process's own directories, port and listening socket.
 The read check must refuse every caller each row of both session conversations, and must admit a row of the readable issue to exactly the callers the test sends a readable row.
 The full member's two-person thread comparisons require read admission independently of the hook's answer; the message whose parties are absent follows the head's actual read rule.
 If it fails, no other subtest runs.
@@ -93,8 +97,10 @@ The two reader files must be equal line for line, and the two index files byte f
 A step fails when `go test` fails, when a test or a subtest it runs prints no `--- PASS` line, or when its two files differ, and its FAIL line names the step.
 Each `go test` gives an empty `-skip`, so a `-skip` in the caller's `GOFLAGS` leaves out no comparison of a group whose `--- PASS` line still prints.
 
-The script builds the checkout's `envoy-dispatch` unless `DISPATCH_BIN` supplies it, and each `go test` builds the `dev-oidc-issuer` of the tree it runs in.
-It reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), and builds it as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
+The script builds the checkout's `envoy-dispatch` without a tag to answer the pairs, and with `-tags testhooks` for the read check alone.
+`DISPATCH_BIN` and `DISPATCH_HOOKED_BIN` supply those two builds instead; the script stops where only one of them is set.
+Each `go test` builds the `dev-oidc-issuer` of the tree it runs in.
+The script reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), and builds it without a tag as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
 It needs Go, Python 3, libpq, Git and tar.
 
 It never runs on push or on a pull request and is not a required check.
@@ -103,14 +109,15 @@ A pass prints `--- PASS: TestUnreadableRowsLive` with its eight named subtest pa
 Its last line is `dispatch unreadable rows e2e: PASS in <n>s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the merge base's`.
 A failing local run names the failing step and prints the directory that holds its logs and its answer files.
 
-Each negative control runs in a scratch copy, built and set as `DISPATCH_BIN`, and stops at the head's tests.
+Each negative control runs in a scratch copy, built without a tag and set as `DISPATCH_BIN`, and built with `-tags testhooks` and set as `DISPATCH_HOOKED_BIN`, and stops at the head's tests.
 For a worker-removal control, disable only the outer sight hold on that route in both the normal and mutant scratch builds; otherwise it masks removal of the worker's read check.
 Keep credential, project, prefix, decoder and keyed layers unchanged, and keep that shared setup patch separate from the worker-removal mutation.
 Run the worker's affected pairs directly with `UNREADABLE_ROWS_OUTER_SIGHT=bypassed go -C packages/envoy test -tags e2e,testhooks -count=1 -v -run '^TestUnreadableRowsLiveTester$/^hidden$/^v1-comment-edit$' ./cmd/dispatch`, with the test's other required settings and the corresponding scratch build in `DISPATCH_TEST_HEAD_BIN`.
 Use the same mode for the normal and worker-removal scratch builds; the wrapper unsets inherited `UNREADABLE_ROWS_*` settings, so it cannot carry this control mode.
 The unmodified native proof uses neither scratch patch nor this mode.
 With the head's program named for both builds (`DISPATCH_TEST_BASE_BIN` set to the file that `DISPATCH_TEST_HEAD_BIN` names, in a `go test` run without the script), `TestUnreadableRowsLive` stops before its first subtest and names the one SHA-256.
-Without the read check of the comment edit's worker (`requireCommentReads` in `editCommentAs`, `packages/envoy/internal/dispatch/api/comment_actions.go`), `hidden-rows` fails on PATCH `/api/v1/comments/{id}` for the browser, the personal token and the restricted member's token, each hidden comment answered 403 NOT_AUTHOR naming its author.
+With the head built with `-tags testhooks` as `DISPATCH_BIN` too, `TestUnreadableRowsLive` stops before its first subtest and names the hook route that the head serves.
+Without the read check of the comment edit's worker (`requireCommentReads` in `editCommentAs`, `packages/envoy/internal/dispatch/api/conversations/comment_actions.go`), `hidden-rows` fails on PATCH `/api/v1/comments/{id}` for the browser, the personal token and the restricted member's token, each hidden comment answered 403 NOT_AUTHOR naming its author.
 The same build fails `TestUnreadableRowsLiveTester` in the same `go test`: `hidden/v1-comment-edit` fails for the browser and the personal token, the private project's comment answered 403 NOT_AUTHOR where an id that no row holds answers 404 NOT_FOUND, and the FAIL line names both tests.
 Without the read check of the approve-only gate (`requireCallerReads` in `gateApproveOnlyAskAnswer`, `approve_policy.go`), `hidden-rows` fails on POST `/api/v1/asks/{id}/answer` and PUT `/api/v2/asks/{id}/state` answered for the approve-only token under an Idempotency-Key, each hidden question answered 403 APPROVE_ONLY_TOKEN naming the ask's kind.
 With the project check reading a row its caller may not read only after the decoder (`withinProjectScope` in `project_scope.go`, a second check after the decoder's row in `route_layers.go`), `hidden-rows` fails on the `/api/v2` routes for the two tokens held to a project with a body the decoder refuses, 400 against 403 PROJECT_SCOPE.

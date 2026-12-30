@@ -8,6 +8,7 @@ import (
 
 var (
 	IssueClosedRefusal         = apicode.Refusal{Condition: apicode.OwnerIssueClosed, Code: apicode.IssueClosed}
+	OwnerBusyRefusal           = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	PostDeletedRefusal         = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}
 	ValuePastBoundRefusal      = apicode.Refusal{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded}
 	ArtifactNotDocumentRefusal = apicode.Refusal{Condition: apicode.ArtifactNotDocument, Code: apicode.NotDocument}
@@ -85,4 +86,17 @@ func AnchorRefusalAnswers() []RouteAnswer {
 
 func UploadPreconditionRefusalAnswers() []RouteAnswer {
 	return []RouteAnswer{{Status: http.StatusConflict, Body: EditPreconditionError{}}}
+}
+
+var (
+	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
+)
+
+var (
+	documentOfIssueRefusal        = apicode.Refusal{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked}
+	documentOfConversationRefusal = apicode.Refusal{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned}
+)
+
+func ProjectDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentMissingRefusal, documentOfIssueRefusal, documentOfConversationRefusal)
 }

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -15,10 +14,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -135,6 +135,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			boot.ClosePullRequests = true
 		}
 	}
+	switch strings.TrimSpace(env.get("DISPATCH_SESSION_COPY_FORM")) {
+	case "":
+	case "on":
+		boot.SessionCopyForm = true
+	default:
+		problems.invalid("DISPATCH_SESSION_COPY_FORM", errors.New("DISPATCH_SESSION_COPY_FORM is neither on nor unset"))
+	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
 		case "off":
@@ -250,7 +257,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
-	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
+	boot.DeployRecorderRows, err = delivery.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
 	problems.invalid("DISPATCH_DEPLOY_RECORDER_ROWS", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
@@ -613,7 +620,7 @@ func proofOriginEntries(value string) ([]string, error) {
 }
 
 // parseTrustedProxyRanges reads DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry,
-// trimmed, a range netaddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
+// trimmed, a range cipheraddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
 // which no peer's address is ever inside, written as the network it names (10.129.0.0/23, not
 // 10.129.0.5/23, so the setting trusts what it says), with a prefix longer than /0, since
 // 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For and let any caller pick the address
@@ -630,15 +637,15 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 		if entry == "" {
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d is empty", index+1, len(entries))
 		}
-		prefix, err := netaddr.TrustedRange(entry)
+		prefix, err := cipheraddr.TrustedRange(entry)
 		switch {
-		case errors.Is(err, netaddr.ErrRangeNotCIDR):
+		case errors.Is(err, cipheraddr.ErrRangeNotCIDR):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d must be a CIDR such as 192.0.2.0/24 or 2001:db8::/64", index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeMapped):
+		case errors.Is(err, cipheraddr.ErrRangeMapped):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d is an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, since the server reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix", index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeNotNetwork):
+		case errors.Is(err, cipheraddr.ErrRangeNotNetwork):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d must be written as the network it names, %s", index+1, len(entries), prefix.Masked())
-		case errors.Is(err, netaddr.ErrRangeEveryPeer):
+		case errors.Is(err, cipheraddr.ErrRangeEveryPeer):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges", index+1, len(entries))
 		}
 		ranges[index] = prefix

@@ -38,7 +38,7 @@ func newLabelWorld(t *testing.T) *store.Store {
 func withoutLabel(t *testing.T, read string, parameters core.SearchParametersForTest) string {
 	t.Helper()
 	label := core.SearchBM25LabelForTest(core.SearchParametersProjectScopeForTest(parameters)) + " and "
-	scans := strings.Count(read, "from search_items s\n") + strings.Count(read, "join search_items s on s.kind = u.kind")
+	scans := strings.Count(read, "from search_items s\n")
 	if labels := strings.Count(read, label); labels != scans || scans == 0 {
 		t.Fatalf("the read tests the project label %d times in its %d candidate scans of search_items, want once in each: %s", labels, scans, read)
 	}
@@ -64,7 +64,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 		probes := func(read string) float64 {
 			var loops float64
 			for _, node := range explaintest.Nodes(t, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
-				if node.Relation == "issues" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")) {
+				if node.Relation == "issues" && node.Alias == "i" {
 					loops += node.Loops
 				}
 			}

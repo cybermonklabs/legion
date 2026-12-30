@@ -445,39 +445,50 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	}
 }
 
-// TestAKeywordCandidatesOwnWindowsGiveWayOnlyToItsRowInTheListByMeaning holds the own-window legs
-// to a candidate's row in the list by meaning, however the arm made the list (searchOwnWindowLeg).
-// A comment and a document that hold the query's words, their windows near the query, have one row
-// by meaning each: the arm's where it walks their project or reads it exactly, and their own
-// windows' where their project's graphs are not resident, so the arm leaves its slices out.
-func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToItsRowInTheListByMeaning(t *testing.T) {
-	t.Parallel()
-	const query = "varnish almanac"
-	for _, row := range []struct {
-		name, project         string
-		forceWalk, warm, legs bool
-	}{
-		{"walked", "VOWK", true, true, false},
-		{"read exactly", "VOEX", false, false, false},
-		{"left out", "VOLO", true, false, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newVectorArmWorldWith(t, row.project, testserver.TestServerOptions{ForceMeaningVectorWalk: row.forceWalk})
-			w.embedder.Vectors[query] = apitest.QueryVector()
-			graphs(t, w.database)
-			if row.warm {
-				w.prewarm(t, row.project)
-			}
-			items := []string{"comment/" + w.comment, "document/" + w.document}
-			var want []string
-			if row.legs {
-				want = items
-			}
-			if meaning, own := w.ownWindowMeaningRows(t, query, row.project, items); !slices.Equal(meaning, items) || !slices.Equal(own, want) {
-				t.Errorf("the rows by meaning of %v are %v, %v of them the legs', want one each, the legs' %v", items, meaning, own, want)
-			}
-		})
+// TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt holds the own-window legs' test
+// of a candidate whose windows give way to its kind's vector arm (meaningVectorReached), over what a
+// page that binds its arms' rows binds in their place (meaningArmsBoundSQL): a candidate of a walked
+// project while the page's gate is open, or of a project read exactly. A walked project's candidate keeps its own windows where the gate is closed.
+func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.T) {
+	db := vectorPartsDatabase(t)
+	ctx := t.Context()
+	arm := core.NewMeaningVectorArmKindForTest(core.MeaningVectorArmKindFieldsForTest{Name: "probe", Kind: "issue"})
+	other := core.NewMeaningVectorArmKindForTest(core.MeaningVectorArmKindFieldsForTest{Name: "other", Kind: "issue"})
+	saved := (*core.MeaningVectorArmKindsForTest())
+	(*core.MeaningVectorArmKindsForTest()) = []*core.MeaningVectorArmKindForTest{arm, other}
+	testcleanup.Add(t, func() { (*core.MeaningVectorArmKindsForTest()) = saved })
+	p := *core.NewMeaningVectorParamsForTest(core.MeaningVectorParamsFieldsForTest{First: 1})
+	query := `with ` + core.MeaningArmsBoundSQLForTest(p, core.MeaningVectorParamsNextForTest(p), nil) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
+select coalesce(project, '(none)'), ` + core.MeaningVectorReachedForTest(arm, "project", p) + `
+  from candidates`
+	read := func(walked, exact []string, gate bool) map[string]bool {
+		t.Helper()
+		rows, err := db.Pool.Query(ctx, query, walked, exact, []string{}, []string{}, gate)
+		if err != nil {
+			t.Fatalf("read the give-way rule: %v", err)
+		}
+		reached := map[string]bool{}
+		var project string
+		var byArm bool
+		if _, err := pgx.ForEachRow(rows, []any{&project, &byArm}, func() error {
+			reached[project] = byArm
+			return nil
+		}); err != nil {
+			t.Fatalf("read the give-way rule: %v", err)
+		}
+		return reached
+	}
+	reached := read([]string{"VLKA"}, []string{"VLKB"}, true)
+	if want := map[string]bool{"VLKA": true, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
+		t.Errorf("with VLKA walked and VLKB read exactly, candidates gave way as %v, want %v", reached, want)
+	}
+	reached = read([]string{"VLKA"}, []string{"VLKB"}, false)
+	if want := map[string]bool{"VLKA": false, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
+		t.Errorf("with the page's gate closed, candidates gave way as %v, want %v: a walk that does not start reaches nothing", reached, want)
+	}
+	reached = read([]string{}, []string{}, true)
+	if slices.Contains(slices.Collect(maps.Values(reached)), true) {
+		t.Errorf("with no project walked or read exactly, candidates gave way as %v", reached)
 	}
 }
 
@@ -528,6 +539,38 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 	failed := queueOf(true)
 	if got := describe(failed); len(got) != 0 || !slices.Equal(core.MeaningQueueDegradedForTest(failed), []string{core.SearchCauseReachFailed}) {
 		t.Errorf("control: a queue whose reach failed holds %q marked %q, want nothing marked %s", got, core.MeaningQueueDegradedForTest(failed), core.SearchCauseReachFailed)
+	}
+}
+
+// TestTheQueueMarksASliceThatMoves holds the queue's choice for a slice whose project's copies are
+// partly outside meaning_vectors (store.MeaningReachMoving): each arm marks the search
+// graph_missing. The arm that reads an unwalkable slice exactly reads it at any size; the document
+// arm reads it only within its kind's exact bound.
+func TestTheQueueMarksASliceThatMoves(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		arm    *core.MeaningVectorArmKindForTest
+		copies int64
+		reads  int
+	}{
+		{"a small issue slice", core.MeaningVectorIssueArmForTest, 1, 1},
+		{"a large issue slice", core.MeaningVectorIssueArmForTest, 1 << 20, 1},
+		{"a small document slice", core.MeaningVectorDocumentArmForTest(), 1, 1},
+		{"a large document slice", core.MeaningVectorDocumentArmForTest(), 1 << 20, 0},
+	} {
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+		core.MeaningQueueBuildForTest(q, []core.MeaningSliceForTest{*core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{
+			Arm: row.arm, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: row.copies}})}, false)
+		items := core.MeaningQueueSharedForTest(q)
+		if len(items) != row.reads || slices.ContainsFunc(items, func(item *core.MeaningItemForTest) bool {
+			return core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)] != "exact"
+		}) {
+			t.Errorf("%s: the queue holds %d items, want %d, each an exact read", row.name, len(items), row.reads)
+		}
+		if got := core.MeaningQueueDegradedForTest(q); !slices.Equal(got, []string{core.SearchCauseGraphMissing}) {
+			t.Errorf("%s: the queue marked %q, want %s", row.name, got, core.SearchCauseGraphMissing)
+		}
 	}
 }
 

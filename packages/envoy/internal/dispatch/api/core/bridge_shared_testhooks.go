@@ -8,8 +8,6 @@ import (
 
 	"net/http"
 	"net/url"
-	"regexp"
-	"strings"
 	"sync"
 
 	"time"
@@ -24,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -470,8 +469,6 @@ var FootnoteParseOfForTest = footnoteParseOf
 
 type GoingActionV2ForTest = GoingActionV2
 
-const GoingActionsPathForTest = goingActionsPath
-
 const GoingCataloguePathForTest = GoingCataloguePath
 
 type GoingEventForTest = GoingEvent
@@ -792,7 +789,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, kindLists: f.KindLists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows, scanCounts: f.ScanCounts}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -1257,14 +1254,7 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
-var searchExcludedTextForTest = regexp.MustCompile(` -("[^"]*"|\S+)| (a|an|and|of|or|the)\b`)
-
-func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
-	text := " " + strings.ToLower(p.Text)
-	conditions := strings.Contains(text, `"`) || strings.Contains(text, " -") || strings.Contains(text, " or ")
-	words := strings.TrimSpace(searchExcludedTextForTest.ReplaceAllString(text, "")) != ""
-	return p.bm25Read(path, searchQueryParts{words: words, conditions: conditions})
-}
+var SearchParametersBm25ReadForTest = SearchParameters.bm25Read
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
@@ -1273,7 +1263,6 @@ var SearchParametersCountScanForTest = SearchParameters.countScan
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
-	KindLists      bool
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -1290,16 +1279,10 @@ type SearchParametersFieldsForTest struct {
 	Until          *time.Time
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
-	WideRows       int
-	ScanCounts     bool
 	Who            model.Actor
 }
 
 type SearchParametersForTest = SearchParameters
-
-func SearchParametersKindListsForTest(v *SearchParameters) *bool { return &v.kindLists }
-
-func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }
 
@@ -1521,3 +1504,36 @@ var WriteReasoningNodesForTest = WriteReasoningNodes
 type WriteRecipientFieldsForTest = writeRecipientFields
 
 var AdmitCallerForTest = AdmitCaller
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AppendTaskNoticeMessagesForTest = AppendTaskNoticeMessages
+
+type IssueWorkflowSnapshotForTest = IssueWorkflowSnapshot
+
+var LegionRoleTokenOfForTest = LegionRoleTokenOf
+
+type LensKindSourceReadForTest = lensKindSourceRead
+
+func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
+	return &SweepCutoff{At: f.At, Clock: f.Clock}
+}
+
+func NewTaskNoticeMessageForTest(f TaskNoticeMessageFieldsForTest) *TaskNoticeMessage {
+	return &TaskNoticeMessage{Body: f.Body, Session: f.Session}
+}
+
+const RequestKeyAgentTokenForTest = requestKeyAgentToken
+
+type SweepCutoffFieldsForTest struct {
+	At    time.Time
+	Clock clock.Clock
+}
+
+type TaskNoticeMessageFieldsForTest struct {
+	Body    string
+	Session string
+}
+
+type TaskNoticeMessageForTest = TaskNoticeMessage

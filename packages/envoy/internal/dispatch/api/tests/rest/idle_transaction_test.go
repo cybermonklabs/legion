@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -404,22 +405,28 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 	t.Parallel()
 	const text = "Alpha paragraph.\n\nBravo paragraph.\n"
 	for _, wait := range []struct {
-		name string
-		want int
-		hold func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) (release func())
+		name     string
+		edits    bool
+		want     int
+		inMemory int
+		hold     func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) (release func())
 	}{
-		{"load", http.StatusCreated, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() *httptest.ResponseRecorder) func() {
+		{"load", false, http.StatusCreated, 0, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() *httptest.ResponseRecorder) func() {
 			if err := documents.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("close the document's room: %v", err)
 			}
 			return versioned.HoldFoldsForTest()
 		}},
-		{"previous writer", http.StatusCreated, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer", true, http.StatusOK, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
 			documents.SetWriterWaitForTest(time.Minute, apitest.ShortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
-		{"previous writer past the wait's limit", http.StatusServiceUnavailable, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer past the wait's limit", true, http.StatusServiceUnavailable, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
 			documents.SetWriterWaitForTest(4*apitest.ShortIdleBound, apitest.ShortIdleBound/3)
+			return holdPreviousWriter(t, documents, artifactID, write)
+		}},
+		{"previous comment past that limit", false, http.StatusCreated, 1, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+			documents.SetWriterWaitForTest(apitest.ShortIdleBound, apitest.ShortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
 	} {
@@ -436,16 +443,30 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 				}, "alice")
 			}
 			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder { return comment("Alpha paragraph") })
+			send := func() *httptest.ResponseRecorder { return comment("Bravo paragraph") }
+			if wait.edits {
+				send = func() *httptest.ResponseRecorder {
+					return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+						"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "Charlie paragraph."}},
+					}, "alice")
+				}
+			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- comment("Bravo paragraph") }()
-			testwait.Quiet(t, "the comment's answer", answered, 2*apitest.ShortIdleBound, "the wait is what the comment's transaction sits idle for")
-			if wait.want == http.StatusCreated {
+			go func() { answered <- send() }()
+			testwait.Quiet(t, "the write's answer", answered, 2*apitest.ShortIdleBound, "the wait is what the write's transaction sits idle for")
+			if inMemory := database.Pool.WritersInMemoryForTest(); inMemory != wait.inMemory {
+				t.Errorf("%d writes wait without a connection, want %d", inMemory, wait.inMemory)
+			}
+			if wait.want != http.StatusServiceUnavailable {
 				release()
 			}
-			answer := testwait.Receive(t, "the comment that waited for its document to be answered", answered)
+			answer := testwait.Receive(t, "the write that waited for its document to be answered", answered)
 			release()
 			if answer.Code != wait.want {
-				t.Fatalf("the comment that waited for its document's %s: status=%d body=%s, want %d", wait.name, answer.Code, answer.Body.String(), wait.want)
+				t.Fatalf("the write that waited for its document's %s: status=%d body=%s, want %d", wait.name, answer.Code, answer.Body.String(), wait.want)
+			}
+			if stored := apitest.CommentsNamed(t, database, issue.Key, "On Bravo paragraph"); !wait.edits && stored != 1 {
+				t.Errorf("the comment is stored %d times, want once", stored)
 			}
 			requireUsualIdleBound(t, database)
 		})
@@ -540,7 +561,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
 		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
-			api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
+			going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
 		return err
 	})
 	hold.Release()
@@ -593,7 +614,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 		gate.Arm(isCommit, atItsCommit)
 	})
 	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), time.Minute, plan.Run, person, signIn,
-		api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
+		going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
 	var unknown *core.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {
 		t.Fatalf("the review whose commit lost its connection = %v (reached its commit: %t), want its result marked unknown", lost, reached)

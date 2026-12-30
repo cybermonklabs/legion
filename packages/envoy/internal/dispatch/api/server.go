@@ -14,15 +14,23 @@ import (
 	"slices"
 
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -42,7 +50,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -56,20 +63,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-// defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
-// (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
-// live socket and document socket close later: the answer each check reuses holds until its
-// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
-// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
-// broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
-// not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
-// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
-// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
-// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
-// either figure.
-const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
 // document socket's project, may take before the socket closes for a reopen (whileCallerResolves,
@@ -253,7 +246,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -276,7 +269,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		return core.Deps{}, err
 	}
 	identityPart := newIdentityDeps(input.IdentityDepsInput)
-	check := cmp.Or(input.CredentialCheck, defaultCredentialCheck)
+	check := cmp.Or(input.CredentialCheck, apiaccess.DefaultCredentialCheck)
 	identityCache := input.IdentityCache
 	switch {
 	case input.IdentityCacheOff:
@@ -340,10 +333,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	return deps, nil
 }
 
-// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
-// package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
-// reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in tests a
+// routing.RecordingMux, which also keeps the pattern of each. A write mounted beside the table runs
+// outside keyedWrites.
 type RouteMux interface {
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
@@ -417,24 +409,26 @@ func Register(mux RouteMux, lifetime context.Context, deps core.Deps) Background
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
-		ListenAgent:               s.listenAgentAtItsDirectory,
+		ListenAgent:               (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
 		ArmExit:                   s.NatsExit.Arm,
-		SettleDeliveries:          s.settleOwedDeliveries,
-		EventHead:                 s.eventFeedHead,
-		PageLogin:                 s.pageLogin,
+		SettleDeliveries:          (&conversations.Server{Server: s.Server}).SettleOwedDeliveries,
+		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
+		PageLogin:                 (&apiaccess.Server{Server: s.Server}).PageLogin,
 		EventHorizon:              s.Horizon,
-		RunRankOrders:             s.runRankOrders,
-		RunCheckStates:            s.runCheckStates,
-		PostSystemMessage:         s.postSystemMessage,
-		QueueUndelivered:          s.queueUndelivered,
-		RelayIntent:               s.relayIntent,
+		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
+		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
+		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
+		QueueUndelivered:          (&conversations.Server{Server: s.Server}).QueueUndelivered,
+		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
-			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
+			s.Detached.Go(func() {
+				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
+			})
 		},
-		StartHorizonObserver: s.startHorizonObserver,
+		StartHorizonObserver: (&platform.Server{Server: s.Server}).StartHorizonObserver,
 	}
 }
 
@@ -568,16 +562,16 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		ServerRouteState: core.ServerRouteState{RouteRegistries: registries},
 	}}
 	registerGoingRunEvents(s, deps)
-	s.BrokerTokenCheck = s.brokerTokenStillLive
+	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
 	registerIssueMapsState(s)
 	registerQuestionsState(s, deps)
 	registerCheckStatesState(s)
 	s.NatsExit.Ctx, s.NatsExit.Expire = context.WithCancel(context.Background())
-	s.SourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
+	s.SourceMapReads = semaphore.NewWeighted(platform.MaxSourceMapReads)
 	registerSearchState(s, deps)
 	s.LiveKinds = map[string]core.LiveKind{
-		liveEventsView: {Resumes: true, Start: s.startEventsView},
-		liveAgentView:  {Start: s.startAgentView},
+		apiaccess.LiveEventsView: {Resumes: true, Start: (&apiaccess.Server{Server: s.Server}).StartEventsView},
+		apiaccess.LiveAgentView:  {Start: (&apiaccess.Server{Server: s.Server}).StartAgentView},
 	}
 	s.EventRelay = newEventStreamRelay(s, lifetime)
 	s.EscapeNoticeParties = text.EscapeNoticeParties
@@ -632,7 +626,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		s.mountDocumentSocket(mux)
 	}
 	if set.Has(roles.API) {
-		liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
+		liveSocketPath.Handle(mux, s.liveSocketHandler((&apiaccess.Server{Server: s.Server}).ServeLiveSocket))
 	}
 	return s
 }
@@ -669,7 +663,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
-	if websocket, ok := s.Deps.Docs.(documentSocket); ok {
+	if websocket, ok := s.Deps.Docs.(apiMoveDocuments.DocumentSocket); ok {
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 }
@@ -890,10 +884,10 @@ func routeWrites(route core.ApiRoute) bool { return route.Method != http.MethodG
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), trackTransactions(s.socketGate(core.LiveSocketPattern,
-		s.holdUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, s.WriteAuthenticationError,
+		(&apiaccess.Server{Server: s.Server}).HoldUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, s.WriteAuthenticationError,
 			s.refuseUnstorableParameters(core.LiveSocketPattern, serve)))))
 	return NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
+		(&apiaccess.Server{Server: s.Server}).CallerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
@@ -910,26 +904,13 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	core.AuthTimeOf(r.Context()).Observe()
 	liveUpgradeResolved(r)
-	r, viewer, resolved, err := s.liveSocketViewerOf(r)
+	r, viewer, resolved, err := (&apiaccess.Server{Server: s.Server}).LiveSocketViewerOf(r)
 	if err != nil && r.Context().Err() != nil {
-		if ended := socketCheckEndOf(r); ended != nil {
-			return r, viewer, resolved, socketCheckRefusal(ended)
+		if ended := apiaccess.SocketCheckEndOf(r); ended != nil {
+			return r, viewer, resolved, apiaccess.SocketCheckRefusal(ended)
 		}
 	}
 	return r, viewer, resolved, err
-}
-
-// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted: what a request with the same credential is answered where the check
-// judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
-// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
-// same cause to reconnect instead (whileCallerResolves).
-func socketCheckRefusal(ended error) error {
-	if refusal, refused := core.BrokerTokenRefusal(ended); refused {
-		return refusal
-	}
-	return ended
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
@@ -967,7 +948,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(r.Context())), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -1083,15 +1064,15 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		end := &socketCheckEnd{}
+		end := &apiaccess.SocketCheckEnd{}
 		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), nil))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
 			if ctx.Err() == nil {
-				end.hold(err)
+				end.Hold(err)
 			}
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) ||
+			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, apiaccess.ErrCheckPastBound) ||
 				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(core.ErrCredentialExpired)
 			} else {
@@ -1122,11 +1103,11 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// read is due, the zero time until the hand-off. A read due by a check's moment starts
 			// before that check where no read is in flight, whatever order their timers fired in;
 			// one due while a read runs starts once that read answers (the tick below).
-			var handOff *roomHandOff
+			var handOff *apiMoveDocuments.RoomHandOff
 			var handedOn <-chan struct{}
 			if readsRoom != nil {
-				if handOff = roomReadsFrom(check); handOff != nil {
-					handedOn = handOff.done
+				if handOff = apiMoveDocuments.RoomReadsFrom(check); handOff != nil {
+					handedOn = handOff.Done
 				}
 			}
 			var readAt time.Time
@@ -1139,7 +1120,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}()
 			takeHandOff := func() {
 				handedOn = nil
-				readAt = handOff.at.Add(roomReadInterval)
+				readAt = handOff.At.Add(roomReadInterval)
 				reads = s.Clock().NewTimerAt(readAt)
 				readDue = reads.C()
 			}
@@ -1244,48 +1225,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				}
 			}
 		}()
-		handler(w, r.WithContext(context.WithValue(ctx, socketCheckEndKey{}, end)))
+		handler(w, r.WithContext(context.WithValue(ctx, apiaccess.SocketCheckEndKey{}, end)))
 	}
 }
-
-// socketCheckEndKey carries, on the request whileCallerResolves hands its handler, the
-// *socketCheckEnd of that request's socket.
-type socketCheckEndKey struct{}
-
-// socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
-// held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
-// serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
-// upgrades; the document socket's gate reads it once its viewer read has failed
-// (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
-// hands the socket on. A check that closes the socket while any of those reads waits cancels that
-// read, and the upgrade answers the check.
-type socketCheckEnd struct {
-	mu  sync.Mutex
-	err error
-}
-
-func (e *socketCheckEnd) hold(err error) {
-	e.mu.Lock()
-	e.err = err
-	e.mu.Unlock()
-}
-
-// socketCheckEndOf is the error the check that closed r's socket ended with, or nil where none has
-// or r carries no socketCheckEnd.
-func socketCheckEndOf(r *http.Request) error {
-	end, ok := r.Context().Value(socketCheckEndKey{}).(*socketCheckEnd)
-	if !ok {
-		return nil
-	}
-	end.mu.Lock()
-	defer end.mu.Unlock()
-	return end.err
-}
-
-// errCheckPastBound is startBoundedCheck's answer for a check that did not answer within
-// socketCheckBound, on which whileCallerResolves closes the socket for a reopen.
-var errCheckPastBound = errors.New("the socket's check did not answer within its bound")
 
 // startBoundedCheck runs check of r on a goroutine of its own and answers the channel its answer
 // comes on, so the socket's loop takes other answers while it waits. The answer is check's, or
@@ -1296,14 +1238,14 @@ var errCheckPastBound = errors.New("the socket's check did not answer within its
 func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
 	answered := make(chan error, 1)
 	go func() {
-		ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.SocketCheckBound, defaultSocketCheckBound), errCheckPastBound)
+		ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.SocketCheckBound, defaultSocketCheckBound), apiaccess.ErrCheckPastBound)
 		defer cancel()
 		answer := make(chan error, 1)
 		go func() { answer <- check(r.WithContext(ctx)) }()
 		select {
 		case err := <-answer:
-			if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
-				err = errCheckPastBound
+			if err != nil && errors.Is(context.Cause(ctx), apiaccess.ErrCheckPastBound) {
+				err = apiaccess.ErrCheckPastBound
 			}
 			answered <- err
 		case <-ctx.Done():
@@ -1361,11 +1303,6 @@ func limitedGateActor(caller core.RuleCaller) model.Actor {
 	return model.Actor{}
 }
 
-const (
-	legionPublisherStagingRepo = "cybermonklabs/legion"
-	legionPublisherStagingBy   = "started"
-)
-
 func legionPublisherRefusalFor(routes []core.ApiRoute) string {
 	var listed []string
 	for _, route := range routes {
@@ -1374,7 +1311,7 @@ func legionPublisherRefusalFor(routes []core.ApiRoute) string {
 		}
 	}
 	return "this credential is Legion's staging publisher token, which must be read-only and may call only " +
-		strings.Join(listed, ", ") + " (repo=" + legionPublisherStagingRepo + ", by=" + legionPublisherStagingBy + ")" +
+		strings.Join(listed, ", ") + " (repo=" + apidelivery.LegionPublisherStagingRepo + ", by=" + apidelivery.LegionPublisherStagingBy + ")" +
 		callerIntrospectionRefusalSuffix(routes)
 }
 
@@ -1479,7 +1416,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		query, undecodable := url.ParseQuery(r.URL.RawQuery)
 		values, sent := query[core.AsOfParameter]
 		if undecodable != nil && !sent {
-			sent = queryNames(r.URL.RawQuery, core.AsOfParameter)
+			sent = graph.QueryNames(r.URL.RawQuery, core.AsOfParameter)
 		}
 		if !sent {
 			next(w, r)
@@ -1507,7 +1444,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		// The database's present time, read once a request. The context carries no cut yet, so
 		// the store sends the statement as it is written.
 		var now time.Time
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), selectNowQuery).Scan(&now); err != nil {
+		if err := s.Deps.Store.Pool.QueryRow(r.Context(), apiaccess.SelectNowQuery).Scan(&now); err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("read the database's present time to check as_of: %w", err))
 			return
 		}
@@ -1525,77 +1462,3 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		serveAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}
 }
-
-const selectNowQuery = "select now()"
-
-// queryNames reports whether a pair of the raw query raw names key: its key, as sent or decoded, is
-// key. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the pairs at & and
-// drops each pair that holds a semicolon, so each part of such a pair between its semicolons is
-// read as a pair here.
-func queryNames(raw, key string) bool {
-	for pair := range strings.SplitSeq(raw, "&") {
-		for part := range strings.SplitSeq(pair, ";") {
-			sent, _, _ := strings.Cut(part, "=")
-			if sent == key {
-				return true
-			}
-			if decoded, err := url.QueryUnescape(sent); err == nil && decoded == key {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	if s.CallerHoldsScope(r, model.ScopePerson) {
-		return s.ActingPerson(w, r)
-	}
-	if !core.ActorNamesWriter(supplied) {
-		sent := core.RequestSessionSent(r)
-		apiform.WarnLoneCR(r.Context(), "session", sent)
-		if session := strings.TrimSpace(sent); session != "" {
-			supplied = &model.Actor{Kind: "session", ID: session}
-		}
-	}
-	return s.RequireActor(w, r, supplied)
-}
-
-// requireCallerScope refuses a request whose credential does not hold one scope, for a field
-// that is not a route's own gate: the claim's `force` (issue_claim.go), which every
-// authenticated caller may send and only a person's own credential may set. Where such a check
-// passes a caller it lacks the scope for rather than refusing it, callerHoldsScope above is the
-// predicate to read instead.
-func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scope string) bool {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return false
-	}
-	if err := fieldScopeRefusal(caller.Credential, scope); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	return true
-}
-
-func fieldScopeRefusal(credential *model.Credential, scope string) error {
-	if credential.Holds(scope) {
-		return nil
-	}
-	return core.MissingScopeError(scope, fmt.Sprintf(
-		"this request's credential does not hold the %s scope, which this field requires", scope))
-}
-
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check
-// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
-// person's answer text would stop the person answering the ask, which the rule exists to keep
-// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
-	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
-)

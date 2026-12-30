@@ -583,6 +583,9 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
+		if slice.reach.State == store.MeaningReachMoving && (q.cutItems == nil || !slice.arm.exactWhenUnwalkable) {
+			q.causes = append(q.causes, SearchCauseGraphMissing)
+		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
 			pass := passes[slice.arm]
 			if pass == nil {
@@ -606,6 +609,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 				continue
 			}
 			item.kind, item.cold = meaningWalkItem, true
+		case store.MeaningReachMoving:
+			if !slice.arm.exactWhenUnwalkable && (q.cutItems != nil || slice.reach.Copies > int64(q.s.meaningGraphKindOf(slice.arm).ExactBound)) {
+				continue
+			}
+			item.kind = meaningExactItem
 		default:
 			if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
 				q.causes = append(q.causes, SearchCauseGraphMissing)
