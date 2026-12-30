@@ -43,9 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -117,7 +115,6 @@ type AppContextOptions struct {
 	EnvoyCallDeadline        clock.Deadline
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
-	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
@@ -129,9 +126,8 @@ type AppContextOptions struct {
 	Lifetime                 context.Context
 	Files                    files.Store
 	LargeFileStorage         string
-	TestHooksEnabled         bool
+	TestHooks                core.TestHooks
 	InvocationsDeclared      bool
-	BeforeDeliveryCommit     func(ctx context.Context, postKind, postID string) error
 	RouteRosterTTL           time.Duration
 	CredentialCheck          time.Duration
 	ListenerTakeoverWindow   time.Duration
@@ -139,7 +135,6 @@ type AppContextOptions struct {
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
 	ListenerRosterUncached   bool
-	SafeDeleteHooks          *safedeletehooks.Switches
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -225,15 +220,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
-		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
-		TestHooksEnabled:         opts.TestHooksEnabled,
+		TestHooks:                opts.TestHooks,
 		InvocationsDeclared:      opts.InvocationsDeclared,
-		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
@@ -241,7 +234,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		SafeDeleteHooks:          opts.SafeDeleteHooks,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
@@ -456,15 +448,15 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
+	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
+	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
-	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares)))
+	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -612,7 +604,11 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+}
+
+type okAnswer struct {
+	OK bool `json:"ok"`
 }
 
 type whoamiAnswer struct {
@@ -691,6 +687,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
+	core.HoldSignedInPerson(req.Context(), login)
 	return login, true
 }
 
@@ -1175,7 +1172,8 @@ const (
 
 var apiV2Roots = []string{"/api/v2"}
 
-// RefuseWhileStarting answers an application request before the server opens its routes.
+// RefuseWhileStarting answers an application request before the server opens its routes, and after
+// a stop has closed them.
 func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
 }

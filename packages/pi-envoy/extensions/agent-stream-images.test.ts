@@ -108,7 +108,7 @@ describe("an image in an Oh My Pi session", () => {
       sessionManager: {
         ...base.sessionManager,
         getBranch: () => branch,
-        getEntries: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
       },
     };
     await envoyExtension(fixture.pi);
@@ -181,7 +181,7 @@ describe("an image in an Oh My Pi session", () => {
       sessionManager: {
         ...base.sessionManager,
         getBranch: () => branch,
-        getEntries: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
       },
     };
     await envoyExtension(fixture.pi);
@@ -249,7 +249,11 @@ describe("an image in an Oh My Pi session", () => {
     ];
     const context: SessionContext = {
       ...base,
-      sessionManager: { ...base.sessionManager, getBranch: () => branch, getEntries: () => branch },
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
+      },
     };
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
@@ -297,7 +301,11 @@ describe("an image in an Oh My Pi session", () => {
     ];
     const context: SessionContext = {
       ...base,
-      sessionManager: { ...base.sessionManager, getBranch: () => branch, getEntries: () => branch },
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
+      },
     };
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);

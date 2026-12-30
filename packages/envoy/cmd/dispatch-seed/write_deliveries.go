@@ -23,8 +23,6 @@ import (
 
 var deliveryTypes = []string{"ask.answered", "message.created", "message.answered", "comment.created", "ask.resolved"}
 
-const documentTopicPrefix = "notifications.dispatch.document."
-
 const messageReplyPreviewRunes = 160
 
 const oldDeliverySpan = 60 * 24 * time.Hour
@@ -229,19 +227,15 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				encoded, err := json.Marshal(payload)
-				if err != nil {
-					return fmt.Errorf("encode the %s event of delivery %d: %w", planned.eventType, planned.id, err)
-				}
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
 				for _, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
 				}
-				issueKey, artifactID := r.ownerColumns(planned.owner)
+				owner := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
-					planned.id, issueKey, artifactID, nil, planned.seq, planned.eventType, seedActor,
-					string(encoded), true, planned.at, planned.at, destinations,
+					planned.id, owner.issueKey, owner.artifactID, nil, planned.seq, planned.eventType, seedActor,
+					string(payload), true, planned.at, planned.at, destinations,
 				})
 			}
 			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
@@ -255,17 +249,21 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	return nil
 }
 
-func (r *seedRun) ownerColumns(owner eventOwner) (issueKey, artifactID any) {
+type eventOwnerColumns struct {
+	issueKey, artifactID *string
+}
+
+func (r *seedRun) ownerColumns(owner eventOwner) eventOwnerColumns {
 	if owner.document >= 0 {
-		return nil, r.plan.documents[owner.document].ID
+		return eventOwnerColumns{artifactID: &r.plan.documents[owner.document].ID}
 	}
-	return r.plan.issues[owner.issue].Key, nil
+	return eventOwnerColumns{issueKey: &r.plan.issues[owner.issue].Key}
 }
 
 func (r *seedRun) ownerTopic(owner eventOwner, eventType string) string {
 	if owner.document >= 0 {
 		document := r.plan.documents[owner.document]
-		return documentTopicPrefix + r.plan.projects[document.Project].Key + "." + document.Slug + "." + eventType
+		return contracts.DispatchDocumentSubject(r.plan.projects[document.Project].Key, document.Slug, eventType)
 	}
 	return contracts.LegacyDispatchIssueSubject(r.plan.issues[owner.issue].Key, eventType)
 }
@@ -305,12 +303,29 @@ func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map
 	return lastSeqs, rows.Err()
 }
 
-func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (any, error) {
+type eventPayload json.RawMessage
+
+func (d *delivery) payloadResult(encoded []byte, err error) (eventPayload, error) {
+	if err != nil {
+		return nil, fmt.Errorf("encode the %s event of delivery %d: %w", d.eventType, d.id, err)
+	}
+	return eventPayload(encoded), nil
+}
+
+func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (eventPayload, error) {
 	switch planned.eventType {
 	case "comment.created":
-		return commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
+		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
+		if err != nil {
+			return nil, err
+		}
+		return planned.payloadResult(json.Marshal(&payload))
 	case "message.created", "message.answered":
-		return messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
+		payload, err := messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
+		if err != nil {
+			return nil, err
+		}
+		return planned.payloadResult(json.Marshal(&payload))
 	default:
 		return transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
 	}
@@ -421,7 +436,7 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 	return payload, nil
 }
 
-func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (any, error) {
+func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (eventPayload, error) {
 	var project, slug, name, scope *string
 	var primary *bool
 	ask, err := asks.Scan(tx.QueryRow(ctx, `
@@ -472,7 +487,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}
-		return payload, nil
+		return planned.payloadResult(json.Marshal(&payload))
 	case "ask.resolved":
 		if err := settle(asks.Resolved(asks.Resolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
@@ -484,7 +499,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}
-		return payload, nil
+		return planned.payloadResult(json.Marshal(&payload))
 	}
 	return nil, fmt.Errorf("delivery %d of ask %s has type %s, which closes no ask", planned.id, id, planned.eventType)
 }
