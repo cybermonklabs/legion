@@ -41,12 +41,14 @@ SMALL_PARTS = {
     "limit_unknown": ["TestMergeStateReadsKeepTheirHourlyLimitWhenEachAnswerIsUnknown"],
     "limit_ten_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTenTimesThePushes"],
     "limit_twenty_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTwentyTimesThePushes"],
-    "limit_repositories_failures": [
-        "TestManyThatFailLeaveTheOthersTheirTurn",
+    "limit_repositories": [
         "TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositories",
         "TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositoriesAtTwice",
-        "TestMergeStateReadsKeepTheirHourlyLimitWhenEveryQueryFails",
         "TestMergeStateReadsKeepTheirHourlyLimitWithAPullRequestThatAlwaysFails",
+    ],
+    "limit_failures": [
+        "TestManyThatFailLeaveTheOthersTheirTurn",
+        "TestMergeStateReadsKeepTheirHourlyLimitWhenEveryQueryFails",
     ],
     "limit_listener_start": ["TestMergeStateReadsKeepTheirHourlyLimitAtAListenerStart"],
     "limit_reader_stops": ["TestMergeStateReadsKeepTheirHourlyLimitWhenTheReaderStops"],
