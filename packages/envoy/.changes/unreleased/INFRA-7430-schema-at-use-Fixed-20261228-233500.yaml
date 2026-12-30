@@ -20,8 +20,10 @@ body: |-
   comment records renders nothing, and leaves the one rendering under the installed schema to the
   next read. Overtaken index and excerpt work stays owed
   without failure backoff; excerpt work requests another pass at the worker's minimum gap,
-  without needing another wake. A settlement that an install overtakes while it stamps ids stores the
-  stamp alone and schedules its next pass without closing the room or counting a failure. A history
+  without needing another wake. A settlement goes on past an install, and runs its version stage again
+  until none lands. Where an install lands before repairs that the document's item limit refuses, the
+  settlement stores the stamp and the author it chose for each question, and schedules its next pass
+  without closing the room or counting a failure. A history
   or plan preview renders both of its versions under one schema, and an unchanged install renders
   nothing again.
 time: 2026-12-28T23:35:00Z

@@ -18,64 +18,35 @@ import (
 
 var errGraphConfiguration = errors.New("natslayout: auth.conf has an invalid declared graph")
 
+// DeclaredGraph is an auth.conf as its text declares it, each key in lower case. Accounts hold every
+// row of the file, also what DeclaredGraphDigestOf leaves out of them: who may sign in, and the
+// crossings that each machine of a stack adds. Options are the file's other settings that the digest
+// covers, so without who may sign in, the pings, the tags and the metadata of a server.
+type DeclaredGraph struct {
+	Accounts map[string]map[string]any
+	Options  map[string]any
+}
+
+// DeclaredGraphOf reads the graph that authConf declares, for a caller that has to judge each row of it
+// and not the digest alone. It refuses a file with an include or a variable.
+func DeclaredGraphOf(authConf []byte) (DeclaredGraph, error) {
+	graph, _, err := parsedGraph(authConf)
+	return graph, err
+}
+
+// DeclaredGraphDigestOf is the hex SHA-256 of the graph that authConf declares, whatever the order in
+// which it declares it.
 func DeclaredGraphDigestOf(authConf []byte) (string, error) {
-	text, err := PrepareConf(authConf, ConfAllowance{})
-	if err != nil {
-		return "", fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
-	}
-	parsed, err := conf.Parse(string(text))
-	if err != nil {
-		return "", errGraphConfiguration
-	}
-	root, err := graphFields(parsed)
-	if err != nil {
-		return "", err
-	}
-	accounts := map[string]any{}
-	if raw, present := root["accounts"]; present {
-		block, ok := raw.(map[string]any)
-		if !ok {
-			return "", errGraphConfiguration
-		}
-		for name, raw := range block {
-			fields, ok := raw.(map[string]any)
-			if !ok {
-				return "", errGraphConfiguration
-			}
-			account, err := graphFields(fields)
-			if err != nil {
-				return "", err
-			}
-			delete(account, "users")
-			delete(account, "default_permissions")
-			for _, key := range []string{"imports", "exports"} {
-				if raw, present := account[key]; present {
-					rows, err := graphRows(raw, key == "imports")
-					if err != nil {
-						return "", err
-					}
-					account[key] = rows
-				}
-			}
-			if raw, present := account["mappings"]; present {
-				mappings, err := graphMappings(raw)
-				if err != nil {
-					return "", err
-				}
-				account["mappings"] = mappings
-			}
-			accounts[name] = account
-		}
-	}
-	step, err := graphStep(root["server_tags"])
+	graph, step, err := parsedGraph(authConf)
 	if err != nil {
 		return "", err
 	}
 	for _, kind := range perStackRowKinds {
-		excludeStackCrossings(accounts, step, kind)
+		excludeStackCrossings(graph.Accounts, step, kind)
 	}
-	for _, raw := range accounts {
-		account := raw.(map[string]any)
+	for _, account := range graph.Accounts {
+		delete(account, "users")
+		delete(account, "default_permissions")
 		for _, key := range []string{"imports", "exports"} {
 			if rows, present := account[key].([]any); present {
 				if len(rows) == 0 {
@@ -89,22 +60,86 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 			}
 		}
 	}
-	delete(root, "accounts")
-	for _, key := range []string{"authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata"} {
-		delete(root, key)
+	accounts := make(map[string]any, len(graph.Accounts))
+	for name, account := range graph.Accounts {
+		accounts[name] = account
 	}
-	if raw, present := root["mappings"]; present {
-		root["mappings"], err = graphMappings(raw)
-		if err != nil {
-			return "", err
-		}
-	}
-	canonical, err := graphEncoding(map[string]any{"version": 1, "accounts": accounts, "options": root})
+	canonical, err := graphEncoding(map[string]any{"version": 1, "accounts": accounts, "options": graph.Options})
 	if err != nil {
 		return "", err
 	}
 	digest := sha256.Sum256(canonical)
 	return hex.EncodeToString(digest[:]), nil
+}
+
+func parsedGraph(authConf []byte) (DeclaredGraph, Step, error) {
+	text, err := PrepareConf(authConf, ConfAllowance{})
+	if err != nil {
+		return DeclaredGraph{}, StepNone, fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
+	}
+	parsed, err := conf.Parse(string(text))
+	if err != nil {
+		return DeclaredGraph{}, StepNone, errGraphConfiguration
+	}
+	root, err := graphFields(parsed)
+	if err != nil {
+		return DeclaredGraph{}, StepNone, err
+	}
+	step, err := graphStep(root["server_tags"])
+	if err != nil {
+		return DeclaredGraph{}, StepNone, err
+	}
+	accounts, err := graphAccounts(root["accounts"])
+	if err != nil {
+		return DeclaredGraph{}, StepNone, err
+	}
+	if raw, present := root["mappings"]; present {
+		root["mappings"], err = graphMappings(raw)
+		if err != nil {
+			return DeclaredGraph{}, StepNone, err
+		}
+	}
+	for _, key := range []string{"accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata"} {
+		delete(root, key)
+	}
+	return DeclaredGraph{Accounts: accounts, Options: root}, step, nil
+}
+
+func graphAccounts(raw any) (map[string]map[string]any, error) {
+	accounts := map[string]map[string]any{}
+	if raw == nil {
+		return accounts, nil
+	}
+	block, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errGraphConfiguration
+	}
+	for name, raw := range block {
+		fields, ok := raw.(map[string]any)
+		if !ok {
+			return nil, errGraphConfiguration
+		}
+		account, err := graphFields(fields)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range []string{"imports", "exports"} {
+			if raw, present := account[key]; present {
+				account[key], err = graphRows(raw, key == "imports")
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if raw, present := account["mappings"]; present {
+			account["mappings"], err = graphMappings(raw)
+			if err != nil {
+				return nil, err
+			}
+		}
+		accounts[name] = account
+	}
+	return accounts, nil
 }
 
 func graphFields(fields map[string]any) (map[string]any, error) {
@@ -297,17 +332,16 @@ func sortedGraphRows(rows []any) ([]any, error) {
 	return rows, nil
 }
 
-func excludeStackCrossings(accounts map[string]any, step Step, kind perStackRowKind) {
+func excludeStackCrossings(accounts map[string]map[string]any, step Step, kind perStackRowKind) {
 	if step == StepNone {
 		return
 	}
-	client, ok := accounts[kind.importer].(map[string]any)
+	client, ok := accounts[kind.importer]
 	if !ok {
 		return
 	}
 	imports, _ := client["imports"].([]any)
-	for name, raw := range accounts {
-		account := raw.(map[string]any)
+	for name, account := range accounts {
 		exports, _ := account["exports"].([]any)
 		for index := 0; index < len(exports); {
 			export := exports[index].(map[string]any)
