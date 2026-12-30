@@ -102,13 +102,26 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
 		return
 	}
+	if since != nil && replay.complete {
+		lost, err := s.lostProjectBeforeResume(ctx, stream, readerCtx, *since)
+		if err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
+			return
+		}
+		replay.complete = !lost
+	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.Ended}
+	viewer, _ := socketViewer(readerCtx)
+	delivery := socketEventDelivery{
+		server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
+		readsAgain: !replay.complete,
+	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}
+	delivery.readsAgain = false
 
 	after := replay.after
 	for {
@@ -164,8 +177,13 @@ type socketEventDelivery struct {
 	sub    string
 	start  int64
 	ctx    context.Context
+	viewer model.Viewer
 	epoch  <-chan struct{}
 	ended  <-chan struct{}
+
+	// readsAgain is set while the events that the page reads again anyway are sent.
+	readsAgain bool
+	created    []string
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {
@@ -177,6 +195,11 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
+		again, ok := d.followAccessEvent(ctx, event.Event, after)
+		if !ok {
+			return false
+		}
+		resolved = resolved && !again
 		visible, err := d.eventVisible(event.Event)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read whether the reader sees the event", err: err})
@@ -219,10 +242,13 @@ func liveEventNeedsProjection(kind string) bool {
 	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
-// eventVisible is whether the reader sees event: a workflow record by its issue's project
-// (workflowRecordVisible), and an event of a direct conversation by the person rule
-// (directConversationEventVisible).
+// eventVisible is whether the reader sees event: a change of a project's access by that project
+// (accessEventVisible), a workflow record by its issue's project (workflowRecordVisible), and an
+// event of a direct conversation by the person rule (directConversationEventVisible).
 func (d *socketEventDelivery) eventVisible(event model.Event) (bool, error) {
+	if !d.accessEventVisible(event) {
+		return false, nil
+	}
 	visible, err := d.workflowRecordVisible(event)
 	if err != nil || !visible {
 		return visible, err
@@ -344,6 +370,9 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 		d.ctx, d.epoch, err = d.server.socketViewContext(ctx, d.stream)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return false
+		}
+		if !d.follow(ctx, after, nil) {
 			return false
 		}
 		if len(progress.Dropped) == 0 {

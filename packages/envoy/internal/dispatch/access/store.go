@@ -504,6 +504,19 @@ func AnyProjectPrivate(ctx context.Context, q store.Queryer) (bool, error) {
 	return private, nil
 }
 
+// Restricts answers whether anything is hidden from anyone: a project is private or a person is a
+// restricted member.
+func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
+	var restricts bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from projects where visibility = 'private')
+			or exists (select 1 from people where member_kind = 'restricted')
+	`).Scan(&restricts); err != nil {
+		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
+	}
+	return restricts, nil
+}
+
 // PrivateProjects answers every private project's Slack channels and when they last changed, by
 // key, read live: the list a later slice serves to the secrets broker. It is [] when no project is
 // private, never nil, since a reader takes anything but an array for the answer being down.
@@ -850,9 +863,8 @@ func projectChangeEvent(key, change, visibility string, by model.Actor) model.Ev
 // recordProjectChanges writes, in tx, the server's own record of each project.access_changed of
 // eventIDs (project_access_changes): principal, which the change named, and the owner and visibility
 // of the event's project as tx left them. The payload names neither the principal nor the owner,
-// since every reader of the project's events reads it; a live resume, which a later slice adds, is
-// to read this record to tell whether a change in its gap moved what its caller sees, and no route
-// serves it.
+// since every reader of the project's events reads it; a live resume reads this record to tell
+// whether a change in its gap took a project from its caller, and no route serves it.
 func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, principal string) error {
 	if _, err := tx.Exec(ctx, `
 		insert into project_access_changes (event_id, principal, owner, visibility)

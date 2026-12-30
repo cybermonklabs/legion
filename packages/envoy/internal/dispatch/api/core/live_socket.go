@@ -63,6 +63,8 @@ type LiveSocket struct {
 	Subs         map[string]*LiveSub                        `json:"-" dispatch:"private"`
 	Ending       sync.WaitGroup                             `json:"-" dispatch:"private"`
 	BeforePick   func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
+
+	projectLostBefore int64
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -72,6 +74,28 @@ func (socket *LiveSocket) holds(scope string) bool {
 type LiveSocketRead struct {
 	Epoch  <-chan struct{} `json:"-" dispatch:"private"`
 	Viewer *model.Viewer   `json:"-" dispatch:"private"`
+}
+
+// ForgetReader makes the socket's next read of its reader ask the database.
+func (socket *LiveSocket) ForgetReader() {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	socket.Read = LiveSocketRead{}
+}
+
+// LoseProjectAfter keeps where a subscription stood when its reader lost a project, so that this
+// socket's next start says so whatever way the project was lost.
+func (socket *LiveSocket) LoseProjectAfter(after int64) {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	socket.projectLostBefore = max(socket.projectLostBefore, after+1)
+}
+
+// LostProjectAfter reports whether the reader lost a project on this socket after the event since.
+func (socket *LiveSocket) LostProjectAfter(since int64) bool {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	return since < socket.projectLostBefore
 }
 
 func (socket *LiveSocket) Send(frame any) bool {
