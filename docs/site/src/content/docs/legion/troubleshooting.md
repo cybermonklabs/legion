@@ -2695,6 +2695,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   the `operation` and `subject`). The daemon's NATS user is missing a grant;
   [Envoy](/legion/dispatch/envoy/) lists the subjects it needs. A daemon can boot healthy and
   consume events with one grant missing, so search the log for this line after a NATS change.
+  A daemon of an earlier release subscribes to `notifications.envoy.exceptions.notifications.role.>`, a right that no daemon's login holds any more.
+  It logs this line for that subject once at each sign-in and works on: it does not need those reports.
 - **`intake: an earlier release's durable consumer's delete was not answered in time, …`** (a
   warning with `consumer`, `subject`, `bound` and `error`). Once its consumers are open, each
   start requests deletion of `legion-go-<project>-dispatch-server`.

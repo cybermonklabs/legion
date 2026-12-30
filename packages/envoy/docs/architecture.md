@@ -3836,12 +3836,10 @@ When a role delivery has no holder, or the stream stored no forward for the hold
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane
 publish the API refuses because no live session holds the role: that refusal is still answered
 `404`, and the exception goes out behind the answer, on a goroutine of its own, so it never delays
-it. This adds a bus signal only: no Legion consumer acts on a peer's refusal. Upgrade every Legion
-daemon before the listener: an older daemon reads either refusal reason as malformed and logs
-`ERROR role-lane exception not re-held` once for each refused attempt to publish its own notice. A
-held notice row tries again after 1, 2, 4, 8, 16 and 32 s and then every 64 s, and only the oldest
-held notice of each architect publishes, so that is about seven ERROR lines in the first minute and
-then one every 64 s for each architect whose role is unheld while it has a notice to deliver. The
+it. Each is a bus signal only: no program of this repository subscribes to a role lane's exceptions.
+A Legion daemon learns what became of its own publish from the answer. A daemon of an earlier
+release still asks for that subscription. Its login no longer holds the right, so it logs
+`NATS refused the daemon a permission` once at each sign-in and works on. The
 exception payload preserves the original delivery fields:
 
 | Field | Meaning |
