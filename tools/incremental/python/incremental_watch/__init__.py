@@ -4,7 +4,7 @@ A host is a program that runs the stages of a project in Python. In the process 
 it calls `install` and `before_stages`, and for each stage `begin`, `pause` when the stage's own code
 is over, and `finish_stage`, which gives what the stage used as a `Record`. `explain` puts one in
 words. In the process that loads the project it calls `load_begins` and `load_is_over`, and asks
-`questions`.
+`questions`. What it looks at for itself while the project's code runs, it does in `quiet`.
 
 This package decides nothing and keeps nothing: what a record means for the next run is up to the
 engine. It knows nothing of the host.
@@ -75,6 +75,7 @@ as a path from the working directory, whatever the opener takes it for.
 from __future__ import annotations
 
 from incremental_watch._explain import explain
+from incremental_watch._hooks import quiet
 from incremental_watch._library import NO_LIBRARY
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
@@ -116,6 +117,7 @@ __all__ = [
     "modules_like_pythons",
     "pause",
     "questions",
+    "quiet",
     "revision",
     "write_library",
 ]

@@ -127,7 +127,7 @@ class Listener(Protocol):
 
     def has_made(self, path: str) -> bool:
         """Whether this is a directory that the stage made, and did not remove. What it asks of one
-        need not be told."""
+        need not be told. For a load the same holds for all that lies outside of the project."""
         ...
 
     def remove(self, path: str) -> None: ...
@@ -217,7 +217,7 @@ _PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
 
 
 class quiet:
-    """What this thread does in it is the watch's own. The other threads are heard."""
+    """What this thread does in it is the watch's own, or the host's. The other threads are heard."""
 
     _before = False
 
