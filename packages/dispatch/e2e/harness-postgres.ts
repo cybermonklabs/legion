@@ -1036,26 +1036,98 @@ export interface SnapshotCatalog {
   readonly notices: readonly CatalogNotice[];
 }
 
+// The walk from each trigger of a member through the public functions its function calls by name.
+// `callees` reads each body's calls once: an identifier a parenthesis follows, joined to the public
+// functions of that name. Testing every public function's name against every body the walk
+// reaches took 80 s on a schema of about 800 public functions and 700 triggers, past the server
+// role's 30 s statement_timeout.
 function reachedFunctions(triggerFilter: string): string {
   return `triggers AS (
         SELECT t.oid AS trigger, t.tgname::text AS name, c.relname::text AS on_table,
                t.tgenabled::text AS enabled, t.tgfoid AS fn
           FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
           WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)${triggerFilter}),
+      callees AS (
+        SELECT DISTINCT body.oid AS caller, p.oid AS callee
+          FROM pg_proc body
+          CROSS JOIN LATERAL regexp_matches(body.prosrc, '\\m([[:alpha:]_][[:alnum:]_$]*)\\s*\\(', 'gi') AS m
+          JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace
+            AND lower(p.proname) = lower(m[1]) AND p.oid <> body.oid
+          WHERE body.pronamespace = 'public'::regnamespace OR body.oid IN (SELECT fn FROM triggers)),
       reached(trigger, fn) AS (
         SELECT trigger, fn FROM triggers
         UNION
-        SELECT r.trigger, p.oid FROM reached r
-          JOIN pg_proc body ON body.oid = r.fn
-          JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace AND p.oid <> body.oid
-            AND body.prosrc ~* ('\\m' || p.proname || '\\s*\\('))`;
+        SELECT r.trigger, c.callee FROM reached r JOIN callees c ON c.caller = r.fn)`;
+}
+
+// An update whose one assignment gives a column its own value (`update t x set c = x.c from ...`),
+// as the row-security propagation triggers of migration 20261229080210 touch each row that takes
+// its project key from a row they wrote: the touch writes no value of its own, and it fires the
+// touched table's ordinary key stamps, which give the row its keys again.
+const touchUpdate =
+  'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+(?:from|where)\\M';
+
+/**
+ * A table whose row-security keys an ordinary trigger of a table the restore puts back gives
+ * again: that trigger touches (touchUpdate) each row of `table` whose `on` column names the
+ * `sourceKey` of a row of `source` it inserted or updated, and the touch fires the ordinary key
+ * stamps of `table` (store/README.md). The restore runs under session_replication_role = replica,
+ * where neither fires, so a row that moved a document to another project would leave the
+ * document's marks with that project's key. The restore makes the same touch under the origin
+ * role for each row of `source` it put back, with dispatch.key_fill naming `table`, which the
+ * guards of these tables ask of a touch no trigger makes. block-state.e2e.ts's first row reads the
+ * catalog's touches (readSnapshotCatalog, below) and fails on a touch of a table outside the
+ * snapshot set this list misses, and on an entry no ordinary trigger makes.
+ */
+export const restampedKeys: readonly {
+  readonly column: string;
+  readonly on: string;
+  readonly source: string;
+  readonly sourceKey: string;
+  readonly table: string;
+}[] = [
+  {
+    column: "project_key",
+    on: "artifact_id",
+    source: "artifacts",
+    sourceKey: "id",
+    table: "comment_list_marks",
+  },
+  {
+    column: "project_key",
+    on: "artifact_id",
+    source: "artifacts",
+    sourceKey: "id",
+    table: "comment_watermarks",
+  },
+];
+
+// The touches restampedKeys names, for the rows of each source the snapshot in the schema `at`
+// holds, under the origin role, which the restore takes back to replica after them.
+function restampStatements(at: string): string {
+  const touches = restampedKeys.map(
+    (
+      entry
+    ) => `        SELECT copy INTO key_copy FROM ${at}.e2e_tables WHERE name = ${quoted(entry.source)};
+        IF key_copy IS NOT NULL THEN
+          PERFORM set_config('dispatch.key_fill', ${quoted(entry.table)}, true);
+          EXECUTE format('UPDATE public.%I t SET %I = t.%I FROM %s p WHERE p.%I = t.%I',
+            ${quoted(entry.table)}, ${quoted(entry.column)}, ${quoted(entry.column)}, key_copy,
+            ${quoted(entry.sourceKey)}, ${quoted(entry.on)});
+        END IF;`
+  );
+  return `        PERFORM set_config('session_replication_role', 'origin', true);
+${touches.join("\n")}
+        PERFORM set_config('dispatch.key_fill', '', true);
+        PERFORM set_config('session_replication_role', 'replica', true);`;
 }
 
 /**
  * What the catalog of the migrated schema says of the snapshot set `setQuery` names: each table a
  * trigger of a member writes, with those triggers' enabled states (O fires only under the origin
  * role, A always, R only under replica, D never), read from the trigger functions and the public
- * functions they call by name; the members themselves; and each pg_notify call an ordinary row or
+ * functions they call by name, where an ordinary trigger's touch (touchUpdate) of a table reads K
+ * and is no write of it; the members themselves; and each pg_notify call an ordinary row or
  * statement trigger of a member makes on an insert or a delete, the restore's two writes.
  */
 export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCatalog> {
@@ -1063,12 +1135,16 @@ export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCat
     `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
       ${reachedFunctions("")},
       writes AS (
-        SELECT DISTINCT r.trigger, lower(m[1]) AS table_name
-          FROM reached r JOIN pg_proc p ON p.oid = r.fn,
-          LATERAL regexp_matches(p.prosrc,
-            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m)
-    SELECT w.table_name || '|' || string_agg(DISTINCT t.enabled, '' ORDER BY t.enabled) || '|' ||
-           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || t.enabled, ' ')
+        SELECT r.trigger, lower(m[1]) AS table_name, t.enabled AS letter
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(regexp_replace(p.prosrc, '${touchUpdate}', '', 'gi'),
+            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m
+        UNION
+        SELECT r.trigger, lower(m[1]), CASE t.enabled WHEN 'O' THEN 'K' ELSE t.enabled END
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(p.prosrc, '${touchUpdate}', 'gi') AS m)
+    SELECT w.table_name || '|' || string_agg(DISTINCT w.letter, '' ORDER BY w.letter) || '|' ||
+           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || w.letter, ' ')
       FROM writes w JOIN triggers t USING (trigger)
       GROUP BY w.table_name ORDER BY w.table_name`
   );
@@ -1218,6 +1294,11 @@ export function restoreStatements(
         END LOOP;
         RAISE LOG 'restore: sequences % ms', ${elapsed};
         phase_start := clock_timestamp();
+        -- The touches of the kept tables' keys the ordinary triggers of these tables would have
+        -- made for the inserts above (restampedKeys says why).
+${restampStatements(at)}
+        RAISE LOG 'restore: keys % ms', ${elapsed};
+        phase_start := clock_timestamp();
         -- The notices the ordinary triggers of these tables would have sent for the deletes and
         -- inserts above, for the tables of this snapshot alone (restoreNotices says why); each is
         -- delivered at the commit.
@@ -1230,7 +1311,8 @@ ${restoreNoticeStatements(at)}`,
         tables int := 0;
         reloaded bigint := 0;
         slowest text[] := '{}';
-        notice_copy text;`,
+        notice_copy text;
+        key_copy text;`,
     prelude: `
         PERFORM set_config('session_replication_role', 'replica', true);
         SELECT array_agg(rel::regclass ORDER BY ord) INTO locked

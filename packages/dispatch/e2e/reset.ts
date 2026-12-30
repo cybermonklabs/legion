@@ -12,6 +12,7 @@ import {
   dropSnapshots,
   type KeptClass,
   readSnapshotCatalog,
+  restampedKeys,
   restoreNotices,
   restoreStatements,
   snapshotBlock,
@@ -356,7 +357,9 @@ const keptWorkflowStepOrder =
  *   under session_replication_role = replica, where no ordinary trigger fires, so the snapshot
  *   holds this table too and the restore puts it back with the rest.
  * - `fires`: only ENABLE ALWAYS (or REPLICA) triggers write it, and they fire under the restore's
- *   role too, so the restore's own deletes and loads keep it as the reset's do.
+ *   role too, so the restore's own deletes and loads keep it as the reset's do. An ordinary
+ *   trigger that only touches its keys (restampedKeys, e2e/harness-postgres.ts) gives it no class:
+ *   the restore makes that touch itself.
  * - `server`: no trigger of a table the restore puts back writes it: the server or a migration
  *   writes it, never a scenario, and the restore leaves it as it stands.
  * block-state.e2e.ts's first row reads each class from the catalog of the migrated schema
@@ -704,10 +707,12 @@ ${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::
 
 /**
  * The catalog's reading of the snapshot set, a line for each kept, kept-if-present and rebuilt
- * table and each notice, and a fault for each way the lists above differ from it: a kept table
- * whose declared class is not the one its writers give it, a table both ordinary and ALWAYS
- * triggers write, a member of the set an ALWAYS or REPLICA trigger writes during the restore, a
- * rebuilt table that is a member or that no ALWAYS trigger alone writes, and a notice
+ * table, each touch of keys the restore makes again, and each notice, and a fault for each way the
+ * lists above differ from it: a kept table whose declared class is not the one its writers give
+ * it, a table both ordinary and ALWAYS triggers write, a member of the set an ALWAYS or REPLICA
+ * trigger writes during the restore, a rebuilt table that is a member or that no ALWAYS trigger
+ * alone writes, an ordinary trigger's touch of the keys of a table outside the set that
+ * restampedKeys (e2e/harness-postgres.ts) misses or names no trigger making, and a notice
  * restoreNotices (e2e/harness-postgres.ts) misses, holds with no trigger sending it, or sends for
  * other tables than those whose ordinary triggers send it.
  */
@@ -766,6 +771,30 @@ export async function readSnapshotClasses(): Promise<{
     if (writers?.enabled.includes("O")) {
       faults.push(
         `${table} is rebuilt by triggers, yet an ordinary trigger writes it (${writers.by})`
+      );
+    }
+  }
+  // A member's keys come back with its rows; the keys of any other table an ordinary trigger
+  // touches come back only where the restore makes the touch again.
+  for (const [table, writers] of reading.written) {
+    if (reading.members.has(table)) continue;
+    for (const by of writers.by.split(" ").filter((writer) => writer.endsWith(":K"))) {
+      const source = by.split(".")[0] ?? "";
+      if (!restampedKeys.some((entry) => entry.table === table && entry.source === source)) {
+        faults.push(
+          `${by} touches the keys of ${table}, and restampedKeys makes no touch of them for ${source}`
+        );
+      }
+    }
+  }
+  for (const entry of restampedKeys) {
+    const by = (reading.written.get(entry.table)?.by ?? "")
+      .split(" ")
+      .filter((writer) => writer.startsWith(`${entry.source}.`) && writer.endsWith(":K"));
+    lines.push(`KEYS ${entry.table} for ${entry.source}: ${by.join(" ") || "no touch"}`);
+    if (by.length === 0) {
+      faults.push(
+        `restampedKeys touches the keys of ${entry.table} for ${entry.source}, and no ordinary trigger of ${entry.source} touches them`
       );
     }
   }
