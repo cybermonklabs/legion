@@ -220,6 +220,37 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       remove(C),
     ],
   },
+  {
+    name: "a whole list goes in at the number of a base whose list has ended by its age, and that nobody names any more",
+    events: [
+      list(),
+      list(),
+      add(B),
+      restore(0, ["log", "mailboxes", "fanout"], ["mailboxes", "fanout"], 50),
+      time(66),
+      mail(),
+      second,
+      time(66),
+      add(C, 1),
+      list(1),
+    ],
+  },
+  {
+    name: "a whole list goes in at the number of a base whose list has ended by its age, while an older one is named as lost",
+    events: [
+      list(),
+      list(),
+      checkpoint(11),
+      remove(A),
+      second,
+      restore(11, ["log", "mailboxes", "fanout"], ["mailboxes"], 50),
+      time(66),
+      list(),
+      time(66),
+      add(C, 1),
+      list(1),
+    ],
+  },
 ];
 
 test.each(ORDERS)("$name", async ({ events }) => {

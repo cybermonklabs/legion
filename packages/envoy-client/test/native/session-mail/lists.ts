@@ -1,3 +1,4 @@
+import { topicForms } from "@legion/contracts";
 import type {
   CanonicalScope,
   SessionCallRefusal,
@@ -5,6 +6,7 @@ import type {
   SessionListResult,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
+import { taskSubagentAddress } from "../../../src/task-subagent-address";
 import type { Ledger } from "./ledger";
 import { listBasis, type ServiceView } from "./view";
 
@@ -29,16 +31,20 @@ type Decision =
     }
   | { readonly topics: Topics; readonly isGapDue: boolean; readonly answer?: undefined };
 
+function isOwnName(session: string, topic: string): boolean {
+  const child = topic.slice(topic.lastIndexOf("~") + 1);
+  const names = [session, taskSubagentAddress(session, child) ?? session].map(
+    (address) => `notifications.agent.${address}`
+  );
+  return topicForms(topic).some((form) => names.includes(form));
+}
+
 export class Lists {
   constructor(readonly ledger: Ledger) {}
 
   #reason(session: string, topic: string): SessionTopicRefusal | "own" | undefined {
     const tokens = topic.split(".");
-    if (
-      topic === `notifications.agent.${session}` ||
-      topic.startsWith(`notifications.agent.subagent~${session}~`)
-    )
-      return "own";
+    if (isOwnName(session, topic)) return "own";
     if (
       /\s|\p{Cc}/u.test(topic) ||
       tokens.some(
@@ -120,7 +126,6 @@ export class Lists {
     return result;
   }
 
-  /** @internal The answer where nothing is written, or what the list would hold. */
   #decide(session: string, change: SessionListChange, view: ServiceView): Decision {
     if (
       !change.whole &&
