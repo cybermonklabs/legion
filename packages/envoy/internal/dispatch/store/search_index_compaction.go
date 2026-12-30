@@ -73,7 +73,9 @@ type SearchIndexLevels struct {
 	Levels []int32
 }
 
-const searchIndexLevelsQuery = `
+// SearchIndexLevelsQuery reads the rows of SearchIndexLevels for a caller that holds a connection and
+// no Store.
+const SearchIndexLevelsQuery = `
 	select c.relname,
 	       case when ` + searchIndexReadable + ` then bm25_level_counts(c.oid::regclass) end
 	  from pg_index i
@@ -85,7 +87,7 @@ const searchIndexLevelsQuery = `
 // SearchIndexLevels reads every bm25 index of search_items, in the order of their names. It reads one
 // page of each. It needs the extension pg_textsearch (RankerBM25).
 func (s *Store) SearchIndexLevels(ctx context.Context) ([]SearchIndexLevels, error) {
-	rows, err := s.Pool.Query(ctx, searchIndexLevelsQuery)
+	rows, err := s.Pool.Query(ctx, SearchIndexLevelsQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
 	}

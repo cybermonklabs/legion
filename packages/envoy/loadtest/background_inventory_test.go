@@ -289,7 +289,7 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 	}
 	reasons := map[string]string{}
 	for _, def := range backgroundLoops {
-		if def.class == classOut || def.class == classUngated {
+		if def.class == classOut || def.class == classUngated || def.class == classRecorded {
 			reasons[def.name] = def.why
 		}
 	}

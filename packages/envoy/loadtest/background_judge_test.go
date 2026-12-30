@@ -115,7 +115,7 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 		t.Errorf("the correct run exits %d naming %v", code, ids)
 	}
 	for _, def := range backgroundLoops {
-		if def.class == classUngated || def.class == classOut {
+		if def.class == classUngated || def.class == classRecorded || def.class == classOut {
 			for id := range pass {
 				if strings.HasPrefix(id, "background."+def.name+".") {
 					t.Errorf("%s, %s, is judged by %s", def.name, def.class, id)
@@ -129,8 +129,8 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 			unbased = append(unbased, def.name)
 		}
 	}
-	if !slices.Equal(unbased, []string{"settlement resumption"}) {
-		t.Errorf("the covered loops %q have no base line; c-copy-background holds every covered loop to its base but the settlement resumption", unbased)
+	if !slices.Equal(unbased, []string{"search index compaction", "settlement resumption"}) {
+		t.Errorf("the covered loops %q have no base line; c-copy-background holds every covered loop to its base but the search index compaction and the settlement resumption", unbased)
 	}
 
 	for _, c := range []struct {

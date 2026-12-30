@@ -82,6 +82,7 @@ const (
 	classReMark backgroundClass = iota + 1
 	classPhase
 	classUngated
+	classRecorded
 	classOut
 )
 
@@ -94,6 +95,8 @@ func (c backgroundClass) String() string {
 		return "covered, by the pre-window phase"
 	case classUngated:
 		return "covered, ratio not gated"
+	case classRecorded:
+		return "covered, recorded with no limit"
 	case classOut:
 		return "out of R20"
 	}
@@ -101,7 +104,7 @@ func (c backgroundClass) String() string {
 }
 
 func (c backgroundClass) covered() bool {
-	return c == classReMark || c == classPhase || c == classUngated
+	return c == classReMark || c == classPhase || c == classUngated || c == classRecorded
 }
 
 func (c backgroundClass) drained() bool { return c == classPhase || c == classUngated }
@@ -124,6 +127,7 @@ type backgroundLoopDef struct {
 	unmeasuredWhen string
 	unmeasuredWhy  string
 	held           func(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, cancels []cancel.Entry) (heldCount, error)
+	segments       func(ctx context.Context, conn *pgx.Conn) (segmentCount, error)
 }
 
 type backgroundConsumer struct {
@@ -458,6 +462,19 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 				break
 			}
 			loop.Owed, loop.How = intake.owed, loop.How+"; "+intake.where
+		case def.segments != nil:
+			read, err := def.segments(ctx, conn)
+			if err != nil {
+				return backgroundFile{}, fmt.Errorf("%s: count its %s: %w", def.name, def.unit, err)
+			}
+			if read.unmeasured != "" {
+				loop.Unmeasured, loop.How = read.unmeasured, "unmeasured: "+read.unmeasured
+				break
+			}
+			for _, part := range read.parts {
+				loop.Owed += part.Owed
+			}
+			loop.Parts, loop.How = read.parts, loop.How+read.unread
 		case def.count != "":
 			var unmeasured bool
 			if def.unmeasuredWhen != "" {

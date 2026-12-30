@@ -38,6 +38,8 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 			hows[i] = "counted at the window's end"
 		case def.class == classOut:
 			hows[i] = "out of R20, left at its count: " + def.why
+		case def.class == classRecorded:
+			hows[i] = "covered, recorded with no limit, left at its count: " + def.why
 		case def.class == classUngated && before == nil:
 			hows[i] = "covered, ratio not gated, counted at the window's start with no pre-window phase run (-before, -held): " + def.why
 		case def.class == classUngated:

@@ -273,6 +273,7 @@ go_library(
         "background_phase.go",
         "background_raise.go",
         "background_report.go",
+        "background_segments.go",
         "backlog.go",
         "campaign.go",
         "campaign_connection_memory.go",

@@ -652,6 +652,71 @@ func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
 	}
 }
 
+// TestBackgroundRecordsTheSegmentsOfEachSearchIndex: each segment that a write leaves in a bm25 index
+// of search_items is counted at its level, under its index's name alone, and the loop's count is the
+// sum of them all. An index that is not valid is named and not counted, and a database without
+// pg_textsearch leaves the loop unmeasured. No phase raises the count. Negative control: count the
+// indexes rather than their segments, and the two spills between the counts add nothing.
+func TestBackgroundRecordsTheSegmentsOfEachSearchIndex(t *testing.T) {
+	t.Parallel()
+	const loop, index, other = "search index compaction", "search_items_bm25_comment", "search_items_bm25_message"
+	c := openBackgroundCopy(t)
+	c.exec(t, `alter index `+index+` set (compaction = 'manual')`)
+	written := 0
+	spill := func(segments int) {
+		t.Helper()
+		for range segments {
+			written++
+			c.exec(t, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+				values ('comment', $1, now(), 'comment', $1, 'a segment', to_tsvector('english', 'a segment'))`, "segment-"+strconv.Itoa(written))
+			c.exec(t, `select bm25_spill_index('`+index+`')`)
+		}
+	}
+	at := func(l backgroundLoop, part string) int64 {
+		t.Helper()
+		var sum int64
+		found := int64(-1)
+		for _, p := range l.Parts {
+			sum += p.Owed
+			if p.Name == part {
+				found = p.Owed
+			}
+		}
+		if l.Unmeasured != "" || l.Class != classRecorded.String() || l.Owed != sum || found < 0 {
+			t.Fatalf("the loop reads %+v, want a recorded count that is the sum of its parts, %q among them", l, part)
+		}
+		return found
+	}
+
+	spill(3)
+	_, start := c.run(t, backgroundPhaseStart, "1")
+	first := start[loop]
+	if got := at(first, index+", level 0"); got != 3 {
+		t.Errorf("after three spills %s holds %d segments at level 0, want 3 (%s)", index, got, first.How)
+	}
+	quiet := at(first, other+", level 0")
+	spill(2)
+	_, end := c.run(t, backgroundPhaseEnd, "1")
+	last := end[loop]
+	if got := at(last, index+", level 0"); got != 5 {
+		t.Errorf("after two more spills %s holds %d segments at level 0, want 5 (%s)", index, got, last.How)
+	}
+	if got := at(last, other+", level 0"); got != quiet {
+		t.Errorf("%s, which no write reached, holds %d segments at level 0, want the %d of before", other, got, quiet)
+	}
+
+	c.exec(t, `update pg_index set indisvalid = false where indexrelid = '`+index+`'::regclass`)
+	_, invalid := c.run(t, backgroundPhaseEnd, "1")
+	if l := invalid[loop]; !strings.Contains(l.How, index+" is not valid") || slices.ContainsFunc(l.Parts, func(p backgroundCount) bool { return strings.HasPrefix(p.Name, index+",") }) {
+		t.Errorf("with %s not valid the loop reads %+v, want the index named and not counted", index, l)
+	}
+	c.exec(t, `drop extension pg_textsearch cascade`)
+	_, without := c.run(t, backgroundPhaseEnd, "1")
+	if l := without[loop]; !strings.Contains(l.Unmeasured, "pg_textsearch") || l.Owed != 0 || len(l.Parts) != 0 {
+		t.Errorf("without pg_textsearch the loop reads %+v, want it unmeasured", l)
+	}
+}
+
 // TestBackgroundCountsTheNATSLoopsOnTheCopysNATS: the intakes' owed work is the messages their
 // durable consumers of the notification stream hold unacknowledged, delivered or not, and CI
 // verify's is the verify and read requests the CI bucket holds, as Dispatch's own CI record writer
@@ -755,7 +820,7 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range f.Loops {
-		nats := l.Inactive == "" && slices.ContainsFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == l.Loop && def.count == "" })
+		nats := l.Inactive == "" && slices.ContainsFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == l.Loop && def.count == "" && def.segments == nil })
 		if nats != (l.Unmeasured != "") {
 			t.Errorf("with no -nats, %s is unmeasured %t (%q), want %t: only a loop whose owed work is on NATS, and that its CI lane mode does not stop, is unmeasured", l.Loop, l.Unmeasured != "", l.Unmeasured, nats)
 		}
@@ -942,7 +1007,7 @@ func TestBackgroundCountsTheDatabasesLoopsWhenTheBusGivesNoRead(t *testing.T) {
 	}
 	for i, l := range f.Loops {
 		def := backgroundLoops[i]
-		onNATS := l.Inactive == "" && (def.held != nil || def.count == "")
+		onNATS := l.Inactive == "" && (def.held != nil || def.count == "" && def.segments == nil)
 		if unread := strings.Contains(l.Unmeasured, "gave no read of it: "); unread != onNATS || (l.Unmeasured != "") != onNATS {
 			t.Errorf("%s is unmeasured %q; want it unmeasured, naming the read's error: %t", l.Loop, l.Unmeasured, onNATS)
 		}

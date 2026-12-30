@@ -91,6 +91,14 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classReMark, raise: raiseSearchItems,
 	},
 	{
+		name: "search index compaction", unit: "segments", tables: []string{"search_items"},
+		segments: countSearchIndexSegments,
+		class:    classRecorded, why: "writes that spill leave segments in the bm25 indexes of search_items, and the loop joins them a step at a time " +
+			"(internal/dispatch/api/search_index_compaction.go's RunSearchIndexCompaction), so the run's own writes make its work, and some segments stand in an index that owes no join: " +
+			"no count of them is a debt to raise, to drain or to hold to a limit, and the report gives each index's segments at each level " +
+			"(internal/dispatch/store/search_index_compaction.go's SearchIndexLevelsQuery)",
+	},
+	{
 		name: "reference excerpt reconciliation", unit: "documents", tables: []string{"refs", "reference_excerpt_owed", "reference_excerpt_freshness", "artifact_retirements"},
 		count: `select count(*) from (` + referenceExcerptsOwing + `) owed`,
 		class: classReMark, raise: raiseReferenceExcerpts,
@@ -443,8 +451,6 @@ var backgroundOutLoops = []backgroundOut{
 		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search_items.go's RunBM25CountsFill); the triggers on search_items write the counts of each item a write stores"},
 	{"search word counts walk", "counts the rows of each project on the counts' list, each project once from the migration that made the counts, and looks for a listed project every minute " +
 		"(internal/dispatch/api/search_items.go's RunSearchWordCountsFill); the triggers on search_items write each project's word counts"},
-	{"search index compaction", "joins the segments that spilled writes leave in the bm25 indexes of search_items, a step at a time (internal/dispatch/api/search_index_compaction.go's RunSearchIndexCompaction): " +
-		"the measured writes make its work as they run, and no table records what it owes"},
 	{"database sampler", "reads the database's state for the process's own series at an interval (internal/dispatch/store/db_sampler.go's DBSampler.Run); no write owes it an item"},
 	{"table sizes", "reads each table's and index's size for the process's own series at an interval (internal/dispatch/store/db_sizes.go's DBSizes.RunOn); no write owes it an item"},
 	{"search coverage report", "writes the search coverage counts to the log each interval, from one worker (internal/dispatch/embedqueue/report.go's RunReport); no write owes it an item"},
