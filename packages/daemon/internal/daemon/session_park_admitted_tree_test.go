@@ -127,6 +127,17 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 		p.setting(t, false)
 		p.withheld(t, withheld, []admittedParkTree{compatibility, proven, reverse, person})
 	})
+	p.step("a-persons-retitle-of-the-parked-root-keeps-its-stop", func(t *testing.T) {
+		p.setting(t, false)
+		p.parkedEdit(t, reverse, "title", map[string]any{"title": "A person renamed the parked root"}, signedInAsThePerson)
+	})
+	p.step("a-sessions-retitle-of-the-parked-root-keeps-its-stop", func(t *testing.T) {
+		p.setting(t, false)
+		p.parkedEdit(t, reverse, "title", map[string]any{"title": "A session renamed the parked root", "actor": sessionActor}, bearing(scratchAgentToken))
+	})
+	p.step("a-move-between-parked-states-keeps-the-stop", func(t *testing.T) {
+		p.parkedEdit(t, reverse, "status", map[string]any{"status": "icebox"}, signedInAsThePerson)
+	})
 	p.step("session-title-edit-stops-nothing", func(t *testing.T) {
 		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
 	})
@@ -158,6 +169,64 @@ func (p *admittedParkRig) provenPark(root string) func(t *testing.T) (int, []byt
 				return status, answer
 			}
 		}
+	}
+}
+
+type admittedParkStop struct {
+	rows map[string]admittedParkRow
+	seen map[string]map[string]record.StopSeen
+}
+
+func (p *admittedParkRig) stopState(t *testing.T, tree admittedParkTree) admittedParkStop {
+	t.Helper()
+	s := admittedParkStop{rows: map[string]admittedParkRow{}, seen: map[string]map[string]record.StopSeen{}}
+	for _, key := range []string{tree.root, tree.child, tree.grandchild} {
+		if key != "" {
+			s.rows[key], s.seen[key] = p.row(t, key), p.stopsSeen(t, key)
+		}
+	}
+	return s
+}
+
+func (s admittedParkStop) same(other admittedParkStop) bool {
+	if !maps.Equal(s.rows, other.rows) || len(s.seen) != len(other.seen) {
+		return false
+	}
+	for key, seen := range s.seen {
+		if len(seen) != len(other.seen[key]) {
+			return false
+		}
+		for by, receipt := range seen {
+			if now := other.seen[key][by]; now.BySeq != receipt.BySeq || !now.At.Equal(receipt.At) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *admittedParkRig) parkedEdit(t *testing.T, tree admittedParkTree, field string, body map[string]any, credential func(*http.Request)) {
+	t.Helper()
+	before := p.stopState(t, tree)
+	if root := before.rows[tree.root]; root.stoppedBy != tree.root || root.stopSeq == 0 {
+		t.Fatalf("premise: %s holds no stop of its own park: %+v", tree.root, root)
+	}
+	starts := p.starts(tree.child)
+	marks := p.logMarks()
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, credential)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s %v = %d %s, want 200", tree.root, body, status, answerNote(answer))
+	}
+	event := p.committed(t, tree.root, field)
+	p.acknowledged(t, p.envelope(t, tree.root, event.Seq).Sequence, marks, fmt.Sprintf("%s's event %d", tree.root, event.Seq))
+	after := p.stopState(t, tree)
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s proven %t, changed %v, status %s; stop source, actor, sequence and receipts before %+v, after %+v",
+		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Actor.Proven, event.Payload.Changed, event.Payload.Status, before, after)
+	if !before.same(after) {
+		t.Fatalf("%s's %s edit at sequence %d by %s moved the stop: before %+v, after %+v", tree.root, field, event.Seq, event.actor(), before, after)
+	}
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts }) {
+		t.Fatalf("%s's %s edit started %s (%d role processes, was %d)", tree.root, field, tree.child, p.starts(tree.child), starts)
 	}
 }
 
