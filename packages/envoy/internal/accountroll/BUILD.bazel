@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_tagged_test", "go_test")
+
+# gazelle:build_tags accountroll
+
+go_test(
+    name = "accountroll_test",
+    size = "small",
+    srcs = [
+        "judge_test.go",
+        "roll_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/processhub",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "accountroll_live_test",
+    size = "small",
+    of = "accountroll_test",
+    data = ["//bazel/tools:nats_server_2_15_4"],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([{
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+        }],
+        "command": "nats-server",
+    }])},
+    tag = "accountroll",
+    tags = [
+        "cpu:4",
+        "manual",
+        "resources:memory:2000",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)

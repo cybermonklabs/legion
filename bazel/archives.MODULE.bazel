@@ -43,17 +43,17 @@ http_archive(
 http_archive(
     name = "nats_hub_server_linux_amd64",
     build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
-    sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
-    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-amd64",
-    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-amd64.tar.gz"],
+    sha256 = "1be87f03d8b3903655c57405240b1d3f4ccf40d920bd58c10d3a05de79f91c07",
+    strip_prefix = "nats-server-v2.15.4-d9b21ea-linux-amd64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-30/nats-server-v2.15.4-d9b21ea-linux-amd64.tar.gz"],
 )
 
 http_archive(
     name = "nats_hub_server_linux_arm64",
     build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
-    sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
-    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
-    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
+    sha256 = "bec12eacc7fd028ebe5bf2fe60dceb8c794f18dea3bdb8d996349dda191191eb",
+    strip_prefix = "nats-server-v2.15.4-d9b21ea-linux-arm64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-30/nats-server-v2.15.4-d9b21ea-linux-arm64.tar.gz"],
 )
 
 http_archive(

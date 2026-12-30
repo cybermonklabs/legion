@@ -11,11 +11,10 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
-
-const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
 
 var stampLine = regexp.MustCompile(`(?m)^NATS_SERVER_GIT_COMMIT = "([0-9a-f]{7,40})"$`)
 
@@ -177,10 +176,37 @@ func TestTheRuleStampsTheModuleBuiltServers(t *testing.T) {
 		version, commit := serverAnnounces(t, built.url)
 		switch {
 		case commit == "":
-			t.Errorf("%s announces version %s and no git_commit, so the stamp rule did not build it: under go, build it and run go test with the flags %s prints", built.name, version, stampHelper)
+			t.Error(UnstampedRefusal(built.name, version, "packages/envoy/internal/testnats", t.Name()))
 		case version != wantVersion || commit != wantCommit[:7]:
 			t.Errorf("%s announces version %s and git_commit %s, and %s links nats-server v%s at %s",
 				built.name, version, commit, envoyGoMod, wantVersion, wantCommit)
 		}
+	}
+}
+
+// A stand-in go prints the arguments that the shell gives it for the refusal's command at the
+// repository's root, so the command fails here once the script moves or prints other flags.
+func TestTheRefusalOfAnUnstampedServerPrintsTheCommandThatStampsIt(t *testing.T) {
+	value, err := stampValueOf(repositoryFile(t, stampValueFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := UnstampedRefusal("the in-process server", "2.15.4", "packages/envoy/internal/testnats", "TestX")
+	_, command, found := strings.Cut(refusal, "run: ")
+	if !found {
+		t.Fatalf("the refusal prints no command: %s", refusal)
+	}
+	shell := exec.Command("bash", "-c", "go() { printf '%s\\n' \"$@\"; }\n"+command)
+	shell.Dir = testcheckout.RepositoryRoot(t)
+	out, err := shell.Output()
+	if err != nil {
+		t.Fatalf("%s: %v", command, err)
+	}
+	want := strings.Join([]string{
+		"test", "-buildvcs=false", "-ldflags=-X=" + natsServerModule + "/server.gitCommit=" + value,
+		"-tags", "testhooks", "-count=1", "-run", "^TestX$", "./packages/envoy/internal/testnats",
+	}, "\n") + "\n"
+	if string(out) != want {
+		t.Errorf("%s gives go the arguments\n%swant\n%s", command, out, want)
 	}
 }

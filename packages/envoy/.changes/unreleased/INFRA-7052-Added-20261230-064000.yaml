@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The hub rule lists nats-server 2.15.4 commit `d9b21ea` as a patched build with the fixes
+  `fix-loadlastseq-load-error`, `fix-closed-client-teardown` and `fix-numbered-old-block-get`. The
+  last one is for a get of one message by its number or by a time, and for direct gets that another
+  server passes on; a get of a subject's last message still loads it while writes wait. A census in
+  a hold now accepts this build. The rule holds catch-up and fan-out on it: once they are released,
+  they serve only on a hub that runs a listed build. `testnats.StockHubImage` names the stock
+  `nats:2.15.4-alpine` image for controls.
+time: 2026-12-30T06:40:00Z
+custom:
+  Issue: INFRA-7052

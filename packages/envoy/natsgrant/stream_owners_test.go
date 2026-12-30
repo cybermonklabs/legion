@@ -687,7 +687,7 @@ func requireSubscribeRefused(t *testing.T, role string, conn *natsgo.Conn, refus
 	}
 }
 
-func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *testing.T) {
+func TestTheServerRefusesAPushConsumerAHostAimsAtTheCILane(t *testing.T) {
 	t.Parallel()
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{"host": natsgrant.Host("box-c"), "listener host": natsgrant.ListenerHost("hub-a")})
 	conn, refusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["host"], "host")
@@ -695,28 +695,36 @@ func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *
 	const value = "written-by-host"
 	write(t, "host", conn, "$KV."+bus.InterestBucket+".host", value)
 	write(t, "host", conn, contracts.AgentTopicPrefix+"probe", "published-by-host")
-	hub.subscribe(t, contracts.CITopicPrefix+">")
-	hub.subscribe(t, bus.NotificationTopicPrefix+">")
 	requireSubscribeRefused(t, "host", conn, refusals, laneProbe, hub.admin)
 	other, otherRefusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["listener host"], "listener host")
 	requireSubscribeRefused(t, "listener host", other, otherRefusals, laneProbe, hub.admin)
 
+	const unstored = "example.unstored"
+	hub.subscribe(t, "example.>")
 	consumers := [][2]string{{interests, "probe-lane"}, {bus.Stream, bus.ListenerDurable("box-c")}}
+	config := func(name, deliver string) map[string]any {
+		return map[string]any{"durable_name": name, "deliver_subject": deliver, "deliver_policy": "all", "ack_policy": "none"}
+	}
 	for _, c := range consumers {
-		createConsumer(t, "host", conn, refusals, "_INBOX", c[0], map[string]any{
-			"durable_name": c[1], "deliver_subject": laneProbe, "deliver_policy": "all", "ack_policy": "none",
-		})
+		body, err := json.Marshal(map[string]any{"stream_name": c[0], "config": config(c[1], laneProbe)})
+		require.NoError(t, err)
+		made := callStream(t, "host", conn, refusals, "_INBOX.lane-"+c[1], "$JS.API.CONSUMER.CREATE."+c[0]+"."+c[1], body)
+		require.NotNil(t, made.failed, "host: the server %s the create of %s on %s delivering on %s", made, c[1], c[0], laneProbe)
+		require.ErrorContains(t, made.failed, "consumer deliver subject forms a cycle")
+		_, err = hub.js.ConsumerInfo(c[0], c[1])
+		require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "%s's refused consumer %s", c[0], c[1])
+		createConsumer(t, "host", conn, refusals, "_INBOX", c[0], config(c[1], unstored))
 	}
 	for _, c := range consumers {
 		info, err := hub.js.ConsumerInfo(c[0], c[1])
 		require.NoError(t, err)
-		require.False(t, info.PushBound, "%s's consumer %s is bound to a subscriber of %s", c[0], c[1], laneProbe)
+		require.False(t, info.PushBound, "%s's consumer %s is bound to a subscriber of %s", c[0], c[1], unstored)
 	}
 	const sentinel = "sentinel-of-the-administrator"
 	write(t, "the administrator", hub.admin, laneProbe, sentinel)
 	held := awaitLaneBody(t, hub.js, sentinel)
 	for _, msg := range held {
-		require.NotContains(t, []string{value, "published-by-host"}, string(msg.Data), "the CI events stream stores a delivery no exact subscriber drew")
+		require.NotContains(t, []string{value, "published-by-host"}, string(msg.Data), "the CI events stream stores a host's message")
 	}
 	for _, c := range consumers {
 		info, err := hub.js.ConsumerInfo(c[0], c[1])
@@ -726,9 +734,8 @@ func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *
 
 	notifications, err := hub.js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
-	lane := hub.subscribe(t, laneProbe)
-	received(t, "the deliveries on "+laneProbe+" once the administrator subscribes it", lane, 1+int(notifications.State.Msgs))
-	awaitLaneBody(t, hub.js, value)
+	drawn := hub.subscribe(t, unstored)
+	received(t, "control: the deliveries on "+unstored+" once the administrator subscribes it", drawn, 1+int(notifications.State.Msgs))
 }
 
 func TestEveryGrantIsRefusedAnExactSubscriptionToTheCILane(t *testing.T) {

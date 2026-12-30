@@ -1141,7 +1141,9 @@ requires, or the module version its `replace` names (a `replace` by a directory 
 with `-server`, that stock release. It reads the copy's base release from `VERSION` in its
 `server/const.go` and applies one hook set of `internal/testnats/testdata/hooked/v<base>/`: the
 stock set at the directory's top, or a ported set in a subdirectory named for the change it ports
-(`v2.15.4/loadlastseq-fix/`). A set whose `server.patch` hooks `lastSeqLocked` fits only a copy
+(`v2.15.4/loadlastseq-fix/` for the linked cut, and `v2.15.4/loadlastseq-fix-reversed/` for that
+cut without the fix, since the cut's other changes move code that the stock set hooks). A set
+whose `server.patch` hooks `lastSeqLocked` fits only a copy
 whose `lastSeqLocked` is, byte for byte, the one its `zz_measure_write.go` holds between
 `/*lastSeqLocked` and `lastSeqLocked*/`, and any set fits only a copy its `server.patch` applies to
 with `--fuzz=0`; a copy that no set fits, or two do, is refused, and none runs unhooked. To the

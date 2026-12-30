@@ -346,6 +346,7 @@ exports_files(
     ["nats-server-stamp.sh"],
     visibility = [
         "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
         "//tests/models:__pkg__",
     ],
 )

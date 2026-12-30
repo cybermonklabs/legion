@@ -2,6 +2,7 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
 load("@tar.bzl", "tar")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/images:defs.bzl", "built_image_loader")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 alias(
@@ -22,11 +23,20 @@ oci_image(
     name = "nats-hub",
     base = "@ci_nats_2_15_4_alpine",
     labels = {
-        "org.opencontainers.image.revision": "9e6ca93e0c1fda645ad6b505e5068b42be14bd2c",
+        "org.opencontainers.image.revision": "d9b21eaef3d9a91d84e26b7da38fe04c3f8a2b79",
         "org.opencontainers.image.source": "https://github.com/sjawhar/nats-server",
         "org.opencontainers.image.version": "2.15.4",
     },
     tars = [":server_layer"],
+    visibility = [
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+    ],
+)
+
+built_image_loader(
+    name = "nats_hub_image",
+    image = ":nats-hub",
+    visibility = ["//packages/envoy/internal/testnats:__pkg__"],
 )
 
 platform(
@@ -74,14 +84,17 @@ tool_harness_test(
     ],
     data = [
         "nats_hub_image_test.py",
+        ":index",
         ":nats-hub",
         ":nats_hub_go_modules",
         "//bazel/go:nats_server_stamp.bzl",
+        "//packages/envoy/internal/testnats:nats.go",
         "@ci_nats_2_15_4_alpine",
     ],
     env = {
         "NATS_HUB_BASE": "$(rlocationpath @ci_nats_2_15_4_alpine)",
         "NATS_HUB_IMAGE": "$(rlocationpath :nats-hub)",
+        "NATS_HUB_INDEX": "$(rlocationpath :index)",
     },
     tags = ["block-network"],
     tools = ["go_sdk"],

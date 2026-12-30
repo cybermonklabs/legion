@@ -16,8 +16,8 @@ type HubBuild struct {
 	GitCommit string
 }
 
-// A HubBuildMark names the fixes, its members, that one patched build carries beyond the
-// LoadLastSeq fix, such as fix-closed-client-teardown.
+// A HubBuildMark names the fixes, its members, that one patched build carries, such as
+// fix-closed-client-teardown.
 type HubBuildMark struct {
 	Build   HubBuild
 	Members []string
@@ -26,7 +26,7 @@ type HubBuildMark struct {
 // A HubRule is which hub builds carry the fix of nats-server's LoadLastSeq fault, which answers
 // "not found" for a block it cannot read, so a write that expects an empty subject can be stored
 // over a live one (https://github.com/nats-io/nats-server/issues/9072), and, through its Marks,
-// which other fixes each patched build carries.
+// which fixes each patched build carries.
 type HubRule struct {
 	// Minimum is the first NATS release that carries the fix, "" for none: a build of that
 	// version or a later one by semver passes, a prerelease counting as before its release.
@@ -68,7 +68,14 @@ func (s Service) Known() bool {
 // hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not
 // check a service (SetFor), HubRefusal passes every hub of that service and reads nothing. A test
 // of this package holds it to Invalid.
-var hubRule = HubRule{}
+var hubRule = HubRule{
+	Patched: []HubBuild{{Version: "2.15.4", GitCommit: "d9b21ea"}},
+	Marks: []HubBuildMark{{
+		Build:   HubBuild{Version: "2.15.4", GitCommit: "d9b21ea"},
+		Members: []string{"fix-loadlastseq-load-error", "fix-closed-client-teardown", "fix-numbered-old-block-get"},
+	}},
+	Hold: []Service{ServiceCatchUp, ServiceFanOut},
+}
 
 // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
 // ErrHubUnread for a build it could not read: no INFO of the connection's server, or no server

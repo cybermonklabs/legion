@@ -69,12 +69,21 @@ type Hub struct {
 	URLs, Monitors []string
 	// Members are the nats-server processes.
 	Members   []*cmdtest.Process
-	binaries  Binaries
+	places    []place
+	ended     []endedMember
+	config    Config
 	dir, keys string
 	adminSeed string
 	callout   *cmdtest.Process
 	http      *http.Client
 	ctx       context.Context
+}
+
+type place struct{ dir, client, route, monitor string }
+
+type endedMember struct {
+	name    string
+	process *cmdtest.Process
 }
 
 // ErrCalloutRuns is a calloutd's start refused while another calloutd of the hub still runs.
@@ -85,7 +94,7 @@ var ErrCalloutRuns = errors.New("a calloutd of this hub still runs")
 // members again on fresh ports.
 func Start(t testing.TB, config Config) *Hub {
 	t.Helper()
-	h := &Hub{binaries: config.Binaries, dir: directory(t), adminSeed: config.AdminSeed, ctx: testwait.Context(t)}
+	h := &Hub{config: config, dir: directory(t), adminSeed: config.AdminSeed, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
 	h.keys = filepath.Join(h.dir, "keys")
@@ -99,13 +108,17 @@ func Start(t testing.TB, config Config) *Hub {
 		if !t.Failed() {
 			return
 		}
+		members := slices.Clone(h.ended)
 		for i, p := range h.Members {
-			output := p.Output.String()
-			KeepOutput(t, fmt.Sprintf("n%d.log", i+1), []byte(output))
-			t.Logf("member n%d's last lines (Bazel keeps the whole output with the test's undeclared outputs):\n%s", i+1, LastLines(output, 20))
+			members = append(members, endedMember{fmt.Sprintf("n%d", i+1), p})
+		}
+		for _, member := range members {
+			output := member.process.Output.String()
+			KeepOutput(t, member.name+".log", []byte(output))
+			t.Logf("member %s's last lines (Bazel keeps the whole output with the test's undeclared outputs):\n%s", member.name, LastLines(output, 20))
 		}
 	})
-	h.startMembers(t, config)
+	h.startMembers(t)
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", h.metaLeader)
 	h.awaitCluster(t)
 	return h
@@ -172,14 +185,14 @@ func size(dir string) (total int64) {
 	return total
 }
 
-func (h *Hub) startMembers(t testing.TB, config Config) {
+func (h *Hub) startMembers(t testing.TB) {
 	t.Helper()
 	err := testport.RetryAddressInUse(func() error {
 		host, ports, err := testport.LoopbackPorts(9)
 		if err != nil {
 			return err
 		}
-		h.launch(t, config, host, ports)
+		h.launch(t, host, ports)
 		var failure error
 		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
 			ready := 0
@@ -214,21 +227,36 @@ func (h *Hub) startMembers(t testing.TB, config Config) {
 	}
 }
 
-func (h *Hub) launch(t testing.TB, config Config, host string, ports []int) {
+func (h *Hub) launch(t testing.TB, host string, ports []int) {
 	t.Helper()
-	h.URLs, h.Monitors, h.Members = nil, nil, nil
+	h.URLs, h.Monitors, h.Members, h.places = nil, nil, nil, nil
 	address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
-	var routes []string
-	for i := range 3 {
-		routes = append(routes, strconv.Quote("nats-route://"+address(ports[3*i+1])))
-	}
 	attempt := filepath.Join(h.dir, rand.Text())
 	for i := range 3 {
-		dir := filepath.Join(attempt, fmt.Sprintf("n%d", i+1))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		at := place{
+			dir: filepath.Join(attempt, fmt.Sprintf("n%d", i+1)), client: address(ports[3*i]),
+			route: address(ports[3*i+1]), monitor: address(ports[3*i+2]),
+		}
+		if err := os.MkdirAll(at.dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		conf := fmt.Sprintf(`server_name: "n%d"
+		h.places = append(h.places, at)
+		h.URLs = append(h.URLs, "nats://"+at.client)
+		h.Monitors = append(h.Monitors, "http://"+at.monitor)
+	}
+	for i := range h.places {
+		h.Members = append(h.Members, h.startMember(t, i, h.config.Authorization))
+	}
+}
+
+func (h *Hub) startMember(t testing.TB, i int, authorization string) *cmdtest.Process {
+	t.Helper()
+	var routes []string
+	for _, peer := range h.places {
+		routes = append(routes, strconv.Quote("nats-route://"+peer.route))
+	}
+	at := h.places[i]
+	conf := fmt.Sprintf(`server_name: "n%d"
 listen: %q
 http: %q
 jetstream { store_dir: %q, max_file_store: %d }
@@ -238,19 +266,33 @@ cluster {
   no_advertise: true
   routes: [ %s ]
 }
-%s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-			int64(cmp.Or(config.FileStore, testnats.LargeFileStoreLimit)), config.Name, address(ports[3*i+1]), strings.Join(routes, ", "), config.Authorization)
-		path := filepath.Join(dir, "nats.conf")
-		if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		h.URLs = append(h.URLs, "nats://"+address(ports[3*i]))
-		h.Monitors = append(h.Monitors, "http://"+address(ports[3*i+2]))
-		cmd := exec.Command(h.binaries.Server, "-c", path)
-		cmd.Env = cleanEnvironment()
-		t.Logf("$ %s", cmd.String())
-		h.Members = append(h.Members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
+%s`, i+1, at.client, at.monitor, filepath.Join(at.dir, "store"),
+		int64(cmp.Or(h.config.FileStore, testnats.LargeFileStoreLimit)), h.config.Name, at.route, strings.Join(routes, ", "), authorization)
+	path := filepath.Join(at.dir, "nats.conf")
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	cmd := exec.Command(h.config.Server, "-c", path)
+	cmd.Env = cleanEnvironment()
+	t.Logf("$ %s", cmd.String())
+	return cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd)
+}
+
+// Restart ends member i by the lame-duck signal, as a deployed hub's stop does, and starts it again
+// on its store and its ports with another authorization and accounts block. It returns once the
+// JetStream meta leader holds every member current, which can be before the member's copies of the
+// streams are.
+func (h *Hub) Restart(t testing.TB, i int, authorization string) {
+	t.Helper()
+	old := h.Members[i]
+	if err := old.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
+		t.Fatalf("send member n%d the lame-duck signal: %v", i+1, err)
+	}
+	old.WaitExit(t, "the lame-duck signal")
+	h.ended = append(h.ended, endedMember{fmt.Sprintf("n%d-ended-%d", i+1, len(h.ended)+1), old})
+	h.Members[i] = h.startMember(t, i, authorization)
+	h.Members[i].WaitForOutput(t, "Server is ready")
+	testwait.Until(t, fmt.Sprintf("one JetStream meta leader holding every member current once n%d is back", i+1), h.metaLeader)
 }
 
 func (h *Hub) metaLeader() (string, bool) {
@@ -300,7 +342,7 @@ func (h *Hub) StartCallout(t testing.TB, args ...string) error {
 			return fmt.Errorf("%w: pid %d", ErrCalloutRuns, h.callout.Cmd.Process.Pid)
 		}
 	}
-	cmd := exec.Command(h.binaries.Calloutd, append([]string{"-keys", h.keys, "-nats", h.URLs[0]}, args...)...)
+	cmd := exec.Command(h.config.Calloutd, append([]string{"-keys", h.keys, "-nats", h.URLs[0]}, args...)...)
 	cmd.Env = cleanEnvironment()
 	t.Logf("$ %s", cmd.String())
 	h.callout = cmdtest.Start(t, "calloutd", cmd)

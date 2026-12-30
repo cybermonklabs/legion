@@ -81,7 +81,7 @@ func runLossCut(t *testing.T, cut lossCut) {
 	if !cut.whole && (lost == 0 || lost > before-2) {
 		t.Fatalf("the stream's last sequence after half the block was cut is %d, want 1 to %d, below the consumer's start %d less 2", lost, before-2, before+1)
 	}
-	reconcile := fmt.Sprintf("JetStream consumer '$G > %s > %s' delivered sequence %d past last stream sequence of %d", Stream, name, before+cut.acked, lost)
+	reconcile := fmt.Sprintf("JetStream consumer '$G > %s > %q' delivered sequence %d past last stream sequence of %d", Stream, name, before+cut.acked, lost)
 	if log := srv.Log(); !strings.Contains(log, reconcile) {
 		var named []string
 		for line := range strings.Lines(log) {

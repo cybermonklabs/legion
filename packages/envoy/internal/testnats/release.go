@@ -116,3 +116,10 @@ func serverAnnounces(t testing.TB, rawURL string) (version, commit string) {
 	}
 	return info.Version, info.GitCommit
 }
+
+// UnstampedRefusal is the message of test, in the package at directory below the repository's root,
+// for a server that announces no git_commit. Its command runs that test with the stamp.
+func UnstampedRefusal(server, version, directory, test string) string {
+	return fmt.Sprintf("%s announces version %s and no git_commit, so the stamp rule did not build it. At the repository's root, run: "+
+		"go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^%s$' ./%s", server, version, test, directory)
+}

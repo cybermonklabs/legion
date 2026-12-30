@@ -2,9 +2,11 @@ package census
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,4 +112,25 @@ func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
 			require.Equal(t, row.want, reason.Code)
 		})
 	}
+}
+
+// A census in a hold reads the listed cut only while its entry has the teardown mark. The same
+// build still passes the check that reads version and commit alone when that mark is left out.
+func TestAHoldReadsTheListedCutByItsTeardownMark(t *testing.T) {
+	const teardown = "fix-closed-client-teardown"
+	cut := natsversion.HubBuild{Version: "2.15.4", GitCommit: "d9b21ea"}
+	reading := fixtureReading(t)
+	for _, varz := range []*Varz{reading.Servers[0].VarzBefore, reading.Servers[0].VarzAfter} {
+		varz.Version, varz.GitCommit = cut.Version, cut.GitCommit
+	}
+	rule := natsversion.CurrentHubRule()
+	require.True(t, rule.Carries(cut, teardown))
+	require.Nil(t, evaluate(reading, nil, nil, &rule))
+	for i := range rule.Marks {
+		rule.Marks[i].Members = slices.DeleteFunc(rule.Marks[i].Members, func(member string) bool { return member == teardown })
+	}
+	require.True(t, rule.Passes(cut))
+	reason := evaluate(reading, nil, nil, &rule)
+	require.NotNil(t, reason)
+	require.Equal(t, ReasonServerBuild, reason.Code)
 }

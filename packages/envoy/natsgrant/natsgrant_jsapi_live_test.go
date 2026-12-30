@@ -327,20 +327,22 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 
 	for i, delivery := range []struct {
 		target, payload string
+		stored          bool
 		subscribed      bool
 		state           func() string
 		want            string
 	}{
 		{target: "$JS.API.STREAM.DELETE.SCRATCH_DELETE", state: func() string { return streamState("SCRATCH_DELETE") }, want: kept},
-		{target: "scratch.scratch_capture.m", payload: "captured", state: func() string { return streamState("SCRATCH_CAPTURE") }, want: kept},
+		{target: "scratch.unsubscribed", payload: "to no subscriber", state: func() string { return fmt.Sprintf("%d received", received.Load()) }, want: "0 received"},
+		{target: "scratch.scratch_capture.m", stored: true, payload: "captured", state: func() string { return streamState("SCRATCH_CAPTURE") }, want: kept},
 		{target: "$JS.API.STREAM.DELETE.SCRATCH_DELETE_SUB", subscribed: true, state: func() string { return streamState("SCRATCH_DELETE_SUB") }, want: kept},
 		{target: "$JS.API.STREAM.PURGE.SCRATCH_PURGE", payload: "{}", subscribed: true, state: func() string { return streamState("SCRATCH_PURGE") }, want: kept},
 		{target: "$JS.API.STREAM.UPDATE.SCRATCH_UPDATE", payload: string(updateBody), subscribed: true, state: func() string { return streamState("SCRATCH_UPDATE") }, want: kept},
 		{target: "$JS.API.STREAM.DELETE.KV_scratch_kv_delete", subscribed: true, state: func() string { return streamState("KV_scratch_kv_delete") }, want: keptEmpty},
-		{target: "$KV.scratch_kv_write.k1", payload: "written by the edge", subscribed: true, state: func() string {
+		{target: "$KV.scratch_kv_write.k1", stored: true, payload: "written by the edge", subscribed: true, state: func() string {
 			return keyState(written, "k1") + "; " + streamState("KV_scratch_kv_write")
-		}, want: "no entry; kept, 1 messages, max_msgs -1"},
-		{target: "scratch.scratch_capture_sub.m", payload: "captured", subscribed: true, state: func() string { return streamState("SCRATCH_CAPTURE_SUB") }, want: "kept, 2 messages, max_msgs -1"},
+		}, want: "no entry; " + keptEmpty},
+		{target: "scratch.scratch_capture_sub.m", stored: true, payload: "captured", subscribed: true, state: func() string { return streamState("SCRATCH_CAPTURE_SUB") }, want: kept},
 		{target: "scratch.subscribed", payload: "to a subscriber", subscribed: true, state: func() string { return fmt.Sprintf("%d received", received.Load()) }, want: "1 received"},
 	} {
 		t.Run(delivery.target, func(t *testing.T) {
@@ -365,8 +367,17 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 			require.NoError(t, err, "the edge stores the message on its own agent subject")
 			name := fmt.Sprintf("edge-api-%d", i)
 			_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: own, DeliverSubject: delivery.target, AckPolicy: natsgo.AckNonePolicy}, natsgo.Context(ctx))
-			if strings.HasPrefix(delivery.target, "$JS.API.") {
-				require.ErrorContains(t, err, "invalid push consumer deliver subject", "the edge's push consumer delivering on %s", delivery.target)
+			refusal := ""
+			switch {
+			case strings.HasPrefix(delivery.target, "$JS.API."):
+				refusal = "invalid push consumer deliver subject"
+			case delivery.stored:
+				refusal = "consumer deliver subject forms a cycle"
+			}
+			if refusal != "" {
+				require.ErrorContains(t, err, refusal, "the edge's push consumer delivering on %s", delivery.target)
+				_, err = admin.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
+				require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "the refused push consumer delivering on %s", delivery.target)
 				require.Equal(t, delivery.want, delivery.state(), "%s after the refused create", delivery.target)
 				return
 			}

@@ -244,9 +244,10 @@ _LAYOUTLIVE_PARTS = {
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
-        "TestARefusedPlacementLetsAPushConsumerLand",
+        "TestARefusedImportLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",
         "TestNoPushConsumerReachesAnotherAccount",
+        "TestTheServerRefusesAPushConsumerAimedAtAStoreBesideIt",
     ],
     "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
 }

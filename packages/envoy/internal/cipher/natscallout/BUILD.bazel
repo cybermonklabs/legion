@@ -935,7 +935,7 @@ go_srcs(
 # keep
 oci_file(
     name = "hub_image_nats_server",
-    image = "@ci_nats_hub",
+    image = "//bazel/images/nats-hub",
     path = "/usr/local/bin/nats-server",
 )
 

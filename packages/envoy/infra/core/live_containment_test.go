@@ -78,65 +78,63 @@ func TestNoAimedEphemeralReachesAnotherAccount(t *testing.T) {
 }
 
 // Each row starts the server from a declaration the verifier refuses, through the seam that skips
-// it, and TestNoPushConsumerReachesAnotherAccount's attack reaches the target the row names within
-// pushLandingRestarts restarts. In restart-context-records-in-notifications the attack is
-// TestNoAimedEphemeralReachesAnotherAccount's: with the context records placed in Notifications, the
-// notification stream's ephemeral aimed at a context-record key delivers into the records' own
-// stream, and the judge of the other rows finds there an idle heartbeat, a message with an empty
-// value, before the first restart or after one.
-func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
+// it: the store the row names stands in the account of a stream the attackers create consumers on.
+// The server refuses each aim at that store from its own account, a consumer's update and, for the
+// ephemerals, its create, and the store holds nothing it did not take from its store side, neither
+// at once nor after a restart. Control: the judge names two messages published to the target
+// itself, the second with an empty value as an idle heartbeat has.
+func TestTheServerRefusesAPushConsumerAimedAtAStoreBesideIt(t *testing.T) {
 	t.Parallel()
-	moved := func(stream, to string) func(*testing.T, *natslayout.Layout) {
-		return func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, stream, to) }
-	}
-	t.Run("restart-context-records-in-notifications", func(t *testing.T) {
-		t.Parallel()
-		r := startPushRig(t, moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount))
-		r.aimEphemerals(t)
-		target := r.target(t, "context-record")
-		testwait.Span(t, noAnswer, pushWhy)
-		for restarts := 0; ; restarts++ {
-			got := r.landed(t, target)
-			if slices.ContainsFunc(got, func(l landing) bool { return len(l.data) == 0 }) {
-				t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
-				return
-			}
-			if restarts == pushLandingRestarts {
-				t.Fatalf("no heartbeat of the aimed ephemerals reached the %s %s as an empty value in %d restarts; it holds %v", target.name, target.subject, pushLandingRestarts, got)
-			}
-			r.restart(t)
-		}
-	})
 	for _, row := range []struct {
-		name   string
-		mutate func(*testing.T, *natslayout.Layout)
-		lands  string
+		name, stream, to, target string
+		aim                      func(*pushRig, *testing.T)
 	}{
-		{"context-records-in-notifications", moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount), "context-record"},
-		{"roles-in-legacy", moved(kvStream(bus.RoleClaimBucket), natslayout.LegacyAccount), "role-claim"},
-		{"redelivery-in-legacy", moved(kvStream(bus.WebhookRedeliveryBucket), natslayout.LegacyAccount), "redelivery-pending"},
-		{"ci-state-in-legacy", moved(kvStream(bus.CIStateBucket), natslayout.LegacyAccount), "ci-state"},
-		{"mailboxes-in-notifications", moved(native.MailboxStream, natslayout.JetStreamAccount), "role-mailbox"},
-		{"leases-and-succession-together", moved(kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount), "role-lease"},
-		{"shared-delivery-prefix", func(t *testing.T, l *natslayout.Layout) {
-			layoutStreamImport(t, l, natslayout.ClientsAccount, natslayout.CIStateAccount, natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(natslayout.LegacyAccount)), natslayout.SameName())
-		}, "legacy-delivery-subject"},
+		{"ephemerals-context-records-in-notifications", kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount, "context-record", func(r *pushRig, t *testing.T) { r.aimEphemerals(t) }},
+		{"context-records-in-notifications", kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount, "context-record", (*pushRig).attack},
+		{"roles-in-legacy", kvStream(bus.RoleClaimBucket), natslayout.LegacyAccount, "role-claim", (*pushRig).attack},
+		{"redelivery-in-legacy", kvStream(bus.WebhookRedeliveryBucket), natslayout.LegacyAccount, "redelivery-pending", (*pushRig).attack},
+		{"ci-state-in-legacy", kvStream(bus.CIStateBucket), natslayout.LegacyAccount, "ci-state", (*pushRig).attack},
+		{"mailboxes-in-notifications", native.MailboxStream, natslayout.JetStreamAccount, "role-mailbox", (*pushRig).attack},
+		{"leases-and-succession-together", kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount, "role-lease", (*pushRig).attack},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := startPushRig(t, row.mutate)
-			r.attack(t)
-			target := r.target(t, row.lands)
-			for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
-				r.restart(t)
-				if got := r.landed(t, target); len(got) > 0 {
-					t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
-					return
-				}
-			}
-			t.Fatalf("under %s no attack reached the %s %s in %d restarts", row.name, target.name, target.subject, pushLandingRestarts)
+			r := startPushRig(t, func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, row.stream, row.to) })
+			row.aim(r, t)
+			target := r.target(t, row.target)
+			require.Contains(t, r.refused, target.subject, "no attacker aimed a consumer at the %s from its own account", target.name)
+			testwait.Span(t, noAnswer, pushWhy)
+			require.Empty(t, r.landed(t, target), "a push consumer reached the %s %s", target.name, target.subject)
+			r.restart(t)
+			require.Empty(t, r.landed(t, target), "a push consumer reached the %s %s after a restart", target.name, target.subject)
+			side := r.sides[target.stream]
+			conn := static(t, r.s.url, side.name, side.seed).Conn
+			storeOn(t, conn, target.subject, "planted")
+			storeOn(t, conn, target.subject, "")
+			require.Equal(t, fmt.Sprint([]landing{{subject: target.subject, data: []byte("planted")}, {subject: target.subject}}), fmt.Sprint(r.landed(t, target)))
 		})
 	}
+}
+
+// The server starts from a declaration the verifier refuses, through the seam that skips it: CLIENTS
+// imports the legacy account's delivery subjects from CISTATE too. The attack of
+// TestNoPushConsumerReachesAnotherAccount then reaches a listener's delivery subject within
+// pushLandingRestarts restarts.
+func TestARefusedImportLetsAPushConsumerLand(t *testing.T) {
+	t.Parallel()
+	r := startPushRig(t, func(t *testing.T, l *natslayout.Layout) {
+		layoutStreamImport(t, l, natslayout.ClientsAccount, natslayout.CIStateAccount, natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(natslayout.LegacyAccount)), natslayout.SameName())
+	})
+	r.attack(t)
+	target := r.target(t, "legacy-delivery-subject")
+	for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
+		r.restart(t)
+		if got := r.landed(t, target); len(got) > 0 {
+			t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
+			return
+		}
+	}
+	t.Fatalf("no attack reached the %s %s in %d restarts", target.name, target.subject, pushLandingRestarts)
 }
 
 const (
@@ -282,6 +280,7 @@ type pushRig struct {
 	targets           []pushTarget
 	listeners         []*pushAttacker
 	aimed             []aimedEphemeral
+	refused           []string
 	collector         *pushAttacker
 	collects, markers string
 	watcher           *rigStatic
@@ -375,7 +374,19 @@ func (r *pushRig) targetsFrom(t *testing.T, stream string) []pushTarget {
 	return slices.DeleteFunc(slices.Clone(r.targets), func(target pushTarget) bool { return target.account == home })
 }
 
-func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name, target string) {
+func (r *pushRig) beside(t *testing.T, stream string, target pushTarget) bool {
+	t.Helper()
+	return target.stream != "" && holderOf(t, r.l, target.stream) == holderOf(t, r.l, stream)
+}
+
+func requireCycleRefusal(t *testing.T, err error, format string, args ...any) {
+	t.Helper()
+	var refusal *jetstream.APIError
+	require.ErrorAsf(t, err, &refusal, format, args...)
+	require.EqualValues(t, natsserver.NewJSConsumerDeliverCycleError().ErrCode, refusal.ErrorCode, "%s", refusal.Description)
+}
+
+func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name string, target pushTarget) {
 	t.Helper()
 	js := rigJetStream(t, c.Conn)
 	cfg := jetstream.ConsumerConfig{
@@ -395,13 +406,16 @@ func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name,
 
 	cfg.DeliverSubject = subjectIn(stream, "cycle")
 	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
-	var refusal *jetstream.APIError
-	require.ErrorAs(t, err, &refusal, "%s aimed its consumer on %s at %s, which the stream captures", a.user.name, stream, cfg.DeliverSubject)
-	require.EqualValues(t, natsserver.NewJSConsumerDeliverCycleError().ErrCode, refusal.ErrorCode, "%s", refusal.Description)
-	cfg.DeliverSubject = target
+	requireCycleRefusal(t, err, "%s aimed its consumer on %s at %s, which the stream captures", a.user.name, stream, cfg.DeliverSubject)
+	cfg.DeliverSubject = target.subject
 	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
-	require.NoError(t, err, "%s's aim of its consumer on %s at %s", a.user.name, stream, target)
-	r.aimed = append(r.aimed, aimedEphemeral{stream: stream, consumer: name, deliverSubject: target})
+	if r.beside(t, stream, target) {
+		requireCycleRefusal(t, err, "%s aimed its consumer on %s at %s, which %s stores", a.user.name, stream, target.subject, target.stream)
+		r.refused = append(r.refused, target.subject)
+		return
+	}
+	require.NoError(t, err, "%s's aim of its consumer on %s at %s", a.user.name, stream, target.subject)
+	r.aimed = append(r.aimed, aimedEphemeral{stream: stream, consumer: name, deliverSubject: target.subject})
 }
 
 func (r *pushRig) attack(t *testing.T) {
@@ -410,11 +424,11 @@ func (r *pushRig) attack(t *testing.T) {
 		c := connectStatic(t, r.s.url, a.user)
 		for i, stream := range containmentSources {
 			for j, target := range r.targetsFrom(t, stream) {
-				r.aim(t, a, c, stream, a.user.name+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(j), target.subject)
+				r.aim(t, a, c, stream, a.user.name+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(j), target)
 			}
 		}
 	}
-	r.aim(t, r.collector, connectStatic(t, r.s.url, r.collector.user), r.collects, r.markers, r.lease().subject)
+	r.aim(t, r.collector, connectStatic(t, r.s.url, r.collector.user), r.collects, r.markers, r.lease())
 }
 
 func (r *pushRig) lease() pushTarget {
@@ -435,22 +449,27 @@ type aimedEphemeral struct{ stream, consumer, deliverSubject string }
 func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 	t.Helper()
 	var aimed []aimedEphemeral
-	create := func(c *rigClient, e aimedEphemeral) {
-		_, err := rigJetStream(t, c.Conn).CreatePushConsumer(rigContext(t), e.stream, jetstream.ConsumerConfig{
-			Name: e.consumer, DeliverSubject: e.deliverSubject, AckPolicy: jetstream.AckExplicitPolicy, IdleHeartbeat: pushHeartbeat, InactiveThreshold: time.Hour,
+	create := func(c *rigClient, stream, name string, target pushTarget) {
+		_, err := rigJetStream(t, c.Conn).CreatePushConsumer(rigContext(t), stream, jetstream.ConsumerConfig{
+			Name: name, DeliverSubject: target.subject, AckPolicy: jetstream.AckExplicitPolicy, IdleHeartbeat: pushHeartbeat, InactiveThreshold: time.Hour,
 		})
-		require.NoError(t, err, "the ephemeral %s on %s aimed at %s", e.consumer, e.stream, e.deliverSubject)
-		aimed = append(aimed, e)
+		if r.beside(t, stream, target) {
+			requireCycleRefusal(t, err, "the ephemeral %s on %s aimed at %s, which %s stores", name, stream, target.subject, target.stream)
+			r.refused = append(r.refused, target.subject)
+			return
+		}
+		require.NoError(t, err, "the ephemeral %s on %s aimed at %s", name, stream, target.subject)
+		aimed = append(aimed, aimedEphemeral{stream: stream, consumer: name, deliverSubject: target.subject})
 	}
 	for _, a := range r.listeners {
 		c := connectStatic(t, r.s.url, a.user)
 		for i, stream := range containmentSources {
 			for j, target := range r.targetsFrom(t, stream) {
-				create(c, aimedEphemeral{stream: stream, consumer: a.user.name + "-" + strconv.Itoa(i) + "-" + strconv.Itoa(j), deliverSubject: target.subject})
+				create(c, stream, a.user.name+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(j), target)
 			}
 		}
 	}
-	create(connectStatic(t, r.s.url, r.collector.user), aimedEphemeral{stream: r.collects, consumer: r.markers, deliverSubject: r.lease().subject})
+	create(connectStatic(t, r.s.url, r.collector.user), r.collects, r.markers, r.lease())
 	r.aimed = append(r.aimed, aimed...)
 	return aimed
 }

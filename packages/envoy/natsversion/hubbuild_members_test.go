@@ -76,8 +76,16 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 	if !rule.Carries(build, member) {
 		t.Fatal("the decoded mark does not admit its exact listed build")
 	}
-	if len(hubRule.Marks) != 0 {
-		t.Fatal("the compiled hub rule must mark no build")
+	cut := HubBuild{Version: "2.15.4", GitCommit: "d9b21ea"}
+	for _, fix := range []string{member, "fix-loadlastseq-load-error", "fix-numbered-old-block-get"} {
+		if !hubRule.Carries(cut, fix) {
+			t.Errorf("the compiled hub rule %+v does not mark %+v with %s, which this cut carries", hubRule, cut, fix)
+		}
+	}
+	for _, service := range []Service{ServiceCatchUp, ServiceFanOut} {
+		if !hubRule.SetFor(service) {
+			t.Errorf("the compiled hub rule %+v does not hold %s on the listed cut", hubRule, service)
+		}
 	}
 	cloned := rule.clone()
 	cloned.Marks[0].Members[0] = "changed"

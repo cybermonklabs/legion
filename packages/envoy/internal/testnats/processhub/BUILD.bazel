@@ -43,6 +43,8 @@ go_test(
         ":processhub",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],
 )

@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  Envoy's in-process NATS servers, the end-to-end scripts' nats-server and `testnats.HubImage` run
+  the nats-server fork's commit `d9b21eaef3d9` in place of `9e6ca93e0c1f`. It is nats-server 2.15.4
+  with another set of repairs: those of `9e6ca93e0c1f` are not in it. A stream's writes no longer
+  wait until the server has counted all of a consumer's pending messages, found a subject's next
+  message, or loaded one message that a client asks for by its number or by a time. A purge no
+  longer waits for a consumer that counts or searches. With `sync_interval: always`, a machine crash
+  no longer leaves a hole in the middle of a replicated stream, and a stream's leader puts messages
+  that come within 10 ms into one log entry. A server that restarts after a kill reads only the
+  blocks that it cuts back, not the whole stream once more. A write that expects an empty subject is
+  refused where the server cannot read the subject's storage block (nats-io/nats-server#9072);
+  before, the server took the subject as empty. An idle block's cache timer no longer runs in a
+  loop, and a delete that a stopping server refuses is applied after its restart. In some cases a
+  closed connection stayed open for as long as its client read slowly; it now ends within 500 ms.
+  Many log lines quote the values that a client chose. The `accounts` block of the server's file can
+  name the global account `$G`, so another account can use its streams through exports and imports.
+  A push consumer can no longer deliver to a subject that a stream of its account stores. The fault
+  cases run on two builds, this commit and this commit without the repair of #9072, and
+  `forced-order.sh` hooks both.
+time: 2026-12-30T06:30:00Z
+custom:
+  Issue: INFRA-7052

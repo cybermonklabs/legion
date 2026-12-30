@@ -86,8 +86,8 @@ func fakeHub(t *testing.T, builds ...natsversion.HubBuild) (address string, serv
 	}
 }
 
-// listed is the patched build the rule of a gate in these tests lists: the hub's own rule is unset
-// until a fixed build ships, so a test sets its own.
+// listed is the patched build the rule of a gate in these tests lists. Each test gives its gate a
+// rule of its own, so the builds the hub's own rule lists change no result here.
 var listed = natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}
 
 // servingAcrossAReconnect is what serving answers on a connection to a fake hub whose first server
@@ -385,7 +385,7 @@ func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 	build, _, err := connectedHubBuild(testwait.Context(t), direct)
 	require.NoError(t, err)
 	if build.GitCommit == "" {
-		t.Fatalf("the in-process nats-server %s names no git_commit, so the stamp rule did not build this test: under go, run go test with the flags packages/envoy/scripts/nats-server-stamp.sh prints", build.Version)
+		t.Fatal(testnats.UnstampedRefusal("the in-process nats-server", build.Version, "packages/envoy/internal/bus", t.Name()))
 	}
 	rule := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}, Patched: []natsversion.HubBuild{build}}
 	require.NoError(t, newHubGateForTest(natsversion.ServiceFanOut, rule, func() *nats.Conn { return direct }).Serving(testwait.Context(t)),

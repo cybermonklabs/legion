@@ -17,7 +17,7 @@ hold the stamp and each server's announced commit to this record. A move to a re
 adds that release's row, from the tag and not from the stamp, and the earlier rows stay.
 """
 
-NATS_SERVER_GIT_COMMIT = "9e6ca93"
+NATS_SERVER_GIT_COMMIT = "d9b21ea"
 
 NATS_SERVER_RELEASE_COMMITS = {
     "v2.15.4": "0045630c9d65e23d6173642b071d4c5d78d0de87",

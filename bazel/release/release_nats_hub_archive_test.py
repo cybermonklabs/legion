@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Run the release archive step on a read-only OCI layout, then extract in header order.
+"""Run the release job's steps up to its archive on a read-only OCI layout, then extract in header
+order. An index that the image's own test refuses, one that testnats.HubImage does not name among
+them, leaves no archive and no digest to publish.
 
 Run with GNU tar, jq, Python 3.12 and PyYAML as a non-root user. Pass a downloaded nats-hub.oci.tar
 as the optional argument to use that release's layout instead of the small fixture.
@@ -50,7 +52,9 @@ def main():
         parser.error("run as a non-root user so unwritable directory modes cause extraction to fail")
     workflow = Path(__file__).absolute().parents[2] / ".github/workflows/release.yaml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["nats_hub_build"]["steps"]
-    [archive_step] = [step["run"] for step in steps if step.get("id") == "archive"]
+    commands = [step for step in steps if "run" in step]
+    [archived] = [at for at, step in enumerate(commands) if step.get("id") == "archive"]
+    script = "\n".join(f"( {step['run']}\n)" for step in commands[: archived + 1])
 
     with TemporaryDirectory(prefix="release-nats-hub.", dir=os.environ.get("TEST_TMPDIR")) as directory:
         work = Path(directory)
@@ -59,9 +63,10 @@ def main():
         expected = contents(layout)
         digest = json.loads((layout / "index.json").read_text())["manifests"][0]["digest"]
         bazel = work / "bazel"
-        # Supply the fixture as Bazel's output; run the workflow's actual archive step.
+        # Supply the fixture as Bazel's output; run the workflow's actual steps.
         bazel.write_text('''#!/bin/bash
 case "$1" in
+  test) [[ " $* " = *' //bazel/images/nats-hub:nats_hub_image_test '* ]] && exit "$IMAGE_TEST_EXIT" ;;
   build) ;;
   info) printf '%s\\n' "$RUNNER_TEMP" ;;
   cquery) echo layout ;;
@@ -69,20 +74,24 @@ case "$1" in
 esac
 ''')
         bazel.chmod(0o755)
-        github_output = work / "output"
-        subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", archive_step],
-            check=True,
-            env={
+        github_output, archive = work / "output", work / "nats-hub.oci.tar"
+
+        def job(image_test_exit):
+            env = {
                 **os.environ,
                 "PATH": f"{work}:{os.environ['PATH']}",
                 "RUNNER_TEMP": directory,
                 "GITHUB_OUTPUT": str(github_output),
-            },
-        )
+                "IMAGE_TEST_EXIT": str(image_test_exit),
+            }
+            return subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env).returncode
+
+        assert job(image_test_exit=3) == 3, "the job went on past the image's failed test"
+        assert not archive.exists() and not github_output.exists(), "a refused index was handed on for publication"
+        assert job(image_test_exit=0) == 0
         extracted = work / "extracted"
         extracted.mkdir()
-        with tarfile.open(work / "nats-hub.oci.tar") as packed:
+        with tarfile.open(archive) as packed:
             # Like skopeo, leave the extraction root writable but apply subdirectory modes immediately.
             for member in packed:
                 if member.isdir() and Path(member.name) == Path("."):

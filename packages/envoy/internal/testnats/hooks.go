@@ -38,7 +38,8 @@ const (
 	// LastSeqCheck and LastSeqRead are a read of a subject's last sequence that has loaded one
 	// block's per-subject state, with the store's read lock and the block's lock held:
 	// LastSeqCheck the read of a publish's expected-last-subject-sequence check
-	// (fileStore.LoadLastSeq, which drops the read's error and answers "no message"), LastSeqRead
+	// (fileStore.LoadLastSeq, which returns the read's error on a server with the fix of
+	// nats-io/nats-server#9072, and answers "no message" on one without it), LastSeqRead
 	// the read of a message get by subject (LoadLastMsg, which returns it). Event.Subject is the
 	// subject read, Event.Stream its stream, Event.Path the block's file, Event.Seq the block's
 	// index and Event.Err the load's error. Hooks.Fail fails one such load.
@@ -48,13 +49,12 @@ const (
 
 var missing = map[string]map[Point]string{
 	"2.10.29": {
-		WritePreRename:               "it writes a consumer's o.dat in place, with no temporary file and no rename",
-		Point("msgget.timeSelected"): "its message get takes no start_time, so no sequence is selected by time",
-		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
-		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
-		VoteRequest:                  "its Raft vote is not hooked: the one row that holds it runs only where the info of a consumer no member has applied answers not found (forcedorder.InfoFindsAnUnappliedConsumer is false), and this version's answers it with the assignment's config",
-		LastSeqCheck:                 lastSeqNotHooked,
-		LastSeqRead:                  lastSeqNotHooked,
+		WritePreRename: "it writes a consumer's o.dat in place, with no temporary file and no rename",
+		DedupeReset:    "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
+		DedupePurged:   "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
+		VoteRequest:    "its Raft vote is not hooked: the one row that holds it runs only where the info of a consumer no member has applied answers not found (forcedorder.InfoFindsAnUnappliedConsumer is false), and this version's answers it with the assignment's config",
+		LastSeqCheck:   lastSeqNotHooked,
+		LastSeqRead:    lastSeqNotHooked,
 	},
 	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
