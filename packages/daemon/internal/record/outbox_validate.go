@@ -538,12 +538,18 @@ func validateNotice(issue string, value Notice) error {
 	if value.ChildArchitectFailure != nil && (value.Kind != "worker-died" || value.Role != claim.RoleArchitect) {
 		return fmt.Errorf("only an architect's worker-died notice can identify a child architect failure")
 	}
+	if err := namedClaim(value.Claim, issue); err != nil {
+		return err
+	}
+	if value.Kind == "worker-died" && value.Claim != "" {
+		_, agent, _ := value.Claim.Cut()
+		if agent == claim.Agent(claim.RoleArchitect) {
+			return fmt.Errorf("a worker-died notice can name a separate architect worker, but names the issue's own architect")
+		}
+	}
 	if value.Kind == RefreshHeldNotice {
 		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
 			return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
 		}
 	} else if value.HeldSince != nil {
 		return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)

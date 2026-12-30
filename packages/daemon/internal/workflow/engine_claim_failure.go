@@ -23,6 +23,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	if fact.Role == claim.RoleArchitect && fact.Claim != "" {
+		// The task launch reports a named architect worker's failure to its owner.
+		return intake.Result{}, nil
+	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
 		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err

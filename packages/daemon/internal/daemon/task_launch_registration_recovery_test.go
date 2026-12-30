@@ -490,7 +490,7 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 	if err := json.Unmarshal(payload, &notice); err != nil {
 		t.Fatal(err)
 	}
-	if notice.Role != claim.RoleArchitect || notice.ChildArchitectFailure != nil ||
+	if notice.Role != claim.RoleArchitect || notice.Claim != failed.Token || notice.ChildArchitectFailure != nil ||
 		notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseNeverRegistered) ||
 		!strings.Contains(notice.Reason, task) || !strings.Contains(notice.Reason, attempt.ID) {
 		t.Fatalf("wanted an ordinary failure notice for the exact outside task, got %+v", notice)

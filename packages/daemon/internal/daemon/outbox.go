@@ -3341,8 +3341,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			} else if retry, err := r.failedChildArchitectStart(held, *payload.RetryFailedLaunch); err != nil || !retry {
 				return err
 			}
-		}
-		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
+		} else if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRun, machine, found, token)
@@ -3702,9 +3701,20 @@ func childArchitectRetryOwesProcess(held supervise.Claim, row int64, generation 
 
 // An ordinary start can still owe delivery when the architect's failure is recovered.
 func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue record.Issue, start record.SuperviseRequest, held supervise.Claim) (bool, error) {
-	newerStart := held.LastStartRow > row && held.Locator == nil &&
-		(held.State == supervise.StateQueued || held.State == supervise.StateLaunching)
-	if held.Tree != issue.Tree || (held.State != supervise.StateFailed && !newerStart) {
+	if held.Tree != issue.Tree {
+		return false, nil
+	}
+	recovering := held.State == supervise.StateFailed
+	if !recovering && held.LastStartRow > row && childArchitectRetryOwesProcess(held, held.LastStartRow, issue.Generation) {
+		queued, err := store.ReadOnly(ctx, r.pool, "read the child architect's newer retry", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return queuedChildArchitectRetry(ctx, tx, r.records, issue, held)
+		})
+		if err != nil {
+			return true, err
+		}
+		recovering = queued
+	}
+	if !recovering {
 		return false, nil
 	}
 	if !record.WantsChildArchitect(issue) || held.StopHolds() {

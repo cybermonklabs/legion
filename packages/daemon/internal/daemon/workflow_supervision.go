@@ -64,15 +64,19 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 }
 
+func ownChildArchitect(c supervise.Claim) bool {
+	return c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) && intake.NamedClaim(c) == ""
+}
+
 func failedChildArchitect(c supervise.Claim, state supervise.ClaimState) bool {
-	return state == supervise.StateFailed && c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree)
+	return state == supervise.StateFailed && ownChildArchitect(c)
 }
 
 func (w *workflowRuntime) ownsChildArchitectTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if failedChildArchitect(c, state) {
 		return true, nil
 	}
-	if state != supervise.StateReady || c.Role != claim.RoleArchitect || claim.IsTreeRoot(c.Issue, c.Tree) ||
+	if state != supervise.StateReady || !ownChildArchitect(c) ||
 		c.NativeTaskStartBinding != "" || (c.Pending != nil && c.Pending.TaskLaunch != nil) {
 		return false, nil
 	}

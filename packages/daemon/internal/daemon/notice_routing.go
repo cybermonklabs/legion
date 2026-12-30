@@ -143,7 +143,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		if payload.ChildArchitectFailure != nil ||
-			payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && payload.Claim == "" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, payload.ChildArchitectFailure); err != nil {
 				return err
 			}
@@ -356,7 +356,8 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
-	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+	fromParent := notice.Claim == "" && record.NoticeStartsAtParent(notice.Kind, notice.Role)
+	return record.OwningArchitect(project, tree, issue, fromParent, runs)
 }
 
 func activeNoticeArchitect(tree map[string]record.Issue, runs func(claim.Token) bool) func(claim.Token) bool {

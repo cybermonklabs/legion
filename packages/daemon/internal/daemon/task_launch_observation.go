@@ -74,6 +74,9 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
 		},
 	}
+	if c.Role == claim.RoleArchitect {
+		notice.Claim = fact.Claim
+	}
 	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
 	if err != nil {
 		return err
