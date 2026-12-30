@@ -17,8 +17,7 @@ const (
 	biomeLabel     = "//.github/scripts:check_biome_tree"
 	biomeLiveLabel = "//scripts/conflicts:lint"
 	textcheckLabel = "//packages/daemon/internal/textcheck:textcheck_test"
-	// bazel/bun/defs.bzl's BIOME_OUTPUT_TAG, written out so that a change on either side fails.
-	biomeTag = "biome-output"
+	biomeTag       = "biome-output"
 )
 
 var biomeTags = []string{biomeTag}

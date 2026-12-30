@@ -55,8 +55,6 @@ load("//bazel/go:services.bzl", "SERVICES", "service_data")
 load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
-# The tag of a step whose log is Biome's console report. packages/envoy/cmd/merge-bot-check reads
-# the failed log of a target with this tag as one record per diagnostic (biomeOutputTag there).
 BIOME_OUTPUT_TAG = "biome-output"
 
 _PINS = [
