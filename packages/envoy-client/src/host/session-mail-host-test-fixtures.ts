@@ -223,7 +223,7 @@ export class ReplyRoute {
   async during(run: () => Promise<void>): Promise<void> {
     const otherFetch = globalThis.fetch;
     globalThis.fetch = Object.assign(
-      keyedLayer((input: RequestInfo | URL, init?: RequestInit) =>
+      keyedLayer((input: string | URL | Request, init?: RequestInit) =>
         this.#answer(new Request(input, init))
       ),
       { preconnect: otherFetch.preconnect }
