@@ -97,12 +97,13 @@ class Reach:
     """What a stage can get at. `modules` gives the names of each module of the project."""
 
     def __init__(
-        self, is_of_project: Callable[[str], bool], modules: Callable[[], Mapping[int, Space]]
+        self, is_of_project: Callable[[str], bool], modules: Callable[..., Mapping[int, Space]]
     ) -> None:
         self._is_of_project, self._modules = is_of_project, modules
         self._files: dict[str, bool] = {}
         self._found: object = None  # what `modules` gave
         self._known: dict[int, Space] = {}  # the same, by the addresses of the names
+        self._came: set[int] = set()  # those from before the stage, or that it imported
         self._by_name: dict[object, Space] = {}
         self._by_tail: dict[str, list[Space]] = {}  # and by the last part of their names
         self._not_heard: list[Space] = []  # and those of them that are C code
@@ -142,6 +143,8 @@ class Reach:
         self.forget()
         if len(self._codes) > _MOST_CODE:
             self._codes.clear()
+        self._find_modules(is_sure=True)
+        self._came = {*self._known}
         tools = sys.monitoring
         self._tool = next((one for one in _TOOLS if tools.get_tool(one) is None), None)
         if self._tool is None:
@@ -187,11 +190,10 @@ class Reach:
         space = frame.f_globals
         if is_own is None:  # code that somebody made of a text, in the module that it is for
             file = space.get("__file__")
-            is_own = isinstance(file, str) and self._is_of_project(file)
-            if file is not None and not is_own:
+            is_own = file is None or (isinstance(file, str) and self._is_of_project(file))
+            if not is_own:
                 return
-            is_own |= space.get("__name__") == "__main__"  # `python -c`
-        self._is_known |= is_own
+        self._is_known = True
         try:
             self._note(code, frame, space)
         except TooMuchError:
@@ -256,8 +258,8 @@ class Reach:
             self._assigned_things.add(address(value))
         return not target.is_local
 
-    def _find_modules(self) -> None:
-        if (found := self._modules()) is self._found:
+    def _find_modules(self, *, is_sure: bool = False) -> None:
+        if (found := self._modules(is_sure=is_sure)) is self._found:
             return
         self._found, self._not_heard = found, list[Space]()
         self._known = {address(space): space for space in found.values()}
@@ -329,6 +331,7 @@ class Reach:
         """The stage imported this module of the project. What the import put there is no change."""
         self._find_modules()
         where = address(space)
+        self._came.add(where)
         for name in [name for name in self._before.names if name[0] == where]:
             del self._before.names[name]
         self._assigned_names = {one for one in self._assigned_names if one[0] != where}
@@ -353,12 +356,15 @@ class Reach:
         if not self._is_known or self._is_too_much:
             return True
         if self._after is None:
+            now = self._modules(is_sure=True).values()
+            if any(address(space) not in self._came for space in now):
+                return True  # somebody put it there without an import
             after = self._after = self._things()
             try:
                 after.follow(self._values)
                 for one in self._asked.values():
                     after.look_at(one.space, all_in(one.space) if one.names is None else one.names)
-            except TooMuchError:
+            except Exception:  # TooMuchError, or a fault here: the stage is none the worse
                 self._is_too_much = True
             self._values.clear()
         return self._is_too_much

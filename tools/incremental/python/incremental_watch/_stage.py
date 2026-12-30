@@ -744,8 +744,9 @@ def _in_a_fork() -> None:
         _hooks.listener = None
         if _held is not None and _notes is not None:
             forked = _Forked(_held)
-            forked.is_here(_fork.number)
+            forked.is_here(_fork.number)  # before Python tells its hooks of anything
             _hooks.listener = forked
+        _kept.is_in_a_fork()
 
 
 def before_stages(root: str, scratch: str) -> None:

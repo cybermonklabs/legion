@@ -38,7 +38,7 @@ class Kept:
     def __init__(self, is_of_project: Callable[[str], bool]) -> None:
         self._is_of_project = is_of_project
         self._modules: dict[int, Space] = {}
-        self._imported = 0
+        self._imported = self._in_place = 0
         self._reach = Reach(self._is_heard_of, self._spaces)
         # Of each library that looked at something: what it held then, or None while it is imported.
         self._libraries: dict[int, tuple[Space, object]] = {}
@@ -70,6 +70,10 @@ class Kept:
     def hears(self) -> None:
         """The stage's own code runs from now on."""
         self._reach.begin()
+
+    def is_in_a_fork(self) -> None:
+        """What is changed here is not what the stage's own process has."""
+        self._reach.end()
 
     def pause(self) -> None:
         """The stage is over. The host can change variables from here on."""
@@ -192,9 +196,14 @@ class Kept:
     def _is_heard_of(self, file: str) -> bool:
         return self._is_of_project(file) and not file.startswith(_KEEP_NOTHING)
 
-    def _spaces(self) -> dict[int, Space]:
-        """The names of the project's modules."""
-        if self._imported != len(sys.modules):
+    def _spaces(self, *, is_sure: bool = False) -> dict[int, Space]:
+        """The names of the project's modules. Where it `is_sure`, also if somebody put a module
+        into the place of another one, for which each has to be looked at."""
+        is_same = self._imported == len(sys.modules)
+        if is_sure:
+            now = hash(tuple(map(address, list(sys.modules.values()))))
+            is_same, self._in_place = is_same and self._in_place == now, now
+        if not is_same:
             self._imported = len(sys.modules)
             modules = [
                 (address(module), names_in(module))

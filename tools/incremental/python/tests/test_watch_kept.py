@@ -654,6 +654,32 @@ def test_a_function_that_a_module_has_leads_to_nothing_of_the_module_where_it_is
     assert stage(ask_for_all)["earlier"] == []
 
 
+@pytest.mark.parametrize("way", ["imported", "put there"])
+def test_a_module_in_the_place_of_another_one_keeps_what_a_stage_leaves(
+    way: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    source = "text = None\ndef asks(): return text\n"
+    load(source)
+    (root / "tables.py").write_text(source)
+
+    def another() -> types.ModuleType:
+        old = sys.modules.pop("tables")
+        if way == "imported":
+            return importlib.import_module("tables")
+        new = types.ModuleType("tables")
+        new.__file__ = old.__file__
+        exec(compile(source, str(old.__file__), "exec"), vars(new))
+        sys.modules["tables"] = new
+        return new
+
+    def work() -> None:
+        setattr(another(), "text", read_own())
+
+    stage(ask_for_all)  # it knows the module that was there
+    stage(work)
+    assert "own.txt" in stage(sys.modules["tables"].asks)["files"]
+
+
 def test_a_module_that_is_gone_holds_nothing(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -1141,6 +1167,23 @@ def declares(root: pathlib.Path, work: Work, *files: str) -> watch.Record:
     work()
     watch.pause()
     return watch.finish_stage()
+
+
+def test_a_later_stage_gets_the_moment_at_which_a_look_of_an_earlier_one_was_right(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The earlier one changed that directory itself."""
+    settings = load("is_there = None", "settings")
+    (root / "data").mkdir()
+    os.utime(root / "data", (1, 1))
+
+    def asks() -> None:
+        settings.is_there = os.path.exists("data/maybe")
+        pathlib.Path("data/own").touch()
+
+    first = stage(asks)
+    assert first["as_of"]["data/maybe"] > first["began"]
+    assert stage(lambda: settings.is_there)["as_of"] == first["as_of"]
 
 
 def test_what_a_stage_declared_counts_for_a_later_one_if_a_module_keeps_it(
