@@ -41,10 +41,11 @@ type PullRequestCloses interface {
 // Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
 // database, the GitHub App client and the event broker the issue.deployed events go through
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
-// architecture.Importer and Intake.
+// architecture.Importer and Intake, unless ReadWithoutApp gives it the reader of the intake.
 type Reconcile struct {
 	pool              *store.Pool
 	github            *githubapp.Client
+	withoutApp        *githubapp.Client
 	events            *events.Broker
 	attributor        *Attributor
 	branches          *Branches
@@ -77,6 +78,14 @@ type reconcileClock interface {
 // wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+}
+
+// ReadWithoutApp gives a Reconcile that has no App the reader with which the intake applies events.
+// Each pass then does the work of the kept events, deletes what is too old, and reads nothing else
+// from GitHub.
+func (r *Reconcile) ReadWithoutApp(reader *githubapp.Client) *Reconcile {
+	r.withoutApp = reader
+	return r
 }
 
 // ReadMergedHeadCI supplies the listener's CI records for replaying saved merges and settlements.
@@ -164,16 +173,17 @@ func (r *Reconcile) HasApp() bool {
 const deliveryReconcileLease = "delivery-reconcile"
 
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
-	if r.atStart && r.HasApp() {
+	idle := !r.HasApp() && r.withoutApp == nil
+	switch {
+	case idle:
+		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
+	case !r.HasApp():
+		slog.Info("dispatch delivery: no GitHub App key — the reconcile only does the work of the kept events")
+	}
+	if r.atStart && !idle {
 		r.leasedPass(ctx, leases, r.clock.Now())
 	}
-	duty.RunJittered(ctx, r.tickInterval(), func() bool {
-		if r.HasApp() {
-			return false
-		}
-		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
-		return true
-	}, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
+	duty.RunJittered(ctx, r.tickInterval(), func() bool { return idle }, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
@@ -181,18 +191,17 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
+	if !r.HasApp() {
+		r.passWithoutApp(ctx, r.clock.Now())
+		return
+	}
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
-	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
-		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
-	}
-	if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
-		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
-	}
+	r.pruneDeliveries(ctx, now)
 	var closeErr error
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
@@ -200,9 +209,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
-	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
-		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
-	}
+	r.pruneReceipts(ctx, now)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -221,14 +228,14 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		}
 	}
 	settings, err := GetSettings(ctx, r.pool)
-	var kept []owedFailure
-	if err == nil || errors.Is(err, ErrNoSettings) {
-		var headsErr error
-		kept, headsErr = r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, err == nil, nil)
-		replayErr = errors.Join(replayErr, headsErr)
+	waiting, headsErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, !errors.Is(err, ErrNoSettings), nil)
+	replayErr = errors.Join(replayErr, headsErr)
+	endEarly := func(cause error) {
+		replayErr = errors.Join(replayErr, r.oweTimelines(ctx, cause, waiting))
+		logEarlyFailures()
 	}
 	if err != nil {
-		logEarlyFailures()
+		endEarly(err)
 		if errors.Is(err, ErrNoSettings) {
 			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
 			return
@@ -238,16 +245,14 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
-		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
-		logEarlyFailures()
+		endEarly(err)
 		slog.Error("dispatch delivery: deploy_repo setting", "error", err)
 		r.fail(ctx, err)
 		return
 	}
 
 	if _, err := r.github.DeliveryPermissions(ctx, owner, repo); err != nil {
-		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
-		logEarlyFailures()
+		endEarly(err)
 		slog.Error("dispatch delivery: GitHub App permission check", "error", err)
 		githubreads.NoteFailure(ctx, err)
 		r.fail(ctx, err)
@@ -281,7 +286,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, kept)
+	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, waiting)
 	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
@@ -303,6 +308,41 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	if _, err := PruneChanges(ctx, r.pool); err != nil {
 		slog.Error("dispatch: delivery prune changes failed", "error", err)
+	}
+}
+
+func (r *Reconcile) pruneDeliveries(ctx context.Context, now time.Time) {
+	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
+	}
+	if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
+		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
+	}
+}
+
+func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
+	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
+		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
+	}
+}
+
+func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
+	r.pruneDeliveries(ctx, now)
+	r.retireJobConsumer(ctx)
+	r.pruneReceipts(ctx, now)
+	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
+	settings, err := GetSettings(ctx, r.pool)
+	switch {
+	case err == nil:
+		_, err = r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, nil)
+	case errors.Is(err, ErrNoSettings):
+		_, err = r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, false, nil)
+	default:
+		waiting, headsErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, true, nil)
+		err = errors.Join(err, headsErr, r.oweTimelines(ctx, err, waiting))
+	}
+	if err := errors.Join(replayErr, err); err != nil {
+		slog.Error("dispatch delivery: replay owed deliveries", "error", err)
 	}
 }
 

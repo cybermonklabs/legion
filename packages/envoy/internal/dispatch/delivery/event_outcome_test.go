@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -34,10 +35,11 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a payload that cannot be read", partEnvelope, errMalformedPayload, giveUp, giveUp},
 		{"a merge group event with no dedupe key", partMergeGroup, errMalformedPayload, giveUp, giveUp},
 		{"an authority event that names no delivery", partAuthority, errMalformedPayload, giveUp, giveUp},
-		{"a run id that cannot be read", partDeployRun, errWorkflowRunID, giveUp, giveUp},
-		{"a settlement whose CI record is gone", partChecks, errMergedHeadRecordGone, giveUp, giveUp},
+		{"a settlement whose CI record is gone", partChecks, errMergedHeadCILost, giveUp, giveUp},
+		{"a merge whose CI record overflowed", partPullRequest, fmt.Errorf("%w: %w", errMergedHeadCILost, &cirecord.OverflowError{}), giveUp, giveUp},
+		{"a merge where NATS holds no CI bucket", partPullRequest, fmt.Errorf("%w: %w", errMergedHeadCILost, natsgo.ErrBucketNotFound), giveUp, giveUp},
 		{"a value that PostgreSQL cannot store", partPush, refusal("22021"), giveUp, giveUp},
-		{"a value of a head row that PostgreSQL cannot store", partPullRequest, markHeadNotStored(refusal("22P05")), giveUp, giveUp},
+		{"a value of a head row that PostgreSQL cannot store", partPullRequest, refusal("22P05"), giveUp, giveUp},
 		{"a repository without the App", partPullRequest, githubapp.ErrNoInstallation, giveUp, giveUp},
 
 		{"an authority event that was not stored", partAuthority, context.DeadlineExceeded, handBack, handBack},
@@ -52,7 +54,7 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a merge that carries no label", partPullRequest, errUnclassifiedPullRequest, keep, keep},
 		{"an event that names too little for the merge window", partMergeWindow, errWindowMalformed, keep, keep},
 
-		{"a head row that was not stored", partPullRequest, markHeadNotStored(context.DeadlineExceeded), handBack, keep},
+		{"a head row that was not stored", partPullRequest, context.DeadlineExceeded, handBack, keep},
 		{"a row that another writer's row refuses", partChecks, refusal("23505"), handBack, keep},
 		{"a push that no importer took", partPush, errors.New("refused"), handBack, keep},
 		{"a window write that did not commit", partMergeWindow, errWindowNotRecorded, handBack, keep},
@@ -82,7 +84,6 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 	}
 }
 
-// joined is what route returns as one error, or nil.
 func joined(failures []partFailure) error {
 	var errs []error
 	for _, f := range failures {
@@ -288,7 +289,6 @@ func (r *eventRig) requireGivenUp(t *testing.T, part eventPart, guid, subject st
 	}
 }
 
-// unapplied is each count of EventOutcomes that is not zero, by its part and its outcome.
 func (r *eventRig) unapplied() map[string]int64 { return r.outcomes.counts() }
 
 func (o *EventOutcomes) counts() map[string]int64 {

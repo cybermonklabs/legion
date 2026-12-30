@@ -349,7 +349,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		{"the next attempt of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
 			return func(ctx context.Context) error {
-				return reconcile.oweAgain(ctx, owedFailure{delivery: owedDelivery{GUID: "owed"}, err: errors.New("refused")})
+				return reconcile.oweAgain(ctx, owedAttempt{delivery: owedDelivery{GUID: "owed"}, err: errors.New("refused")})
 			}
 		}, keptEvents},
 		{"the delete of a replayed event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {

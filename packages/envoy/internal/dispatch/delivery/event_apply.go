@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// eventApply does what a GitHub event asks of the database outside the merge window. Its methods
-// return every failure and log none, since settle decides what becomes of the event.
 type eventApply struct {
 	pullRequestWriter
 	pushes PushImports
@@ -20,17 +18,11 @@ func (in *Intake) eventApply() eventApply {
 	return eventApply{pullRequestWriter: in.pullRequestWriter(), pushes: in.pushes}
 }
 
-// settingsUse says what the work of a kind needs of the delivery settings. A pass of the reconcile
-// replays each kind by it.
 type settingsUse int
 
 const (
-	// settingsUnused: replayed before the pass reads the settings.
 	settingsUnused settingsUse = iota
-	// settingsForTimeline: replayed without the settings, and then again with them for the timeline's
-	// rows, where they are stored.
 	settingsForTimeline
-	// settingsRequired: replayed only with the settings.
 	settingsRequired
 )
 
@@ -40,8 +32,6 @@ type keptKind struct {
 	settings settingsUse
 }
 
-// keptKinds holds each kind of event whose work delivery_owed_envelopes can keep. The intake applies
-// these kinds from this table, and the reconcile replays them from it.
 var keptKinds = map[string]keptKind{
 	"pr":       {partPullRequest, eventApply.pullRequest, settingsForTimeline},
 	"push":     {partPush, eventApply.push, settingsUnused},
@@ -58,6 +48,10 @@ func kindsThatUse(uses ...settingsUse) (kinds []string) {
 	return kinds
 }
 
+func isMerge(payload map[string]string) bool {
+	return payload["action"] == "closed" && payload["merged"] == "true"
+}
+
 func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
 	repo := payload["repo"]
 	number, err := strconv.Atoi(payload["number"])
@@ -66,7 +60,7 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
 		if err := ForgetAttributionInputs(ctx, a.pool, repo, number); err != nil {
-			return false, []error{markHeadNotStored(err)}
+			return false, []error{err}
 		}
 	}
 	messages, err := a.recordPullRequestHead(ctx, payload, number)
@@ -76,13 +70,12 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 	if payload["action"] != "closed" || fencedOut(ctx) {
 		return false, failures
 	}
-	if settings != nil && payload["merged"] == "true" {
+	if settings != nil && isMerge(payload) {
 		wrote, err = a.attributor.storeMergedDelivery(ctx, a.clock, a.pool, a.github, *settings, payload, number, messages)
 		if err != nil {
 			failures = append(failures, deployRepositoryError(err, repo, *settings))
 		}
 	}
-	// An earlier read can have stored the merged head that this event could not store.
 	if !fencedOut(ctx) {
 		if err := a.keepMergedHeadCI(ctx, repo, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
 			failures = append(failures, err)

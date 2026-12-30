@@ -1086,8 +1086,6 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					t.Fatalf("hold the migration key before both boots: %v", err)
 				}
 			}
-			// The first race runs every migration. One of them waits for each older transaction
-			// with the key held, so one stays open until a boot waits for it.
 			var older *pgx.Conn
 			if attempt == 1 {
 				older = connectForTest(t, ctx, first)

@@ -105,7 +105,6 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 	return held
 }
 
-// A runner in awaitOwnerLockGateDrain holds the migration key and pauses on the store's clock.
 func migrationKeyHolderDrains(t *testing.T, store *Store) bool {
 	t.Helper()
 	var drains bool

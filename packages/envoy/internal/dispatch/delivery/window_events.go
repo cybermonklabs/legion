@@ -396,7 +396,6 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 }
 
 func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {
-	// Only its time tells a move of the queue from an earlier one at the same head: it has no id.
 	oncePerHead := event.kind == "check_run" || event.at == nil && event.id != ""
 	_, err := db.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)

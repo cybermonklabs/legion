@@ -28,9 +28,6 @@ const (
 	partAuthority   eventPart = "authority"
 )
 
-// eventParts is the order in which settle keeps the parts that failed. The merge window comes after
-// each part that delivery_owed_envelopes keeps: a repair row written before a save that fails would
-// stay behind when the event goes back.
 var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority}
 
 type partFailure struct {
@@ -50,16 +47,9 @@ func (f fate) String() string {
 	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
 }
 
-// fateOf decides what becomes of one failed part of an event. spent says that this delivery is the
-// last that the limit allows.
-//
-// Two failures go back without a limit. An authority event is never kept: an old answer about who
-// may read a repository must not stay in force. A settlement whose older completion times were not
-// read waits for that read, and only its next delivery makes it. A merge group event is not kept
-// past the limit, because the group is over by then.
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
-	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errWorkflowRunID), errors.Is(f.err, errMergedHeadRecordGone),
+	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errMergedHeadCILost),
 		store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
 		return giveUp
@@ -117,11 +107,6 @@ const (
 	eventTooOldLine     = "dispatch delivery: owed envelope expired with its work still owed"
 )
 
-// settle decides what becomes of the parts of one event that failed, and answers how its delivery
-// ends. It writes on handling and not on the message's own context, since a part can have failed
-// because that one ended. A parked event of the merge window ends as given up, because no later pass
-// applies it: a repair reads from GitHub what it names. arrived says that the event still counts as
-// one that arrived: it names too little for the merge window, is parked, and no other part failed.
 func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, failures []partFailure) (end deliverEnd, arrived bool) {
 	log := in.tuning.log.With("delivery_guid", envelope.SourceEventID, "subject", msg.Subject)
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
@@ -201,8 +186,6 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 	return deliverGiveUp, false
 }
 
-// failedParts joins the failures of each part, with the fate of the part: one failure that can pass
-// takes the whole part back, and one that is to be kept keeps the whole part.
 func failedParts(failures []partFailure, spent bool) (failed []partFailure, fates []fate) {
 	for _, part := range eventParts {
 		var errs []error
@@ -219,8 +202,6 @@ func failedParts(failures []partFailure, spent bool) (failed []partFailure, fate
 	return failed, fates
 }
 
-// keepPart records what the work of a failed part needs to be done later, and reports whether it
-// was not recorded already.
 func (in *Intake) keepPart(ctx context.Context, subject string, envelope *contracts.Envelope, f partFailure) (bool, error) {
 	var window *windowDeliveryError
 	if errors.As(f.err, &window) {

@@ -193,42 +193,52 @@ func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 
 func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Parallel()
+	start := func(t *testing.T, bucket bool) (r *recordWatchRig, client *envoybustest.Client, wantGivenUp func(t *testing.T, part eventPart, number int, head string)) {
+		r = newRecordWatchRig(t, testnats.URL(t))
+		logs := captureIntakeLogs(t)
+		if bucket {
+			r.openBucket()
+		}
+		client = r.startKeyedIntake()
+		awaitBoundDurable(t, client)
+		return r, client, func(t *testing.T, part eventPart, number int, head string) {
+			t.Helper()
+			var found []map[string]any
+			for _, line := range messagesOf(logs(), eventGivenUpLine) {
+				if line["part"] == string(part) {
+					found = append(found, line)
+				}
+			}
+			named := fmt.Sprintf("%s#%d at %s", marksRepo, number, head)
+			if len(found) != 1 || found[0]["level"] != "ERROR" || found[0]["delivery_guid"] == "" || !strings.Contains(fmt.Sprint(found[0]["error"]), named) {
+				t.Errorf("the lines of the %s part that was given up are %v, want one ERROR with the event's id and %q", part, found, named)
+			}
+			if counted := r.keyed.outcomes.counts()[string(part)+" "+outcomeGaveUp]; counted != 1 {
+				t.Errorf("%d %s parts are counted as given up, want one", counted, part)
+			}
+			if back := messagesOf(logs(), eventHandedBackLine); len(back) != 0 {
+				t.Errorf("an event was handed back: %v", back)
+			}
+		}
+	}
 	t.Run("no CI bucket", func(t *testing.T) {
 		t.Parallel()
-		r := newRecordWatchRig(t, testnats.URL(t))
-		logs := captureIntakeLogs(t)
-		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
+		r, client, wantGivenUp := start(t, false)
 		head := sha("c")
 		deliverClose(t, client, 103, testID(t), head, true)
 		if state, _ := headState(t, r.ctx, r.pool, 103); state != "merged" {
 			t.Fatalf("#103 is %s, want merged", state)
 		}
+		wantGivenUp(t, partPullRequest, 103, head)
+		settleChecks(t, client, 103, head)
+		wantGivenUp(t, partChecks, 103, head)
 		if kept := keptRuns(t, r.ctx, r.pool, head); len(kept) != 0 {
-			t.Fatalf("the merge of #103 with no CI bucket kept %v, want nothing", kept)
-		}
-		warned := false
-		for _, record := range logs() {
-			if record["msg"] == eventHandedBackLine {
-				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
-			}
-			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == cievidence.BucketName &&
-				record["repo"] == marksRepo && record["number"] == float64(103) && record["sha"] == head {
-				warned = true
-			}
-		}
-		if !warned {
-			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, cievidence.BucketName, head, logs())
+			t.Fatalf("the merge and the settlement of #103 with no CI bucket kept %v, want nothing", kept)
 		}
 	})
 	t.Run("no record, and an overflowed record", func(t *testing.T) {
 		t.Parallel()
-		r := newRecordWatchRig(t, testnats.URL(t))
-		logs := captureIntakeLogs(t)
-		r.openBucket()
-		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
-
+		r, client, wantGivenUp := start(t, true)
 		unrecorded := sha("c")
 		deliverClose(t, client, 103, testID(t), unrecorded, true)
 		if state, _ := headState(t, r.ctx, r.pool, 103); state != "merged" {
@@ -237,22 +247,16 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 		if kept := keptRuns(t, r.ctx, r.pool, unrecorded); len(kept) != 0 {
 			t.Fatalf("the merge of #103, whose head has no record, kept %v, want nothing", kept)
 		}
+		if counted := r.keyed.outcomes.counts(); len(counted) != 0 {
+			t.Fatalf("the merge of #103, whose head has no record, counts %v as not applied, want nothing", counted)
+		}
 
 		overflowed := sha("d")
 		r.overflow(104, overflowed)
 		deliverClose(t, client, 104, testID(t), overflowed, true)
+		wantGivenUp(t, partPullRequest, 104, overflowed)
 		if kept := keptRuns(t, r.ctx, r.pool, overflowed); len(kept) != 0 {
 			t.Fatalf("the merge of #104, whose record overflowed, kept %d runs, want none", len(kept))
-		}
-		warned := false
-		for _, record := range logs() {
-			if record["level"] == "WARN" && record["msg"] == mergedHeadOverflowLine &&
-				record["repo"] == marksRepo && record["number"] == float64(104) && record["sha"] == overflowed {
-				warned = true
-			}
-		}
-		if !warned {
-			t.Fatalf("no WARN %q names acme/tools#104 at %.7s; the lines are %v", mergedHeadOverflowLine, overflowed, logs())
 		}
 	})
 }
