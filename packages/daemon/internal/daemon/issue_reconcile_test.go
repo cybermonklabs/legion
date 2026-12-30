@@ -45,15 +45,16 @@ var (
 
 type droppingDispatch struct {
 	eventLogDispatch
-	mu              sync.Mutex
-	listings        int
-	rowReads        map[string]int
-	links           map[string][]dispatch.IssueLink
-	statusesByIssue map[string]dispatch.WorkflowStatus
-	native          bool
-	rowErrs         map[string]error
-	logDelay        time.Duration
-	onLog           func(key string)
+	mu               sync.Mutex
+	listings         int
+	rowReads         map[string]int
+	historyAfterRows map[string][]int
+	links            map[string][]dispatch.IssueLink
+	statusesByIssue  map[string]dispatch.WorkflowStatus
+	native           bool
+	rowErrs          map[string]error
+	logDelay         time.Duration
+	onLog            func(key string)
 }
 
 func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -61,6 +62,21 @@ func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]disp
 	defer d.mu.Unlock()
 	d.listings++
 	return slices.Clone(d.listed), nil
+}
+
+func (d *droppingDispatch) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	if !d.native {
+		return d.eventLogDispatch.ListChildren(ctx, parent)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var children []dispatch.IssueSummary
+	for _, summary := range d.listed {
+		if summary.Parent != nil && *summary.Parent == parent {
+			children = append(children, summary)
+		}
+	}
+	return children, nil
 }
 
 func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -89,6 +105,10 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 		d.logReads = map[string]int{}
 	}
 	d.logReads[key]++
+	if d.historyAfterRows == nil {
+		d.historyAfterRows = make(map[string][]int)
+	}
+	d.historyAfterRows[key] = append(d.historyAfterRows[key], d.rowReads[key])
 	if err := d.logErrs[key]; err != nil {
 		d.mu.Unlock()
 		return nil, err
@@ -238,6 +258,19 @@ func (d *droppingDispatch) eventNumber(key string, seq int64) int64 {
 		panic("invalid issue key in reconcile fixture: " + key)
 	}
 	return number*1000 + seq
+}
+
+func (d *droppingDispatch) assertScopedBacklogReads(t *testing.T) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.listings != 0 || !maps.Equal(d.rowReads, map[string]int{reconcileRunning: 2}) {
+		t.Fatalf("the give-up read %d listings and the rows %v, want no listing and only %s twice", d.listings, d.rowReads, reconcileRunning)
+	}
+	if history := d.historyAfterRows[reconcileRunning]; !slices.Contains(history, 1) {
+		t.Fatalf("the give-up read %s's history after these row counts: %v, want history between the initial read and its revalidation",
+			reconcileRunning, history)
+	}
 }
 
 func (d *droppingDispatch) assertNoWrite(t *testing.T) {
@@ -542,9 +575,7 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row once", listings, rows, reconcileRunning)
-	}
+	rig.client.assertScopedBacklogReads(t)
 	rig.client.assertNoWrite(t)
 }
 
@@ -653,6 +684,7 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	if got := viewOf(t, rig.w.pool, reconcileWaiting); !got.HandedOver || got.LastDispatchSeq != 1 {
 		t.Fatalf("%s after the give-up of %s's event = %+v, want it as it stood: the give-up owes its issue alone", reconcileWaiting, reconcileRunning, got)
 	}
+	rig.client.assertScopedBacklogReads(t)
 
 	rig.w.wakeIssueRelist()
 	testwait.Eventually(t, "the gap to remove the label of "+reconcileWaiting, func() bool {
@@ -660,8 +692,8 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 		return !got.HandedOver && got.LastDispatchSeq == 2
 	})
 	stop()
-	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1, reconcileWaiting: 1}) {
-		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, %s's row once, the give-up's, and %s's row once, the gap's",
+	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 2, reconcileWaiting: 1}) {
+		t.Fatalf("the passes read %d listings and the rows %v, want one listing, %s's scoped read and revalidation, and one gap read of %s",
 			listings, rows, reconcileRunning, reconcileWaiting)
 	}
 
@@ -698,7 +730,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	t.Run("the boot", func(t *testing.T) {
 		rig := newNativeIssueReconcileRig(t)
 		rig.client.move(t, reconcileRunning, "status", todo)
-		if err := rig.w.reconcile(t.Context()); err != nil {
+		if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
 		settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
@@ -1094,40 +1126,70 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newNativeIssueReconcileRig(t)
-			rig.client.move(t, reconcileRunning, c.change, c.move)
-			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+			event := rig.client.move(t, reconcileRunning, c.change, c.move)
+			refused := map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+			warning := "workflow: could not take a status the listing shows and no delivered event applied; the issue is read again"
+			if c.level {
+				rig.client.rowErrs = refused
+				warning = "workflow: the issue reconcile could not read an issue from Dispatch; it reads it again"
+			} else {
+				rig.client.logErrs = refused
+			}
 
-			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-
-			if !left.issues[reconcileRunning] || left.all {
-				t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
+			rig.w.wakeIssueReconcile(reconcileRunning)
+			rig.w.reconcileOwed(t.Context())
+			rig.w.issueReconcileMu.Lock()
+			owed := rig.w.issueReconcileOwed
+			rig.w.issueReconcileMu.Unlock()
+			queue := rig.w.taskIssues
+			queue.mu.Lock()
+			retries, retryRoster := maps.Clone(queue.retryReads), queue.retryRoster
+			queue.mu.Unlock()
+			if c.level {
+				if owed.all || !maps.Equal(owed.issues, map[string]bool{reconcileRunning: true}) || retryRoster || len(retries) != 0 {
+					t.Fatalf("after the refused detail read the reconcile owes %+v and the worker owes %v, want only a scoped read of %s",
+						owed, retries, reconcileRunning)
+				}
+			} else if owed.all || len(owed.issues) != 0 || retryRoster || !maps.Equal(retries, map[string]int64{reconcileRunning: event.Seq}) {
+				t.Fatalf("after the refused history the reconcile owes %+v and the worker owes %v, want only %s at %d in the worker's retry",
+					owed, retries, reconcileRunning, event.Seq)
+			}
+			if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
+				t.Fatalf("the refused pass read %d listings and the rows %v, want only %s once", listings, rows, reconcileRunning)
 			}
 			if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
 				t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
 			}
+			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.Title != reconcileRunning {
+				t.Fatalf("%s after the left-out pass = %+v, want the original title", reconcileRunning, got)
+			}
 			if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
 				t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
 			}
-			errorLines := loggedMessages(t, rig.logs.String(), serverErrorLine)
-			warnLines := loggedMessages(t, rig.logs.String(), levelServerErrorLine)
-			leftLines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine)
-			if c.level {
-				if len(errorLines) != 0 || len(warnLines) != 1 || warnLines[0]["level"] != "WARN" || warnLines[0]["issue"] != reconcileRunning || len(leftLines) != 0 {
-					t.Fatalf("a level issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one WARN naming %s:\n%s",
-						errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
-				}
-			} else if len(errorLines) != 1 || errorLines[0]["level"] != "ERROR" || len(warnLines) != 0 || len(leftLines) != 1 || leftLines[0]["issue"] != reconcileRunning {
-				t.Fatalf("a stale issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one ERROR and one left-out line naming %s:\n%s",
-					errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
+			lines := loggedMessages(t, rig.logs.String(), warning)
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != reconcileRunning || !strings.Contains(fmt.Sprint(lines[0]["error"]), "internal error") {
+				t.Fatalf("the refused pass logged %v, want one WARN %q naming %s and the refusal", lines, warning, reconcileRunning)
 			}
 
-			rig.client.logErrs = nil
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			if got := viewOf(t, rig.w.pool, reconcileRunning); !c.applied(got, readIssue(t, rig.w.pool, reconcileRunning)) {
-				t.Fatalf("%s after the owed read = %+v, want the row applied", reconcileRunning, got)
+			rig.client.rowErrs, rig.client.logErrs = nil, nil
+			if c.level {
+				rig.w.reconcileOwed(t.Context())
+				settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			} else {
+				queue.retry(t.Context())
 			}
-			if !c.level {
-				rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+			testwait.Eventually(t, "the owed read to apply "+reconcileRunning, func() bool {
+				return c.applied(viewOf(t, rig.w.pool, reconcileRunning), readIssue(t, rig.w.pool, reconcileRunning))
+			})
+			wantReads := 3
+			if c.level {
+				wantReads = 2
+			}
+			if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: wantReads}) {
+				t.Fatalf("the pass and retry read %d listings and the rows %v, want only %d reads of %s", listings, rows, wantReads, reconcileRunning)
+			}
+			if c.level && rig.w.owesIssueReconcile() {
+				t.Fatal("the scoped read is still owed after the level rename applied")
 			}
 		})
 	}

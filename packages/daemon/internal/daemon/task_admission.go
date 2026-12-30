@@ -235,28 +235,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionRead(ctx context.Context, listed
 		}
 		candidates = append(candidates, prepared)
 	}
-	reconcile := w.admission.Recover
-	if boot {
-		reconcile = w.admission.Reconcile
-	}
-	settle := func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		return reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{})
-	}
-	if recovery != nil {
-		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-		target, position, err := w.consumers.ReconcileDispatch(read)
-		cancel()
-		if err != nil {
-			return err
-		}
-		if !position.Reached(target) {
-			candidates = append(candidates, retained...)
-			retained = nil
-		}
-		settle = func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-			return w.admission.Recover(ctx, tx, candidates, target, position)
-		}
-	}
 	for _, summary := range folds {
 		row, read := rows[summary.Key]
 		if err := w.applyCommittedTaskFoldWithRow(ctx, records[summary.Key], summary.LastSeq, row, read); err != nil {
@@ -276,6 +254,28 @@ func (w *workflowRuntime) reconcileTaskAdmissionRead(ctx context.Context, listed
 			w.log.Warn("workflow: could not take a status the listing shows and no delivered event applied; the issue is read again",
 				"issue", fact.Key, "sequence", fact.Seq, "status", fact.Status, "error", err)
 			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+		}
+	}
+	reconcile := w.admission.Recover
+	if boot {
+		reconcile = w.admission.Reconcile
+	}
+	settle := func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		return reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{})
+	}
+	if recovery != nil && (len(candidates) > 0 || len(retained) > 0) {
+		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		target, position, err := w.consumers.ReconcileDispatch(read)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if !position.Reached(target) {
+			candidates = append(candidates, retained...)
+			retained = nil
+		}
+		settle = func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			return w.admission.Recover(ctx, tx, candidates, target, position)
 		}
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
@@ -360,8 +360,8 @@ func (r *taskListingRecovery) readDetail(ctx context.Context, w *workflowRuntime
 		row, err = w.taskRootIssueAt(read, key, w.dispatchProject, summary.Status, summary.LastSeq)
 		cancel()
 	}
-	if err == nil && (!row.LinksKnown || row.HandedOver != summary.HandedOver ||
-		(row.Parent == nil) != (summary.Parent == nil) || intake.ParentKey(row.Parent) != intake.ParentKey(summary.Parent)) {
+	if err == nil && (row.HandedOver != summary.HandedOver || (row.Parent == nil) != (summary.Parent == nil) ||
+		intake.ParentKey(row.Parent) != intake.ParentKey(summary.Parent)) {
 		err = fmt.Errorf("Dispatch details of %s do not cover its listing at revision %d", key, summary.LastSeq)
 	}
 	if err != nil {
