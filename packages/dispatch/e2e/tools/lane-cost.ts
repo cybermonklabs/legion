@@ -1146,8 +1146,11 @@ function seedMeasures(
   const known = rows.filter((row) => row.seed !== undefined);
   const groups = new Map<string, SeedGroup>();
   for (const row of known) {
+    // A row that uses blockState seeds once for its block or restores the block's snapshot, so
+    // its seed is shared by design; a row with no seed call still repeats a row that opens the
+    // same page.
+    if (row.attempt.blockState) continue;
     const calls = [...(row.seed ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    if (calls.length === 0) continue;
     const key = JSON.stringify([row.attempt.spec, row.attempt.project, calls, row.firstPage]);
     const entry = groups.get(key) ?? {
       firstPage: row.firstPage,

@@ -31,7 +31,10 @@ function zipReport(text: string): Buffer {
   return Buffer.concat([local, name, data, central, name, end]);
 }
 
-function records(restore: boolean): string {
+type Rows = "seeded" | "restored" | "unseeded";
+
+function records(rows: Rows): string {
+  const restore = rows === "restored";
   const root = temp();
   const output = join(root, "testlogs", "packages", "dispatch", "e2e_restore", "test.outputs");
   const blobs = join(output, "blob-report");
@@ -129,7 +132,9 @@ function records(restore: boolean): string {
       "database/_test/forget",
       "agents/_test/publish",
     ].entries()) {
-      const sent = rowStart + (restore ? restoreStart + 150 : 550) + offset * 10;
+      // An unseeded row sends its requests after it opens its page, so none is a seed call.
+      const sent =
+        rowStart + (restore ? restoreStart + 150 : rows === "unseeded" ? 900 : 550) + offset * 10;
       const started = new Date(sent).toISOString();
       const when = new Date(
         restore && offset === 2 ? rowStart + restoreStart + 305 : sent + 1
@@ -144,13 +149,13 @@ function records(restore: boolean): string {
   return root;
 }
 
-function measure(restore: boolean) {
+function measure(rows: Rows) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const status = laneCost(
     [
       "--requests",
-      records(restore),
+      records(rows),
       "--seed-requests",
       "2",
       "--no-duplicate-seeds",
@@ -165,7 +170,7 @@ function measure(restore: boolean) {
 }
 
 test("restore calls stay in server totals and seed time, outside both seed request gates", () => {
-  const control = measure(false);
+  const control = measure("seeded");
   expect(control.status).toBe(1);
   expect(
     control.result.budgets.map(({ flag, verdict }: { flag: string; verdict: string }) => [
@@ -179,7 +184,7 @@ test("restore calls stay in server totals and seed time, outside both seed reque
   ]);
   expect(control.result.seed.duplicateRows).toBe(2);
 
-  const restored = measure(true);
+  const restored = measure("restored");
   expect(restored.status).toBe(1);
   expect(restored.result.budgets.map(({ verdict }: { verdict: string }) => verdict)).toEqual([
     "passed",
@@ -194,4 +199,17 @@ test("restore calls stay in server totals and seed time, outside both seed reque
     expect(attempt.seedRequests).toBe(0);
     expect(attempt.served.nodeCount).toBe(3);
   }
+});
+
+test("two ordinary rows that open the same page with no seed call are duplicates", () => {
+  const { result, status } = measure("unseeded");
+  for (const attempt of result.seed.attempts) {
+    expect(attempt.blockState).toBe(false);
+    expect(attempt.seedRequests).toBe(0);
+  }
+  expect(result.seed.duplicateRows).toBe(2);
+  expect(
+    result.budgets.map(({ flag, verdict }: { flag: string; verdict: string }) => [flag, verdict])
+  ).toContainEqual(["--no-duplicate-seeds", "passed"]);
+  expect(status).toBe(1);
 });
