@@ -122,6 +122,11 @@ func (s *server) resolveShortMessageRead(r *http.Request, route core.ApiRoute, p
 		route.Version == core.ApiV2 && withThread && slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks")
 	ctx := core.WithRequestViewer(r.Context(), caller)
 	conversations := refs.ConversationsOf(ctx)
+	if route.IDs.WithinIssue {
+		// The issue route reads the selected issue message, even when its parent
+		// belongs to a direct conversation. Keep the issue sight check below.
+		conversations = refs.Conversations{Every: true}
+	}
 	var prefixes refs.PreparedMessagePrefixes
 	var reads map[string]*shortMessageRead
 	held, err := s.ReadMessageSnapshot(ctx, func(ctx context.Context, tx core.OneTripTx, viewer model.Viewer) error {

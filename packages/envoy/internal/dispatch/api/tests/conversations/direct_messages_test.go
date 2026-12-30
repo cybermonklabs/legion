@@ -765,6 +765,47 @@ func TestShortMessageReferencesReachAParticipantBeyondTheReplyLimit(t *testing.T
 	compareDeepMessageReferences(t, handler, caller, issue, prefix, messageReferenceWant{id, body, "user", "alice"})
 }
 
+func TestIssueMessagePrefixKeepsTheWholeIDRouteScope(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "DEEP")
+	issue := apitest.SeedLegionIssue(t, database, "DEEP", 1, "An issue reply with a direct ancestor", "a", nil, "")
+	const root = "ab060601-0000-4000-8000-000000000001"
+	const prefix, reply = "ab060600", "ab060600-0000-4000-8000-000000000001"
+	const replyText = "The issue's recorded reply."
+	apitest.SeedExec(t, database, "a direct root with an issue-scoped reply", `
+		insert into messages (id, issue_key, in_reply_to, author, body, target, created_at)
+		values ($1::uuid, null, null, $4::jsonb, 'The direct ancestor.', 'session:s-original', $6),
+		       ($2::uuid, $3, $1::uuid, $4::jsonb, $5, null, $6)
+	`, root, reply, issue, apitest.IdPrefixAuthor, replyText, time.Unix(0, 0).UTC())
+
+	caller := apitest.BearerCaller("an issue reader without a session", "agent-token", "")
+	path := "/api/v1/issues/" + issue + "/messages/"
+	whole := apitest.WantStatus(t, "read the issue reply by its whole ID",
+		apitest.ReadDirectAs(handler, caller, path+reply, false), http.StatusOK)
+	answer := apitest.DecodeBody[struct{ Message model.Message }](t, whole)
+	if answer.Message.ID != reply || answer.Message.Body != replyText || strings.Contains(whole.Body.String(), "The direct ancestor.") {
+		t.Fatalf("the issue route should return the issue reply alone: %s", whole.Body)
+	}
+	short := apitest.ReadDirectAs(handler, caller, path+prefix, false)
+	t.Logf("issue reply by whole ID: %d %s", whole.Code, whole.Body.String())
+	t.Logf("issue reply by short ID: %d %s", short.Code, short.Body.String())
+	requireSameMessageRead(t, "short issue message vs whole-ID issue message", whole.Code, whole.Body.String(), short.Code, short.Body.String())
+	for _, route := range messageReferenceRoutes() {
+		ref := "dispatch://" + issue + "/message/" + prefix
+		response := apitest.ReadDirectAs(handler, caller, route.path(ref), false)
+		if route.resource == "references" {
+			apitest.WantStatus(t, "the References graph follows conversation admission", response, http.StatusNotFound)
+		} else {
+			apitest.WantStatus(t, "request the reference target", response, http.StatusOK)
+			targets := route.targets(t, response)
+			if len(targets) != 1 || !targets[0].Gone || targets[0].Ambiguous || targets[0].Name != "" || targets[0].Author != nil {
+				t.Errorf("the reference target should be missing without any direct reply details: %s", response.Body)
+			}
+		}
+	}
+}
+
 func seedLongMessageThread(t *testing.T, database *store.Store, issue, ancestorPrefix string, replies int) string {
 	t.Helper()
 	apitest.SeedExec(t, database, "a root and its off-prefix thread", `
