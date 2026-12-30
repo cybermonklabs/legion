@@ -67,6 +67,11 @@ export interface SurfaceStepContext {
     experimentHosts(): readonly string[];
     hasExperimentMembers(): boolean;
     /**
+     * A SELECT of the generation's experiment membership rows, with the read model's columns;
+     * absent where a caller gives no generation of its own, so the published rows serve.
+     */
+    experimentMemberships?(): string;
+    /**
      * The projects whose Dispatch rows the store shows at this refresh, as the core's read found
      * them; null or absent when the core's source shows every project's rows. A step that keeps
      * Dispatch rows across refreshes keeps them only while `keepsVisibleRows` holds for this set.
@@ -101,6 +106,7 @@ export function surfaceGenerationRead(
         .all()
         .map(({ host }) => host),
     hasExperimentMembers: () => db.query(`SELECT 1 FROM ${memberships} LIMIT 1`).get() !== null,
+    experimentMemberships: () => `SELECT * FROM ${memberships}`,
     visibleProjects: () =>
       visibility === null
         ? null

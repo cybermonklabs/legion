@@ -2065,7 +2065,7 @@ describe("the experiment's own record", () => {
     expect(sources.record).toEqual({
       observedAt: iso(day.to + hour),
       version: "2026-12-26T18:30:00.000Z",
-      reason: refused,
+      reason: `${record.runs[0]?.experiment}: ${refused}`,
     });
   });
 

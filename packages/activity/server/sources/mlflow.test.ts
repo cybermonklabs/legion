@@ -600,6 +600,12 @@ test("a reader asks for the MLflow experiment's ID once, and a reader that canno
   // A reader of the next refresh asks again, so a renamed or moved experiment is seen.
   expect(await readers().readRecord(experiment, never)).toMatchObject({ state: "read" });
   expect(byName(fake.sent)).toBe(2);
+  // Reads that start together share the one request.
+  const together = fakeMlflow();
+  const shared = createMlflowReaders(metadataEnv, together.request)();
+  const records = await Promise.all(sixExperiments.map((id) => shared.readRecord(id, never)));
+  expect(records).toEqual(sixExperiments.map(() => expect.objectContaining({ state: "read" })));
+  expect(byName(together.sent)).toBe(1);
 
   let refuse = true;
   const refusing = fakeMlflow({

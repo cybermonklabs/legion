@@ -141,7 +141,12 @@ export function RecordPanel({
         is not the CI grade, and it marks no merge.
       </p>
       {record.runs.map((run) => (
-        <RecordRun key={run.experiment} run={run} metrics={record.metrics} />
+        // A selected experiment that keeps no record can share its name with another's record.
+        <RecordRun
+          key={`${run.experiment}/${run.runId ?? run.reason ?? ""}`}
+          run={run}
+          metrics={record.metrics}
+        />
       ))}
     </section>
   );

@@ -46,6 +46,9 @@ export type ExperimentId =
   | { experimentId: string; reason: null }
   | { experimentId: null; reason: string };
 
+/** The published experiment membership rows, as `experimentIdOf` reads them unless told otherwise. */
+export const publishedExperimentMembers = "SELECT * FROM experiment_memberships";
+
 /**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one
  * place that chooses it. It is the experiment's ID, unchanged, when every member session of the
@@ -53,8 +56,14 @@ export type ExperimentId =
  * rule `^[a-z][a-z0-9-]{1,29}$`. Any other experiment, such as one named by a repository path, a
  * trial folder or mixed evidence, has none, and `reason` says why: it has no launcher label, or
  * its ID does not match the rule. The read resolves the run key; nothing here computes one.
+ * `members` selects the membership rows it judges: the published ones unless a refresh step gives
+ * the generation's own (`SurfaceStepContext.generation.experimentMemberships`).
  */
-export function experimentIdOf(db: Database, id: string): ExperimentId {
+export function experimentIdOf(
+  db: Database,
+  id: string,
+  members = publishedExperimentMembers
+): ExperimentId {
   const sessions = db
     .query<{ sessions: number; launched: number | null }, [string]>(
       `SELECT count(*) AS sessions,
@@ -63,7 +72,7 @@ export function experimentIdOf(db: Database, id: string): ExperimentId {
              SELECT 1 FROM json_each(evidence) WHERE value IS NOT 'experiment_path'
            ) THEN 1 ELSE 0 END
          ELSE 0 END) AS launched
-       FROM experiment_memberships WHERE experiment_id = ?`
+       FROM (${members}) WHERE experiment_id = ?`
     )
     .get(id);
   if (!sessions || sessions.sessions === 0 || sessions.launched !== sessions.sessions)

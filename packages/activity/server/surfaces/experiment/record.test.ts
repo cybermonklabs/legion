@@ -14,6 +14,7 @@ import {
   type RunRecord,
 } from "../../sources/mlflow";
 import { migrations } from "./index";
+import { experimentIdOf } from "./merges";
 import { readExperimentRecord, recordRefresh, recordSurface } from "./record";
 
 const span = { from: Date.parse("2033-05-02T00:00:00Z"), to: Date.parse("2033-05-03T00:00:00Z") };
@@ -50,16 +51,23 @@ function model(
 async function refresh(
   opened: Model,
   reader: MlflowReader,
-  { observedAt = firstRead, budgetMs = 60_000, rowsPerWrite = undefined as number | undefined } = {}
+  {
+    observedAt = firstRead,
+    budgetMs = 60_000,
+    rowsPerWrite = undefined as number | undefined,
+    members = "experiment_memberships" as Parameters<typeof surfaceGenerationRead>[1],
+    beforeWrite = () => {},
+  } = {}
 ) {
   const prepared = await prepareSurfaces(
     opened.db,
-    surfaceGenerationRead(opened.db, "experiment_memberships"),
+    surfaceGenerationRead(opened.db, members),
     [recordRefresh(() => reader, { rowsPerWrite })],
     { ...span, observedAt, previous: null },
     new AbortController().signal,
     budgetMs
   );
+  beforeWrite();
   opened.db.transaction(() => writeSurfaces(opened.db, prepared, "g", observedAt, budgetMs))();
   return prepared;
 }
@@ -227,7 +235,22 @@ test("a selection whose every run is unknown gives each run's own reason for the
 
   expect(reasons).toEqual([expect.stringMatching(/not read yet/), expect.any(String)]);
   expect(new Set(reasons).size).toBe(2);
-  for (const reason of reasons) expect(record.reason).toContain(reason ?? "no run reason");
+  for (const run of record.runs)
+    expect(record.reason).toContain(`${run.experiment}: ${run.reason}`);
+});
+
+test("beside a record that is read, the notice names the experiment whose record is not read", async () => {
+  using opened = model([oak, wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord, [oak]: noRun(oak) }).reader);
+  opened.db.run("DELETE FROM experiment_record_status WHERE experiment = ?", [oak]);
+  opened.db.run("DELETE FROM experiment_record_runs WHERE experiment = ?", [oak]);
+
+  const { record, source } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
+  const notRead = record.runs.find((run) => run.experiment === oak);
+
+  expect(record.reason).toBeNull();
+  expect(notRead?.reason).toMatch(/not read yet/);
+  expect(source.reason).toBe(`${oak}: ${notRead?.reason}`);
 });
 
 test("a window that ends after the last read says what that read found and when, never more", async () => {
@@ -236,6 +259,7 @@ test("a window that ends after the last read says what that read found and when,
   const readAt = new Date(firstRead).toISOString();
   const afterReadings = Date.parse("2033-05-02T07:31:00Z");
   const before = readExperimentRecord(opened.db, [wren], afterReadings, span.to);
+  const atRead = readExperimentRecord(opened.db, [wren], afterReadings, firstRead);
 
   const across = readExperimentRecord(opened.db, [wren], afterReadings, firstRead + 3_600_000);
   const after = readExperimentRecord(opened.db, [wren], firstRead, firstRead + 3_600_000);
@@ -244,6 +268,9 @@ test("a window that ends after the last read says what that read found and when,
   // Inside the read, the reason is the read's own finding, and the source has no note.
   expect(before.record.runs[0]?.reason).not.toContain(readAt);
   expect(before.source.reason).toBeNull();
+  // A window that ends at the read is inside it.
+  expect(atRead.record.runs[0]?.reason).not.toContain(readAt);
+  expect(atRead.source.reason).toBeNull();
   // Past the read, each reason and the source name the read's time; the readings stay as read.
   expect(across.record.runs[0]?.reason).toContain(readAt);
   expect(across.record.runs[0]?.reason).toContain(before.record.runs[0]?.reason ?? "no reason");
@@ -254,6 +281,19 @@ test("a window that ends after the last read says what that read found and when,
   for (const { record, source } of [across, after, shown]) {
     expect(source.reason).toContain(readAt);
     expect(record.reason ?? source.reason).toContain(readAt);
+  }
+});
+
+test("a window that starts at or after the last read keeps MLflow's answer when that was the cause", async () => {
+  using opened = model([wren]);
+  await refresh(opened, fakeReader({ "wren-one": noRun("wren-one") }).reader);
+  const readAt = new Date(firstRead).toISOString();
+
+  for (const from of [firstRead, firstRead + 60_000]) {
+    const { record } = readExperimentRecord(opened.db, [wren], from, from + 3_600_000);
+
+    expect(record.runs[0]?.reason).toContain(readAt);
+    expect(record.runs[0]?.reason).toContain(noRun("wren-one").reason);
   }
 });
 
@@ -281,13 +321,71 @@ test("reads an ID once when two experiments of the read model take it, and store
   ]);
 });
 
-test("two selected experiments that keep one record show it once", async () => {
+test("two selected experiments that keep one record show it once, in either order", async () => {
   using opened = model(["wren-one", wren]);
   await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
 
-  const { record } = readExperimentRecord(opened.db, ["wren-one", wren], span.from, span.to);
+  for (const selected of [
+    ["wren-one", wren],
+    [wren, "wren-one"],
+  ]) {
+    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to);
 
-  expect(record.runs.map((run) => run.experiment)).toEqual(["wren-one"]);
+    expect(record.runs.map((run) => run.experiment)).toEqual(["wren-one"]);
+    expect(record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
+  }
+});
+
+test("one record shows from the experiment with the newest stored read, whichever is listed first", async () => {
+  for (const change of ["member new since the read", "older read"] as const) {
+    using opened = model(["wren-one", wren]);
+    await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+    if (change === "member new since the read")
+      for (const table of ["experiment_record_status", "experiment_record_runs"])
+        opened.db.run(`DELETE FROM ${table} WHERE experiment = 'wren-one'`);
+    else
+      opened.db.run("UPDATE experiment_record_status SET observed_at = ? WHERE experiment = ?", [
+        secondRead,
+        wren,
+      ]);
+    // The entry not chosen holds no reading, so only the chosen one can show them.
+    opened.db.run("DELETE FROM experiment_record_readings WHERE experiment = 'wren-one'");
+
+    for (const selected of [
+      ["wren-one", wren],
+      [wren, "wren-one"],
+    ]) {
+      const { record, source } = readExperimentRecord(opened.db, selected, span.from, span.to);
+
+      expect(record.runs).toEqual([
+        expect.objectContaining({ experiment: "wren-one", reason: null }),
+      ]);
+      expect(record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
+      expect(source.reason).toBeNull();
+    }
+  }
+});
+
+test("an experiment that keeps no record shows apart from one whose record is stored, in either order", async () => {
+  using opened = model(["wren-one", wren], (experiment) =>
+    experiment === "wren-one"
+      ? '["experiment_path", "experiment_repository"]'
+      : evidenceOf(experiment)
+  );
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+
+  for (const selected of [
+    ["wren-one", wren],
+    [wren, "wren-one"],
+  ]) {
+    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to);
+
+    expect(record.runs).toHaveLength(2);
+    expect(record.runs.find((run) => run.runId === wrenRunId)?.readings).toHaveLength(
+      wrenRecord.readings.length
+    );
+    expect(record.runs.find((run) => run.runId === null)?.reason).toMatch(/no launcher label/);
+  }
 });
 
 test("the next refresh drops the stored record of an experiment that left the read model", async () => {
@@ -319,6 +417,108 @@ test("the next refresh drops the stored record of an experiment that left the re
   expect(before.every((rows) => (rows ?? 0) > 0)).toBe(true);
   expect(stored()).toEqual([0, 0, 0]);
   expect(rows(opened).status).toEqual([expect.objectContaining({ experiment: wren })]);
+});
+
+test("drops the stored record of an experiment that leaves the read model while the refresh reads it", async () => {
+  using opened = model([wren, heron]);
+  const records = {
+    "wren-one": wrenRecord,
+    "heron-two": { ...wrenRecord, experiment: "heron-two" },
+  };
+  const { asked, reader } = fakeReader(records);
+
+  // The refresh reads both; the generation it publishes before the write no longer holds heron.
+  await refresh(opened, reader, {
+    beforeWrite: () =>
+      opened.db.run("DELETE FROM experiment_memberships WHERE experiment_id = ?", [heron]),
+  });
+
+  expect(asked.toSorted()).toEqual(["heron-two", "wren-one"]);
+  const { runs, readings, status } = rows(opened);
+  for (const table of [runs, readings, status])
+    expect(new Set(table.map((row) => (row as { experiment: string }).experiment))).toEqual(
+      new Set([wren])
+    );
+});
+
+test("a refresh of a read model with no experiment member keeps every stored record", async () => {
+  using opened = model([wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  const before = rows(opened);
+  opened.db.run("DELETE FROM experiment_memberships");
+
+  await refresh(opened, fakeReader({}).reader, { observedAt: secondRead });
+
+  expect(before.status).toHaveLength(1);
+  expect(rows(opened)).toEqual(before);
+});
+
+const columns = "experiment_id, host, session_id, title, role, started_at, ended_at, evidence";
+
+/** Stages the read model's members as the core does, with `experiment` added as a new one. */
+function stageWith(opened: Model, experiment: string) {
+  opened.db.run("DELETE FROM stage_experiment_memberships");
+  opened.db.run(
+    `INSERT INTO stage_experiment_memberships (${columns}) SELECT ${columns} FROM experiment_memberships`
+  );
+  opened.db.run(
+    `INSERT INTO stage_experiment_memberships (${columns})
+     VALUES (?, 'box-1', 's-new', NULL, 'prover', ?, NULL, '["experiment_path"]')`,
+    [experiment, span.from]
+  );
+}
+
+test("reads in the same refresh the record of a launcher experiment new in this generation", async () => {
+  using opened = model([wren]);
+  stageWith(opened, oak);
+  const { asked, reader } = fakeReader({
+    "wren-one": wrenRecord,
+    [oak]: { ...wrenRecord, experiment: oak },
+  });
+
+  await refresh(opened, reader, {
+    members: "stage_experiment_memberships",
+    // The core publishes the generation's members before the steps write.
+    beforeWrite: () =>
+      opened.db.run(
+        `INSERT INTO experiment_memberships (${columns})
+         SELECT ${columns} FROM stage_experiment_memberships WHERE experiment_id = ?`,
+        [oak]
+      ),
+  });
+
+  expect(asked.toSorted()).toEqual([oak, "wren-one"]);
+  expect(rows(opened).status).toEqual([
+    expect.objectContaining({ experiment: wren, observed_at: firstRead }),
+    expect.objectContaining({ experiment: oak, observed_at: firstRead }),
+  ]);
+});
+
+test("the launcher-label rule reads the published members unless a step gives the generation's", () => {
+  using opened = model([oak, mixed], (experiment) =>
+    experiment === mixed ? '["experiment_path", "experiment_repository"]' : evidenceOf(experiment)
+  );
+  stageWith(opened, "ash-trial");
+  const staged = "SELECT * FROM stage_experiment_memberships";
+
+  // An existing caller passes no source, and gets the answer it got before from the published rows.
+  expect(experimentIdOf(opened.db, oak)).toEqual({ experimentId: oak, reason: null });
+  expect(experimentIdOf(opened.db, mixed)).toEqual({
+    experimentId: null,
+    reason: expect.stringMatching(/no launcher label/),
+  });
+  expect(experimentIdOf(opened.db, "ash-trial")).toEqual({
+    experimentId: null,
+    reason: expect.stringMatching(/no launcher label/),
+  });
+  expect(experimentIdOf(opened.db, "ash-trial", staged)).toEqual({
+    experimentId: "ash-trial",
+    reason: null,
+  });
+  for (const experiment of [oak, mixed])
+    expect(experimentIdOf(opened.db, experiment, staged)).toEqual(
+      experimentIdOf(opened.db, experiment)
+    );
 });
 
 test("reads the experiments never tried first, then the one tried longest ago, then the one read longest ago", async () => {
@@ -581,7 +781,7 @@ test("a failed read that names the run stores the run when none is stored, and s
   expect(source).toEqual({
     observedAt: null,
     version: null,
-    reason: "MLflow failed the read: HTTP 502",
+    reason: "wren-one: MLflow failed the read: HTTP 502",
   });
 });
 
@@ -626,7 +826,7 @@ test("a failed read after MLflow's answer was the cause keeps that answer's reas
   expect(source).toEqual({
     observedAt: iso(firstRead),
     version: null,
-    reason: "MLflow failed the read: HTTP 502",
+    reason: "wren-one: MLflow failed the read: HTTP 502",
   });
 });
 

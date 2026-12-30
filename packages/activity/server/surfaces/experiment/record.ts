@@ -14,7 +14,7 @@ import {
   recordInWindow,
 } from "../../sources/mlflow";
 import type { Experiment } from "./contract";
-import { experimentIdOf } from "./merges";
+import { experimentIdOf, publishedExperimentMembers } from "./merges";
 
 /**
  * The model's copy of the record each experiment keeps of itself in MLflow, read whole for every
@@ -87,9 +87,14 @@ export type RecordExperiment = { record: string; reason: null } | { record: null
  * one place that chooses it. A launcher experiment keeps it under its own ID, as `experimentIdOf`
  * gives it. A repository experiment `linux-exp-<id>`, named before the launcher labelled its
  * sessions, keeps it under `<id>` (`experimentOf`). The tool reads no record of any other.
+ * `members` selects the membership rows that decide it, as for `experimentIdOf`.
  */
-export function recordExperimentOf(db: Database, experiment: string): RecordExperiment {
-  const launched = experimentIdOf(db, experiment);
+export function recordExperimentOf(
+  db: Database,
+  experiment: string,
+  members = publishedExperimentMembers
+): RecordExperiment {
+  const launched = experimentIdOf(db, experiment, members);
   if (launched.experimentId !== null) return { record: launched.experimentId, reason: null };
   const named = experimentOf(experiment);
   if (named !== null) return { record: named, reason: null };
@@ -133,7 +138,7 @@ async function readOne(
  * read in turn; a read that fails or never finishes goes to the back too, so it cannot keep the
  * others waiting.
  */
-function readQueue(db: Database): Asked[] {
+function readQueue(db: Database, members: string): Asked[] {
   const lastOf = db.query<{ tried: number | null; read: number | null }, [string]>(
     `SELECT max(coalesce(observed_at, failed_at), coalesce(failed_at, observed_at)) AS tried,
        observed_at AS read
@@ -143,9 +148,9 @@ function readQueue(db: Database): Asked[] {
     a === null || b === null ? null : Math.min(a, b);
   const byRecord = new Map<string, Asked>();
   for (const { id } of db
-    .query<{ id: string }, []>("SELECT DISTINCT experiment_id AS id FROM experiment_memberships")
+    .query<{ id: string }, []>(`SELECT DISTINCT experiment_id AS id FROM (${members})`)
     .all()) {
-    const { record } = recordExperimentOf(db, id);
+    const { record } = recordExperimentOf(db, id, members);
     if (record === null) continue;
     const last = lastOf.get(id);
     const tried = last?.tried ?? null;
@@ -175,11 +180,6 @@ const recordTables = [
 ] as const;
 
 function writeRecords(db: Database, results: readonly Result[], observedAt: number) {
-  for (const table of recordTables)
-    db.run(
-      `DELETE FROM ${table}
-       WHERE experiment NOT IN (SELECT experiment_id FROM experiment_memberships)`
-    );
   const putRun = db.query(
     `INSERT INTO experiment_record_runs VALUES (?1, ?2, ?3, ?4, ?5)
      ON CONFLICT (experiment) DO UPDATE
@@ -225,6 +225,14 @@ function writeRecords(db: Database, results: readonly Result[], observedAt: numb
         answer.state === "read" ? null : "answer"
       );
     }
+  // After the writes, so an experiment this refresh still read from the last generation's members
+  // goes too; a read model with no experiment member at all keeps what it has.
+  for (const table of recordTables)
+    db.run(
+      `DELETE FROM ${table}
+       WHERE experiment NOT IN (SELECT experiment_id FROM experiment_memberships)
+         AND EXISTS (SELECT 1 FROM experiment_memberships)`
+    );
 }
 
 /** The reading rows that `writeRecords` writes for one result. */
@@ -252,9 +260,13 @@ export function recordRefresh(
 ): RefreshStep {
   return {
     surface: recordSurface,
-    async prepare(cut, signal, { db, budgetEndsAt }): Promise<WriteGeneration> {
+    async prepare(cut, signal, { db, generation, budgetEndsAt }): Promise<WriteGeneration> {
       const reader = readers();
-      const experiments = readQueue(db);
+      // The generation's own members, so an experiment new in this refresh is read in it.
+      const experiments = readQueue(
+        db,
+        generation.experimentMemberships?.() ?? publishedExperimentMembers
+      );
       const left = budgetEndsAt - Date.now();
       const budget = new AbortController();
       const timer = setTimeout(
@@ -350,21 +362,43 @@ export function readExperimentRecord(
      ORDER BY at, step, metric`
   );
   const runs: RecordRun[] = [];
-  const shownRecords = new Set<string>();
   const stepFailure = surfacePreparation(db, recordSurface)?.reason ?? null;
   const notCurrent: string[] = stepFailure === null ? [] : [stepFailure];
   let observedAt: number | null = null;
   let version: number | null = null;
+  // Two selected experiments that keep one record show it once, from the one whose read the model
+  // holds, the newest; an experiment that keeps no record is always its own entry.
+  const chosen = new Map<
+    string,
+    {
+      experiment: string;
+      status: StatusRow | null;
+      run: RunRow | null;
+      resolved: RecordExperiment;
+      recordExperiment: string;
+    }
+  >();
+  const readOf = (status: StatusRow | null) => (status === null ? -2 : (status.observedAt ?? -1));
   for (const experiment of experiments) {
-    const status = statusOf.get(experiment);
-    const run = runOf.get(experiment);
+    const status = statusOf.get(experiment) ?? null;
+    const run = runOf.get(experiment) ?? null;
     const resolved = recordExperimentOf(db, experiment);
-    const recordExperiment = run?.recordExperiment ?? resolved.record ?? experiment;
-    if (shownRecords.has(recordExperiment)) continue;
-    shownRecords.add(recordExperiment);
+    const record = run?.recordExperiment ?? resolved.record;
+    const key = record ?? `\u0000${experiment}`;
+    const held = chosen.get(key);
+    if (!held || readOf(status) > readOf(held.status))
+      chosen.set(key, {
+        experiment,
+        status,
+        run,
+        resolved,
+        recordExperiment: record ?? experiment,
+      });
+  }
+  for (const { experiment, status, run, resolved, recordExperiment } of chosen.values()) {
     if (!status) {
       const reason = resolved.reason ?? neverRead;
-      notCurrent.push(reason);
+      notCurrent.push(`${recordExperiment}: ${reason}`);
       runs.push({
         experiment: recordExperiment,
         runId: null,
@@ -376,7 +410,8 @@ export function readExperimentRecord(
       });
       continue;
     }
-    if (status.failure === "read" && status.reason !== null) notCurrent.push(status.reason);
+    if (status.failure === "read" && status.reason !== null)
+      notCurrent.push(`${recordExperiment}: ${status.reason}`);
     if (status.observedAt !== null)
       observedAt =
         observedAt === null ? status.observedAt : Math.min(observedAt, status.observedAt);
@@ -420,8 +455,8 @@ export function readExperimentRecord(
       reason:
         shown.reason === null || !pastRead
           ? shown.reason
-          : from >= readAt
-            ? `its record was last read at ${iso(readAt)}, before the window starts, so the window is not read yet`
+          : from >= readAt && kept.state === "read"
+            ? `its record was last read at ${iso(readAt)}, at or before the window's start, so the window is not read yet`
             : `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`,
       version: shown.version === null ? null : iso(shown.version),
     });
