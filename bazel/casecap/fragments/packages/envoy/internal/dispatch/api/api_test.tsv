@@ -171,6 +171,7 @@
 ["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300
 ["TestACommentOfLoneCarriageReturnsIsStoredWithLineFeeds"]	300
 ["TestACommentOwnedByALongRefKeyLeavesOutItsTuple"]	300
+["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300
 ["TestACommentPostedAgainUnderItsKeyLandsOnce"]	300
 ["TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText"]	300
 ["TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor"]	300
@@ -1076,8 +1077,6 @@
 ["TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld"]	300
 ["TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt"]	300
 ["TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator"]	300
-["TestARestoredDecidedWordingMovesTheAsksPartRevision"]	300
-["TestARestoredDecidedWordingMovesTheCommentListsValidator"]	300
 ["TestARestoredPlanVersionCarriesThePlanReviewsOwnKind"]	300
 ["TestARestoredRequestsReasonNamesNoHiddenIssue"]	300
 ["TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale"]	300
@@ -1215,11 +1214,7 @@
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutNamesItsKeyAndShape"]	300
 ["TestASearchAtACutReadsALowercaseOrAsAWord"]	300
-["TestASearchAtACutReadsEachArmOnceAtSmallScale"]	300
-["TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans"]	300
-["TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
-["TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent"]	300
 ["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
@@ -2361,7 +2356,6 @@
 ["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]	300
 ["TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential"]	300
 ["TestCredentialsThatNameNoProjectAreUnaffected"]	300
-["TestCrossProjectMeaningWalkKeepsExactSortReach"]	300
 ["TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft"]	300
 ["TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem"]	300
 ["TestCrossProjectRelatedMakesNoSecondEmbeddingCall"]	300
@@ -2660,7 +2654,6 @@
 ["TestEveryCorrectionRouteRefusesAPathIDThatIsNoID"]	300
 ["TestEveryCreateStoresItsNode"]	300
 ["TestEveryDocumentArmAnswersWhatMainsStatementDoes"]	300
-["TestEveryDocumentArmSearchesTheDocumentSearchIndex"]	300
 ["TestEveryDocumentWriteRefusesACICheckNamingCIOK"]	300
 ["TestEveryDocumentWriteRefusesACICheckThatBreaksARule"]	300
 ["TestEveryDocumentWriteRefusesACIRepoThatBreaksARule"]	300
@@ -2720,7 +2713,6 @@
 ["TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler"]	300
 ["TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler"]	300
 ["TestEverySearchEntryPointWritesOneRecord"]	300
-["TestEverySearchStatementReadsEachGrowingTableThroughAnIndex"]	300
 ["TestEveryStopTheSessionAnswersCallsItsAudienceUnknown"]	300
 ["TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase"]	300
 ["TestEveryStoringRouteRefusesANulInItsText"]	300
@@ -3092,9 +3084,7 @@
 ["TestMeInboxRefusesUnknownKeys"]	300
 ["TestMeInboxThreadEntriesEqualTheThreadsRead"]	300
 ["TestMeInboxWritesWhatWriteJSONWrites"]	300
-["TestMeaningMessageArmUsesItsKindIndexForALargeProject"]	300
 ["TestMeaningScanAppliesTheServersBoundToItsTransaction"]	300
-["TestMeaningScanKeepsCachedStatementsValueAware"]	300
 ["TestMeaningScanRollsBackWhenASettingFails"]	300
 ["TestMeaningScanUsesBM25SettingsOnlyForPresentSearch"]	300
 ["TestMeaningSearchFindsAMessageByItsBestBlock"]	300
@@ -3229,7 +3219,6 @@
 ["TestNoLinkNamesAMissingIssue"]	300
 ["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
 ["TestNoListingShapeReadsMoreThanMainsText"]	300
-["TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner"]	300
 ["TestNoMintHoldsLegionStatus"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
 ["TestNoReadAnswersANodeTheActingPersonMayNotSee"]	300
@@ -3288,7 +3277,6 @@
 ["TestPatchIssueRankSerializesConcurrentMovesIntoSameGap"]	300
 ["TestPatchIssueReassignsClearsAndLeavesAssigneeAlone"]	300
 ["TestPatchMovingStatusAndAssigneeNamesBothMovesLogins"]	300
-["TestPerKindMeaningWalksKeepExactSortReach"]	300
 ["TestPerUserAgentStateRejectsMalformedAndFutureCutoffs"]	300
 ["TestPerUserAgentStateRoundTripsAndIsIsolated"]	300
 ["TestPerUserIssueStateIsIsolated"]	300
@@ -3399,7 +3387,6 @@
 ["TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt"]	300
 ["TestRefreshCountsAProjectCreatedSinceTheLastPass"]	300
 ["TestRefreshCountsAWriterThatCommitsAfterAPass"]	300
-["TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges"]	300
 ["TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow"]	300
 ["TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument"]	300
 ["TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit"]	300
@@ -3455,8 +3442,6 @@
 ["TestRelatedTermsDropNumbersAndHexRuns"]	300
 ["TestRelatedTermsHoldToTheMatchBudget"]	300
 ["TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds"]	300
-["TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh"]	300
-["TestRelatedTermsProbeLexemesWrittenSinceTheRefresh"]	300
 ["TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords"]	300
 ["TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion"]	300
 ["TestRelatedTermsSayATextHoldsNoLexeme"]	300
@@ -3615,8 +3600,6 @@
 ["TestSearchMeaningAnswersOverAnAnchorArtifactIDThatDoesNotCast"]	300
 ["TestSearchMeaningFloorExcludesWeakMatches"]	300
 ["TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark"]	300
-["TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin"]	300
-["TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan"]	300
 ["TestSearchNamesWhoWroteACommentAMessageAndAnAsk"]	300
 ["TestSearchNarrowsEveryLegByStatusAuthorAndDate"]	300
 ["TestSearchNeverRanksAVectorOfAnotherIdentity"]	300
@@ -3881,7 +3864,6 @@
 ["TestTheCredentialRelayRefusesANulBeforeTheBroker"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300
 ["TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide"]	300
-["TestTheCrossProjectQuestionStatementReadsTheHNSWIndex"]	300
 ["TestTheDaemonPublishesTheRoleHoldersOfAnIssue"]	300
 ["TestTheDaemonWritesAStepAndAReaderReadsIt"]	300
 ["TestTheDaemonWritesAnAttestationAndAReaderListsIt"]	300
@@ -3992,7 +3974,6 @@
 ["TestTheHubsP0SetFollowsEachEventAndRead"]	300
 ["TestTheInFlightIndexHoldsTheStatusesInFlight"]	300
 ["TestTheInboxGateReadsOneReviewPerDocumentWithHistory"]	300
-["TestTheInboxKeepsConversationAsksWithoutASessionOwner"]	300
 ["TestTheInboxReadNotesItsShape"]	300
 ["TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements"]	300
 ["TestTheInboxReadsNameTheirGatedAndQuotedRows"]	300
@@ -4005,7 +3986,6 @@
 ["TestTheIssueChildrenReadEveryIssueThroughTheParentIndex"]	300
 ["TestTheIssueCommentListAnswersEachVersionItsOwnShape"]	300
 ["TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder"]	300
-["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300
 ["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300
 ["TestTheIssueReadForNoCountSendsNoCountStatement"]	300
@@ -4076,7 +4056,6 @@
 ["TestTheMountedServerAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestTheMountedServerHoldsAHiddenViewerOnEveryRow"]	300
 ["TestTheMountedServerServesAResultsTokenOnTheResultsListAlone"]	300
-["TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid"]	300
 ["TestTheNearestNamedRootDecides"]	300
 ["TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300
@@ -4094,7 +4073,6 @@
 ["TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch"]	300
 ["TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor"]	300
 ["TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid"]	300
-["TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget"]	300
 ["TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals"]	300
 ["TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft"]	300
 ["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300
@@ -4230,7 +4208,6 @@
 ["TestTheRuleHoldsOnlyInTheProjectsItLists"]	300
 ["TestTheRuleJudgesOnlyThePairsAWriteChanges"]	300
 ["TestTheSameGenerationAgainRecordsNothing"]	300
-["TestTheScopedMeaningStatementReadsTheProjectIndex"]	300
 ["TestTheSearchArmsLeaveOutADeletedDocument"]	300
 ["TestTheSearchRecordsRouteKeepsWhatEachFilterNames"]	300
 ["TestTheSearchRecordsRoutePagesAWindowOnce"]	300

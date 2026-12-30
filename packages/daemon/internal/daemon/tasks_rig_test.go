@@ -753,7 +753,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 }
 
 func workingCopyStart(task string) (branch, from string, ok bool) {
-	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
+	_, rest, found := strings.Cut(task, "`\"$(which legion)\" working-copy --branch ")
 	if !found {
 		return "", "", false
 	}

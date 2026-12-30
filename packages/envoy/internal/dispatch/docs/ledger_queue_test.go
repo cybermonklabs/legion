@@ -29,6 +29,18 @@ func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
 	}
 }
 
+func TestALedgerWithoutAQueueIsDiscardedAndRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	ledger := &Ledger{}
+	ledger.Discard()
+	if err := ledger.Queue(func(*store.WriteBatch) error { return nil }); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("a write queued without a queue: %v, want ErrNoQueue", err)
+	}
+	if err := ledger.writes.Write(context.Background(), nil); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("a write run without a queue: %v, want ErrNoQueue", err)
+	}
+}
+
 func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

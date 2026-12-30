@@ -41,6 +41,7 @@ type searchParameters struct {
 	keywordsOnly   bool
 	waitForMeaning bool
 	trees          bool
+	display        bool
 	ownKeys        []string
 	stopWordsOnly  bool
 	reading        *searchReading
@@ -52,6 +53,7 @@ type searchParameters struct {
 	viewer         model.Viewer
 	logKey         string
 	clock          clock.Clock
+	deadline       time.Time
 }
 
 func (p searchParameters) boundClock() clock.Clock {
@@ -93,7 +95,7 @@ func (p searchParameters) readableProjects() []string {
 	if p.viewer.All {
 		return named
 	}
-	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !viewerReads(p.viewer, project) })
+	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !p.viewer.Reads(project) })
 }
 
 func (p searchParameters) numberScope() string {
@@ -318,7 +320,7 @@ func parseSearchFilters(w http.ResponseWriter, r *http.Request, query url.Values
 		status = strings.TrimSpace(values[0])
 		if len(values) != 1 || !model.IsIssueStatus(status) {
 			refusal := searchStatusRefusal()
-			writeError(w, r, refusal.code, refusal.message)
+			writeError(w, r, refusal.Code, refusal.Message)
 			return "", "", nil, false
 		}
 	}
@@ -326,7 +328,7 @@ func parseSearchFilters(w http.ResponseWriter, r *http.Request, query url.Values
 		author = strings.TrimSpace(values[0])
 		if len(values) != 1 || !searchAuthorTaken(author) {
 			refusal := searchAuthorRefusal()
-			writeError(w, r, refusal.code, refusal.message)
+			writeError(w, r, refusal.Code, refusal.Message)
 			return "", "", nil, false
 		}
 	}
@@ -341,7 +343,7 @@ func parseSearchFilters(w http.ResponseWriter, r *http.Request, query url.Values
 	return status, author, since, true
 }
 
-func searchStatusRefusal() *apiError {
+func searchStatusRefusal() *apicode.Refused {
 	return errorf(apicode.InvalidStatus, "status must be one of %s", strings.Join(model.IssueStatuses, ", "))
 }
 
@@ -349,7 +351,7 @@ func searchAuthorTaken(author string) bool {
 	return searchAuthorPattern.MatchString(author) && text.Units16(author) <= searchAuthorMax
 }
 
-func searchAuthorRefusal() *apiError {
+func searchAuthorRefusal() *apicode.Refused {
 	return errorf(apicode.InvalidAuthor,
 		"author must be one actor id - a person's login or a session id, with no whitespace - of at most %d characters",
 		searchAuthorMax)

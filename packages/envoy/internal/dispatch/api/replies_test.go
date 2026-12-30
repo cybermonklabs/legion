@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -534,7 +535,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 			func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-					"selected": []string{selected}, "expected_answer_at": timestampValue(answerAt),
+					"selected": []string{selected}, "expected_answer_at": apiform.Timestamp(answerAt),
 				}, "alice")
 			})
 		if marked.Code != http.StatusNoContent || answered.Code != http.StatusOK {

@@ -488,7 +488,7 @@ func walkTheWholeSet(t *testing.T) {
 
 	recorded := storetest.ReadRecipientRows(t, database, ids)
 	forgetRecipients(t, database, ids)
-	answers, err := SelectWriteDestinations(ctx, withHeldRoles(Deps{Store: database}), ids)
+	answers, err := SelectWriteDestinations(ctx, t.Context, withHeldRoles(Deps{Store: database}), ids)
 	if err != nil {
 		t.Fatalf("the lookup path's answer for the whole set's events: %v", err)
 	}
