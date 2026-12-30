@@ -519,10 +519,10 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 	})
 }
 
-// A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has scanned
-// the bucket again, and then watched at a later generation with the same version, since no record
-// changed.
-func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
+// A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has caught up
+// with the bucket again, whether it resumed or read every record, and then watched at a later
+// generation with the same version, since no record changed.
+func TestRecordRevisionsReadUnwatchedUntilCaughtUpAfterAReconnectInPlace(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
@@ -542,12 +542,12 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	if err := connection.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	testwait.Receive(t, "the watch's scan after the reconnect", held)
+	testwait.Receive(t, "the watch's catch-up after the reconnect", held)
 	if client.Connection() != connection {
 		t.Fatal("the reconnect replaced the client's connection, want a reconnect in place")
 	}
 	if _, gap, watched := revisions.Revisions([]string{key}); watched || gap <= attached {
-		t.Fatalf("while the scan after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
+		t.Fatalf("while the catch-up after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
 	}
 	close(release)
 
@@ -607,6 +607,82 @@ func TestRecordRevisionsReadNoRecordAgainAfterAReconnectInPlace(t *testing.T) {
 	if handed := consumers[0].Delivered.Consumer; handed != 0 {
 		t.Fatalf("the watch that attached again after the reconnect was handed %d records, and the bucket holds %d; want none, since none was written while the watch was away", handed, len(keys))
 	}
+}
+
+// A watch that resumes after a reconnect in place is handed the records written while it was away,
+// and only those, and follows the writes after it attached again.
+func TestRecordRevisionsResumeWithTheRecordsWrittenWhileTheWatchWasAway(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	bucket := ciBucketOn(t, conn)
+	kept := RevisionKey(recordRunsOwner, recordRunsRepo, "42", recordRunsSHA)
+	rewritten := RevisionKey(recordRunsOwner, recordRunsRepo, "43", recordRunsSHA)
+	added := RevisionKey(recordRunsOwner, recordRunsRepo, "44", recordRunsSHA)
+	for _, key := range []string{kept, rewritten} {
+		if _, err := bucket.Put(key, []byte("{}")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	client := bustest.Client(t, url)
+	revisions := NewRecordRevisions(client, clock.Real())
+	resumed := make(chan uint64, 1)
+	revisions.watching = func(from uint64) {
+		if from == 0 {
+			return
+		}
+		for _, key := range []string{rewritten, added} {
+			if _, err := bucket.Put(key, []byte(`{"away":true}`)); err != nil {
+				t.Errorf("put %s while the watch is away: %v", key, err)
+			}
+		}
+		select {
+		case resumed <- from:
+		default:
+		}
+	}
+	runRevisions(t, revisions)
+	sample := func(key string) (string, uint64, bool) { return revisions.Revisions([]string{key}) }
+	var attached uint64
+	testwait.Until(t, "the watch to attach", func() (struct{}, bool) {
+		_, generation, watched := sample(kept)
+		attached = generation
+		return struct{}{}, watched
+	})
+	keptBefore, _, _ := sample(kept)
+	rewrittenBefore, _, _ := sample(rewritten)
+
+	reconnected := time.Now()
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	if from := testwait.Receive(t, "the watch to resume after the reconnect", resumed); from != 3 {
+		t.Fatalf("the watch resumed from revision %d; want 3, after the 2 it read", from)
+	}
+	testwait.Until(t, "the watch to attach again after the reconnect", func() (struct{}, bool) {
+		_, generation, watched := sample(kept)
+		return struct{}{}, watched && generation > attached
+	})
+	caughtUp(t, revisions, conn, rewritten, rewritten)
+	caughtUp(t, revisions, conn, added, added)
+	if keptAfter, _, _ := sample(kept); keptAfter != keptBefore {
+		t.Fatalf("the record written before the reconnect alone reads version %s after it; want %s, since it was not written again", keptAfter, keptBefore)
+	}
+	if rewrittenAfter, _, _ := sample(rewritten); rewrittenAfter == rewrittenBefore {
+		t.Fatalf("the record written again while the watch was away reads version %s, the one before; want another", rewrittenAfter)
+	}
+	consumers := revisionConsumersSince(t, conn, reconnected)
+	if len(consumers) != 1 {
+		t.Fatalf("the bucket's stream holds %d metadata watches made after the reconnect; want the one the watch resumed with", len(consumers))
+	}
+	if handed := consumers[0].Delivered.Consumer; handed != 2 {
+		t.Fatalf("the watch that resumed was handed %d records; want the 2 written while it was away", handed)
+	}
+
+	if _, err := bucket.Put(kept, []byte(`{"after":true}`)); err != nil {
+		t.Fatalf("put %s after the resume: %v", kept, err)
+	}
+	caughtUp(t, revisions, conn, kept, kept)
 }
 
 // revisionConsumersSince lists the metadata-only watches of the CI bucket the server made after since.

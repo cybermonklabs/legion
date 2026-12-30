@@ -51,18 +51,24 @@ func (p *presented) count(token string) int {
 	return n
 }
 
-func renewalOf(t *testing.T, token string) time.Time {
+// renewalOf is when the keeper of a login made at loggedIn on token starts to log in again: 10
+// minutes before the token expires, or 2 minutes before the hub ends the login, at most
+// natscred.LoginLife after it began, whichever is first.
+func renewalOf(t *testing.T, token string, loggedIn time.Time) time.Time {
 	t.Helper()
 	expiry, err := natscred.ExpiryOf(token)
 	require.NoError(t, err)
+	ends := loggedIn.Add(min(natscred.LoginLife, expiry.Sub(loggedIn)))
+	if login := ends.Add(-natscred.ServiceLoginRenewBefore); login.Before(expiry.Add(-natscred.ServiceRenewBefore)) {
+		return login
+	}
 	return expiry.Add(-natscred.ServiceRenewBefore)
 }
 
+// awaitRenewalOf waits for the keeper to wait for the renewal of the login it just made on token.
 func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
 	t.Helper()
-	fake.AwaitArmed(t, "the keeper's wait past its reconnect", 1)
-	fake.Advance(natscred.ServicePoll)
-	fake.AwaitArmedAt(t, "the keeper's wait for the next renewal", renewalOf(t, token))
+	fake.AwaitArmedAt(t, "the keeper's wait for the next renewal", renewalOf(t, token, fake.Now()))
 }
 
 func watchReconnects(count *atomic.Int64) (<-chan struct{}, nats.Option) {
@@ -117,7 +123,7 @@ func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	go keeper.Keep(ctx, nc)
 
 	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
-	renewal := renewalOf(t, first)
+	renewal := renewalOf(t, first, fake.Now())
 	fake.AwaitArmedAt(t, "the keeper's wait for the first token's renewal", renewal)
 	fake.Set(renewal)
 	awaitReconnect(t, firstReconnect, 10*time.Second, "the keeper's reconnect with the later token")
@@ -152,7 +158,7 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 
 	rig.stopService()
 	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
-	renewal := renewalOf(t, first)
+	renewal := renewalOf(t, first, fake.Now())
 	fake.AwaitArmedAt(t, "the keeper's wait for the first token's renewal", renewal)
 	fake.Set(renewal)
 	fake.AwaitArmedAt(t, "the keeper's wait to probe again once the down auth service refused a probe", renewal.Add(natscred.ServicePoll))
@@ -343,7 +349,7 @@ func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *n
 	go service.keeper.Keep(t.Context(), nc)
 
 	require.NoError(t, os.WriteFile(service.file, []byte(service.later+"\n"), 0o600))
-	renewal := renewalOf(t, service.first)
+	renewal := renewalOf(t, service.first, service.fake.Now())
 	service.fake.AwaitArmedAt(t, "the keeper's wait for the first token's renewal", renewal)
 	service.fake.Set(renewal)
 	var refusedAs []string
