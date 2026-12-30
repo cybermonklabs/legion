@@ -33,7 +33,7 @@ import (
 
 var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemetry", "testdata", "one-record")
 
-func eventStoreCaseDirs(t *testing.T) []string {
+func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
 	t.Helper()
 	entries, err := os.ReadDir(eventStoreCases)
 	if err != nil {
@@ -48,25 +48,109 @@ func eventStoreCaseDirs(t *testing.T) []string {
 	if len(dirs) == 0 {
 		t.Fatalf("%s holds no case; the test would pass on nothing", eventStoreCases)
 	}
+	var cases []telemetrytest.Case
+	load := func(dir string) {
+		loaded, err := telemetrytest.LoadCase(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if other := slices.DeleteFunc(slices.Clone(caseRoutes(loaded)), func(route string) bool { return slices.Contains(listenerRoutes, route) }); len(other) > 0 {
+			t.Logf("%s: no listener route sends a publish of route %v; the telemetry package's one-record tests send it directly", filepath.Base(dir), other)
+			return
+		}
+		cases = append(cases, loaded)
+	}
+	for _, dir := range dirs {
+		load(dir)
+	}
+	if len(cases) != eventStoreParts {
+		t.Fatalf("%d checked-in cases use the listener's routes, want %d: each part must run one checked-in case", len(cases), eventStoreParts)
+	}
 	named := os.Getenv("TELEMETRY_RIG_EVENTS")
 	if named == "" {
-		return dirs
+		return cases
 	}
 	if !filepath.IsAbs(named) {
 		t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not absolute: this test runs in cmd/listener, not where the rig named it", named)
 	}
 	for _, dir := range dirs {
 		if telemetrytest.SameCase(dir, named) {
-			return dirs
+			return cases
 		}
 	}
-	return append(dirs, named)
+	load(named)
+	return cases
 }
 
 var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
 
-func TestOneRecordThroughTheListener(t *testing.T) {
-	t.Parallel()
+var eventStoreChecks = map[string]func(*testing.T, *listenerSender, *telemetrytest.Store, telemetrytest.CaseCounts){
+	filepath.Join(eventStoreCases, "ci-job"): func(t *testing.T, route *listenerSender, _ *telemetrytest.Store, _ telemetrytest.CaseCounts) {
+		route.requireCILane(t)
+	},
+	filepath.Join(eventStoreCases, "daemon-state"): func(t *testing.T, route *listenerSender, store *telemetrytest.Store, counts telemetrytest.CaseCounts) {
+		route.requireDaemonRoute(t, store)
+		requireDaemonStateKeys(t, counts["legion_state_events"])
+		route.requireIdempotencyControl(t, store)
+		route.requireUncapturedRefused(t, store)
+	},
+	filepath.Join(eventStoreCases, "github-delivery"): func(t *testing.T, route *listenerSender, _ *telemetrytest.Store, _ telemetrytest.CaseCounts) {
+		route.requireGitHubRedelivery(t)
+	},
+}
+
+const eventStoreParts = 8
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart1(t *testing.T) {
+	oneRecordThroughTheListener(t, 0)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart2(t *testing.T) {
+	oneRecordThroughTheListener(t, 1)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart3(t *testing.T) {
+	oneRecordThroughTheListener(t, 2)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart4(t *testing.T) {
+	oneRecordThroughTheListener(t, 3)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart5(t *testing.T) {
+	oneRecordThroughTheListener(t, 4)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart6(t *testing.T) {
+	oneRecordThroughTheListener(t, 5)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart7(t *testing.T) {
+	oneRecordThroughTheListener(t, 6)
+}
+
+//nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
+func TestOneRecordThroughTheListenerPart8(t *testing.T) {
+	oneRecordThroughTheListener(t, 7)
+}
+
+func oneRecordThroughTheListener(t *testing.T, part int) {
+	cases := eventStoreListenerCases(t)
+	if part < 0 || part >= eventStoreParts {
+		t.Fatalf("part index %d selects no case: want an index from 0 to %d", part, eventStoreParts-1)
+	}
+	for dir := range eventStoreChecks {
+		if !slices.ContainsFunc(cases, func(c telemetrytest.Case) bool { return c.Dir == dir }) {
+			t.Fatalf("eventStoreChecks names %s, and no case there goes through the listener's routes", dir)
+		}
+	}
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
@@ -80,27 +164,26 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 	})
 	requireCIStreamAsFound(t, listener)
 	route := &listenerSender{listener: listener}
-
-	counts := map[string]telemetrytest.CaseCounts{}
-	for _, dir := range eventStoreCaseDirs(t) {
-		loaded, err := telemetrytest.LoadCase(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := filepath.Base(dir)
-		if other := slices.DeleteFunc(slices.Clone(caseRoutes(loaded)), func(route string) bool { return slices.Contains(listenerRoutes, route) }); len(other) > 0 {
-			t.Logf("%s: no listener route sends a publish of route %v; TestOneRecord sends it directly", name, other)
+	for index, loaded := range cases {
+		if index%eventStoreParts != part {
 			continue
 		}
-		t.Run(name, func(t *testing.T) {
-			counts[name] = loaded.DeliverTwice(t, store, route.send)
+		ran := false
+		t.Run(filepath.Base(loaded.Dir), func(t *testing.T) {
+			ran = true
+			counts := loaded.DeliverTwice(t, store, route.send)
+			if check := eventStoreChecks[loaded.Dir]; check != nil {
+				check(t, route, store, counts)
+			}
 		})
+		if !ran {
+			t.Errorf("part %d did not run selected case %s: check -test.run and -test.skip filters", part+1, filepath.Base(loaded.Dir))
+		}
 	}
+}
 
-	route.requireDaemonRoute(t, store)
-	route.requireGitHubRedelivery(t)
-	route.requireCILane(t)
-	state := counts["daemon-state"]["legion_state_events"]
+func requireDaemonStateKeys(t *testing.T, state telemetrytest.TableCounts) {
+	t.Helper()
 	t.Logf("daemon-state through the listener: events.legion_state_events: %d owner ids, %d keyed on the envelope's event_id, %d on the content", state.Owners, state.Envelope, state.Content)
 	if state.Owners == 0 || state.Envelope != state.Owners {
 		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want the %d owner ids, once each: the route answers a daemon message's second send of the same bytes a duplicate, so the stream holds one envelope of it, and a count of none reads nothing", state.Envelope, state.Owners)
@@ -108,8 +191,6 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 	if state.Content == 0 || state.Content >= state.Owners {
 		t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case's events of one content and two seqs", state.Content, state.Owners)
 	}
-	route.requireIdempotencyControl(t, store)
-	route.requireUncapturedRefused(t, store)
 }
 
 func caseRoutes(c telemetrytest.Case) []string {
@@ -473,7 +554,7 @@ func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.S
 	if !reflect.DeepEqual(stored.envelope.Sender, first.stamped) {
 		t.Errorf("the stored envelope %s carries sender %+v, want the sender the first send's route stamped, %+v", stored.envelope.EventID, stored.envelope.Sender, first.stamped)
 	}
-	if want := bus.ForwardMsgID(bus.MsgIDKey(stored.envelope).String(), subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
+	if want := bus.KeyedMsgID(stored.envelope, subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
 		t.Errorf("the stored envelope %s is under Nats-Msg-Id %q, want %q: its key, a hash of its content and its subject", stored.envelope.EventID, stored.msgID, want)
 	}
 	t.Logf("the stream holds envelope %s under %s, Nats-Msg-Id %s: source %q, which the route gave it, and sender %+v, the one the route stamped", stored.envelope.EventID, key, stored.msgID, stored.envelope.Source, stored.envelope.Sender)

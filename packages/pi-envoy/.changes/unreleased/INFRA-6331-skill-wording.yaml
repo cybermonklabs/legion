@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Clarify the shipped skills. Keep the common steps in the skill and link to
+  instructions that apply only to particular requests.
+time: 2026-12-23T00:25:36Z
+custom:
+  Issue: INFRA-6331

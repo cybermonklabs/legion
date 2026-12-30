@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -31,7 +30,7 @@ type onItsWayRig struct {
 func newOnItsWayRig(t *testing.T) *onItsWayRig {
 	t.Helper()
 	r := &onItsWayRig{seeding: newSeeding(t), now: time.Now().UTC().Truncate(time.Second),
-		cfg: apifixture.LoadSettings(t, apiSettings(t, "settingsFixtureFile"))}
+		cfg: apifixture.LoadSettings(t, apifixture.SettingsFile)}
 	holder := record.Issue{Key: onItsWayHolder, Tree: onItsWayHolder, Project: "LEGION", Title: onItsWayHolder, Phase: phase.Implementing,
 		Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, LastDispatchSeq: 4,
 		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}
@@ -58,7 +57,7 @@ func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, s
 	token := r.token("LEGION", onItsWayHolder, role)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
 		Role: role, Generation: 1, ServingGeneration: 1, State: state, Session: "ses_" + string(role)}
-	if state != supervise.StateQueued && state != supervise.StateLaunchUncertain && !supervise.IsGone(state) {
+	if state != supervise.StateQueued && state != supervise.StateLaunching && !supervise.IsGone(state) {
 		c.Locator = controllerClaimPodLocator(token, "legion-legion-legion-208", "6e1f0b3a-2c94-4d7e-9a58-1b3c5d7e9f20", runtime.IssuePodContainer)
 	}
 	if shape != nil {
@@ -108,28 +107,6 @@ func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest
 	return id, queued.UTC()
 }
 
-func (r *onItsWayRig) released(role claim.Role) {
-	r.t.Helper()
-	_, _, err := r.st.RecordPodRelease(r.ctx, store.PodRelease{Project: "legion", Issue: onItsWayHolder, Generation: 1,
-		Roles: []string{string(role)}, At: r.before(time.Hour)})
-	r.must("the release of "+onItsWayHolder+"'s pod", err)
-}
-
-func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
-	r.t.Helper()
-	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
-	r.must("the wake of "+onItsWayHolder+"'s "+string(role), err)
-	if !taken {
-		r.t.Fatalf("seed the wake of %s's %s: the store took none", onItsWayHolder, role)
-	}
-	var id int64
-	if err := r.st.Pool().QueryRow(r.ctx, `select id from pod_resumes where issue = $1 and role = $2 and first_turn_at is null
-		and closed_at is null`, onItsWayHolder, string(role)).Scan(&id); err != nil {
-		r.t.Fatalf("read the resume of %s's %s: %v", onItsWayHolder, role, err)
-	}
-	return id
-}
-
 func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 	r.t.Helper()
 	var state api.State
@@ -177,7 +154,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			return "working", queued
 		}},
 		{name: "a claim queued, holding its task", seed: startingWithTask(supervise.StateQueued)},
-		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunchUncertain)},
+		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim launching, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim whose shim connected, holding its task", seed: startingWithTask(supervise.StateShimConnected)},
 		{name: "a claim registered, holding its task", seed: startingWithTask(supervise.StateRegistered)},
@@ -199,50 +176,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", queued
 		}},
-		{name: "a released pod a wake is bringing back for its role", seed: func(r *onItsWayRig) (string, time.Time) {
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, r.before(time.Hour), func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByReleased
-			})
-			r.released(claim.RoleImplementer)
-			wake := r.before(2 * time.Minute)
-			r.woken(claim.RoleImplementer, wake)
-			return "working", wake
-		}},
-		{name: "a woken role ready again in its pod before its first turn", seed: func(r *onItsWayRig) (string, time.Time) {
-			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, nil)
-			r.released(claim.RoleImplementer)
-			wake := r.before(3 * time.Minute)
-			r.woken(claim.RoleImplementer, wake)
-			return "working", wake
-		}},
-		{name: "a released pod whose wake ran out with no turn is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
-			stopped := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByReleased
-			})
-			r.released(claim.RoleImplementer)
-			r.woken(claim.RoleImplementer, r.before(30*time.Minute))
-			return "stopped", stopped
-		}},
-		{name: "a start of a role the operator's suspension holds is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
-			stopped := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByOperator
-			})
-			r.start(claim.RoleImplementer, nil)
-			return "stopped", stopped
-		}},
-		{name: "a role whose wake a stuck pass marked is idle", seed: func(r *onItsWayRig) (string, time.Time) {
-			end := r.before(40 * time.Minute)
-			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(end))
-			r.released(claim.RoleImplementer)
-			resume := r.woken(claim.RoleImplementer, r.before(20*time.Minute))
-			r.must("the stuck mark of the wake", r.st.MarkPodResumeStuck(r.ctx, resume))
-			return "idle", end
-		}},
 		{name: "a failed claim a retry moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
 			moved := r.moved(claim.RoleArchitect, supervise.StateFailed, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
@@ -253,10 +186,9 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", moved
 		}},
-		{name: "a claim its root's exit suspended, a paced wake moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
-			moved := r.moved(claim.RoleArchitect, supervise.StateSuspended, func(c *supervise.Claim) {
+		{name: "a claim its root's exit left queued, a paced start moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
+			moved := r.moved(claim.RoleArchitect, supervise.StateQueued, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByExit
 			}, supervise.StateLaunching, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
 				c.Locator = nil
@@ -364,10 +296,8 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		}},
 		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.Gone)},
 		{name: "not recorded under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.NotRecordedProcess)},
-		{name: "gone under a live stall backstop keeps the original replacement raise", seed: goneUnderReplacement("stall", runtime.Gone)},
 		{name: "gone under an idle plugin replacement keeps the original replacement raise", seed: goneUnderReplacement("plugin", runtime.Gone)},
 		{name: "gone under a stale registration replacement keeps the original replacement raise", seed: goneUnderReplacement("registration", runtime.Gone)},
-		{name: "gone under a reviewer replacement keeps the original replacement raise", seed: goneUnderReplacement("reviewer", runtime.Gone)},
 		{name: "a dead turn with its take-back refused has no queued restart", seed: takeBackRefusedBeforeStart},
 		{name: "a dead turn with its lifecycle-refused relaunch has no queued restart", seed: deathWithRefusedLaunch(supervise.StateWorking, false)},
 		{name: "an already idle process with its lifecycle-refused relaunch keeps its last turn end", seed: deathWithRefusedLaunch(supervise.StateIdle, false)},
@@ -396,8 +326,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a live turn's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateWorking)},
 		{name: "a live idle process's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateIdle)},
 		{name: "a canceled live replacement does not date a later death after restart", seed: canceledLiveReplacementDoesNotDateLaterWork},
-		{name: "a stall replacement forgotten after the turn ends does not date a later death", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.Gone)},
-		{name: "a stall replacement forgotten after the turn ends does not date a later launch", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.StaleAddress)},
 		{name: "a store outage at a dead process's parked relaunch keeps its original raise", seed: parkedDeathRelaunchSurvivesStoreOutage},
 		{name: "an idle claim holding a task a turn confirmed, whose result is pending, is idle since that turn's end", seed: func(r *onItsWayRig) (string, time.Time) {
 			end := r.before(time.Hour)

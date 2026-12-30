@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import {
@@ -15,8 +16,6 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import {
   DataTable,
   type DataTableNames,
-  HAND_OFF_CONTAINER,
-  HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
@@ -28,6 +27,10 @@ import {
   useFocusPlace,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
+import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
+import { OpenedLabelsContext } from "../../components/list/labels";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -39,13 +42,7 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
-import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
+import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -65,6 +62,7 @@ import {
 import {
   answeredWhole,
   type IssueListing,
+  type ListingRead,
   listsQueued,
   readsInPages,
   useIssueTableItems,
@@ -97,9 +95,8 @@ import {
   IssueTableStatusWaiting,
   IssueTableToolbar,
 } from "./issues-table-page";
-import { GroupRow, IssueRow } from "./issues-table-rows";
+import { GroupRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
-import { OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
@@ -119,7 +116,9 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
-const ROW_CHECKBOX = 'input[type="checkbox"]';
+const ROW_CHECKBOX = '[role="checkbox"]';
+
+const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
@@ -165,7 +164,7 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  * creation got no answer, with Dismiss; and the warning that an epic of that title exists, with
  * Create anyway and Cancel new epic), Table (the rows, in their own box that scrolls sideways with
  * its key columns pinned at the left, the data-table exception of the Layout rule in
- * `web/src/AGENTS.md`, then the pager) and, while rows are ticked, Selection
+ * `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are ticked, Selection
  * (`IssueTableSelection`, over the page rather than in it). The action dialogs open over it. Each
  * group lays out its own entries; which rows' labels the reader opened is the table's
  * (`OpenedLabelsContext`), since a row the window stops drawing loses its own state.
@@ -175,6 +174,7 @@ export function IssuesTable({
   label,
   layout: ownLayout,
   listing,
+  openRead,
   priorityTitles,
   stateKey,
 }: {
@@ -211,6 +211,7 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
+  openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
    *  Given, the table has the Advances column, which names each priority a row advances by its
    *  place in that order and its title (`#3`, `PriorityChip`); unset, it has none
@@ -304,7 +305,7 @@ export function IssuesTable({
     listingError,
     missingParents,
     registry,
-  } = useIssueTableItems(listing, { readsRegistry, wantsDone });
+  } = useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -314,6 +315,7 @@ export function IssuesTable({
   // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
   // either: it would count part of the listing as the whole.
   const loadingRest = paged && loaded && !issues.allIn;
+  const unread = loadingRest && issues.isError ? ISSUES_NOT_LOADED : undefined;
   const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =
     loadingRest &&
@@ -705,27 +707,27 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <p className={dangerText} role="alert">
+              <p className={ERROR_LINE} role="alert">
                 Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <button
-                  type="button"
+                <Button
                   aria-label={
                     closedMissing ? "Retry loading closed issues" : "Retry loading issues"
                   }
                   onClick={() => void listingError.refetch()}
+                  variant="link"
                 >
                   Retry
-                </button>
+                </Button>
               </p>
             ) : null}
             {unreadableAncestors > 0 ? (
-              <p className={dangerText} role="alert">
+              <p className={ERROR_LINE} role="alert">
                 Could not load {unreadableAncestors}{" "}
                 {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
                 epic.{" "}
-                <button type="button" onClick={() => void ancestry.refetch()}>
+                <Button onClick={() => void ancestry.refetch()} variant="link">
                   Retry loading ancestors
-                </button>
+                </Button>
               </p>
             ) : null}
             {wantsDone && everyIssue.isPending ? (
@@ -779,20 +781,10 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <button
-                  type="button"
-                  onClick={finish}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
-                >
-                  Finish
-                </button>{" "}
-                <button
-                  type="button"
-                  onClick={dismiss}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
-                >
-                  Dismiss
-                </button>
+                <div className="flex gap-2">
+                  <Button onClick={finish}>Finish</Button>
+                  <Button onClick={dismiss}>Dismiss</Button>
+                </div>
               </section>
             ) : null}
             {unansweredEpic ? (
@@ -800,27 +792,29 @@ export function IssuesTable({
                 <LandedWithoutAnswer what={`The epic “${unansweredEpic}”`}>
                   The selected issues have not been moved. Find the epic in the project before
                   moving them.{" "}
-                  <button type="button" onClick={dismissUnansweredEpic}>
+                  <Button onClick={dismissUnansweredEpic} variant="link">
                     Dismiss
-                  </button>
+                  </Button>
                 </LandedWithoutAnswer>
               </div>
             ) : null}
             {duplicateEpic && newEpic ? (
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
-                  }
-                >
-                  Create anyway
-                </button>
-                <button type="button" onClick={() => setDuplicateEpic(undefined)}>
-                  Cancel new epic
-                </button>
+                <div className="flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11">
+                  <Button
+                    onClick={() =>
+                      void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
+                    }
+                    pending={busy}
+                    variant="link"
+                  >
+                    Create anyway
+                  </Button>
+                  <Button onClick={() => setDuplicateEpic(undefined)} variant="link">
+                    Cancel new epic
+                  </Button>
+                </div>
               </div>
             ) : null}
           </div>
@@ -829,18 +823,18 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <p className={dangerText} role="alert">
+        <p className={ERROR_LINE} role="alert">
           {ISSUES_NOT_LOADED}{" "}
-          <button
-            type="button"
+          <Button
             onClick={() => {
               void issues.refetch();
               void userState.refetch();
               if (missingParents.length) void ancestry.refetch();
             }}
+            variant="link"
           >
             Retry loading issues
-          </button>
+          </Button>
         </p>
       ) : null}
       {loaded ? (
@@ -889,6 +883,7 @@ export function IssuesTable({
               )}
               renderRow={({ row, index, measure }) => (
                 <IssueRow
+                  allIn={issues.allIn}
                   busy={busy}
                   index={index}
                   measure={measure}
@@ -901,6 +896,7 @@ export function IssuesTable({
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
+              unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
             />
           </OpenedLabelsContext.Provider>
@@ -922,6 +918,7 @@ export function IssuesTable({
             epics={epics}
             busy={busy}
             unansweredEpic={unansweredEpic}
+            unread={unread}
             startNext={startNext}
             moveTo={moveTo}
             newEpic={newEpic}

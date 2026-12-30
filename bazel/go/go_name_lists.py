@@ -4,88 +4,87 @@
 The Go test targets split a package's tests between them by name: a part (bazel/go/defs.bzl's
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
-groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
-the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no target or in
-two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
+groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
+guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
+renamed, moved or added later would leave a list naming nothing, or would run in no target, and
+stay green. This program holds the targets' lists, read from Bazel, to these rules, none of which
+refuses a test that two targets run:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
-   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. So is
-   each name a package's test_groups.bzl lists (TEST_GROUPS): its last group, which the package's
-   own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
-   the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
-   test: it is a benchmark part's (docs_bench_test), which runs its package's benchmarks once and
-   no test, and it must give a `-test.bench`, since without one the target runs nothing. Each
-   alternative of a target's `-test.bench`, up to its first `/` (top_levels), must match a
-   Benchmark its package declares, as one of a `-test.run` must match a test (`.` matches each): go
-   test runs no benchmark for a name that matches none, and passes.
-2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
-   is the plugin-pack part's.
+   (the e2e rows) count. A slash-separated selector names its top-level test; the subtest names
+   below it are not checked against the source. An alternative written as a pattern
+   (`TestTable.*`) must match one. A target's args are tokenized as Bazel tokenizes them before
+   its flags are read as Go reads them (target_args, read_args).
+   So is each name a package's test_groups.bzl can give a group (TEST_GROUPS, group_names): its
+   last group, which the package's own `<dir>_test` runs by skipping the others, is in no target's
+   `-test.run` or `-test.skip`, so the args alone never show a name of it that no test declares.
+   A `-test.run` of `^$` names no test: it is a benchmark part's (docs_bench_test), which runs
+   its package's benchmarks once and no test, and it must give a `-test.bench`, since without
+   one the target runs nothing. Each alternative of a target's `-test.bench`, up to its first
+   `/` (top_levels), must match a Benchmark its package declares, as one of a `-test.run` must
+   match a test (`.` matches each): go test runs no benchmark for a name that matches none,
+   and passes.
+2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
+   its subtests: that whole file is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race target runs (a
    go_test with race = "on") is run by a plain target: one of the package with race not on that
    runs the package's tests with no -test.run (its `<dir>_test`, or a part that runs it whole),
-   or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
-   it covers none of these.
-4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another Go test target of the package by its `-test.run` and not excluded by its
-   `-test.skip`, or by a model's Go test at the CI depth. Each model Go test's `run` must name
-   declared tests too. A name renamed or dropped from both routes would run nowhere.
-5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
-   same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
-   -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
-   that build that runs the package with no -test.run and hands tests to its parts by a
-   `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
-   Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
-   or a name two lists take, runs once, not twice. A part of another build runs a test again on
-   purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
-   under its tag), and the race build compiles no test of a `//go:build !race` file.
-   What rule 5 does not check: a target with no -test.skip runs every test of its package, its
-   parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
-   -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
-   target's attributes and every _test.go file of its directory, not its srcs, env, services or
-   data.
-6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
+   or a part of the package whose names match it whole, with no slash. A tagged wrapper runs only
+   its tag's tests, so it covers none of these.
+4. Each name of a target's `-test.skip` is a test its package declares, and all that it takes, a
+   whole test or a subtest, is run by one other Go test target of the package by its `-test.run`
+   and not excluded by its `-test.skip`, or by a model's Go test at the CI depth. So parts that
+   each run a listed subtest do not cover a skip of the whole test, whose next subtest would run
+   nowhere: the target skips the listed subtests. A subtest that the other target skips in turn
+   needs a target of its own. A race target covers no test that only a plain run covers. Each
+   model Go test's `run` must name declared tests too.
+5. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
 
-The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
-//tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): under graph-checks.sh, whose --rules FILE names the file the
-checks share, it reads the answer the inventory already asked for, and asks Bazel only where no
-earlier check wrote one. Run by itself, it asks Bazel. A go_test tagged ci-inner is the
-inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
-scenarios), which only the wrapper's public test runs, so it is no target here: the public test
-(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
-by its own label, read as its inner (the inner's package, race and build) with the arguments it
-passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either.
+The targets are every go_test, sh_test, service_test and timed_service_test, standalone
+go_test_binary and by-hand sh_binary of //packages/... and //tools/... (go_test_rules), read from
+the one answer every graph check reads (bazel_patterns.RuleGraph.load): bazel/test-inventory.sh,
+which the ci job runs on each pull request and merge-bot staging push, names through --rules FILE
+the answer its own graph checks read. Without --rules, or where FILE does not exist yet, it asks
+Bazel. A go_test tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs.
+A by-hand sh_binary owns the untagged binary its data holds too. Each public entry point is read
+as its binary's package, race, gotags and sources with the effective arguments it passes. A shell
+service test holds no inner Go test, so it is no target here either.
 
-Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
+One hole needs no rule here, since the targets cannot make it: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
-module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
-the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
-would then run twice, in the race target and in their part, not nowhere).
+module's).
 
-Usage: go_name_lists.py   (run from the repository's root)
+Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
+--findings FILE writes the same problems framed by their lengths (write_findings), which a reader
+takes back whole (read_findings) however a problem's own text reads.
 """
 
+import ast
 from functools import cache
+import io
 import itertools
 import json
+import os
 import re
+import stat
 import sys
+import tokenize
+import zlib
 from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import flag_value  # noqa: E402
+from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of, named_test_args  # noqa: E402
 from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
@@ -93,14 +92,11 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
+SHARD_PARTITION_CHECK = "//bazel/go:shard-partition-check.sh"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
-
-LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
-
-
 
 GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re.M)
 
@@ -119,6 +115,265 @@ GO_NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.?)*(?:"|\Z)
 NOT_NEWLINE = re.compile(r"[^\n]")
 
 problems: list[str] = []
+
+
+RECORD = re.compile(rb"([0-9]{1,9}) ([0-9a-f]{8})\n")
+HEADER = re.compile(rb"findings ([0-9]{1,9})\n")
+
+
+def write_findings(path, found) -> None:
+    """Write each problem of `found` to the file at `path`: a header naming how many problems
+    follow, then each problem framed by its length and a check of its bytes, the count of its
+    bytes, a space, the CRC-32 of them in hexadecimal, a line feed, those bytes, a line feed.
+
+    No byte of a problem's own text can be read as the end of its record, so a problem holding a
+    line feed, a carriage return, a NUL, a Unicode line separator or a count of its own stays one
+    problem. A surrogate, which a file of bytes that are no UTF-8 text leaves in the text read
+    from it, is written as its own bytes (surrogatepass) and read back as itself. The header lets
+    a reader see a count that lies, and the CRC-32 of each record lets it see a changed byte that
+    the counts still agree with: one digit of a length moved from one record to the next would
+    otherwise leave the header's count, the record total and the file's length all right while
+    two problems read as something else."""
+    with open(path, "wb") as records:
+        records.write(b"findings %d\n" % len(found))
+        for problem in found:
+            raw = problem.encode(errors="surrogatepass")
+            records.write(b"%d %08x\n%s\n" % (len(raw), zlib.crc32(raw), raw))
+
+
+def read_findings(path) -> list:
+    """Each problem the framed file at `path` holds (write_findings), read back as it was written.
+
+    The file is opened and read as a group file is (file_bytes), so a path this check cannot open
+    or read, one a permission denies, a directory, a dangling symlink or a file removed before the
+    open among them, is one refusal naming that path, and the inventory's other findings stand.
+
+    The file says how many problems it holds, and each record says how many bytes it holds and
+    what their CRC-32 is. All of it is checked: a header that is missing, a length this reader
+    cannot read, a length whose bytes no line feed ends, a length the file cannot hold, bytes
+    whose check does not match, and a run of records that is not the header's number. Each ends
+    the reading with a refusal of its own naming the file, and the problems before it stand, so a
+    changed byte anywhere gives back either what was written or a refusal, never another
+    problem."""
+    return read_spool(path)[0]
+
+
+def read_spool(path) -> tuple:
+    """(the problems the framed file at `path` holds, the warnings of reading it).
+
+    A close that fails once every byte is read loses nothing, since the bytes are already in
+    hand, so it is a warning naming the path rather than a refusal; a failure to open or read is
+    a refusal, which read_findings gives back as the file's one problem."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return ([f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: {trouble}"], [])
+    warnings = [] if trouble is None else [f"{path}: the findings of bazel/go/go_name_lists.py are read whole, and "
+                                           f"{trouble}"]
+    return (framed(raw, path), warnings)
+
+
+def read_manifest(path) -> tuple:
+    """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
+    reading it). The whole-file read behind it (read_manifest_text) reads the bytes once."""
+    value, trouble, warnings, _text = read_manifest_text(path)
+    return (value, trouble, warnings)
+
+
+def read_manifest_text(path) -> tuple:
+    """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
+    reading it, the text of its bytes or None). The value it gives is of the shape manifest_shape
+    requires, with its workspaces a list of strings whichever of Bun's two forms the file writes,
+    and the text is the file read once, for a caller that must give the same bytes to another check
+    rather than let it read the file again.
+
+    A manifest goes through the one opener (file_bytes), so a path this check cannot open or read,
+    bytes that are no UTF-8 text, JSON it cannot parse and JSON of another shape each give no
+    value and a reason naming the path, where json.loads(Path(path).read_text()) raised and ended
+    the run. A close that fails once every byte is read loses none of them, so it is a warning."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return (None, f"{path}: this check cannot read it ({trouble})", [], None)
+    warnings = [] if trouble is None else [f"{path}: it is read whole, and {trouble}"]
+    text = raw.decode(errors="surrogateescape")
+    try:
+        readable = raw.decode()
+    except UnicodeDecodeError as error:
+        return (None, f"{path}: its bytes are no UTF-8 text ({error.reason})", warnings, text)
+    data, wrong = manifest_of(path, readable)
+    if wrong is not None:
+        return (None, wrong, warnings, text)
+    return (data, None, warnings, text)
+
+
+class Manifests:
+    """The one reader of every package.json a run needs: each path is opened, read and shaped
+    once (read_manifest_text), and what it gave is kept, so every consumer takes the same answer
+    and none opens a manifest itself.
+
+    The invariant this holds up, with the rest of this program's readers: the single whole-run
+    UNKNOWN is a graph query the inventory cannot ask or a root manifest it cannot read; every
+    other failure is a reason naming its own path, with every other finding still reported; and
+    no file is opened twice.
+
+    `value(path)` is the validated manifest or None, `reason(path)` why it is None, `text(path)`
+    the bytes as text or None, `rejected` the paths with no value, and `texts()` the text of every
+    path this loader accepted, which a consumer that works on text takes whole. A path this loader
+    was never asked for is read on the first ask and kept, so asking twice opens nothing twice."""
+
+    def __init__(self):
+        self.read = {}
+        self.names = {}
+        self.warnings = []
+
+    def load(self, path):
+        # Two spellings of one file, `./pkg/package.json` and `pkg/package.json` among them, are
+        # one entry and one open: the key is the path the file system resolves (realpath), and
+        # the name the caller gave is kept for the reason it reads.
+        given = str(path)
+        key = os.path.realpath(given)
+        if key not in self.read:
+            value, trouble, warnings, text = read_manifest_text(given)
+            self.read[key] = (value, trouble, text)
+            self.names[key] = given
+            self.warnings += warnings
+        return self.read[key]
+
+    def value(self, path):
+        return self.load(path)[0]
+
+    def reason(self, path):
+        return self.load(path)[1]
+
+    def text(self, path):
+        return self.load(path)[2]
+
+    @property
+    def rejected(self):
+        return {self.names[key] for key, (value, _t, _x) in self.read.items() if value is None}
+
+    def texts(self):
+        return {self.names[key]: text for key, (value, _t, text) in self.read.items()
+                if value is not None and text is not None}
+
+    def workspace_manifests(self, root="package.json"):
+        """Load the root and each workspace manifest it names, once each, and give their paths,
+        one for each file: two spellings of one manifest, `./pkg` and `pkg` among a root's
+        workspaces, give the one path this loader kept."""
+        root_value = self.value(root)
+        paths = [self.name(root)]
+        for workspace in (root_value or {}).get("workspaces") or []:
+            manifest = f"{workspace}/package.json"
+            self.load(manifest)
+            name = self.name(manifest)
+            if name not in paths:
+                paths.append(name)
+        return paths
+
+    def name(self, path):
+        """The one name this loader keeps for the file at `path`, whatever spelling it is given."""
+        self.load(path)
+        return self.names[os.path.realpath(str(path))]
+
+
+def logged(path) -> tuple:
+    """(the bytes a run of this program wrote to `path` as its standard error, the problems of
+    reading them, the warnings of reading them).
+
+    The same rule as its findings: a path this check cannot open or read is one refusal naming it,
+    and every finding already read still reports, where reading it with Path.read_bytes ended the
+    whole run. A close that fails once the bytes are read loses none of them, so it is a warning
+    naming the path."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return (b"", [f"{path}: this check cannot read what bazel/go/go_name_lists.py wrote to its standard "
+                      f"error: {trouble}"], [])
+    if trouble is None:
+        return (raw, [], [])
+    return (raw, [], [f"{path}: what bazel/go/go_name_lists.py wrote to its standard error is read whole, and "
+                      f"{trouble}"])
+
+
+def framed(raw: bytes, path) -> list:
+    """Each problem the framed bytes `raw`, written by write_findings for the file at `path`,
+    hold."""
+    header = HEADER.match(raw)
+    if header is None:
+        shown = raw[:40].decode(errors="replace").replace("\x00", "?")
+        return [f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: the file opens with "
+                f"{shown!r}, which is no header of theirs, so none of them is read"]
+    read, at, wanted = [], header.end(), int(header.group(1))
+    while at < len(raw):
+        record = RECORD.match(raw, at)
+        if record is None:
+            shown = raw[at:at + 40].decode(errors="replace").replace("\x00", "?")
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: it opens with "
+                        f"{shown!r}, which is no length and check, so the problems after it are unread")
+            break
+        start, length = record.end(), int(record.group(1))
+        if start + length + 1 > len(raw) or raw[start + length:start + length + 1] != b"\n":
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: it says {length} "
+                        "bytes, which no line feed ends, so the problems after it are unread")
+            break
+        held = raw[start:start + length]
+        if b"%08x" % zlib.crc32(held) != record.group(2):
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: its {length} bytes "
+                        f"do not match the check {record.group(2).decode()} written with them, so they are not what "
+                        "the run wrote and the problems after them are unread")
+            break
+        try:
+            read.append(held.decode(errors="surrogatepass"))
+        except UnicodeDecodeError:
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: its bytes match "
+                        "their check but are no text this program writes, so the problems after them are unread")
+            break
+        at = start + length + 1
+    else:
+        if len(read) != wanted:
+            read.append(f"{path}: the findings of bazel/go/go_name_lists.py read as {len(read)} problems, where "
+                        f"their header names {wanted}, so the file is not what that run wrote")
+        return read
+    if len(read) - 1 > wanted:
+        read.append(f"{path}: the findings of bazel/go/go_name_lists.py read as more records than the {wanted} of "
+                    "their header")
+    return read
+
+
+def verdict(path, status: int) -> tuple:
+    """(the problems of a run of this program, the warnings beside them), from the
+    framed file it wrote and the status it exited with.
+
+    The file is the result. A run that ends badly after writing a complete file, a run whose
+    output it could not print among them, is a warning beside its problems, never a verdict of its
+    own, and a file this check cannot open, read or frame is a refusal of that path, which fails
+    the inventory beside everything else it found. Nothing here is UNKNOWN: only the inventory
+    failing to run at all, a Bazel query it cannot ask among them, leaves the lists unchecked."""
+    found, warnings = read_spool(path)
+    if status not in (0, 1):
+        warnings.append(f"bazel/go/go_name_lists.py exited {status}, where its findings file holds {len(found)} "
+                        "problems: the exit is a warning, and the file is the result")
+    return (found, warnings)
+
+
+def emit(found, findings_file=None) -> None:
+    """Write the framed file, then print each problem for a person to read. The file is written
+    first and on its own, so a problem this output cannot print or cannot write, a surrogate of a
+    file whose bytes are no UTF-8 text among them, costs a warning on standard error and no
+    finding: the file holds every problem of the run whatever printing does."""
+    if findings_file is not None:
+        write_findings(findings_file, found)
+    for problem in found:
+        try:
+            print(problem)
+        except (UnicodeEncodeError, OSError) as error:
+            print(f"go_name_lists.py: this output cannot print one problem ({error}); it stands in the findings "
+                  "file", file=sys.stderr)
+
+
+def field(problem: str) -> str:
+    """`problem` as the inventory's finding fields can hold it: they are NUL-separated UTF-8, so a
+    NUL of the problem's own text becomes a question mark and a surrogate, which bytes that are no
+    UTF-8 text leave, becomes U+FFFD. The problem stays one finding; only those characters change."""
+    return problem.encode(errors="replace").decode().replace("\x00", "?")
 
 
 def go_code_only(text: str) -> str:
@@ -156,14 +411,16 @@ def top_level_spans(code: str, path) -> list:
 
 
 def race_impossible_tests_of(path: Path) -> set:
-    """The tests of one _test.go file that only a plain run covers: every test of a file the race
-    build does not compile (`//go:build !race`), and every test whose own body reads raceEnabled.
-    The constant's declaration, and a mention in a comment or a string, count for nothing. A
-    `//go:build` that names race in another form, and a raceEnabled no top-level test encloses (a
-    helper's, which a later test may be the one caller of), are problems of the file."""
+    """The tests of one _test.go file that only a plain run covers: every test of a file tagged
+    `!race`, `!race && testhooks` or `linux && !race && testhooks`, and every test whose own body
+    reads raceEnabled. The constant's declaration, and a mention in a comment or a string, count
+    for nothing. A `//go:build` that names race in another form, and a raceEnabled no top-level
+    test encloses (a helper's, which a later test may be the one caller of), are problems of the file."""
     text = path.read_text(errors="replace")
     found = GO_BUILD_LINE.search(text)
     constraint = found.group(1) if found else ""
+    if constraint in ("!race && testhooks", "linux && !race && testhooks"):
+        constraint = "!race"
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
         raise ValueError(f"{path}: `//go:build {constraint}` names race in a form this check does not read; "
                          "teach race_impossible_tests_of() the form, or the plain run loses the file's tests")
@@ -197,7 +454,7 @@ def module_of(directory: Path) -> Path:
 
 @cache
 def file_test_names(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """Parse each compiled source once for the declared and build-specific name checks."""
+    """(the test names, the benchmark names) the file at `path` declares, each file parsed once."""
     code = go_code_only(path.read_text(errors="replace"))
     return frozenset(name for _, name in tests_of(code)), frozenset(GO_BENCHMARK_FUNC.findall(code))
 
@@ -232,11 +489,12 @@ def declared_by_package(packages: set) -> tuple:
 
 
 def built_tests(builds: set) -> dict:
-    """{(package, gotags, race): frozenset of test names} for each build of `builds` (rule 5): the
-    tests of the package's _test.go files that `go list` lists under the build's gotags, and under
-    the race tag too for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a
-    `//go:build !race` file is no test of a race build, a test of a file of another tag is none of
-    an untagged build, and a test that a race file and a !race file both declare is one of each."""
+    """{(package, gotags, race): frozenset of test names} for each build of `builds`: the tests of the
+    package's _test.go files that `go list` lists under the build's gotags, and under the race tag too
+    for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a `//go:build !race`
+    file is no test of a race build, a test of a file of another tag is none of an untagged build, and
+    a test that a race file and a !race file both declare is one of each. The daemon Go Job
+    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it; no rule here does."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -255,10 +513,306 @@ def built_tests(builds: set) -> dict:
     return tests
 
 
-
-
 TEST_GROUPS = "**/test_groups.bzl"
-GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
+GROUP_NAME = re.compile(r"(?:Test|Fuzz|Example)\w*")
+GROUP_LINE = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
+
+
+class Unsupported(Exception):
+    """A construct of a test_groups.bzl this reader does not read."""
+
+
+def group_value(node):
+    """The value of a group expression `node`: a string literal, a list or tuple of such values, or
+    an addition of string literals. Unsupported for every other expression, since Starlark and
+    Python give some of them different values (`type([])`, `True == 1`), and this reader evaluates
+    neither language: a group it cannot read is refused, never guessed."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [group_value(item) for item in node.elts]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        # Read a chain of additions along its left spine, so a concatenation of any length costs
+        # one call of this reader for each of its parts.
+        parts, walk = [], node
+        while isinstance(walk, ast.BinOp) and isinstance(walk.op, ast.Add):
+            parts.append(walk.right)
+            walk = walk.left
+        parts.append(walk)
+        held = [group_value(part) for part in reversed(parts)]
+        if all(isinstance(part, str) for part in held):
+            return "".join(held)
+        raise Unsupported(f"an addition of line {node.lineno} that is no addition of strings")
+    raise Unsupported(f"the expression {ast.unparse(node)}")
+
+
+def literal_default(node) -> bool:
+    """Whether `node` is a literal a def can take as a parameter default without evaluating
+    anything: a string, number, boolean or None, or a list or tuple of such literals. Starlark
+    evaluates a default where the def stands, even for a function nothing calls, so a default of
+    any other shape could change a group."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, int, float, bool)) or node.value is None
+    return isinstance(node, (ast.List, ast.Tuple)) and all(literal_default(item) for item in node.elts)
+
+
+def load_calls(text: str) -> list:
+    """(line, the tokens of its arguments, the span it covers) for each load() that starts a
+    top-level statement. Python's grammar takes no positional argument after a keyword one, which
+    Starlark's load() does, so a load() is read from its tokens and left out of what Python parses."""
+    starts, offset = [], 0
+    for line in text.splitlines(keepends=True):
+        starts.append(offset)
+        offset += len(line)
+    skipped = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+               tokenize.ENCODING}
+    tokens = [token for token in tokenize.generate_tokens(io.StringIO(text).readline)
+              if token.type not in skipped]
+    calls, at = [], 0
+    while at + 1 < len(tokens):
+        token = tokens[at]
+        if not (token.type == tokenize.NAME and token.string == "load" and token.start[1] == 0
+                and tokens[at + 1].string == "("):
+            at += 1
+            continue
+        depth, end = 0, at + 1
+        while end < len(tokens):
+            depth += tokens[end].string in ("(", "[", "{")
+            if tokens[end].string in (")", "]", "}"):
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if end == len(tokens):
+            break
+        calls.append((token.start[0], tokens[at + 2:end],
+                      (starts[token.start[0] - 1] + token.start[1],
+                       starts[tokens[end].start[0] - 1] + tokens[end].start[1] + 1)))
+        at = end + 1
+    return calls
+
+
+def load_refusal(tokens) -> str | None:
+    """Why Starlark refuses the load() whose argument tokens these are, or None where it takes it.
+    Starlark's rule (its specification's load statement, and Bazel's parser): the first argument is
+    a string label of the file to load, and every argument after it is either a string naming one
+    of that file's symbols or a name bound to such a string, in any order. One trailing comma is
+    allowed and an empty argument is not; a symbol that begins with an underscore is private and
+    loads nowhere; a load() that names no symbol is an error; and an argument that is no string,
+    a bytes or a number among them, is no load() argument."""
+    arguments, held = [], []
+    for token in tokens:
+        if token.type == tokenize.OP and token.string == ",":
+            arguments.append(held)
+            held = []
+        else:
+            held.append(token)
+    arguments.append(held)
+    if arguments and not arguments[-1]:
+        arguments.pop()
+    if not arguments:
+        return "it names no module to load"
+    read = []
+    for argument in arguments:
+        if not argument:
+            return "it holds an argument that is empty, between two commas"
+        written = " ".join(token.string for token in argument)
+        if len(argument) == 1 and argument[0].type == tokenize.STRING:
+            name, source = None, argument[0].string
+        elif (len(argument) == 3 and argument[0].type == tokenize.NAME and argument[1].string == "="
+                and argument[2].type == tokenize.STRING):
+            name, source = argument[0].string, argument[2].string
+        else:
+            return f"the argument {written} is no string and no name = string"
+        try:
+            value = ast.literal_eval(source)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return f"the argument {written} is no string this check can read"
+        if not isinstance(value, str):
+            return f"the argument {written} is no string"
+        read.append((name, value))
+    label_name, label = read[0]
+    if label_name is not None:
+        return f"its first argument {label_name} = {label!r} is an alias, where the module's label stands"
+    if not label.startswith(("//", "@", ":")):
+        return f"its first argument {label!r} is no label"
+    if len(read) == 1:
+        return "it names no symbol to load"
+    for _, value in read[1:]:
+        if not value:
+            return "a symbol is empty"
+        if value.startswith("_"):
+            return f"the symbol {value!r} is private, so it loads nowhere"
+    return None
+
+
+
+
+
+def strings_in(value) -> set:
+    """Every string a list of `value` holds, at any depth; none of a bare string."""
+    if not isinstance(value, list):
+        return set()
+    return {item for item in value if isinstance(item, str)}.union(*map(strings_in, value))
+
+
+def group_names(path: Path) -> tuple:
+    """((line, name) of each test name the test_groups.bzl at `path` gives a group, (line, the
+    construct) of each statement this reader does not read).
+
+    A name is counted where it stands as a string of the file, outside a docstring, where a line
+    holds it alone as a group's line (GROUP_LINE), so a name written inside another string counts
+    too, and where a top-level assignment's value (group_value) holds it, so a name two literals
+    build counts. The file is never run, as Python or as Starlark.
+
+    Four top-level forms are read, and no other: a docstring; a load() of the shape Starlark takes
+    (load_calls, which reads each one from its tokens, and load_refusal); a def that carries no decorator and whose parameter defaults are literals
+    (literal_default); and an assignment to plain names of a value this reader reads whole
+    (group_value). Every other statement is refused with its file, line and construct, since a name
+    it gives a group would otherwise go unchecked: an assignment to a subscript or an attribute, an
+    augmented assignment, an annotated assignment, a loop, a conditional, a bare call, a pass, a
+    decorator, a load() Starlark refuses, and a parameter default that is no literal, which
+    Starlark evaluates where its def stands. The line reader (line_names) runs before any of this,
+    and a failure of this reader, of Python's parser or of the file's own bytes becomes a refusal
+    of its own (read_group_file, read_statement), so no input ends this check by raising and no
+    refusal stands in for a name: the names a file's lines hold are reported whatever else it
+    holds. Everything this check does with one file, the open, the stat, the read, the close and
+    the decode of the bytes read, stands inside one guard, so an OSError from any of them, and a
+    path that is no regular file, a directory, a dangling or looping symlink or a named pipe among
+    them, is a refusal of that path (file_bytes) and no path raises: the other files' findings
+    stand. A failure decides only what is still unread, so a file whose open, stat or read fails
+    is a refusal alone, and a file whose close fails keeps the names of the bytes already read,
+    with the refusal beside them."""
+    try:
+        raw, refusal = file_bytes(path)
+        refused = [(1, refusal)] if refusal else []
+        if raw is None:
+            return [], refused
+        try:
+            text = raw.decode()
+        except UnicodeDecodeError as error:
+            return sorted(line_names(raw.decode(errors="replace"))), refused + [
+                (1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
+    except OSError as error:
+        return [], [(1, f"a path this check cannot read ({error.strerror or type(error).__name__})")]
+    names = line_names(text)
+    try:
+        built, unread = read_group_file(text, path, {name for _, name in names})
+    except Exception as error:
+        return sorted(names), refused + [(1, f"a file this check cannot read ({type(error).__name__}: {error})")]
+    return sorted(names | built), refused + unread
+
+
+def file_bytes(path: Path) -> tuple:
+    """(the bytes of the regular file at `path`, why this check refuses the path or None).
+
+    A failure decides only what this check has not read yet. The open, the stat of the descriptor
+    and the read come before the content, so a failure of one of them gives no bytes and the file
+    is a refusal alone. The close comes after it, so a close that fails gives the bytes read and
+    the refusal beside them, and the file's own names stand.
+
+    It opens the path before it asks anything of it, and asks the descriptor it holds (os.fstat),
+    so no answer about the path can go stale between the question and the read: a path replaced by
+    a pipe after the look is still read as the file this descriptor holds, or refused. The open
+    takes O_NONBLOCK, so a pipe that wins that race opens and is refused rather than holding the
+    run. Each refusal names the path's shape or the system's own words."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        return None, f"a path this check cannot open ({error.strerror or type(error).__name__})"
+    read, refusal = [], None
+    try:
+        held = os.fstat(descriptor)
+        if not stat.S_ISREG(held.st_mode):
+            read = None
+            refusal = "a path that is no regular file (a directory, a pipe, a socket or a device)"
+        else:
+            while piece := os.read(descriptor, 1 << 20):
+                read.append(piece)
+    except OSError as error:
+        read = None
+        refusal = f"a path this check cannot read ({error.strerror or type(error).__name__})"
+    try:
+        os.close(descriptor)
+    except OSError as error:
+        refusal = refusal or f"a path this check cannot close ({error.strerror or type(error).__name__})"
+    return (None if read is None else b"".join(read)), refusal
+
+
+def line_names(text: str) -> set:
+    """(line, name) of each line that holds a test name alone as a group's line, as the line reader
+    this check replaces read them. It runs before anything else reads the file, and no refusal
+    below stands in for it, so a file this check cannot read still names each missing test."""
+    return {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
+            if (found := GROUP_LINE.match(line))}
+
+
+def read_group_file(text: str, path: Path, literal: set) -> tuple:
+    """(the names the statements of `text` give a group, (line, the construct) of each statement
+    this reader does not read). `literal` are the names its lines already gave, which it does not
+    name twice."""
+    names, unread, rest = set(), [], text
+    try:
+        calls = load_calls(text)
+    except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
+        calls = []
+    for line, tokens, (start, end) in calls:
+        refusal = load_refusal(tokens)
+        if refusal is not None:
+            unread.append((line, f"the load() of line {line}, which Starlark refuses: {refusal}"))
+        rest = rest[:start] + "".join(" " if letter != "\n" else "\n" for letter in rest[start:end]) + rest[end:]
+    try:
+        tree = ast.parse(rest, str(path))
+    except SyntaxError as error:
+        unread.append((error.lineno or 1, f"a statement Python's parser, whose grammar holds Starlark's, "
+                                          f"cannot read ({error.msg})"))
+        return names, unread
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
+                  and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    names |= {(node.lineno, node.value) for node in ast.walk(tree)
+              if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+              and GROUP_NAME.fullmatch(node.value)}
+    literal = literal | {name for _, name in names}
+    for statement in tree.body:
+        try:
+            names |= read_statement(statement, docstrings, literal, unread)
+        except Exception as error:
+            unread.append((statement.lineno, f"the statement of line {statement.lineno}, which this check cannot "
+                                             f"read ({type(error).__name__})"))
+    return names, unread
+
+
+def read_statement(statement, docstrings: set, literal: set, unread: list) -> set:
+    """The names the top-level `statement` gives a group, with each construct it holds that this
+    reader does not read added to `unread`."""
+    if isinstance(statement, ast.FunctionDef):
+        unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
+                   for decorator in statement.decorator_list]
+        unread += [(default.lineno, f"the default {ast.unparse(default)} of {statement.name}")
+                   for default in [*statement.args.defaults,
+                                   *(given for given in statement.args.kw_defaults if given is not None)]
+                   if not literal_default(default)]
+        return set()
+    if isinstance(statement, ast.Expr):
+        if id(statement.value) not in docstrings:
+            unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
+        return set()
+    if not isinstance(statement, ast.Assign):
+        unread.append((statement.lineno, f"the statement {ast.unparse(statement).splitlines()[0]}"))
+        return set()
+    outside = [target for target in statement.targets if not isinstance(target, ast.Name)]
+    if outside:
+        unread.append((statement.lineno,
+                       f"the assignment to {', '.join(ast.unparse(target) for target in outside)}"))
+        return set()
+    try:
+        value = group_value(statement.value)
+    except Unsupported as error:
+        unread.append((statement.lineno, str(error)))
+        return set()
+    built = strings_in(value) | ({value} if isinstance(value, str) else set())
+    return {(statement.lineno, name) for name in built if GROUP_NAME.fullmatch(name) and name not in literal}
 
 
 
@@ -272,10 +826,11 @@ GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
-    where graph-checks.sh shares one), not from a query of its own:
-    kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
-    labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
-    of each service test that leaves out, and of theirs."""
+    where bazel/test-inventory.sh shares one), not from a query of its own:
+    kind("(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary rule",
+    //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$",
+    //packages/...)), and except the service and test of each service test that leaves out, and
+    of theirs."""
     if graph is None:
         try:
             graph = bazel_patterns.RuleGraph.load(saved)
@@ -303,16 +858,17 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 
 class GoTest(NamedTuple):
-    """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
-    it is a race build, the wrapper's build tag, the binary's build options (build_of), and its
-    Bazel source labels. A tagged wrapper runs only the tests its tag adds."""
+    """A public Go test run: its binary's package, effective arguments, race setting, wrapper
+    tag, gotags and sources. opt_in marks a by-hand entry point, and a target tagged ci-excluded: CI
+    runs neither. A tagged wrapper runs only the tests its tag adds."""
 
     package: str
     args: list
     race: bool
     tag: str | None
-    build: tuple
+    gotags: tuple
     sources: tuple = ()
+    opt_in: bool = False
 
 
 def absolute(label: str, package: str) -> str:
@@ -336,21 +892,7 @@ def strings(attributes: dict, name: str) -> list:
 
 def env_of(attributes: dict) -> dict:
     """A rule's env, a string dict, as streamed_jsonproto prints it."""
-    return string_dict(attributes, "env")
-
-
-def string_dict(attributes: dict, name: str) -> dict:
-    return {entry.get("key"): entry.get("value", "") for entry in attributes.get(name, {}).get("stringDictValue", [])}
-
-
-def build_of(attributes: dict) -> tuple:
-    """What a go_test compiles its binary with beside its sources and race (rule 5): its gotags, as
-    a set, since their order changes nothing, its gc_goopts and its x_defs. Two builds that differ in
-    any of them are two programs, so a test may run in each: pmdoc's tables with inlining and
-    without it, the merge-order shape tests stamped and unstamped, a two-build scenario's inner
-    under the scenario's tag."""
-    return (tuple(sorted(set(strings(attributes, "gotags")))), tuple(strings(attributes, "gc_goopts")),
-            tuple(sorted(string_dict(attributes, "x_defs").items())))
+    return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
 
 
 def check_model_inner(label, package, data, held, inners, raw):
@@ -376,25 +918,49 @@ def check_model_inner(label, package, data, held, inners, raw):
                     "for a CI Go test in the model manifest")
 
 
+def target_args(label: str, args) -> list:
+    """A target's args as Bazel tokenizes them. Quoting Bazel refuses is a problem of the target, and
+    its words stand as they are written."""
+    try:
+        return bazel_args(args)
+    except ValueError as error:
+        problems.append(f"{label}: Bazel cannot tokenize its args: {error}")
+        return list(args)
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
-    """Each Go test target CI runs, by its public label: label -> GoTest.
+    """Each public Go test run, including by-hand entry points, by label: label -> GoTest.
 
     A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
-    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
-    its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
-    has the deadline and service executable before those arguments. Internal service and runner
-    tests are not independent targets.
+    its args or LEGION_WRAPPED_TEST. A by-hand sh_binary owns its untagged go_test_binary the
+    same way. A service_test or timed_service_test holds the inner in data; its args are the Go
+    arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
+    service executable before those arguments. Internal service and runner tests are not
+    independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved, graph=graph)
+    by_hand = {label for label, rule in rules.items()
+               if rule.get("ruleClass") == "sh_binary"
+               and "//bazel/go:by-hand.sh" in strings(attributes_of(rule), "srcs")}
+    held_by_hand = {
+        inner
+        for label in by_hand
+        for item in strings(attributes_of(rules[label]), "data")
+        if (inner := absolute(item, label[2:].partition(":")[0])) in rules
+        and rules[inner].get("ruleClass") == "go_test_binary"
+    }
+    opt_in = by_hand | {label for label, rule in rules.items()
+                        if "ci-excluded" in strings(attributes_of(rule), "tags")}
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
-        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+        srcs = strings(attributes, "srcs")
+        if SHARD_PARTITION_CHECK in srcs:
             continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
@@ -406,9 +972,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
-                          attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
-                          tuple(strings(attributes, "srcs")))
-            (inners if "ci-inner" in tags else tests)[label] = test
+                          attributes.get("race", {}).get("stringValue") == "on", None,
+                          bazel_patterns.built_gotags(strings(attributes, "gotags")),
+                          tuple(srcs))
+            if "ci-inner" in tags or label in held_by_hand:
+                inners[label] = test
+            else:
+                tests[label] = test._replace(args=target_args(label, test.args))
         elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
@@ -416,11 +986,15 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 if value:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
-        elif rule.get("ruleClass") == "sh_test":
+        elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
+            variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
+            wrapped_label = absolute(variable.group(1), package) if variable else None
+            if wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs:
+                continue
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped_label, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -429,9 +1003,12 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         if not held:
             continue
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
-        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        args = target_args(label, args)
+        named = [(at, target)
+                 for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word))
+                 and (target := absolute(variable.group(1), package)) in held]
+        in_env = wrapped_label if wrapped_label in held else None
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -440,22 +1017,19 @@ def go_tests(saved=None, *, graph=None) -> dict:
                             "so what it passes the inner cannot be read: name the inner once, ahead of the "
                             "inner's arguments")
             continue
-        if in_env:
-
+        if in_env is not None:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
-            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
+            inner = inners[in_env]
             tests[label] = inner._replace(args=args)
             continue
-        at = named[0]
-        inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
+        at, inner_label = named[0]
+        inner = inners[inner_label]
         before, passed = args[:at], args[at + 1:]
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
             tag = before[before.index("--tagged") + 2]
-        if "--test" in before and before.index("--test") + 1 < len(before):
-            passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = inner._replace(args=passed, tag=tag)
+        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -465,6 +1039,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
+        args = target_args(label, args)
         service = rules.get(label, {})
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")
@@ -496,18 +1071,33 @@ def go_tests(saved=None, *, graph=None) -> dict:
             before, args = args[:at], args[at + 1:]
             if "--tagged" in before and before.index("--tagged") + 2 < len(before):
                 tag = before[before.index("--tagged") + 2]
-            if "--test" in before and before.index("--test") + 1 < len(before):
-                args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
+            args = named_test_args(before) + args
         tests[label] = inner._replace(args=args, tag=tag)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
-    return tests
+    return {label: test._replace(opt_in=label in opt_in) for label, test in tests.items()}
 
 
 def alternatives(pattern: str) -> list:
-    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), else the pattern."""
-    whole = re.fullmatch(r"\^\((.*)\)\$", pattern)
-    return whole.group(1).split("|") if whole and "(" not in whole.group(1) else [pattern]
+    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored) or `^(?:A|B)$`, else the
+    pattern."""
+    whole = re.fullmatch(r"\^\((?:\?:)?(?!\?)([^(]*)\)\$", pattern)
+    return whole.group(1).split("|") if whole else [pattern]
+
+
+def unread_filter(pattern: str) -> str | None:
+    """Why this check cannot read a Go testing selector, or None where it can. Go takes a list whose group
+    has a flag or a name (`^(?i:A|B)$`), which alternatives does not split, so a name of it that no test
+    has would pass; and forms that Python's re does not compile."""
+    for top in top_levels(pattern):
+        if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
+            return "a group with a flag or a name, whose names it does not look up one by one"
+        for alternative in alternatives(top):
+            try:
+                re.compile(alternative)
+            except re.error as error:
+                return str(error) if alternative == pattern else f"{error} of {alternative!r}"
+    return None
 
 
 def matched(pattern: str, names: set) -> set:
@@ -516,8 +1106,8 @@ def matched(pattern: str, names: set) -> set:
 
 def select_go_names(names: set, run: str | None, skip: str | None) -> set:
     """Apply a Go target's run and skip patterns to the candidate top-level names."""
-    selected = matched(run, names) if run else names
-    return selected - matched(skip, selected) if skip else selected
+    selected = set().union(*(matched(top, names) for top in top_levels(run))) if run else set(names)
+    return {name for name in selected if not skipped_selection(name, (), skip)}
 
 
 
@@ -528,12 +1118,11 @@ PLAIN_NAME = re.compile(r"\w+")
 NO_TESTS = "^$"
 
 
-def top_levels(pattern: str) -> list:
-    """The patterns go test matches a top-level benchmark's name against for a `-test.bench`, as
-    testing's splitRegexp reads it: each alternative of a `|` outside brackets and parentheses, up
-    to its first `/` outside them, since a sub-benchmark's name comes after a `/`
-    (`BenchmarkKeystroke/enter`). `^(A|B)$` is one, whose `|` is inside parentheses."""
-    tops, start, cut, brackets, parens, i = [], 0, None, 0, 0, 0
+@cache
+def selector_levels(pattern: str) -> tuple:
+    """Split Go testing selectors at slashes and alternatives outside brackets and parentheses. A
+    list of exact names below the top level gives one selection for each name (exact_names)."""
+    selections, levels, start, brackets, parens, i = [], [], 0, 0, 0, 0
     while i < len(pattern):
         character = pattern[i]
         if character == "[":
@@ -544,14 +1133,97 @@ def top_levels(pattern: str) -> list:
             parens += 1 if character == "(" else -1
         elif character == "\\":
             i += 1
-        elif character == "/" and brackets == parens == 0 and cut is None:
-            cut = i
-        elif character == "|" and brackets == parens == 0:
-            tops.append(pattern[start:i if cut is None else cut])
-            start, cut = i + 1, None
+        elif character in "/|" and brackets == parens == 0:
+            levels.append(pattern[start:i])
+            start = i + 1
+            if character == "|":
+                selections.append(tuple(levels))
+                levels = []
         i += 1
-    tops.append(pattern[start:len(pattern) if cut is None else cut])
-    return tops
+    selections.append(tuple(levels + [pattern[start:]]))
+    return tuple((top, *names) for top, *below in selections
+                 for names in itertools.product(*map(exact_names, below)))
+
+
+def top_levels(pattern: str) -> list:
+    """The top-level pattern of each alternative of a Go testing selector, each pattern once."""
+    return list(dict.fromkeys(levels[0] for levels in selector_levels(pattern)))
+
+
+@cache
+def literal_pattern(pattern: str) -> str | None:
+    """Read an anchored exact name; leave patterns Go would rewrite unresolved."""
+    if (not pattern.startswith("^") or not pattern.endswith("$")
+            or any(character.isspace() or not character.isprintable() for character in pattern)):
+        return None
+    body, literal, at = pattern[1:-1], [], 0
+    while at < len(body):
+        character = body[at]
+        if character == "\\":
+            at += 1
+            if at == len(body) or body[at].isalnum():
+                return None
+            literal.append(body[at])
+        elif character == "[" and at + 2 < len(body) and body[at + 2] == "]":
+            if body[at + 1] in "^-\\":
+                return None
+            literal.append(body[at + 1])
+            at += 2
+        elif character in ".+*?()|[]{}^$":
+            return None
+        else:
+            literal.append(character)
+        at += 1
+    return "".join(literal)
+
+
+def exact_names(level: str) -> list:
+    """`^one$` and `^two$` for `^(one|two)$` or `^(?:one|two)$`, else the level as it is written."""
+    listed = alternatives(level)
+    if listed == [level]:
+        return [level]
+    names = [f"^{name}$" for name in listed]
+    return names if all(literal_pattern(name) is not None for name in names) else [level]
+
+
+def patterns_overlap(first: str, second: str) -> bool:
+    """Only distinct exact names prove two level patterns disjoint."""
+    left, right = literal_pattern(first), literal_pattern(second)
+    return left is None or right is None or left == right
+
+
+def selection_covers(outer, inner) -> bool:
+    """Whether an outer selector certainly includes every case of an inner selector."""
+    return len(outer) <= len(inner) and all(
+        left == right or (literal_pattern(left) is not None
+                          and literal_pattern(left) == literal_pattern(right))
+        for left, right in zip(outer, inner))
+
+
+def skipped_selection(name: str, selection: tuple, skip: str | None) -> bool:
+    """Whether a skip excludes every case a subtest selection can run. Go reads the first alternative
+    that matches a case, and one deeper than the case leaves it running."""
+    for top, *below in selector_levels(skip) if skip else ():
+        if not re.search(top, name) or not all(map(patterns_overlap, below, selection)):
+            continue
+        if len(below) > len(selection):
+            return False
+        if selection_covers(below, selection):
+            return True
+    return False
+
+
+def skip_takes_part(name: str, selection: tuple, skip: str | None) -> bool:
+    """Whether a skip no deeper than a subtest selection can exclude a case of it."""
+    return any(re.search(top, name) and len(below) <= len(selection)
+               and all(map(patterns_overlap, below, selection))
+               for top, *below in (selector_levels(skip) if skip else ()))
+
+
+def case_name(name: str, selection: tuple) -> str:
+    """A test's selection for a person to read: `TestA/one`, with a level that is no exact name as it
+    is written."""
+    return "/".join((name, *(literal_pattern(level) or level for level in selection)))
 
 
 def named(pattern: str, have: set) -> list:
@@ -566,16 +1238,101 @@ def named(pattern: str, have: set) -> list:
              else matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
-def run_of(test: GoTest) -> tuple:
-    """What two targets of one package must share for a test both run to run twice (rule 5): the race
-    build, the rest of the build (build_of), and the run's shape: its -test.count, where 1, go
-    test's default, is none; its -test.cpu, where an empty one is go test's default; and its
-    -test.fuzz, where an empty one fuzzes nothing. A test run ten times, on other GOMAXPROCS
-    values, or fuzzed is another run of it."""
-    count = flag_value(test.args, "-test.count")
-    count = None if count is None or count.strip() == "1" else count.strip()
-    return (test.race, test.build, count, (flag_value(test.args, "-test.cpu") or "").strip() or None,
-            flag_value(test.args, "-test.fuzz") or None)
+def undeclared(pattern: str, have: set) -> list:
+    """The top-level alternatives of a Go testing selector that name nothing of `have`."""
+    return [alternative for top in top_levels(pattern) for alternative, hit in named(top, have) if not hit]
+
+
+def selections(pattern: str, have: set) -> dict:
+    """What a Go testing selector takes of each test of `have` it names: test -> the levels below it
+    of each alternative, () for the whole test."""
+    found: dict = {}
+    for top, *below in selector_levels(pattern):
+        for _, hit in named(top, have):
+            for name in hit:
+                found.setdefault(name, []).append(tuple(below))
+    return found
+
+
+GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
+                                "test.paniconexit0", "test.short", "test.v"})
+GO_BOOLS = frozenset({"1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"})
+# -test.v is no plain bool: testing's chattyFlag takes these three words and refuses every other.
+GO_TEST_V = frozenset({"true", "false", "test2json"})
+GO_TEST_VALUE_FLAGS = frozenset({
+    "test.bench", "test.benchtime", "test.blockprofile", "test.blockprofilerate", "test.count", "test.coverprofile",
+    "test.cpu", "test.cpuprofile", "test.fuzz", "test.fuzzcachedir", "test.fuzzminimizetime", "test.fuzztime",
+    "test.gocoverdir", "test.list", "test.memprofile", "test.memprofilerate", "test.mutexprofile",
+    "test.mutexprofilefraction", "test.outputdir", "test.parallel", "test.run", "test.shuffle", "test.skip",
+    "test.testlogfile", "test.timeout", "test.trace"})
+READ_FLAGS = ("-test.run", "-test.skip", "-test.bench")
+
+
+def go_flag(args, flag: str) -> str | None:
+    """The word Go's flag package gives `flag` (`-test.run`) in a test binary run with `args`, or
+    None, with Bazel's `$$` read as `$`: one leading dash or two, `flag=value` or the next word, the
+    last assignment kept, the word a flag of the testing package takes as its value (GO_TEST_*_FLAGS)
+    no flag of its own, and no flag read after `--` or after the first word that is no flag.
+    ValueError where Go refuses the words: a bool flag of the testing package (GO_TEST_BOOL_FLAGS)
+    whose `=value` is no bool of Go's (GO_BOOLS), or a -test.v whose value is none of GO_TEST_V,
+    the three words its own flag takes, each of which makes a test binary exit 2 before it runs,
+    or a word that is no flag at all. ValueError too where a flag of no known kind written without
+    `=` comes before a spelling of `flag`, since whether it takes the next word decides what Go
+    reads. The value of a flag that takes one is passed on unread: only a bool's is checked."""
+    want, value, words = flag.lstrip("-"), None, list(args)
+    spellings = (f"-{want}", f"--{want}")
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "--" or word == "-" or not word.startswith("-"):
+            break
+        name, equals, given = word.removeprefix("-").removeprefix("-").partition("=")
+        if not name or name.startswith("-"):
+            raise ValueError(f"Go refuses the flag {word}")
+        if equals:
+            if name == "test.v" and given not in GO_TEST_V:
+                raise ValueError(f'invalid boolean value "{given}" for -test.v, which takes '
+                                 f"{', '.join(sorted(GO_TEST_V))}")
+            if name in GO_TEST_BOOL_FLAGS - {"test.v"} and given not in GO_BOOLS:
+                raise ValueError(f'invalid boolean value "{given}" for -{name}')
+            value = given if name == want else value
+        elif name in GO_TEST_VALUE_FLAGS:
+            if at + 1 == len(words):
+                raise ValueError(f"{word} has no value")
+            at += 1
+            value = words[at] if name == want else value
+        elif name not in GO_TEST_BOOL_FLAGS:
+            if any(later in spellings or later.startswith(tuple(f"{s}=" for s in spellings))
+                   for later in words[at + 1:]):
+                raise ValueError(f"{word} is no flag of the testing package, so whether it takes the next word, "
+                                 f"and so what Go reads for {flag}, is unknown: write it as {word}=<value>")
+            break
+        at += 1
+    return None if value is None else value.replace("$$", "$")
+
+
+def read_args(label: str, args) -> list:
+    """The flags of READ_FLAGS `args` give a Go test binary, as args that flag_value reads: Go's
+    reading (go_flag). Where that reading fails, or differs from flag_value's plain scan of the
+    words, the target has a problem, and the scan's reading stands, so that what the scan finds
+    is still checked."""
+    read, found = [], []
+    for flag in READ_FLAGS:
+        plain = flag_value(args, flag)
+        try:
+            value = go_flag(args, flag)
+        except ValueError as error:
+            found.append(f"{label}: Go cannot read its args: {error}")
+            value = plain
+        if plain is not None and value != plain:
+            found.append(f"{label}: Go reads its {flag} as {value!r} and a scan of its words as {plain!r}: give "
+                         f"{flag} once, ahead of every word that is no flag, and write each other flag's value "
+                         "with =")
+            value = plain
+        if value is not None:
+            read += [flag, value.replace("$", "$$")]
+    problems.extend(dict.fromkeys(found))
+    return read
 
 
 def model_go_tests() -> list:
@@ -591,30 +1348,54 @@ def model_go_tests() -> list:
     return tests
 
 
-def main():
+def main() -> str | None:
+    """Run every check, leaving each problem in `problems`. Returns the path of --findings, where a
+    caller asked for the problems framed (write_findings), else None."""
     args = sys.argv[1:]
-    if args and not (len(args) == 2 and args[0] == "--rules"):
-        raise SystemExit("usage: go_name_lists.py [--rules FILE]")
-    rules = go_tests(args[1] if args else None)
+    given = {}
+    while len(args) >= 2 and args[0] in ("--rules", "--findings"):
+        given[args[0]] = args[1]
+        args = args[2:]
+    if args:
+        raise SystemExit("usage: go_name_lists.py [--rules FILE] [--findings FILE]")
+    rules = {label: test._replace(args=read_args(label, test.args))
+             for label, test in go_tests(given.get("--rules")).items()}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
+    # The targets of a package are held against one another, so without one of them the rules below would
+    # find faults in the others that are none.
+    refused = set()
+    for label, test in sorted(rules.items()):
+        for flag in READ_FLAGS:
+            if (pattern := flag_value(test.args, flag)) and (reason := unread_filter(pattern)):
+                problems.append(f"{label}: this check cannot read its {flag} {pattern!r} ({reason}), so it checks no "
+                                f"target of {test.package}: write the list with anchored() of bazel/go/defs.bzl")
+                refused.add(test.package)
+    for model, name, package, pattern, _ in model_tests:
+        if reason := unread_filter(pattern):
+            problems.append(f"tests/models/manifest.json: this check cannot read the run {pattern!r} of {model} "
+                            f"go_tests {name} ({reason}), so it checks no target of {package}: write the names as "
+                            "^(TestA|TestB)$")
+            refused.add(package)
+    any_race = any(test.race for test in rules.values())
+    rules = {label: test for label, test in rules.items() if test.package not in refused}
+    model_tests = [test for test in model_tests if test[2] not in refused]
     needed = {test[2] for test in model_tests}
     needed |= {
         test.package
         for test in rules.values()
-        if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
+        if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    names_of = {}
+    selections_of: dict = {}
 
-    for label, (package, args, *_) in sorted(rules.items()):
+    for label, test in sorted(rules.items()):
+        package, args = test.package, test.args
         bench = flag_value(args, "-test.bench")
-        for top in top_levels(bench) if bench else ():
-            for alternative, hit in named(top, benchmarks[package]):
-                if not hit:
-                    problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
-                                    f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
-                                    "none: follow the rename, or take the name out of the list")
+        for alternative in undeclared(bench, benchmarks[package]) if bench else ():
+            problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
+                            f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
+                            "none: follow the rename, or take the name out of the list")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -623,68 +1404,81 @@ def main():
                 problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench, so it runs "
                                 "nothing: give it the benchmarks it runs, or a list of its tests")
             continue
-        for alternative, hit in named(pattern, declared[package]):
-            if not hit:
-                problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
-                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                "the name out of the list")
-            skip = flag_value(args, "-test.skip")
-            names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
+                            "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                            "the name out of the list")
+        skip = flag_value(args, "-test.skip")
+        selections_of[label] = {}
+        for name, found in selections(pattern, declared[package]).items():
+            if kept := [selection for selection in found if not skipped_selection(name, selection, skip)]:
+                selections_of[label][name] = kept
+    whole_of = {label: {name for name, found in selected.items() if () in found}
+                for label, selected in selections_of.items()}
 
     for groups in group_files:
         package = groups.parent.as_posix()
-        for number, line in enumerate(groups.read_text().splitlines(), 1):
-            for name in GROUP_NAME.findall(line):
-                if name not in declared[package]:
-                    problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
-                                    "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                    "the name out of the group")
+        listed, unread = group_names(groups)
+        for number, construct in unread:
+            problems.append(f"{groups}:{number}: this check does not read {construct}, so a name it gives a group is "
+                            "unchecked: write the group as lists of names")
+        for number, name in listed:
+            if name not in declared[package]:
+                problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
+                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                                "the name out of the group")
 
-    if PLUGIN_PACK_FILE.is_file():
+    if not PLUGIN_PACK_FILE.is_file():
+        problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
+    elif PLUGIN_PACK_FILE.parent.as_posix() not in refused:
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}
-        for name in sorted(whole - names_of.get(PLUGIN_PACK_TARGET, set())):
+        for name in sorted(whole - whole_of.get(PLUGIN_PACK_TARGET, set())):
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
                             "whole file is the plugin-pack part's, so its list names every test of it")
-    else:
-        problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
-    model_names: dict = {}
+    model_selections: dict = {}
     for model, name, package, pattern, in_ci in model_tests:
-        for alternative, hit in named(pattern, declared[package]):
-            if not hit:
-                problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
-                                f"no _test.go file of {package} that a linux/amd64 build compiles declares")
-            if in_ci:
-                model_names.setdefault(package, set()).update(hit)
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
+                            f"no _test.go file of {package} that a linux/amd64 build compiles declares")
+        if in_ci:
+            for test, found in selections(pattern, declared[package]).items():
+                model_selections.setdefault((package, test), []).extend(found)
+
+    race = {label for label, test in rules.items() if test.race}
+    if not any_race:
+        problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
+                        "only a plain run covers reads no race target")
+    plain_only: dict = {}
+    for package in sorted({rules[label].package for label in race}):
+        try:
+            plain_only[package] = set().union(*map(race_impossible_tests_of, sorted(Path(package).glob("*_test.go"))))
+        except ValueError as error:
+            problems.append(str(error))
 
     for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
-        elsewhere = set().union(model_names.get(package, set()), *(names for other, names in names_of.items()
-                                  if other != label and rules[other].package == package))
-        for alternative, hit in named(pattern, declared[package]):
-            if not hit:
-                problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
-                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                "the name out of the list")
-            for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
-                                "runs by its -test.run without skipping it and no CI model test runs, so no target "
-                                "runs it: name it in the part that runs it, or take it out of the skip")
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
+                            "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                            "the name out of the list")
+        parts = [part for part in selections_of if rules[part].package == package]
+        for name, found in sorted(selections(pattern, declared[package]).items()):
+            routes = [(selection, flag_value(rules[part].args, "-test.skip")) for part in parts
+                      if not (rules[part].race and name in plain_only.get(package, ()))
+                      for selection in selections_of[part].get(name, ())]
+            routes += [(selection, None) for selection in model_selections.get((package, name), ())]
+            for taken in dict.fromkeys(found):
+                if not any(selection_covers(selection, taken) and not skip_takes_part(name, taken, skip)
+                           for selection, skip in routes):
+                    problems.append(f"{label}: its -test.skip takes {case_name(name, taken)}, which no other Go test "
+                                    f"target of {package} runs by its -test.run without skipping it and no CI model "
+                                    "test runs, so all or part of it runs in no target: name all of it in the part "
+                                    "that runs it, or take it out of the skip")
 
-    race = {label for label, test in rules.items() if test.race}
-    if not race:
-        problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
-                        "only a plain run covers reads no race target")
     plain = {label for label, test in rules.items() if not test.race and test.tag is None}
-    for package in sorted({rules[label].package for label in race}):
-        try:
-            only_plain = set()
-            for path in sorted(Path(package).glob("*_test.go")):
-                only_plain |= race_impossible_tests_of(path)
-        except ValueError as error:
-            problems.append(str(error))
-            continue
+    for package, only_plain in plain_only.items():
         if not only_plain:
             continue
 
@@ -695,45 +1489,18 @@ def main():
                 continue
             if flag_value(rules[label].args, "-test.run") is None:
                 skip = flag_value(rules[label].args, "-test.skip")
-                covered |= only_plain - (matched(skip, only_plain) if skip else set())
+                covered |= select_go_names(only_plain, None, skip)
             else:
-                covered |= names_of.get(label, set())
+                covered |= whole_of.get(label, set())
         race_labels = ", ".join(sorted(label for label in race if rules[label].package == package))
         for name in sorted(only_plain - covered):
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
 
-    parts_of: dict = {}
-    for label, test in sorted(rules.items()):
-        if test.tag is None and label in names_of:
-            parts_of.setdefault(test.package, []).append(label)
-    build_tests = built_tests({(rules[label].package, rules[label].build[0], rules[label].race)
-                               for parts in parts_of.values() for label in parts})
-    runs = {label: names_of[label] & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
-            for parts in parts_of.values() for label in parts}
-    for package, parts in sorted(parts_of.items()):
-        for label, test in sorted(rules.items()):
-            skip = flag_value(test.args, "-test.skip")
-            if test.package != package or test.tag is not None or label in names_of or skip is None:
-                continue
-            for part in parts:
-                if run_of(rules[part]) != run_of(test):
-                    continue
-                skipped = set().union(*(hit for _, hit in named(skip, runs[part])))
-                for name in sorted(runs[part] - skipped):
-                    problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
-                                    "in the same build, so CI runs it in both: take it in the skip, or out of the "
-                                    "part's list")
-        for first, second in itertools.combinations(parts, 2):
-            if run_of(rules[first]) == run_of(rules[second]):
-                for name in sorted(runs[first] & runs[second]):
-                    problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
-                                    "run it in the same build, so CI runs it twice: take it out of one of the lists")
+    return given.get("--findings")
 
 
 if __name__ == "__main__":
-    main()
-    for problem in problems:
-        print(problem)
+    emit(problems, main())
     sys.exit(1 if problems else 0)

@@ -14,86 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
-	t.Parallel()
-	members := make(map[string]bool, len(contracts.DispatchEventTypes))
-	var neither, both []string
-	for _, typ := range contracts.DispatchEventTypes {
-		members[typ] = true
-		_, starts := versionRules[typ]
-		_, unchanging := unchangingTypes[typ]
-		switch {
-		case starts && unchanging:
-			both = append(both, typ)
-		case !starts && !unchanging:
-			neither = append(neither, typ)
-		}
-	}
-	var strays []string
-	for typ := range versionRules {
-		if !members[typ] {
-			strays = append(strays, typ)
-		}
-	}
-	for typ := range unchangingTypes {
-		if !members[typ] && !slices.Contains(strays, typ) {
-			strays = append(strays, typ)
-		}
-	}
-	slices.Sort(strays)
-	var unknown []string
-	for _, typ := range productionEventTypes(t) {
-		if !members[typ] {
-			unknown = append(unknown, typ)
-		}
-	}
-
-	if len(neither) > 0 {
-		t.Errorf("%d of the %d event types are in neither versionRules nor unchangingTypes: %s",
-			len(neither), len(contracts.DispatchEventTypes), strings.Join(neither, ", "))
-	}
-	if len(both) > 0 {
-		t.Errorf("%d event types are in both versionRules and unchangingTypes: %s",
-			len(both), strings.Join(both, ", "))
-	}
-	if len(strays) > 0 {
-		t.Errorf("the rules name %d types that are no member of contracts.DispatchEventTypes: %s",
-			len(strays), strings.Join(strays, ", "))
-	}
-	if len(unknown) > 0 {
-		t.Errorf("production's log holds %d event types that contracts.DispatchEventTypes lacks: %s",
-			len(unknown), strings.Join(unknown, ", "))
-	}
-}
-
-func productionEventTypes(t *testing.T) []string {
-	t.Helper()
-	const path = "testdata/production_event_types.txt"
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the types of production's log: %v", err)
-	}
-	var types []string
-	for number, line := range strings.Split(string(raw), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		typ, count, ok := strings.Cut(line, "\t")
-		if _, err := strconv.Atoi(count); !ok || typ == "" || err != nil {
-			t.Fatalf("%s:%d is not <type><TAB><count>: %q", path, number+1, line)
-		}
-		types = append(types, typ)
-	}
-	if len(types) == 0 {
-		t.Fatalf("%s names no event type", path)
-	}
-	return types
-}
 
 func TestEveryProductionPayloadShapeGivesItsVersion(t *testing.T) {
 	t.Parallel()

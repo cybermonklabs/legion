@@ -1,5 +1,6 @@
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
@@ -30,8 +31,6 @@ import { DONE_WORDS } from "./done-words";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
 
-const ACT_CONTROL = `shrink-0 rounded-lg border text-sm font-medium ${controlPadding.compact} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
 export const DONE_AGREE_SELECTOR = "[data-done-agree]";
 const DONE_CARD_SELECTOR = "[data-done-card]";
 export const DONE_CHANGE_SELECTOR = `[data-done-change], ${DONE_CARD_SELECTOR} ${ASK_CHANGE_ANSWER_SELECTOR}`;
@@ -55,11 +54,38 @@ export interface DoneView {
 
 export const DoneViewContext = createContext<DoneView | undefined>(undefined);
 
+export function useDoneView(
+  done: boolean,
+  state: Pick<DoneView, "changeEnded" | "changeOpened" | "changeOwed" | "changing" | "marks">,
+  presses: Pick<DoneView, "changeAnswer" | "keepPlace">
+): DoneView | undefined {
+  const latest = useRef(presses);
+  useLayoutEffect(() => {
+    latest.current = presses;
+  });
+  const { changeEnded, changeOpened, changeOwed, changing, marks } = state;
+  return useMemo<DoneView | undefined>(
+    () =>
+      done
+        ? {
+            changeAnswer: (answered, pressed) => latest.current.changeAnswer(answered, pressed),
+            changeEnded,
+            changeOpened,
+            changeOwed,
+            changing,
+            keepPlace: (answered) => latest.current.keepPlace(answered),
+            marks,
+          }
+        : undefined,
+    [changeEnded, changeOpened, changeOwed, changing, done, marks]
+  );
+}
+
 export function DoneControl({ done, onPress }: { done: boolean; onPress: () => void }): ReactNode {
   return (
     <button
       aria-pressed={done}
-      className={`${ACT_CONTROL} flex items-center gap-1.5 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
+      className={`shrink-0 rounded-lg text-sm font-medium ${controlPadding.compact} ${secondaryButtonText} flex items-center gap-2 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
       data-done-control=""
       onClick={onPress}
       type="button"
@@ -97,7 +123,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
       <button
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
-        className={`${ACT_CONTROL} flex items-center gap-1 ${agreed ? surfaceMutedBg : ""}`}
+        className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
         data-done-agree={answer.event_id}
         onClick={press.onClick}
         type="button"
@@ -141,18 +167,19 @@ export function DoneActLine({
     );
   } else if (change) {
     changeSlot = (
-      <button
-        className={ACT_CONTROL}
+      <Button
         data-done-change={answered.id}
         onClick={(event) => view?.changeAnswer(answered, event.currentTarget)}
-        type="button"
       >
         {DONE_WORDS.change}
-      </button>
+      </Button>
     );
   }
   return (
-    <div className={`flex flex-wrap items-center gap-2 ${className}`} data-done-act-line="">
+    <div
+      className={`flex flex-wrap items-center gap-2 xl:any-pointer-coarse:min-h-11 ${className}`}
+      data-done-act-line=""
+    >
       {answer.current && eventId !== undefined ? (
         <AgreeControl answer={{ ...answer, event_id: eventId }} />
       ) : null}

@@ -122,7 +122,6 @@ func noDeadEndSequences() []sequence {
 	fixerFails := Report{Key: "fixer-fail", Claim: cFixer, Role: "fixer", Task: "b", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: VerdictFail, Summary: "fix fails"}
 	unattestedFail := cReport(cFail)
-	unattestedFail.Read = AttestationRead{}
 	auditingOwed := with(auditing(), func(s *State) {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "b", Place: 2, Role: Implementer, Entry: 1}}
 		s.LastEffect = 1

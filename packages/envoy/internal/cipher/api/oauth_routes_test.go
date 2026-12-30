@@ -131,6 +131,7 @@ func TestADeviceAuthorizationSpendsItsAddressesLauncherBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: 1500 * time.Millisecond, Burst: 1},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	if status, _, body := postForm(t, ts.URL+"/v1/oauth/device_authorization", signedDeviceForm(t, ts)); status != http.StatusOK {

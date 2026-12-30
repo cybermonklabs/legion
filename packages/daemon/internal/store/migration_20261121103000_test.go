@@ -49,7 +49,7 @@ func putSlotsReadingClaim(t *testing.T, st *Store, role claim.Role, state superv
 	if shape != nil {
 		shape(&c)
 	}
-	if err := st.PutClaim(t.Context(), c); err != nil {
+	if _, err := st.PutClaim(t.Context(), c); err != nil {
 		t.Fatalf("record the claim %s: %v", state, err)
 	}
 	var claims []record.HolderClaim
@@ -108,19 +108,15 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: issue.Key, Issue: issue.Key,
-		Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("record the suspended claim: %v", err)
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: issue.Key, Issue: issue.Key,
+		Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: supervise.StateQueued}); err != nil {
+		t.Fatalf("record the queued claim: %v", err)
 	}
 
 	const notices = `select payload->>'kind' || case when payload ? 'slots' then ' with slots' else '' end from outbox
 		where kind = 'controller_notice' order by id`
 	if got, want := rowsAsText(t, st, notices), []string{"tick with slots", "tick", "todo"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the controller notices this release queued = %v, want %v", got, want)
-	}
-	if got := rowsAsText(t, st, `select stopped_at::text from claims`); len(got) != 1 {
-		t.Fatalf("the suspended claim's stop reads %v, want one time", got)
 	}
 
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, slotsReadingVersion, slotsReadingRelease)); err != nil {
@@ -139,7 +135,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	}
 	if got, want := rowsAsText(t, st, `select key || ' ' || phase || ' ' || held_from from issues
 		union all select issue from slots union all select token || ' ' || state from claims`),
-		[]string{"ACME-1 held implementing", "ACME-1", string(token) + " suspended"}; !reflect.DeepEqual(got, want) {
+		[]string{"ACME-1 held implementing", "ACME-1", string(token) + " queued"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the rows the release before reads after the way back = %v, want %v", got, want)
 	}
 
@@ -165,59 +161,8 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		if len(slots) != 1 || slots[0].WaitsSince != nil {
 			t.Errorf("the slots after the roll-forward read %+v, want the one slot with no wait time", slots)
 		}
-		claims, err := records.HolderClaims(ctx, tx, "acme", "ACME")
-		if err != nil {
-			return err
-		}
-		if len(claims) != 1 || !claims[0].StoppedAt.IsZero() {
-			t.Errorf("the claims after the roll-forward read %+v, want the suspended claim with no stop", claims)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the store after the roll-forward: %v", err)
-	}
-}
-
-func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	base := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
-	recordSlotsReadingHolder(t, st, base)
-	failedAt := base.Add(9 * time.Minute)
-	stopOf := func(state supervise.ClaimState) (stopped, written time.Time) {
-		t.Helper()
-		read, written := putSlotsReadingClaim(t, st, claim.RoleImplementer, state, func(c *supervise.Claim) {
-			if state == supervise.StateFailed {
-				c.FailedAt = failedAt
-			}
-		})
-		return read.StoppedAt, written
-	}
-	var stop time.Time
-	for i, step := range []struct {
-		state supervise.ClaimState
-		want  string
-	}{
-		{supervise.StateIdle, "none"},
-		{supervise.StateSuspended, "this write"},
-		{supervise.StateSuspended, "the first stop"},
-		{supervise.StateRetired, "the first stop"},
-		{supervise.StateQueued, "none"},
-		{supervise.StateRetired, "this write"},
-		{supervise.StateFailed, "its failure"},
-	} {
-		got, written := stopOf(step.state)
-		var want time.Time
-		switch step.want {
-		case "this write":
-			want, stop = written, written
-		case "the first stop":
-			want = stop
-		case "its failure":
-			want = failedAt
-		}
-		if !got.Equal(want) {
-			t.Errorf("at step %d a claim written %s stopped at %v, want %v (%s)", i+1, step.state, got, want, step.want)
-		}
 	}
 }

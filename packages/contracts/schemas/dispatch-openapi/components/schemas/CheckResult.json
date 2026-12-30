@@ -3,6 +3,10 @@
     "actor": {
       "$ref": "#/components/schemas/Actor"
     },
+    "carried_from": {
+      "description": "The earlier pull request head of a carried pass.",
+      "type": "string"
+    },
     "check_artifact_id": {
       "type": "string"
     },
@@ -85,6 +89,10 @@
     "run": {
       "type": "string"
     },
+    "run_branch": {
+      "description": "The branch recorded with the measurement, independent of the branch used to compare its commit.",
+      "type": "string"
+    },
     "screenshots": {
       "items": {
         "type": "string"
@@ -99,6 +107,9 @@
     },
     "skipped": {
       "type": "integer"
+    },
+    "supersession": {
+      "$ref": "#/components/schemas/CheckResultSupersession"
     },
     "surface": {
       "type": "string"

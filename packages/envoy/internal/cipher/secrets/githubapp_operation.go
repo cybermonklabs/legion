@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -66,7 +65,7 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	}
 	renewed, err := token.again(ctx)
 	if err != nil {
-		slog.Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
+		m.logger().Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
 		return response, nil
 	}
 	response.Body.Close()
@@ -90,7 +89,7 @@ func (m GitHubApp) operationJWT(ctx context.Context, source, secretType string, 
 	if m.KMS == nil {
 		return nil, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrKMSUnsigned, secret.AppID)
 	}
-	token, err := m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), source, secret)
+	token, err := m.kmsJWT(ctx, m.Retry.startApp(typeGitHubAppKMS, secret.AppID), source, secret)
 	switch {
 	case errors.Is(err, ErrMintStoredValue):
 		return nil, fmt.Errorf("%w: %w", ErrAppNotBound, err)

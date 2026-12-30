@@ -13,8 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleetDialed), which parallel tests read.
 func TestARolesRedialIsTakenPastTheConnectionsAheadOfIt(t *testing.T) {
+	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	pod := newFleetDialed(t, 2*time.Second, podRoles...)
 	for _, role := range podRoles {
 		pod.role(role).acknowledge()
@@ -48,10 +49,14 @@ func TestARolesRedialIsTakenPastTheConnectionsAheadOfIt(t *testing.T) {
 		return shimwire.NewWriter(conn).WriteFrame(shimwire.LauncherHello{Token: "another-launchers-token", Sandbox: first.Sandbox,
 			Role: podRoles[0], PodUID: first.PodUID, LauncherID: "another-launcher"})
 	})
+	closed := time.Now()
 	_ = pod.role(podRoles[0]).conn.Close()
 	stray(silent)
 
 	again := acceptRole(t, pod.listener)
+	if waited := time.Since(closed); waited < reconnectDelay {
+		t.Fatalf("the launcher redialed %s after its connection closed, want no sooner than the pod's pause of %s", waited, reconnectDelay)
+	}
 	if again.hello.Role != podRoles[0] || again.hello.Token != first.Token || again.hello.LauncherID != first.LauncherID {
 		t.Fatalf("the daemon end took %#v, want the redial of %s as launcher %s", again.hello, podRoles[0], first.LauncherID)
 	}

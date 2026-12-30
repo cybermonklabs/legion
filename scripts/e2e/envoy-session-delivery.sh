@@ -589,7 +589,7 @@ readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_
 readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
+  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database."
 projected_model=""
 if [[ -n "$native_attachments" ]]; then
   anthropic_key=synthetic-loopback-only-no-credential
@@ -657,7 +657,7 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/host-tools.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
 . "$repo_root/scripts/e2e/lib/codex-host.sh"
-[ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
+[ -f "$repo_root/scripts/node_modules/@nats-io/transport-node/package.json" ] || refuse "$repo_root/scripts/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 omp_requested=${SESSION_DELIVERY_OMP:-omp}
 omp_path=$(host_tool "$omp_requested" 2>/dev/null || true)
 if [ -z "$omp_path" ] && [ -z "${SESSION_DELIVERY_OMP:-}" ] && [ -x /opt/omp/bin/omp ]; then
@@ -1388,7 +1388,7 @@ stdin_path() { printf '%s/stdin' "${home[$1]}"; }
 rpc_log() { printf '%s/rpc-%s.log' "${home[$1]}" "${launches[$1]}"; }
 err_log() { printf '%s/stderr-%s.log' "${home[$1]}" "${launches[$1]}"; }
 rpc_frame() {
-  jq -ecnR --arg type "$2" --arg id "$3" 'first(inputs | fromjson? | select(.type == $type and .id == $id))' "$(rpc_log "$1")"
+  jq -ecnR --arg type "$2" --arg id "$3" 'first(inputs | fromjson? | objects | select(.type == $type and .id == $id))' "$(rpc_log "$1")"
 }
 open_stdin() {
   local label=$1 f fifo
@@ -1414,7 +1414,7 @@ start_pi() {
     args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
       --config "${home[pi]}/config/settings.yaml")
   else
-    args+=(--no-skills --no-tools)
+    args+=(--no-skills --tools=)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
@@ -1853,10 +1853,10 @@ listener_post() {
   fi
 }
 readonly core_publish_js='
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT, LIVE_ENVELOPE } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-publisher", timeout: 5000 });
-nc.publish(LIVE_SUBJECT, StringCodec().encode(LIVE_ENVELOPE));
+nc.publish(LIVE_SUBJECT, LIVE_ENVELOPE);
 await nc.flush();
 await nc.close();
 console.log("published");
@@ -1873,14 +1873,15 @@ core_publish() {
 }
 text_for() { printf 'live delivery event %s (disruption %s, %s via %s)' "$marker" "$1" "$2" "$3"; }
 readonly stored_js='
-import { connect, StringCodec } from "nats";
+import { jetstream } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-reader", timeout: 5000 });
-const consumer = await nc.jetstream().consumers.get("ENVOY_NOTIFICATIONS", { filterSubjects: [LIVE_SUBJECT] });
+const consumer = await jetstream(nc).consumers.get("ENVOY_NOTIFICATIONS", { filter_subjects: [LIVE_SUBJECT] });
 const messages = await consumer.fetch({ max_messages: 1000, expires: 3000 });
 for await (const m of messages) {
-  const marker = (StringCodec().decode(m.data).match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
-  const stored = new Date(Math.floor(m.info.timestampNanos / 1e6)).toISOString();
+  const marker = (m.string().match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
+  const stored = m.timestamp;
   console.log(JSON.stringify({ seq: m.seq, stored, marker }));
   if (m.info.pending === 0) break;
 }
@@ -1959,10 +1960,10 @@ publish_rest() {
 readonly marker_scan='[scan("LDT[0-9a-f]+-[0-9]{3}Z")] | unique | .[] as $m | "\($m) \(input_line_number)"'
 # shellcheck disable=SC2016 # jq's variables, not the shell's
 readonly pi_entries='def text: if type == "string" then . else (map(.text? // empty) | join("\n")) end;
-  inputs | fromjson? | select((.type == "custom_message" and .customType == "envoy-message")
+  inputs | fromjson? | objects | select((.type == "custom_message" and .customType == "envoy-message")
     or (.type == "message" and .message.role == "user")) | (.content // .message.content | text)'
 readonly cc_entries='def text: if type == "string" then . else (map(select(.type? == "text") | .text) | join("\n")) end;
-  inputs | fromjson? | select((.type == "user" and (.isMeta | not) and (.message.role == "user"))
+  inputs | fromjson? | objects | select((.type == "user" and (.isMeta | not) and (.message.role == "user"))
     or (.type == "attachment" and .attachment.type == "queued_command"))
   | (if .type == "user" then .message.content else .attachment.prompt end | text)'
 markers_in() {

@@ -143,7 +143,7 @@ func TestReviewInterestExpiryStopsUnknownAndFailedReads(t *testing.T) {
 			if unknown {
 				r.Apply(Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Unknown, Seq: r.OwedSeq}, now)
 			} else {
-				r.Fail(now)
+				r.Fail(now, LadderWait)
 			}
 			if !r.Due(now.Add(LadderWait)) {
 				t.Fatal("interested retry was abandoned")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -35,7 +36,7 @@ type decisionEntry struct {
 	TextSHA256 string                   `json:"text_sha256"`
 
 	Question     *string                             `json:"question"`
-	Options      []askOptionRead                     `json:"options"`
+	Options      []core.AskOptionRead                `json:"options"`
 	Urgency      *string                             `json:"urgency"`
 	Multiple     *bool                               `json:"multiple"`
 	AnswerState  *string                             `json:"answer_state"`
@@ -62,6 +63,7 @@ type decisionEntry struct {
 	Shaped         []model.DecisionLink `json:"shaped"`
 	FromAsk        []string             `json:"from_ask"`
 	Readings       []decisionReading    `json:"readings"`
+	model.NamedDocument
 
 	openedAt time.Time
 }
@@ -171,7 +173,7 @@ func decisionEntriesSQL(scope string) string {
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
 		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
-		                 'text', (select x.text from document_block_texts x
+		                 'text', (select x.text from document_block_history x
 		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
 		                          order by x.version desc limit 1),
 		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.id), '[]'::json)
@@ -194,7 +196,8 @@ func decisionEntriesSQL(scope string) string {
 		        where part.asserted
 		          and not exists (select 1 from artifacts reading_document
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
+		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
+		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (
@@ -208,12 +211,12 @@ func decisionEntriesSQL(scope string) string {
 		order by m.kind, m.id`
 }
 
-func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
+func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *core.DisplayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
 	return s.decisionEntriesForSpec(ctx, who, key, reader, "")
 }
 
-func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *displayTreeReader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *core.DisplayTreeReader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
@@ -242,9 +245,10 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		var issueKey, session *string
 		var primary bool
 		var facts, readings []byte
+		var scope *string
 		if err := rows.Scan(&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
 			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
-			&facts, &readings); err != nil {
+			&facts, &readings, &scope); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read a decision of %s: %w", key, err)
 		}
@@ -264,6 +268,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		}
 		if entry.Node.Kind == graphstore.KindAsk {
 			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
+			entry.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 			if opened != nil {
 				entry.openedAt = *opened
 			}
@@ -275,9 +280,9 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 					continue
 				}
 			}
-			entry.Options = askOptionReads(rawOptions)
+			entry.Options = core.AskOptionReads(rawOptions)
 			if entry.Options == nil {
-				entry.Options = []askOptionRead{}
+				entry.Options = []core.AskOptionRead{}
 			}
 		} else {
 			entry.Kind = "agent"
@@ -354,41 +359,41 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
 		entry := &entries[index]
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
-		registerAskTexts(reader, entry.askContent(), entry.treeField)
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
+		core.RegisterAskTexts(reader, entry.askContent(), entry.treeField)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
 	}
 	return entries, decisions, nil
 }
 
-func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
+func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *core.DisplayTreeReader) map[decisionEntryNode]core.BlockTreeSource {
 	if reader == nil {
 		return nil
 	}
 	var keys []decisionEntryNode
-	var texts map[decisionEntryNode]drawnText
+	var texts map[decisionEntryNode]core.DrawnText
 	for _, entry := range entries {
 		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
 			continue
 		}
 		if texts == nil {
-			texts = map[decisionEntryNode]drawnText{}
+			texts = map[decisionEntryNode]core.DrawnText{}
 		}
 		keys = append(keys, entry.Node)
-		texts[entry.Node] = drawnText{
-			block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
-			text:  entry.Text,
+		texts[entry.Node] = core.DrawnText{
+			Block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
+			Text:  entry.Text,
 		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	var budget footnoteDocuments
-	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &budget)
-	budget.warnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
+	var budget core.FootnoteDocuments
+	called, _ := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
 	return called
 }
 
@@ -397,6 +402,7 @@ func compatDecision(entry decisionEntry, decision displaymodel.Decision) display
 	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
 		decision.Kind = "person"
 	}
+	decision.NamedDocument = entry.NamedDocument
 	return decision
 }
 
@@ -471,7 +477,7 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 	}
 	entry.Answer, entry.Selected = answer.Answer, answer.Selected
 	entry.AnsweredAt = answer.AnsweredAt
-	entry.Resolution = askResolutionWithTree(answer.Resolution)
+	entry.Resolution = core.AskResolutionWithTree(answer.Resolution)
 	if entry.Resolution != nil && entry.Resolution.Kind == model.AskResolutionDeclined {
 		entry.Declined, entry.Kind = true, "declined"
 		if note := entry.Resolution.Reason; note != "" {
@@ -561,6 +567,6 @@ func (entry *decisionEntry) treeField(text texttrees.AskText) *displaymodel.Disp
 		}
 		return &entry.Resolution.ReasonTree
 	default:
-		return askOptionTreeField(entry.Options, text)
+		return core.AskOptionTreeField(entry.Options, text)
 	}
 }

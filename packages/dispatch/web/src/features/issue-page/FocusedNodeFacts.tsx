@@ -1,3 +1,4 @@
+import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,9 +12,11 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, UserState } from "../../api/types";
+import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { pageHeaderControl, pageRowAct } from "../../theme/classes";
+import { armHeldClick } from "../../components/held-press";
+import { StatusWord } from "../../components/list/status";
+import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
@@ -29,11 +32,13 @@ import {
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
+  failedSendWords,
   failureGuidance,
   isSafeRetry,
   keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
+  takenLater,
   withGuidance,
 } from "../conversation/delivery";
 import { AskRecipients } from "../inbox/AskRecipients";
@@ -49,8 +54,10 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
+import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -66,12 +73,14 @@ import { useThreadsOpen } from "./threads-open";
 export function FocusedNodeFacts({
   isClosed,
   issueKey,
+  issueStatus,
   issueTitle,
   node,
   state,
 }: {
   isClosed: boolean;
   issueKey: string;
+  issueStatus?: string;
   issueTitle: string;
   node: FocusedNode;
   state: UserState | undefined;
@@ -103,7 +112,13 @@ export function FocusedNodeFacts({
             value={sentenceCase(NODE_TYPE_NAMES[node.type])}
           />
         )}
-        {node.state === undefined ? null : (
+        {issueStatus !== undefined ? (
+          <FactRow label={PROPERTY_LABELS.status}>
+            <dd className="min-w-0 break-words" {...pageChrome}>
+              <StatusWord status={issueStatus} wording="page" words={PAGE_WORDS} />
+            </dd>
+          </FactRow>
+        ) : node.state === undefined ? null : (
           <Fact chrome label={PROPERTY_LABELS.status} value={node.state} />
         )}
         {node.author === undefined ? null : asker === undefined ? (
@@ -221,11 +236,24 @@ function AskThreadFacts({
 
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
+  readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
+}
+
+/** A send that Dispatch stopped with no session named reached nobody, so it is named by its role. */
+function deliveryRecipient(
+  attempt: Pick<CommentDelivery | MessageDelivery, "session_id" | "stopped_at">,
+  target: string | undefined
+): AgentPart {
+  return target !== undefined &&
+    attempt.stopped_at !== undefined &&
+    keptForRole(target, attempt.session_id)
+    ? target
+    : recipient(attempt.session_id, undefined, target);
 }
 
 function ItemControls({
@@ -302,7 +330,6 @@ function ItemControls({
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const control = `${pageHeaderControl} aria-busy:opacity-50`;
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -311,9 +338,12 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
+        failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.target}:${row.attempt}`,
         keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-        recipient: recipient(row.session_id, undefined, row.target),
+        neverTried: sendNeverTried(row),
+        takenLater: takenLater(row, comment?.deliveries ?? []),
+        recipient: deliveryRecipient(row, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -328,9 +358,12 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
+        failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.message_id}:${index}`,
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
-        recipient: recipient(row.session_id, undefined, target),
+        neverTried: sendNeverTried(row),
+        takenLater: takenLater(row, message?.deliveries ?? []),
+        recipient: deliveryRecipient(row, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
         surface: "card" as const,
@@ -365,9 +398,8 @@ function ItemControls({
       onKeyDown={hear}
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
-        <button
+        <PageButton
           aria-pressed={pinned}
-          className={control}
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
               id: pinId,
@@ -375,47 +407,43 @@ function ItemControls({
             }))
           }
           ref={pinControl}
-          type="button"
-          {...pageChrome}
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-        </button>
+        </PageButton>
         {!isClosed && head && comment !== undefined ? (
-          <button
-            aria-busy={pending || undefined}
-            className={control}
-            onClick={() =>
-              actions.mutateItem({ id: item.id, kind: comment.resolved ? "reopen" : "resolve" })
-            }
+          <PageButton
+            onClick={(event) => {
+              armHeldClick(event);
+              actions.mutateItem({ id: item.id, kind: comment.resolved ? "reopen" : "resolve" });
+            }}
+            pending={pending}
             ref={threadControl}
-            type="button"
-            {...pageChrome}
           >
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
-          </button>
+          </PageButton>
         ) : null}
         {!isClosed && head && undecided && !orphaned ? (
           <>
             {anchored ? (
-              <button
-                aria-busy={pending || undefined}
-                className={control}
-                onClick={() => actions.mutateItem({ id: item.id, kind: "accept" })}
-                type="button"
-                {...pageChrome}
+              <PageButton
+                onClick={(event) => {
+                  armHeldClick(event);
+                  actions.mutateItem({ id: item.id, kind: "accept" });
+                }}
+                pending={pending}
               >
                 {CONTROL_LABELS.accept}
-              </button>
+              </PageButton>
             ) : null}
-            <button
-              aria-busy={pending || undefined}
-              className={control}
-              onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
-              type="button"
-              {...pageChrome}
+            <PageButton
+              onClick={(event) => {
+                armHeldClick(event);
+                actions.mutateItem({ id: item.id, kind: "reject" });
+              }}
+              pending={pending}
             >
               {CONTROL_LABELS.reject}
-            </button>
+            </PageButton>
           </>
         ) : null}
         {!isClosed &&
@@ -424,14 +452,9 @@ function ItemControls({
         comment !== undefined &&
         writer !== undefined &&
         !threads ? (
-          <button
-            className={control}
-            onClick={() => writer.edit(comment.id, comment.body)}
-            type="button"
-            {...pageChrome}
-          >
+          <PageButton onClick={() => writer.edit(comment.id, comment.body)}>
             {CONTROL_LABELS.edit}
-          </button>
+          </PageButton>
         ) : null}
       </p>
       {}
@@ -446,7 +469,7 @@ function ItemControls({
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2"
+                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
                 key={delivery.key}
                 {...authorText}
               >
@@ -464,22 +487,20 @@ function ItemControls({
                   ) : (
                     <span {...pageChrome}>{DELIVERY_STATE_WORDS[delivery.state]}</span>
                   )}
-                  {delivery.error === null
+                  {delivery.failure === null
                     ? ""
-                    : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+                    : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
                 {isSafeRetry(delivery) ? (
-                  <button
-                    aria-busy={retry.isPending || undefined}
-                    className={control}
-                    onClick={() => {
-                      if (!retry.isPending) retry.mutate(delivery);
+                  <PageButton
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      retry.mutate(delivery);
                     }}
-                    type="button"
-                    {...pageChrome}
+                    pending={retry.isPending}
                   >
                     {CONTROL_LABELS.retry}
-                  </button>
+                  </PageButton>
                 ) : null}
               </li>
             );

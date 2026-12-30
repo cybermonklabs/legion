@@ -1,0 +1,5 @@
+# The worker image's system rc, /etc/bazel.bazelrc, which every Bazel command a role runs reads.
+# Bazel's server is a JVM, which ignores TMPDIR, and Bazel's client unsets JAVA_TOOL_OPTIONS before
+# it starts the server, so this startup line puts the server's temporary files in the TMPDIR every
+# role is told, on the issue's volume.
+startup --host_jvm_args=-Djava.io.tmpdir=/legion/scratch/tmp

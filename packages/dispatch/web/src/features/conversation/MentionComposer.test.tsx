@@ -30,6 +30,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
@@ -45,6 +46,7 @@ import {
   commentBodyRequest,
   NetworkError,
   REQUEST_DEADLINE_MS,
+  type ReferenceSourceKind,
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -59,6 +61,7 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -311,7 +314,7 @@ beforeEach(() => {
   usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
-  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  knownRead = stubKnownSessions();
   summaryRead = spyOn(api, "getIssueSummary").mockImplementation((key) =>
     Promise.resolve(summaryOf(key))
   );
@@ -503,31 +506,35 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
-test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer();
+for (const [pointerType, waits] of [
+  ["mouse", 0],
+  ["touch", LATEST_TAP_CLICK_MS],
+] as const) {
+  test(`pills the draft's reading draws while a ${pointerType} press is down wait until that press's click is no longer awaited`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer();
 
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See CORE-2");
-    const send = screen.getByRole("button", { name: "Send" });
-    // run the task after it in the same call: the press is fired, which moves no clock.
-    fireEvent.pointerDown(send);
-    await settleRefPickerSearch();
-    await tick(20);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    // The same press's release, fired as its start is.
-    fireEvent.pointerUp(send);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(1);
-    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See CORE-2");
+      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.pointerDown(send, { pointerType });
+      await settleRefPickerSearch();
+      await tick(20);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      fireEvent.pointerUp(send, { pointerType });
+      if (waits > 0) await jump(waits / 2);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      await jump(Math.max(waits / 2, 1));
+      expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
+    } finally {
+      realClock();
+      view.unmount();
+    }
+  });
+}
 
 test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
   jest.useFakeTimers();
@@ -576,7 +583,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -605,45 +612,67 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
   }
 });
 
-test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
-  const user = userEvent.setup();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) =>
-      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
-        ? {
-            document: "notes-1",
-            questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-          }
-        : {
-            document: "spec-1",
-            questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
-          }
-  );
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
-  const { view } = renderComposer({
-    replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
-  });
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See #q2 here.");
-    const pills = await screen.findByRole("region", { name: "References" });
-    await waitFor(() =>
-      expect(pillsDrawn(pills)).toEqual([
-        { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
-      ])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
+for (const row of [
+  {
+    calls: [["artifact", "notes-1"]] as [ReferenceSourceKind, string][],
+    named: "notes-1" as string | undefined,
+    title: "a reply's #id gets the pill its named parent scope declares, not the spec's",
+  },
+  {
+    calls: [
       ["comment", "comment-9"],
       ["artifact", "notes-1"],
-    ]);
-  } finally {
-    view.unmount();
-    getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
-  }
-});
+    ] as [ReferenceSourceKind, string][],
+    named: undefined,
+    title: "a reply's #id under a parent no read named reads the parent's binding, then its map",
+  },
+]) {
+  test(row.title, async () => {
+    const user = userEvent.setup();
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async (kind, id) =>
+        (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
+          ? {
+              document: "notes-1",
+              questions: [
+                { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" },
+              ],
+            }
+          : {
+              document: "spec-1",
+              questions: [
+                { ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" },
+              ],
+            }
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+    const { view } = renderComposer({
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "Question",
+        id: "comment-9",
+        ...(row.named === undefined ? {} : { questionDocument: row.named }),
+      },
+    });
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See #q2 here.");
+      const pills = await screen.findByRole("region", { name: "References" });
+      await waitFor(() =>
+        expect(pillsDrawn(pills)).toEqual([
+          { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
+        ])
+      );
+      expect(getReferenceQuestions.mock.calls).toEqual(row.calls);
+    } finally {
+      view.unmount();
+      getReferenceQuestions.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 function storedLinks(body: HTMLElement): { href: string | null; name: string }[] {
   const links: { href: string | null; name: string }[] = [];
@@ -671,7 +700,7 @@ async function expectPillsAsStored(
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>

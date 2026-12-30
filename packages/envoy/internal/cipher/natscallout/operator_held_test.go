@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,8 +29,10 @@ type streamBackup struct {
 
 const snapshotChunk = 4096
 
-func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
-	info, err := nc.Request("$JS.API.STREAM.INFO."+stream, nil, answerWait)
+func backupStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	info, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return streamBackup{}, fmt.Errorf("load stream %s (STREAM.INFO): %w", stream, err)
 	}
@@ -64,7 +65,7 @@ func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	request, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true, "chunk_size": snapshotChunk, "window_size": snapshotChunk})
-	reply, err := nc.Request("$JS.API.STREAM.SNAPSHOT."+stream, request, answerWait)
+	reply, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+stream, request)
 	if err != nil {
 		return streamBackup{}, fmt.Errorf("snapshot %s (STREAM.SNAPSHOT): %w", stream, err)
 	}
@@ -76,13 +77,8 @@ func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
 	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
 		return streamBackup{}, fmt.Errorf("snapshot %s (STREAM.SNAPSHOT): %s", stream, reply.Data)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			return streamBackup{}, err
-		}
-	case <-time.After(30 * time.Second):
-		return streamBackup{}, fmt.Errorf("the snapshot of %s did not end within 30s", stream)
+	if err := testwait.Receive(t, "the end of the snapshot of "+stream, done); err != nil {
+		return streamBackup{}, err
 	}
 	var state struct {
 		Msgs uint64 `json:"messages"`
@@ -95,47 +91,35 @@ func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
 
 const restoreChunk = 64 * 1024
 
-const (
-	storeRetry    = 5 * time.Second
-	interestRetry = 2 * time.Second
-)
-
-func restoreStream(ctx context.Context, nc *nats.Conn, b streamBackup) (uint64, error) {
+func restoreStream(t *testing.T, nc *nats.Conn, b streamBackup) (uint64, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
 	request, _ := json.Marshal(map[string]json.RawMessage{"config": b.config, "state": b.state})
 	var started struct {
 		apiAnswer
 		DeliverSubject string `json:"deliver_subject"`
 	}
-	for first := time.Now(); ; time.Sleep(100 * time.Millisecond) {
-		reply, err := nc.Request("$JS.API.STREAM.RESTORE."+b.stream, request, answerWait)
+	err := testwait.UntilPolling(t, 100*time.Millisecond, "the restore of "+b.stream+" to start", func() (error, bool) {
+		reply, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+b.stream, request)
 		if err != nil {
-			return 0, fmt.Errorf("restore %s (STREAM.RESTORE): %w", b.stream, err)
+			return fmt.Errorf("restore %s (STREAM.RESTORE): %w", b.stream, err), true
 		}
 		started.Error = nil
-		if err := json.Unmarshal(reply.Data, &started); err != nil {
-			return 0, fmt.Errorf("restore %s (STREAM.RESTORE): %s", b.stream, reply.Data)
+		if err := json.Unmarshal(reply.Data, &started); err == nil && started.Error == nil {
+			return nil, true
 		}
-		if started.Error == nil {
-			break
-		}
-		if started.Error.ErrCode != 10049 || time.Since(first) > storeRetry {
-			return 0, fmt.Errorf("restore %s (STREAM.RESTORE): %s", b.stream, reply.Data)
-		}
+		return fmt.Errorf("restore %s (STREAM.RESTORE): %s", b.stream, reply.Data), started.Error == nil || started.Error.ErrCode != 10049
+	})
+	if err != nil {
+		return 0, err
 	}
 	for offset := 0; offset < len(b.data); offset += restoreChunk {
-		if err := ctx.Err(); err != nil {
-			return 0, fmt.Errorf("restore %s at byte %d: %w", b.stream, offset, err)
-		}
 		var ack *nats.Msg
-		var err error
-		for first := time.Now(); ; time.Sleep(50 * time.Millisecond) {
-			chunkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			ack, err = nc.RequestWithContext(chunkCtx, started.DeliverSubject, b.data[offset:min(offset+restoreChunk, len(b.data))])
-			cancel()
-			if !errors.Is(err, nats.ErrNoResponders) || time.Since(first) > interestRetry || ctx.Err() != nil {
-				break
-			}
-		}
+		err := testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("a listener for the chunk at byte %d of %s", offset, b.stream), func() (error, bool) {
+			var err error
+			ack, err = nc.RequestWithContext(ctx, started.DeliverSubject, b.data[offset:min(offset+restoreChunk, len(b.data))])
+			return err, !errors.Is(err, nats.ErrNoResponders)
+		})
 		if err != nil {
 			return 0, fmt.Errorf("restore %s: the chunk at byte %d to %s: %w", b.stream, offset, started.DeliverSubject, err)
 		}
@@ -143,7 +127,7 @@ func restoreStream(ctx context.Context, nc *nats.Conn, b streamBackup) (uint64, 
 			return 0, fmt.Errorf("restore %s: the chunk at byte %d: %s", b.stream, offset, ack.Data)
 		}
 	}
-	finished, err := nc.Request(started.DeliverSubject, nil, time.Minute)
+	finished, err := nc.RequestWithContext(ctx, started.DeliverSubject, nil)
 	if err != nil {
 		return 0, fmt.Errorf("restore %s: the end of the chunks: %w", b.stream, err)
 	}
@@ -193,7 +177,7 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.reconnect(t)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseHeld)
 
-	backup, err := backupStream(operator.Conn, sessions)
+	backup, err := backupStream(t, operator.Conn, sessions)
 	require.NoError(t, err, "the held operator's snapshot of %s; the server sent:\n%s", sessions, operator.errs)
 	require.EqualValues(t, 20, backup.messages)
 	succeeds(t, operator.Conn, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", measure)
@@ -203,7 +187,7 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	updated["description"] = "updated under the hold"
 	succeeds(t, operator.Conn, "$JS.API.STREAM.UPDATE."+sessions, updated)
 	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+sessions, nil)
-	restored, err := restoreStream(t.Context(), operator.Conn, backup)
+	restored, err := restoreStream(t, operator.Conn, backup)
 	require.NoError(t, err, "the held operator's restore of %s; the server sent:\n%s", sessions, operator.errs)
 	require.EqualValues(t, 20, restored)
 	r.cluster.AwaitMetaApplied(t)
@@ -263,12 +247,10 @@ func createsAfterDelete(t *testing.T, nc *nats.Conn, subject string, body any) {
 	})
 }
 
-const consumerRead = 10 * time.Second
-
 func awaitConsumerGone(t *testing.T, nc *nats.Conn, stream, consumer string) {
 	t.Helper()
 	testwait.Until(t, "the server's listing of "+stream+"'s consumers to leave out "+consumer, func() (string, bool) {
-		msg, err := nc.Request("$JS.API.CONSUMER.NAMES."+stream, nil, consumerRead)
+		msg, err := nc.Request("$JS.API.CONSUMER.NAMES."+stream, nil, pollAsk)
 		if err != nil {
 			return "no answer: " + err.Error(), false
 		}
@@ -315,24 +297,22 @@ func TestTheBarrierIsAStream(t *testing.T) {
 
 func requireStreamListed(t *testing.T, conn *nats.Conn, stream string) {
 	t.Helper()
-	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" listed by STREAM.NAMES", func() bool {
-		msg, err := conn.Request("$JS.API.STREAM.NAMES", nil, 5*time.Second)
+	testwait.Until(t, stream+" listed by STREAM.NAMES", func() (string, bool) {
+		msg, err := conn.Request("$JS.API.STREAM.NAMES", nil, pollAsk)
 		if err != nil {
-			return false
+			return "no answer: " + err.Error(), false
 		}
 		var names struct {
 			Streams []string `json:"streams"`
 		}
-		return json.Unmarshal(msg.Data, &names) == nil && slices.Contains(names.Streams, stream)
+		return string(msg.Data), json.Unmarshal(msg.Data, &names) == nil && slices.Contains(names.Streams, stream)
 	})
 }
 
-const streamGoneWait = 2 * time.Minute
-
 func requireStreamGone(t *testing.T, js nats.JetStreamContext, stream string) {
 	t.Helper()
-	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" answered as not found", func() bool {
+	testwait.Until(t, stream+" answered as not found", func() (error, bool) {
 		_, err := js.StreamInfo(stream, nats.MaxWait(pollAsk))
-		return errors.Is(err, nats.ErrStreamNotFound)
+		return err, errors.Is(err, nats.ErrStreamNotFound)
 	})
 }

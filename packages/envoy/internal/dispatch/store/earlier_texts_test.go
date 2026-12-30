@@ -112,7 +112,7 @@ func TestDirectoryRefusesAFileThatDoesNotNameItsListedTextBeforeApplying(t *test
 				directoryListedFile:           {Data: tc.file},
 			}
 			store := openEmptyTestStore(t)
-			err := store.MigrateVersions(t.Context(), files, []int{1, directoryListedVersion})
+			_, err := store.MigrateVersions(t.Context(), files, []int{1, directoryListedVersion})
 			found := existingTables(t, store, "schema_migrations", "directory_probe")
 			if !tc.refused {
 				if err != nil || len(found) != 2 {
@@ -191,7 +191,7 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 			if tc.files == nil {
 				err = store.Migrate(ctx)
 			} else {
-				err = store.MigrateVersions(ctx, tc.files, tc.versions)
+				_, err = store.MigrateVersions(ctx, tc.files, tc.versions)
 			}
 			if err != nil {
 				t.Fatalf("migrate: %v", err)

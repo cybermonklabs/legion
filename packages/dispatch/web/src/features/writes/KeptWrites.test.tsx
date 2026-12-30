@@ -78,6 +78,53 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
   }
 });
 
+test("unknown outcome: on the sign-in page a write refused after a lost answer reads Not confirmed, and one refused at once Not saved", async () => {
+  jest.useFakeTimers();
+  const { client, unmount } = mountKept();
+  const writes = writesOf(client);
+  const refused = (label: string, answers: Error[]) =>
+    writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label,
+        made: "made",
+        method: "POST",
+        presentation: "indicator",
+        write: (bounds) => {
+          bounds.sent?.({ method: "POST", path: "/api/v1/artifacts/doc-1/reviews" });
+          return Promise.reject(answers.shift());
+        },
+      })
+      .catch(() => undefined);
+  const forbidden = () =>
+    new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true);
+  try {
+    act(() => {
+      void refused("Approval on Design notes", [
+        new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
+        forbidden(),
+      ]);
+      void refused("Approval on Meeting notes", [forbidden()]);
+    });
+    await settle();
+    await jump(10_000);
+    lapse(client);
+
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    const drawn = within(kept)
+      .getAllByRole("listitem")
+      .map((row) => row.querySelector("span")?.textContent ?? "");
+    expect(drawn.sort()).toEqual([
+      "Approval on Meeting notes — Not saved",
+      "Not confirmed: Approval on Design notes — it may have been made.",
+    ]);
+  } finally {
+    unmount();
+    realClock();
+  }
+});
+
 test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and delivered", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
@@ -235,6 +282,39 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
   }
 });
 
+test("Discard on the last row of the not-kept list moves focus to the kept list's Discard", async () => {
+  const user = userEvent.setup();
+  const { client, writes } = await refusedWhileSignedOut(["CORE-1 set to done"]);
+  writes.signedIn("alice");
+  await writes
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label: "Approval of a machine login",
+      method: "POST",
+      presentation: "indicator",
+      stored: false,
+      write: () => Promise.reject(new ApiError(422, { code: "RECORD", error: "refused" })),
+    })
+    .catch((error: unknown) => error);
+  writes.signedIn(undefined);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    const dropped = screen.getByRole("region", { name: "Changes not kept" });
+    act(() => within(dropped).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    expect(dropped).not.toBeInTheDocument();
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    expect(within(kept).getByRole("button", { name: "Discard" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Discard pressed with the pointer on the sign-in page's kept list moves no focus to the next Discard", async () => {
   const user = userEvent.setup();
   const { client, writes } = await refusedWhileSignedOut([
@@ -251,8 +331,9 @@ test("Discard pressed with the pointer on the sign-in page's kept list moves no 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const row = kept.querySelector(`[data-kept-write="${first}"]`) as HTMLElement;
     const discard = within(row).getByRole("button", { name: "Discard" });
+    const selectorTest: { matches(selectors: string): boolean } = discard;
     const matches = discard.matches.bind(discard);
-    spyOn(discard, "matches").mockImplementation(
+    spyOn(selectorTest, "matches").mockImplementation(
       (selectors: string) => selectors !== ":focus-visible" && matches(selectors)
     );
 

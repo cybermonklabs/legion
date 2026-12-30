@@ -22,6 +22,7 @@ import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
   actionWriteBegins,
+  armHandOff,
   armHeldControl,
   armOnPress,
   causedByReader,
@@ -29,7 +30,10 @@ import {
   holdHandOff,
   landNearest,
   pressArmed,
+  pressLive,
   pressOfWrite,
+  pressWriteOut,
+  resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
   useFocusLossOwner,
@@ -464,6 +468,101 @@ test("a held-control landing is recognized during focusin but cannot be reclaime
   }
 });
 
+test.each(["before", "after"] as const)(
+  "held-loss arbitration follows the watched successor when called %s its observer",
+  async (order) => {
+    await inMain([], async (main) => {
+      const next = buttonIn(main, "Next target");
+      const back = buttonIn(main, "Back target");
+      const answer = buttonIn(main, "Answer target");
+      answer.focus();
+      armHeldControl(answer);
+      const release = holdHandOff();
+      try {
+        answer.remove();
+        if (order === "before") expect(resolveHeldControlLoss(answer)).toBe("handled");
+        await frameAndTasks();
+        expect(document.activeElement).toBe(back);
+        expect(resolveHeldControlLoss(answer)).toBe("unhandled");
+        back.remove();
+        expect(resolveHeldControlLoss(back)).toBe("handled");
+        expect(document.activeElement).toBe(next);
+        await frameAndTasks();
+        expect(document.activeElement).toBe(next);
+      } finally {
+        release();
+      }
+    });
+  }
+);
+
+test("held-loss arbitration leaves a plain armed control's removal unowned", async () => {
+  await inMain([], async (main) => {
+    const plain = buttonIn(main, "Plain target");
+    plain.focus();
+    armHandOff(plain, main);
+    plain.remove();
+    expect(resolveHeldControlLoss(plain)).toBe("unhandled");
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+test("held-loss arbitration cannot reclaim focus after the reader leaves the watched control", async () => {
+  await inMain([], async (main) => {
+    const elsewhere = buttonIn(main, "Reader's place");
+    const answer = buttonIn(main, "Answer");
+    answer.focus();
+    armHeldControl(answer);
+    const release = holdHandOff();
+    try {
+      elsewhere.focus();
+      answer.remove();
+      expect(resolveHeldControlLoss(answer)).toBe("unhandled");
+      await frameAndTasks();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      release();
+    }
+  });
+});
+
+test("held-loss arbitration consumes a pending owner's loss once without claiming a landing", async () => {
+  let reads = 0;
+  function Owner() {
+    const root = useRef<HTMLElement>(null);
+    useFocusLossOwner(root, () => {
+      reads += 1;
+      return true;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement("button", { type: "button" }, "Walk landing"),
+      createElement("button", { type: "button" }, "Owned answer")
+    );
+  }
+  const page = render(createElement(Owner));
+  try {
+    const answer = page.getByRole("button", { name: "Owned answer" });
+    answer.focus();
+    armHeldControl(answer);
+    const release = holdHandOff();
+    try {
+      answer.remove();
+      expect(resolveHeldControlLoss(answer)).toBe("pending");
+      await frameAndTasks();
+      expect(resolveHeldControlLoss(answer)).toBe("pending");
+      expect(document.activeElement).toBe(document.body);
+      expect(reads).toBe(1);
+    } finally {
+      release();
+    }
+  } finally {
+    disarm();
+    page.unmount();
+  }
+});
+
 test("a component's hand-off lands on a control partly in sight and scrolls it to its nearest edge", () => {
   const moved: Record<string, Move[]> = {};
   const belongs: Record<string, Move[]> = {};
@@ -858,6 +957,63 @@ test("an armed press whose write is held hands the focus on when the write lands
   expect(landed).toEqual({ "a hold on what answers it": "Three", "its control held": "Three" });
 });
 
+test("Back to another page ends an armed press before the page changes, and Back between two addresses of one page does not", async () => {
+  const start = window.location.href;
+  const live: Record<string, boolean> = {};
+  const router = () => {
+    live[window.location.pathname] = pressArmed();
+  };
+  window.addEventListener("popstate", router);
+  try {
+    for (const [from, to] of [
+      ["/projects/CORE", "/inbox"],
+      ["/?item=ask-a", "/"],
+    ] as const) {
+      window.history.replaceState(null, "", from);
+      await inMain([], async (main) => {
+        const line = armedLineIn(main, { labels: LINE });
+        try {
+          clickPress(line.button("Two"));
+          const landed = pressWriteOut(pressOfWrite());
+          for (const _ of [0, 1, 2]) await frameAndTasks();
+          expect(pressArmed()).toBe(true);
+          window.history.replaceState(null, "", to);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+          landed();
+          return landing();
+        } finally {
+          line.remove();
+        }
+      });
+    }
+    expect(live).toEqual({ "/": true, "/inbox": false });
+  } finally {
+    window.removeEventListener("popstate", router);
+    window.history.replaceState(null, "", start);
+  }
+});
+
+test("an armed press whose landing's redraw has settled leaves the focus on the page when another writer then takes the landing away", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: LINE });
+    try {
+      clickPress(line.button("Two"));
+      const answered = holdHandOff();
+      for (const _ of [0, 1, 2]) await frameAndTasks();
+      line.redraw({ labels: ["One", "Three"] });
+      answered();
+      const handedTo = landing();
+      for (const _ of [0, 1, 2]) await frameAndTasks();
+      line.redraw({ labels: ["One"] });
+      await frameAndTasks();
+      return { after: landing(), handedTo };
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toEqual({ after: "the page", handedTo: "Three" });
+});
+
 const HELD_READ = ["issues"] as const;
 
 function underClient(): (props: { children: ReactNode }) => ReactNode {
@@ -1006,6 +1162,113 @@ test("another key, a pointer press or a Tab out of the press's region disarms it
     "a pointer press on the page": "the page",
     "another key": "the page",
     "nothing after the press": "Before",
+  });
+});
+
+test.each([
+  [
+    "a pointer press on a held input keeps its original press",
+    '<label><input id="held" type="checkbox" data-press>Include</label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an implicit label keeps its held input's original press",
+    '<label data-press><input id="held" type="checkbox">Include</label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an explicit label keeps its held input's original press",
+    '<input id="held" type="checkbox"><label for="held" data-press>Include</label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an implicit label's noninteractive child keeps its held input's original press",
+    '<label><input id="held" type="checkbox"><span data-press>Include</span></label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an explicit label's noninteractive child keeps its held input's original press",
+    '<input id="held" type="checkbox"><label for="held"><span data-press>Include</span></label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on a wrapping label whose for names another control ends the held input's original press",
+    '<input id="other" type="checkbox"><label for="other" data-press><input id="held" type="checkbox">Other</label>',
+    "other",
+    false,
+  ],
+  [
+    "a pointer press on an unassociated label ends the held input's original press",
+    '<input id="held" type="checkbox"><label data-press>Unassociated</label>',
+    null,
+    false,
+  ],
+  [
+    "a pointer press on another control's label ends the held input's original press",
+    '<input id="held" type="checkbox"><input id="other" type="checkbox"><label for="other" data-press>Other</label>',
+    "other",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 link ends the held input's original press",
+    '<label><input id="held" type="checkbox"><a href="#elsewhere" tabindex="-1" data-press>Elsewhere</a></label>',
+    "held",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 link's child ends the held input's original press",
+    '<label><input id="held" type="checkbox"><a href="#elsewhere" tabindex="-1"><span data-press>Elsewhere</span></a></label>',
+    "held",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 button ends the held input's original press",
+    '<label><input id="held" type="checkbox"><button type="button" tabindex="-1" data-press>Other</button></label>',
+    "held",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 button's child ends the held input's original press",
+    '<label><input id="held" type="checkbox"><button type="button" tabindex="-1"><span data-press>Other</span></button></label>',
+    "held",
+    false,
+  ],
+] as const)("%s", async (_name, markup, associated, kept) => {
+  await inMain(["Back"], async (main) => {
+    const host = document.createElement("div");
+    host.innerHTML = markup;
+    main.append(host);
+    const control = host.querySelector<HTMLInputElement>("#held");
+    const label = host.querySelector("label");
+    const target = host.querySelector<HTMLElement>("[data-press]");
+    if (control === null || label === null || target === null) {
+      throw new Error("the label fixture needs its held input, label and pointer target");
+    }
+    expect(label.control?.id ?? null).toBe(associated);
+    control.focus();
+    armHeldControl(control);
+    const press = pressOfWrite();
+    const answered = pressWriteOut(press);
+    try {
+      control.setAttribute("aria-disabled", "true");
+      await frameAndTasks();
+      expect(press).not.toBeNull();
+      expect(pressLive(press)).toBe(true);
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      expect(pressLive(press)).toBe(kept);
+      expect(pressOfWrite()).toBe(kept ? press : null);
+      expect(causedByReader(control)).toBe(kept);
+      control.remove();
+      await frameAndTasks();
+      expect(landing()).toBe(kept ? "Back" : "the page");
+    } finally {
+      answered();
+    }
   });
 });
 

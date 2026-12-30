@@ -1,18 +1,18 @@
---- a/packages/envoy/internal/dispatch/api/server.go
-+++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2510,7 +2510,7 @@
- 	refusesACut := name == liveSocketRoute || name == documentSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
+--- a/packages/envoy/internal/dispatch/api/core/server.go
++++ b/packages/envoy/internal/dispatch/api/core/server.go
+@@ -1115,7 +1115,7 @@
+ 	refusesACut := route.RefusesCut || (read && route.Read.AsOf == AsOfNoHistoryForAPI)
  	noPastAnswer := "; " + name + " holds no past answer"
- 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+ 	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 -	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 +	createsCredential := route.CreatesCredential
- 	delegationAdmitted := delegationAdmits(route)
- 	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
- 	// at all, in the gate's order: none on a caller-introspection route, then a results token, an
-@@ -2543,8 +2543,6 @@
+ 	judge, publisherReads := route.Judge, route.PublisherReads
+ 	delegationAdmitted := AdmitsDelegation(route.Policy(), route.Method)
+ 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+@@ -1150,8 +1150,6 @@
  			return
  		case refusesACut && !credential.Cut.IsZero():
- 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
+ 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + CutText(credential.Cut) + noPastAnswer, true
 -		case !read || refuseReadOnly:
 -			return apicode.ReadOnlyToken, readOnlyRefusal, true
  		}

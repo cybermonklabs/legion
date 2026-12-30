@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,13 +19,12 @@ import (
 )
 
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
-	saved := credentialPoll
-	credentialPoll = testwait.Poll
-	t.Cleanup(func() { credentialPoll = saved })
+	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.credentialPoll = testwait.Poll })
 
 	t.Run("a start whose context ends first", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan shimwire.LauncherStartResult, 1)
@@ -41,7 +41,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose credential never comes", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		done := make(chan shimwire.LauncherStartResult, 1)
 		go func() {
@@ -56,7 +56,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose hosts.yml is a named pipe", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(root, "sjawhar"), 0o700); err != nil {
 			t.Fatal(err)
@@ -77,7 +77,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start past its bound when its files hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		got := c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Minute), startMark{received: time.Now().Add(-time.Hour)})
 		if got.OK || !strings.Contains(got.Error, "within its bound of 1m0s") {
@@ -88,7 +88,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped when its files hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped := make(chan struct{})
 		close(stopped)
@@ -101,7 +101,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped after its files held the credential and before its child", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped := make(chan struct{})
 		c.m.childStarting = func(startMark) { close(stopped) }
@@ -114,7 +114,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose stop and connection's end both stand", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped, ended := make(chan struct{}), make(chan struct{})
 		close(stopped)
@@ -133,7 +133,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped between the asks of its stop and of its connection's end", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped, ended := make(chan struct{}), make(chan struct{})
 		close(ended)
@@ -153,7 +153,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("the files come to hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		reads := make(chan bool, 1)
 		c.m.credentialRead = func(matched bool) {
@@ -178,7 +178,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start that names no credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		if got := c.start(context.Background(), 1, root, nil, startMark{received: time.Now()}); !got.OK {
 			t.Fatalf("the start with no credential = %+v, want it started at once", got)
@@ -187,7 +187,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a launcher whose configuration names its gh directory", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")})
+		c := newCredentialCase(t, launcherFor(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		done := make(chan shimwire.LauncherStartResult, 1)
 		go func() {
@@ -197,6 +197,66 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 			t.Fatalf("the start = %+v, want it started on the configured directory's credential", got)
 		}
 	})
+}
+
+func TestCredentialRefreshUpdatesOnlyTheConfiguredGitHubDirectory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	configured := filepath.Join(root, "tester", "gh")
+	sibling := filepath.Join(root, "reviewer", "gh")
+	writeHosts(t, configured, "ghs_before_refresh", "review")
+	writeHosts(t, sibling, "ghs_sibling", "review")
+	before := filesUnder(t, sibling)
+	g := newSessionRig(t, Config{GHDir: configured})
+	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-configured", GH: map[string]string{
+		"sjawhar/hosts.yml":  ghconfig.Hosts("ghs_after_refresh"),
+		"sjawhar/config.yml": "git_protocol: https\n",
+	}}
+	if answer, ok := g.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != refresh.ID {
+		t.Fatalf("credential refresh = %+v, want the configured directory updated", answer)
+	}
+	if token, err := ghconfig.DirToken(filepath.Join(configured, "sjawhar")); err != nil || token != "ghs_after_refresh" {
+		t.Fatalf("the configured directory's token = %q, %v, want the refreshed credential", token, err)
+	}
+	if config, err := os.ReadFile(filepath.Join(configured, "sjawhar", "config.yml")); err != nil || string(config) != "git_protocol: https\n" {
+		t.Fatalf("the configured directory's config.yml = %q, %v, want the refreshed configuration", config, err)
+	}
+	if after := filesUnder(t, sibling); !maps.Equal(after, before) {
+		t.Fatal("the configured directory's credential refresh changed its sibling's files")
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	start := g.childStart(1, marker, nil)
+	start.Env = append(start.Env, "LEGION_GH_OWNERS_DIR="+sibling)
+	start.GitHubCredential = credentialFor("ghs_after_refresh", 10*time.Second)
+	if answer := g.start(start); !answer.OK {
+		t.Fatalf("the start gated on the configured directory's refreshed credential = %+v, want it started", answer)
+	}
+	published(t, marker)
+	g.stop(1)
+}
+
+//nolint:paralleltest // t.Chdir changes the process-wide working directory.
+func TestCredentialRefreshWithoutARootLeavesTheWorkingDirectoryUntouched(t *testing.T) {
+	root := t.TempDir()
+	decoy := filepath.Join(root, "tester", "gh")
+	writeHosts(t, decoy, "ghs_decoy", "review")
+	before := filesUnder(t, root)
+	t.Chdir(root)
+	m := manager{role: "tester"}
+	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-without-root", GH: map[string]string{
+		"sjawhar/hosts.yml": ghconfig.Hosts("ghs_after_refresh"),
+	}}
+	answer := m.refreshGitHub(refresh)
+	if answer.OK || answer.Error == "" || answer.ID != refresh.ID {
+		t.Errorf("credential refresh without a root = %+v, want a refusal", answer)
+	}
+	if after := filesUnder(t, root); !maps.Equal(after, before) {
+		t.Error("credential refresh without a root changed the working directory's files")
+	}
+	refresh.GH = nil
+	if answer := m.refreshGitHub(refresh); !answer.OK || answer.Error != "" {
+		t.Errorf("empty credential refresh = %+v, want an unchanged no-op", answer)
+	}
 }
 
 func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {
@@ -263,6 +323,7 @@ func TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential(t *testing.T
 
 func TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	start := waitingStart(g, 1, marker)
@@ -318,7 +379,7 @@ func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
-	go func() { _, err := m.serve(ctx, end.Addr().String()); served <- err }()
+	go func() { _, err := m.serve(ctx, end.Addr().String(), testDialTCP); served <- err }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	daemon <- conn.conn
@@ -357,7 +418,7 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
-	go func() { _, err := m.serve(ctx, end.Addr().String()); served <- err }()
+	go func() { _, err := m.serve(ctx, end.Addr().String(), testDialTCP); served <- err }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	conn.send(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
@@ -365,10 +426,11 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	conn.send(shimwire.LauncherHelloAck{})
 	conn.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
 	closed := make(chan struct{})
+	reader := conn.raw()
 	go func() {
 		defer close(closed)
 		for {
-			if _, err := conn.reader.ReadBytes('\n'); err != nil {
+			if _, err := reader.ReadBytes('\n'); err != nil {
 				return
 			}
 		}
@@ -404,7 +466,7 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _, _ = m.serve(ctx, end.Addr().String()) }()
+	go func() { _, _ = m.serve(ctx, end.Addr().String(), testDialTCP) }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	root := t.TempDir()

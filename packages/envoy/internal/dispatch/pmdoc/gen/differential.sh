@@ -97,7 +97,7 @@ build() {
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
   fi
-  (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
+  (cd "$tree" && GOWORK=off go test -tags testhooks -c -o "$out/$1.test" .)
 }
 if [ "$built" = 1 ]; then
   if [ "$no_base" = 0 ]; then cp "$base_build/pmdoc.test" "$out/base.test"; fi

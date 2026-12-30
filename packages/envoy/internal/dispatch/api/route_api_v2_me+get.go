@@ -4,13 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/me", Auth: authAny, Versions: onlyV2,
-		Sight: sightOwn,
-		Read:  declaredRead(asOfCallerRow),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:        core.SightOwnForAPI,
+		Read:         s.DeclaredRead(asOfCallerRow),
+		DeploysScope: true,
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
 			"other credential, a personal token holding the person scope included, since the kind names the " +
@@ -43,15 +45,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"scope that proves it for its step records, its plans and its role-holder publications. The broker " +
 			"token of the pod the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's " +
 			"controller pod, answers [\"issue-create\"] when the trade proves its registered key and does not ask for read. " +
-			"With DISPATCH_ISSUE_CREATE_SCOPE on, that scope lets it create issues only in the one project it names. sign_in_required " +
+			"With DISPATCH_ISSUE_CREATE_SCOPE on, that scope lets it create issues only in the one project it names. " +
+			"A deploy token answers [\"deploys\"]. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
 			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
 			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
-		Handler:  s.getMeV2,
-		Resource: "me", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Handler:  (&server{Server: s}).getMeV2,
+		Resource: "me", Kind: core.KindSingletonForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: meV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

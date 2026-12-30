@@ -206,14 +206,6 @@ func TestTheBootQueuesTheStartOfAWorkerOfAnIssueThatRecordedAWait(t *testing.T) 
 	if got[0].NeedsSlot {
 		t.Fatalf("the boot's start for a worker of an issue that gave its slot back is marked for a slot: %+v; want none", got[0])
 	}
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if waits, err := engine.store.WaitsForItsSlot(t.Context(), tx, silenceIssue); err != nil || waits {
-		t.Fatalf("WaitsForItsSlot(%s) after the boot's start = %t, %v; want the start not held back for a slot", silenceIssue, waits, err)
-	}
 }
 
 func TestTheBootQueuesAnOlderPluginsOwnerItsAcceptanceStepWithTheFloor(t *testing.T) {

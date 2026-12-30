@@ -222,9 +222,99 @@ func workTable() []workRow {
 	}
 }
 
-func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
+var workParts = [5][]string{
+	{
+		"many short lines",
+		"one word of many stops",
+		"many synonyms of one verb",
+		"many addresses of a pull request",
+		"many email addresses",
+		"many handles",
+		"many titles",
+		"many purpose lines that refer to one long footnote",
+		"one sentence of many instructions after a condition",
+		"many definitions of terms that the list holds",
+		"one name of a term of many characters outside the alphabet",
+	},
+	{
+		"many stops with no space in one sentence, each in a word of its own",
+		"many marketing adjectives",
+		"many references",
+		"many ids",
+		"many terms",
+		"many statements that refer to one footnote of many links",
+		"many statements that refer to one chain of footnotes",
+		"one statement that refers to a chain of footnotes",
+		"many definitions of one term",
+		"many term lines outside Terms that name a defined term",
+	},
+	{
+		"one long sentence",
+		"many semicolons",
+		"one list item that ends with and",
+		"many numbers of a pull request",
+		"many footnotes",
+		"many statements that refer to one long footnote",
+		"one statement that refers to many footnotes",
+		"one long procedure sentence",
+		"one sentence of many spans of code",
+		"one sentence of many instructions",
+		"one sentence of many instructions after the condition that opens it",
+	},
+	{
+		"many sentences on one line",
+		"many stops with no space after them",
+		"many phrasal verbs",
+		"many keys",
+		"many incidents",
+		"many pull requests of a repository",
+		"many names of a person",
+		"many images",
+		"many component rows that refer to one long footnote",
+		"one statement that refers to many footnotes, with no store",
+	},
+	{
+		"many addresses of a person in one sentence",
+		"many nominalizations",
+		"one reference before many closing brackets",
+		"many links",
+		"many statements",
+		"many purpose lines of one id",
+		"many term lines that refer to one long footnote",
+		"many claims that refer to one long footnote of two verbs for one action",
+		"many definitions of two sentences",
+		"many names of terms outside the alphabet",
+		"many headings that read as Terms in another form",
+	},
+}
+
+func TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart1(t *testing.T) {
+	workGrowth(t, workParts[0])
+}
+
+func TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart2(t *testing.T) {
+	workGrowth(t, workParts[1])
+}
+
+func TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart3(t *testing.T) {
+	workGrowth(t, workParts[2])
+}
+
+func TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart4(t *testing.T) {
+	workGrowth(t, workParts[3])
+}
+
+func TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart5(t *testing.T) {
+	workGrowth(t, workParts[4])
+}
+
+func workGrowth(t *testing.T, names []string) {
+	requireEachRowInOnePart(t)
 	binary := countedBinary(t)
 	for _, row := range workRows(raceEnabled) {
+		if !slices.Contains(names, row.name) {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			sizes := [2]int{row.n, workScale * row.n}
@@ -244,6 +334,37 @@ func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
 				t.Error(line)
 			}
 		})
+	}
+}
+
+const workPlacement = "a new row goes in the part with the least work, and no part holds more than two of the heaviest rows"
+
+func requireEachRowInOnePart(t *testing.T) {
+	t.Helper()
+	rows := workTable()
+	part := make(map[string]int, len(rows))
+	for _, row := range rows {
+		part[row.name] = 0
+	}
+	for index, names := range workParts {
+		if len(names) == 0 {
+			t.Errorf("part %d holds no row", index+1)
+		}
+		for _, name := range names {
+			switch earlier, ok := part[name]; {
+			case !ok:
+				t.Errorf("part %d holds %q, which is no row of the work table", index+1, name)
+			case earlier != 0:
+				t.Errorf("%q is in part %d and in part %d, so it runs twice: %s", name, earlier, index+1, workPlacement)
+			default:
+				part[name] = index + 1
+			}
+		}
+	}
+	for _, row := range rows {
+		if part[row.name] == 0 {
+			t.Errorf("%q is in no part of workParts, so no test runs it: %s", row.name, workPlacement)
+		}
 	}
 }
 

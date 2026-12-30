@@ -2766,3 +2766,83 @@ func mustReadFile(t *testing.T, path string) []byte {
 	}
 	return body
 }
+
+func TestAFirstFillFromAKeptDownloadServesNoHistoryTheDefaultBranchDropped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		move    func(t *testing.T, remote string) string
+		repacks int
+	}{
+		{"main force-pushed between the fills", forcePushMain, 1},
+		{"main advanced between the fills", func(t *testing.T, remote string) string { return advance(t, remote, "later") }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := newRemote(t)
+			advance(t, remote, "old")
+			run := newTestRunner(t, remote)
+			opts := testOptions(t, run)
+			log := &syncLog{}
+			opts.Log = log.log
+			c := cacheOn(t, opts)
+			pack := packOfAll(t, remote)
+			moved := ""
+			run.instead("fetch", func(_ context.Context, command workspace.Command) (workspace.Result, error) {
+				for _, arg := range command.Argv {
+					if gitDir, ok := strings.CutPrefix(arg, "--git-dir="); ok {
+						if err := os.WriteFile(filepath.Join(gitDir, "objects", "pack", "tmp_pack_cut"), pack[:len(pack)-20], 0o444); err != nil {
+							return workspace.Result{}, err
+						}
+					}
+				}
+				moved = tc.move(t, remote)
+				return workspace.Result{ExitCode: -1, TimedOut: true}, nil
+			})
+			if err := c.refresh(context.Background()); err == nil {
+				t.Fatal("the first fill whose bound cut its fetch succeeded, so this case proves nothing")
+			}
+			if _, err := os.Stat(filepath.Join(c.dir+".download", "pack")); err != nil {
+				t.Fatalf("the cut fill kept no download, so this case proves nothing: %v (logged %q)", err, log.all())
+			}
+
+			if err := c.refresh(context.Background()); err != nil {
+				t.Fatalf("the fill from the kept download: %v (logged %q)", err, log.all())
+			}
+			if !logged(log.all(), "indexed the ") {
+				t.Fatalf("the second fill logged %q, want it filled from the kept download", log.all())
+			}
+			if got := git(t, c.dir, "--git-dir="+c.dir, "rev-parse", "refs/heads/main"); got != moved {
+				t.Fatalf("the cache's main is %s, want GitHub's %s", got, moved)
+			}
+			if got := run.repacks(); got != tc.repacks {
+				t.Errorf("the fills ran %d repacks, want %d", got, tc.repacks)
+			}
+			server := httptest.NewServer(c.handler())
+			t.Cleanup(server.Close)
+			response, err := http.DefaultClient.Do(tarRequest(t, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = response.Body.Close() }()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("/tar answered %s, want 200", response.Status)
+			}
+			unpacked, _ := unpack(t, response.Body)
+			indexes, err := filepath.Glob(filepath.Join(unpacked, "objects", "pack", "pack-*.idx"))
+			if err != nil || len(indexes) == 0 {
+				t.Fatalf("the tar holds indexes %q (%v), want at least one", indexes, err)
+			}
+			requireIndexedOnMain(t, unpacked, indexes, "the streamed index")
+		})
+	}
+}
+
+func packOfAll(t *testing.T, gitDir string) []byte {
+	t.Helper()
+	command := exec.Command("git", "--git-dir="+gitDir, "pack-objects", "--all", "--stdout", "-q")
+	command.Dir, command.Env = gitDir, fixtureenv.Isolated(t.TempDir())
+	pack, err := command.Output()
+	if err != nil || !bytes.HasPrefix(pack, []byte("PACK")) {
+		t.Fatalf("git pack-objects of %s wrote %d bytes: %v", gitDir, len(pack), err)
+	}
+	return pack
+}

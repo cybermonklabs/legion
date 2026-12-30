@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { afterEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
-import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { brokerTokenFor } from "../broker-credential";
 import {
   type BrokerNatsCredential,
@@ -237,9 +236,12 @@ describe("renew", () => {
     jest.advanceTimersByTime(300_000);
     const renewed = await brokerTokenFor(env, "ses_renewed_elsewhere")();
     expect(renewed.token.accessToken).toBe(broker.state.minted[1]?.value ?? "no second token");
+    expect(credential.authenticator("nonce-held")).toMatchObject({ auth_token: first?.auth_token });
+    const heldGeneration = credential.tokenGeneration();
     jest.advanceTimersByTime(300_000);
     const next = credential.authenticator("nonce-2") as { auth_token?: string } | undefined;
     expect(next?.auth_token).toBe(renewed.token.accessToken);
+    expect(credential.tokenGeneration()).not.toBe(heldGeneration);
     expect(broker.state.minted).toHaveLength(2);
   });
 });
@@ -251,6 +253,7 @@ describe("followNatsCredential", () => {
     let stopped = false;
     let waiting = false;
     let reconnects = 0;
+    let isClosed = false;
     const ended = Promise.withResolvers<void>();
     const statuses = {
       stop: () => {
@@ -277,7 +280,10 @@ describe("followNatsCredential", () => {
         pushed.push({ type });
         wake();
       },
-      close: () => ended.resolve(),
+      close: () => {
+        isClosed = true;
+        ended.resolve();
+      },
       stoppedReader: () => stopped,
       drained: () => waiting && pushed.length === 0,
       reconnects: () => reconnects,
@@ -287,7 +293,10 @@ describe("followNatsCredential", () => {
           credential.authenticator("nonce-again");
         },
         status: () => statuses,
+        isClosed: () => isClosed,
         closed: () => ended.promise,
+        flush: async () => {},
+        stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
       } as unknown as Parameters<typeof followNatsCredential>[0],
     };
   }
@@ -313,6 +322,45 @@ describe("followNatsCredential", () => {
       "the NATS connection closed before it came back as the new session"
     );
     expect(rig.stoppedReader()).toBe(true);
+  });
+
+  test("a connection that closes while its flush is unanswered rejects at once, and is not reconnected", async () => {
+    const credential = await switched();
+    const rig = controlledConnection(credential);
+    const flushing = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    (rig.connection as { flush: () => Promise<void> }).flush = () => {
+      flushing.resolve();
+      return answer.promise;
+    };
+    const following = followNatsCredential(rig.connection, credential);
+    await flushing.promise;
+    rig.close();
+    await expect(following).rejects.toThrow(
+      "the NATS connection closed before it came back as the new session"
+    );
+    answer.resolve();
+    await turn();
+    expect(rig.reconnects()).toBe(0);
+  });
+
+  test("a connection that comes back by itself during the flush is not reconnected again", async () => {
+    const credential = await switched();
+    const rig = controlledConnection(credential);
+    const flushing = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    (rig.connection as { flush: () => Promise<void> }).flush = () => {
+      flushing.resolve();
+      return answer.promise;
+    };
+    const following = followNatsCredential(rig.connection, credential);
+    await flushing.promise;
+    credential.authenticator("nonce-again");
+    rig.push("reconnect");
+    await following;
+    answer.resolve();
+    await turn();
+    expect(rig.reconnects()).toBe(0);
   });
 
   test("a connection that never comes back rejects 8 s after the token lands, and stops its reader", async () => {
@@ -384,23 +432,28 @@ describe("followNatsCredential", () => {
     }
   });
 
-  test(
-    "a switch whose first trade answers 503 waits for ready and takes the token the next trade grants",
-    async () => {
-      useRowGuard(TEST_MAIN_GUARD_MS);
-      const broker = stubBroker(600);
-      let session = "ses_from";
-      const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-      await credential.ready();
-      credential.authenticator("nonce-1");
-      broker.state.down = true;
-      session = "ses_to";
-      const rig = controlledConnection(credential);
+  test("a switch whose first trade answers 503 waits for ready and takes the token the next trade grants", async () => {
+    const broker = stubBroker(600);
+    let session = "ses_from";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    broker.state.down = true;
+    session = "ses_to";
+    const rig = controlledConnection(credential);
+    jest.useFakeTimers();
+    let retrying = false;
+    const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
+      if (String(line).includes("trading again in")) retrying = true;
+    });
+    try {
       const before = broker.state.trades;
       const following = followNatsCredential(rig.connection, credential);
-      await until("the first trade for the new session", () => broker.state.trades > before);
+      await turnsUntil("the first trade for the new session answered 503", () => retrying);
+      expect(broker.state.trades).toBe(before + 1);
       broker.state.down = false;
-      await until(
+      jest.advanceTimersByTime(RETRY_FIRST_WAIT_MS);
+      await turnsUntil(
         "the follow asking the connection back with the token the next trade granted",
         () => broker.state.minted.length >= 2 && rig.reconnects() > 0 && rig.drained()
       );
@@ -408,9 +461,10 @@ describe("followNatsCredential", () => {
       await following;
       expect(credential.needsReconnect()).toBe(false);
       expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
-    },
-    TEST_MAIN_GUARD_MS
-  );
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   test("a reconnect returns once its CONNECT presented the new session's token", async () => {
     const credential = await switched();
@@ -448,5 +502,118 @@ describe("followNatsCredential", () => {
     await following;
     expect(credential.needsReconnect()).toBe(false);
     expect(rig.stoppedReader()).toBe(true);
+  });
+
+  for (const early of [1_000, 1]) {
+    test(`a connection that is back with the old token ${early} ms before the follow ends reconnects once what it published is out`, async () => {
+      const credential = await switched();
+      const rig = controlledConnection(credential);
+      const answer = Promise.withResolvers<void>();
+      let asked = 0;
+      let flushing = 0;
+      Object.assign(rig.connection, {
+        reconnect: async () => {
+          asked += 1;
+        },
+        flush: () => {
+          flushing += 1;
+          return flushing === 1 ? Promise.resolve() : answer.promise;
+        },
+      });
+      jest.useFakeTimers();
+      const outcome = followNatsCredential(rig.connection, credential).catch(String);
+      await turnsUntil("the follow's first reconnect", () => asked === 1);
+      jest.advanceTimersByTime(8_000 - early);
+      rig.push("reconnect");
+      await turnsUntil("the flush of what waits in the connection", () => flushing === 2);
+      jest.advanceTimersByTime(early);
+      expect(await outcome).toContain("did not come back as the new session within 8 s");
+      expect(asked).toBe(1);
+      answer.resolve();
+      await turnsUntil("the reconnect after the follow's end", () => asked === 2);
+    });
+  }
+
+  test("a redial that ends with the old token is followed by a reconnect, also where a newer token than the switch landed is in hand by then", async () => {
+    const broker = stubBroker(600);
+    let session = "ses_from";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    session = "ses_to";
+    const rig = controlledConnection(credential);
+    let asked = 0;
+    Object.assign(rig.connection, {
+      reconnect: async () => {
+        asked += 1;
+        if (asked === 1) return;
+        credential.authenticator("nonce-again");
+        rig.push("reconnect");
+      },
+    });
+    const following = followNatsCredential(rig.connection, credential);
+    await until("the switch's reconnect, met by a redial in flight", () => asked === 1);
+    const landed = credential.tokenGeneration();
+    session = "ses_third";
+    await credential.renew(AbortSignal.timeout(1_000), true);
+    expect(credential.tokenGeneration()).toBeGreaterThan(landed);
+    rig.push("reconnect");
+    await following;
+    expect(asked).toBe(2);
+    expect(credential.needsReconnect()).toBe(false);
+  });
+
+  test("a reconnect waits 5 s for a path that answers nothing, and a later switch starts them again", async () => {
+    const broker = stubBroker(600);
+    let session = "ses_from";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const rig = controlledConnection(credential);
+    let asked = 0;
+    let flushing = 0;
+    Object.assign(rig.connection, {
+      reconnect: async () => {
+        asked += 1;
+      },
+      flush: () => {
+        flushing += 1;
+        return new Promise<void>(() => {});
+      },
+    });
+    jest.useFakeTimers();
+    for (const next of ["ses_to", "ses_third"]) {
+      session = next;
+      void followNatsCredential(rig.connection, credential).catch(() => {});
+      const before = flushing;
+      await turnsUntil(`the flush of the switch to ${next}`, () => flushing > before);
+      jest.advanceTimersByTime(4_000);
+      await turn();
+    }
+    expect(asked).toBe(0);
+    jest.advanceTimersByTime(999);
+    await turn();
+    expect(asked).toBe(0);
+    jest.advanceTimersByTime(1);
+    await turnsUntil("the reconnect of the later switch", () => asked === 1);
+  });
+
+  test("a clock that is set forward during the trade takes no time from the reconnect", async () => {
+    const credential = await switched();
+    const rig = controlledConnection(credential);
+    const following = followNatsCredential(rig.connection, {
+      ...credential,
+      renew: async (...given) => {
+        await credential.renew(...given);
+        setSystemTime(new Date(Date.now() + 60_000));
+      },
+    });
+    try {
+      await until("the follow's reconnect", () => rig.reconnects() === 1);
+      rig.push("reconnect");
+      await following;
+    } finally {
+      setSystemTime();
+    }
   });
 });
