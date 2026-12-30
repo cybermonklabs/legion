@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -768,7 +767,7 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 
 	branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
 	var headFree bool
-	if err := branchWriter.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(`+refs.PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`,
+	if err := branchWriter.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(`+store.PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`,
 		repo, 73).Scan(&headFree); err != nil || !headFree {
 		t.Fatalf("the pull request's lock is free while the plan's write waits = %t, %v; want true", headFree, err)
 	}

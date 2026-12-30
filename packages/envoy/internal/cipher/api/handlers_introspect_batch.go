@@ -29,6 +29,9 @@ func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, _ Accou
 	if !readIntrospectionBatchBody(w, r, &body) {
 		return
 	}
+	if s.deps.APIAccounts[reader].Name == "listener" && r.URL.Query().Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
+		r = r.WithContext(oauth.WithMailProjects(r.Context()))
+	}
 	read, err := s.deps.OAuth.IntrospectBatch(r.Context(), body.Tokens, reader)
 	if err != nil {
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)

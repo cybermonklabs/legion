@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const roleTopic = "notifications.role.reviewer"
+var roleTopic = subjectnamestest.RoleTopic("reviewer")
 
 func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
@@ -89,7 +90,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, roleTopic)
+	received := subscribe(t, subscriber, contracts.RoleTopicPrefix+">")
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -110,7 +111,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	if at := publishedAt(t, database, event.ID); at != nil {
 		t.Fatalf("event marked published at %s with destinations %v, though NATS denied its role forward", at, destinations)
 	}
-	if slices.Contains(destinations, roleTopic) {
+	if strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
 		t.Fatalf("published_destinations = %v records the denied role route", destinations)
 	}
 	issueTopic := "notifications.dispatch.issue.T-1.message.created"
@@ -121,7 +122,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 		t.Fatalf("attempt_count = %d, want the one backed-off attempt", attempts)
 	}
 	flushSubscriber(t, subscriber)
-	for subject, arrived := range map[string]<-chan *natsgo.Msg{roleTopic: received, holderSubject: forwarded} {
+	for subject, arrived := range map[string]<-chan *natsgo.Msg{contracts.RoleTopicPrefix + ">": received, holderSubject: forwarded} {
 		select {
 		case message := <-arrived:
 			t.Fatalf("%s received %q through a denied forward", subject, message.Data)
@@ -170,7 +171,7 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 	if !slices.Contains(destinations, authorTopic) {
 		t.Fatalf("published_destinations = %v after the first attempt, want the granted author route %s", destinations, authorTopic)
 	}
-	if slices.Contains(destinations, roleTopic) || publishedAt(t, database, event.ID) != nil || attempts != 1 {
+	if strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) || publishedAt(t, database, event.ID) != nil || attempts != 1 {
 		t.Fatalf("published_destinations = %v, attempts %d, published %v: want the denied role route left for a retry",
 			destinations, attempts, publishedAt(t, database, event.ID))
 	}
@@ -225,7 +226,7 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	t.Parallel()
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", holderSubject, "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, roleTopic)
+	received := subscribe(t, subscriber, contracts.RoleTopicPrefix+">")
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
