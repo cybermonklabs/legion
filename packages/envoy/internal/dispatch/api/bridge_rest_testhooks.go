@@ -97,6 +97,8 @@ func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.time
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
+
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
 const IndexRetirementFailedLineForTest = indexRetirementFailedLine
@@ -181,6 +183,10 @@ func NewSettlementTxForTest(f SettlementTxFieldsForTest) *settlementTx {
 
 func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
+}
+
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
@@ -322,6 +328,8 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
@@ -376,6 +384,11 @@ var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
 
+type TestHookFanoutFieldsForTest struct {
+	Server  *server
+	Waiting map[string]*core.TestHookWait
+}
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
@@ -395,5 +408,19 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
+
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
+
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
+
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
+
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
 
 var CollectMyReviewsForTest = collectMyReviews
