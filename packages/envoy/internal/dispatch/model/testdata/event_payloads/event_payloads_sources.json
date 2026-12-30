@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 94,
     "production_recordings": 249,
-    "additional_recordings": 171,
-    "total_recordings": 420
+    "additional_recordings": 173,
+    "total_recordings": 422
   },
   "copied_recordings": [
     {
@@ -2016,6 +2016,21 @@
       ]
     },
     {
+      "file": "check.state_changed-struct-result-sources.json",
+      "event_type": "check.state_changed",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CheckStateChangedEventPayload",
+      "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
+      "notes": "result_sources is declared, and the listener reads it, but no production writer sets it at source_commit. This required optional-member example is not claimed as observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/contracts/dispatch_check_state.go",
+          "symbol": "DispatchCheckResultSource"
+        }
+      ]
+    },
+    {
       "file": "check.state_changed-writer-no-document.json",
       "event_type": "check.state_changed",
       "construction": "manually_constructed_from_writer",
@@ -3050,6 +3065,14 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/agent_interrupts.go",
       "source_symbol": "server.recordWithdrawals"
+    },
+    {
+      "file": "plan.recorded-struct-attempts.json",
+      "event_type": "plan.recorded",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/dispatchwire/report/workflow_records.go",
+      "source_symbol": "PlanRecord",
+      "notes": "PlanRecord.Attempts is read-only HTTP reply metadata that no production writer of this event sets. This optional-member example is not claimed as observed writer output."
     },
     {
       "file": "plan.recorded-writer-cancelled.json",
@@ -4287,6 +4310,7 @@
     {
       "event_type": "check.state_changed",
       "files": [
+        "check.state_changed-struct-result-sources.json",
         "check.state_changed-writer-no-document.json",
         "check.state_changed-writer-set.json",
         "check.state_changed-writer.json"
@@ -4304,6 +4328,7 @@
         "quiet",
         "reason",
         "repo",
+        "result_sources",
         "results",
         "roles",
         "serial",
@@ -5377,6 +5402,7 @@
     {
       "event_type": "plan.recorded",
       "files": [
+        "plan.recorded-struct-attempts.json",
         "plan.recorded-writer-cancelled.json",
         "plan.recorded-writer-default.json",
         "plan.recorded-writer-imported-text.json",
@@ -5385,6 +5411,7 @@
       ],
       "payload_members": [
         "artifact_id",
+        "attempts",
         "changed",
         "generation",
         "id",
@@ -5859,6 +5886,13 @@
       "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.quietAskResolution still reads it."
     },
     {
+      "event_type": "check.state_changed",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CheckStateChangedEventPayload",
+      "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
+      "detail": "result_sources is explicitly constructed from the declared struct. No production writer sets it at source_commit. The reader contracts.KeepDispatchCheckResults takes it out of the frames that it lets through."
+    },
+    {
       "event_type": "controller.feed",
       "source_path": "packages/envoy/internal/dispatch/model/posts_model.go",
       "source_symbol": "ControllerFeedEventPayload",
@@ -5929,6 +5963,6 @@
   "construction_counts": {
     "manually_constructed_from_writer": 160,
     "retired_shape": 4,
-    "manually_constructed_from_struct": 7
+    "manually_constructed_from_struct": 9
   }
 }
