@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -271,8 +273,11 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, l
 			call = final
 		}
 		_, refusal := w.a.callWith(call, request, try)
-		if refusal == nil || !passingRefusal(refusal) || try.final {
+		if refusal == nil || !passingRefusal(refusal) {
 			return refusal
+		}
+		if try.final {
+			return w.keepFailed(ctx, final, request, try, refusal)
 		}
 		if refusal.Reason != "" {
 			try.named = refusal
@@ -281,12 +286,34 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, l
 		case w.lastTry:
 			try.final = true
 		case time.Since(started) < w.a.rowTime && pauseFor(tries, pause) == nil:
-		case !w.lastClaim || ctx.Err() != nil:
+		case !w.lastClaim || errors.Is(ctx.Err(), context.Canceled):
 			return refusal
 		default:
 			w.lastTry, try.final = true, true
 		}
 	}
+}
+
+func (w *changeWork) keepFailed(run, call context.Context, request agentwire.CallRequest, try goingTry, refusal *agentwire.Error) *agentwire.Error {
+	if refusal.Code != agentwire.CodeCallFailed || !errors.Is(call.Err(), context.DeadlineExceeded) || errors.Is(run.Err(), context.Canceled) {
+		return refusal
+	}
+	code, told := apicode.InternalError.Name(), goingRowUnwrittenWords
+	if try.named != nil {
+		code, told = try.named.Reason, try.named.Message
+	}
+	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
+	defer done()
+	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
+		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: goingRowRefusal(code, told), ContentType: "application/json"}}
+	if _, err := w.a.finishGoingCall(storing, request, landing, "failed"); err != nil {
+		var stopped *agentwire.Error
+		if errors.As(err, &stopped) {
+			return stopped
+		}
+		return refusal
+	}
+	return nil
 }
 
 func passingRefusal(refusal *agentwire.Error) bool {

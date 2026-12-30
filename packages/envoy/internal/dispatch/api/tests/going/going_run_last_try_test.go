@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -250,4 +251,32 @@ func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTi
 	if calls[keys[0]] != 3 || calls[keys[1]] != 3 || calls[keys[3]] != 1 {
 		t.Fatalf("the changes were called %v, want changes 1 and 2 three times and change 4 once", calls)
 	}
+}
+
+func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")}
+	for i := range 9 {
+		keys = append(keys, w.FileIssue(t, fmt.Sprintf("Harbour work %d", i+1)))
+	}
+	path := w.ApproveAll(t, "close the ten", keys...)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	slow := http.NewServeMux()
+	slow.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+	})
+	*api.ServerGoingWritesForTest(w.Server) = slow
+	planner, run := w.PlannerClaims(t, time.Minute)
+	*core.AgentListenerRunTimeForTest(planner) = 2 * time.Second
+	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	rows := w.Reaches(t, path, "done").Plan.Rows
+	for i, row := range rows {
+		if row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
+			t.Errorf("change %d of %d, whose write needs more than its share, is %s %q; want failed %q", i+1, len(rows), row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+		}
+	}
+	w.Unchanged(t, before)
 }
