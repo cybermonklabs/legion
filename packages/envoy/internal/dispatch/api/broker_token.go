@@ -48,13 +48,13 @@ func (s *server) callerResolvesAgain(r *http.Request) error {
 	defer core.AuthTimeOf(r.Context()).Span()()
 	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r)
 	if err != nil {
-		return s.VerifyRefusal(err)
+		return s.VerifyRefusal(r.Context(), err)
 	}
 	if err := core.CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
 		return err
 	}
 	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
-		return s.VerifyRefusal(err)
+		return s.VerifyRefusal(r.Context(), err)
 	}
 	return nil
 }
@@ -101,7 +101,7 @@ func (s *server) recheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	defer core.AuthTimeOf(r.Context()).Span()()
 	caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
 	if err != nil {
-		return s.VerifyRefusal(err)
+		return s.VerifyRefusal(r.Context(), err)
 	}
 	if !reflect.DeepEqual(core.BrokerSessionActor(caller), prior) {
 		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")

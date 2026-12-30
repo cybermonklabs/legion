@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -73,7 +74,10 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 		return
 	}
 	caller, ok := h.caller(w, r)
-	if !ok || !h.readsProject(w, r, caller, id) {
+	if !ok {
+		return
+	}
+	if run.Viewer, ok = h.projectReader(w, r, caller, id); !ok {
 		return
 	}
 	with, hasModel, err := h.Kit.RewriteModel(r)
@@ -97,11 +101,11 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	h.Kit.Answer(w, http.StatusAccepted, answer)
 }
 
-func (h *Routes) readsProject(w http.ResponseWriter, r *http.Request, caller Caller, id string) bool {
+func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string) (model.Viewer, bool) {
 	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
-		return false
+		return viewer, false
 	}
 	reads, err := h.Asks.Reads.InProjectOf(r.Context(), viewer, id)
 	switch {
@@ -110,7 +114,7 @@ func (h *Routes) readsProject(w http.ResponseWriter, r *http.Request, caller Cal
 	case !reads:
 		h.Kit.Refuse(w, r, apicode.Refuse(apicode.NotFound, "no ask has the id %s", id))
 	}
-	return err == nil && reads
+	return viewer, err == nil && reads
 }
 
 func refuseBody(r *http.Request) error {
@@ -190,7 +194,10 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, ok := h.askID(w, r)
-	if !ok || !h.readsProject(w, r, caller, id) {
+	if !ok {
+		return
+	}
+	if _, ok := h.projectReader(w, r, caller, id); !ok {
 		return
 	}
 	person, _ := apiform.PersonLogin(caller.Actor)
