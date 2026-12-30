@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
@@ -255,6 +256,38 @@ func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
 	defer p.mu.Unlock()
 	require.Greater(t, p.asked, before, "the message never came again, so this shows nothing about a repeat")
 	require.Equal(t, 1, p.turns)
+}
+
+func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	inbox, err := js.SubscribeSync("notifications.agent.session-2")
+	require.NoError(t, err)
+	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: "session-2", Dir: "/", Topics: []string{}, Capabilities: abilities, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	p.mu.Lock()
+	p.never["m1"] = "plan_mode"
+	p.mu.Unlock()
+	asked := agentSent("m1", "/plan this")
+	asked.Topic = "notifications.agent." + hubSession
+	raw, err := json.Marshal(asked)
+	require.NoError(t, err)
+	_, err = js.Publish(asked.Topic, raw)
+	require.NoError(t, err)
+
+	got, err := inbox.NextMsg(20 * time.Second)
+	require.NoError(t, err)
+	var told listenerwire.Envelope
+	require.NoError(t, json.Unmarshal(got.Data, &told))
+	require.Equal(t, hubSession, told.SourceSession)
+	require.Equal(t, "m1", told.InReplyTo)
+	require.Contains(t, told.Payload, "it begins with /plan")
+	p.awaitConfirmed(t)
+	_, err = inbox.NextMsg(200 * time.Millisecond)
+	require.Error(t, err, "it is told once")
 }
 
 func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {

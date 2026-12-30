@@ -148,13 +148,16 @@ func reasonOf(re *acp.RequestError) (string, bool) {
 }
 
 // hasReason reports whether err is an agent's answer that states want.
-func hasReason(err error, want string) bool {
+func hasReason(err error, want string) bool { return Reason(err) == want }
+
+// Reason is the reason that the other side's refusal gives in its data, and empty where it gives none.
+func Reason(err error) string {
 	re, ok := requestError(err)
 	if !ok {
-		return false
+		return ""
 	}
-	reason, ok := reasonOf(re)
-	return ok && reason == want
+	reason, _ := reasonOf(re)
+	return reason
 }
 
 // isMethodNotFound reports whether err is the agent's answer for a method it does not serve.

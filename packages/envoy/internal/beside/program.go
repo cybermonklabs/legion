@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -40,7 +41,9 @@ type Settings struct {
 	DispatchURL string
 	Title       string
 	Dir         string
-	Version     string
+	// StateDir keeps what must outlive the program. Empty keeps nothing.
+	StateDir string
+	Version  string
 	// Login is the session's login at Envoy's listener and Dispatch, and at the hub.
 	Login func(session string) (http.RoundTripper, []bus.DialOption, error)
 	Log   *slog.Logger
@@ -67,11 +70,12 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, instance: id.New(), changed: make(chan struct{}, 1),
+		Settings: s, session: session, sources: conversation.Sources, instance: id.New(), changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.mail = NewMail(MailConfig{
-		Session: session, Put: conversation.Put, Stored: l.stored, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Stored: l.stored, Log: s.Log,
+		Refused: func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
@@ -92,6 +96,13 @@ func Run(ctx context.Context, s Settings) error {
 	return <-ended
 }
 
+func (s Settings) namesFile(session string) string {
+	if s.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(s.StateDir, "envoy-names-"+session+".jsonl")
+}
+
 // link is the session at Envoy's hub and listener, and at Dispatch.
 type link struct {
 	Settings
@@ -100,6 +111,7 @@ type link struct {
 	hub      *nats.Conn
 	http     *http.Client
 	mail     *Mail
+	sources  func() json.RawMessage
 	changed  chan struct{}
 }
 
@@ -136,6 +148,13 @@ func (l *link) keepRegistered(ctx context.Context) {
 	}
 }
 
+// registration is the listener's request and what the plugins send with it for Dispatch.
+type registration struct {
+	listenerwire.SubscribeRequest
+	TranscriptSources json.RawMessage `json:"transcript_sources"`
+}
+
+// register keeps the topics that the listener knows of the session: it adds the ones named to them.
 func (l *link) register(ctx context.Context) error {
 	// The listener sends as soon as it answers, so the hub must have the subscription before.
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
@@ -144,17 +163,17 @@ func (l *link) register(ctx context.Context) error {
 		return err
 	}
 	var answer listenerwire.SubscribeResponse
-	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", listenerwire.SubscribeRequest{
+	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
 		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: []string{}, Capabilities: abilities,
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.instance, Delivery: l.mail.Registration(),
-	}, &answer)
+	}}, &answer)
 	if err != nil {
 		return err
 	}
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		return errors.New("the listener gives the session no consumer")
 	}
-	l.mail.Registered(answer.Delivery)
+	l.mail.Registered(answer.Delivery, answer.Topics)
 	return nil
 }
 
@@ -187,6 +206,36 @@ func (l *link) stored(ctx context.Context, message string) (*StoredMessage, erro
 		}
 	}
 	return nil, nil
+}
+
+// refused tells the agent that sent a message why it never goes in. It answers false when the program
+// ends before the listener took that; the next one tells it again, with the same key.
+func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
+	if reason == "plan_mode" {
+		reason = "it begins with /plan, and an agent of Legion does not go into plan mode"
+	}
+	text := "Your message " + e.EventID + " did not go into this session's conversation, and it does not when you send it again: " + reason + "."
+	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
+		err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
+			TargetSession: e.SourceSession,
+			MessageBody: listenerwire.MessageBody{
+				Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + e.EventID,
+			},
+		}, new(json.RawMessage))
+		var refused *refusal
+		switch {
+		case err == nil:
+			return true
+		case errors.As(err, &refused) && refused.final():
+			l.Log.Warn("the sender of a refused message was not told", "message", e.EventID, "error", err)
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+	}
 }
 
 // refusal is an answer that is not 200.

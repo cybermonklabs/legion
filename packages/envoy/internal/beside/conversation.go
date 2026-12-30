@@ -53,12 +53,13 @@ type Conversation struct {
 	open     []*entry
 	turnEnds int
 	session  string
+	sources  json.RawMessage
 	ended    bool
 }
 
 type entry struct {
 	Message
-	settled []func()
+	settled []func(refused string)
 	state   entryState
 	refused int
 	after   time.Time
@@ -101,16 +102,16 @@ func (c *Conversation) Session(ctx context.Context) (string, error) {
 }
 
 // Put hands over a message and returns at once. settled runs once, when the conversation has the
-// message for good, or when the launcher never takes it. Until then the caller keeps the message:
+// message for good, or when the launcher never takes it; refused is its reason then. Until then the caller keeps the message:
 // what this process knows of it ends with the process.
-func (c *Conversation) Put(m Message, settled func()) {
+func (c *Conversation) Put(m Message, settled func(refused string)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.entry(m.ID); e != nil {
 		e.settled = append(e.settled, settled)
 		return
 	}
-	c.open = append(c.open, &entry{Message: m, settled: []func(){settled}})
+	c.open = append(c.open, &entry{Message: m, settled: []func(string){settled}})
 	c.change()
 }
 
@@ -176,6 +177,7 @@ func (c *Conversation) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.began(joined.Meta)
 	_, turn := joined.Meta[legionacp.KeyTurn]
 	if !c.joined(joined.SessionID, turn) {
 		return ErrSessionEnded
@@ -200,6 +202,28 @@ func (c *Conversation) serve(ctx context.Context) error {
 		case <-again:
 		}
 	}
+}
+
+// keySources is where the launcher says from which sessions the conversation came at its beginning.
+const keySources = legionacp.Namespace + "/sources"
+
+func (c *Conversation) began(meta acp.Meta) {
+	if stated, err := json.Marshal(meta[keySources]); err == nil && string(stated) != "null" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.sources = stated
+	}
+}
+
+// Sources is what the launcher said of the conversation's beginning, in the form of the plugins
+// (packages/contracts/src/transcript-sources.ts). Dispatch needs it to know who may read the agent.
+func (c *Conversation) Sources() json.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sources == nil {
+		return json.RawMessage(`{"kind":"incomplete","sessions":[]}`)
+	}
+	return c.sources
 }
 
 // joined makes every message that the launcher took and did not settle one to send again: the
@@ -273,7 +297,7 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 // answered notes what the launcher said to a message. A line can have said more already.
 func (c *Conversation) answered(ctx context.Context, e *entry, err error) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
-		c.settle(e.ID)
+		c.settle(e.ID, acpclient.Reason(err))
 		return
 	}
 	c.mu.Lock()
@@ -346,10 +370,10 @@ func (c *Conversation) turnEnd(ctx context.Context, conn *acpclient.Conn, ends i
 	}
 }
 
-func (c *Conversation) settle(id string) {
+func (c *Conversation) settle(id, refused string) {
 	c.mu.Lock()
 	at := slices.IndexFunc(c.open, func(e *entry) bool { return e.ID == id })
-	var settled []func()
+	var settled []func(string)
 	if at >= 0 {
 		settled = c.open[at].settled
 		c.open = slices.Delete(c.open, at, at+1)
@@ -357,7 +381,7 @@ func (c *Conversation) settle(id string) {
 	}
 	c.mu.Unlock()
 	for _, f := range settled {
-		f()
+		f(refused)
 	}
 }
 
@@ -381,7 +405,7 @@ func (h handler) Update(u acpclient.Update) {
 		return
 	}
 	if u.Kind == updateMessageState && line.Update.State == messageSaved {
-		h.c.settle(line.Update.Message)
+		h.c.settle(line.Update.Message, "")
 		return
 	}
 	h.c.mu.Lock()

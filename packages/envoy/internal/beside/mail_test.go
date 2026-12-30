@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
@@ -33,18 +36,30 @@ type inbox struct {
 	mu       sync.Mutex
 	replies  []string
 	put      []Message
-	settle   map[string]func()
+	settle   map[string]func(string)
+	told     []string
 	dispatch func(id string) (*StoredMessage, error)
 }
 
 func startMail(t *testing.T) *inbox {
 	t.Helper()
-	i := &inbox{t: t, settle: map[string]func(){}, dispatch: func(id string) (*StoredMessage, error) {
+	return startMailWith(t, "")
+}
+
+func startMailWith(t *testing.T, names string) *inbox {
+	t.Helper()
+	i := &inbox{t: t, settle: map[string]func(string){}, dispatch: func(id string) (*StoredMessage, error) {
 		return nil, fmt.Errorf("nobody asked for %s in this test", id)
 	}}
 	i.Mail = NewMail(MailConfig{
-		Session: ownSession,
-		Put: func(m Message, settled func()) {
+		Session: ownSession, Names: names,
+		Refused: func(e listenerwire.Envelope, reason string) bool {
+			i.mu.Lock()
+			defer i.mu.Unlock()
+			i.told = append(i.told, e.SourceSession+" "+reason)
+			return true
+		},
+		Put: func(m Message, settled func(string)) {
 			i.mu.Lock()
 			defer i.mu.Unlock()
 			i.put = append(i.put, m)
@@ -81,7 +96,7 @@ func frame(t testing.TB, seq uint64, e listenerwire.Envelope) *nats.Msg {
 	}
 }
 
-func fromAgent(id, text string) listenerwire.Envelope {
+func agentSent(id, text string) listenerwire.Envelope {
 	return listenerwire.Envelope{
 		EventID: id, DedupeKey: "a key that the sender uses again", Source: "agent", SourceSession: "session-2",
 		Topic: "notifications.agent." + ownSession, IssuedAt: 1798606001456, Payload: text, PayloadSummary: text,
@@ -90,12 +105,40 @@ func fromAgent(id, text string) listenerwire.Envelope {
 
 func TestARetriedSendIsTheSameMessage(t *testing.T) {
 	i := startMail(t)
-	first, again := fromAgent("m1", "x"), fromAgent("m2", "x")
+	first, again := agentSent("m1", "x"), agentSent("m2", "x")
 	first.DedupeKey = contracts.AgentSendDedupeKey(ownSession, "0123456789abcdef0123456789abcdef")
 	again.DedupeKey = first.DedupeKey
 	i.Receive(frame(t, 1, first))
 	i.Receive(frame(t, 2, again))
-	i.waitPut(first.DedupeKey, first.DedupeKey)
+	i.waitPut("m1", "m1")
+}
+
+// One idempotency key, chosen by the sender, for two messages: both are new.
+func TestOneKeyOfASenderWithOtherWordsIsAnotherMessage(t *testing.T) {
+	i := startMail(t)
+	first, other := agentSent("m1", "Use main."), agentSent("m2", "Use the release branch.")
+	first.DedupeKey = contracts.AgentSendDedupeKey(ownSession, "0123456789abcdef0123456789abcdef")
+	other.DedupeKey = first.DedupeKey
+	i.Receive(frame(t, 1, first))
+	i.Receive(frame(t, 2, other))
+	i.waitPut("m1", "m2")
+}
+
+// The listener stores a copy for the next holder of a role under the same event ID and a new key.
+func TestTheCopyForTheNextHolderOfARoleIsARepeatAlsoAfterARestart(t *testing.T) {
+	file := filepath.Join(testtmp.Dir(t, "state/names.jsonl"), "state", "names.jsonl")
+	event := func(seq int, id, key string) *nats.Msg {
+		return frame(t, uint64(seq), listenerwire.Envelope{EventID: id, Source: "github", SourceEventID: "delivery-1", DedupeKey: key, Topic: "notifications.role.lead", Payload: "{}"})
+	}
+	i := startMailWith(t, file)
+	i.Receive(event(1, "e1", "github.delivery-1"))
+	i.waitPut("e1")
+
+	again := startMailWith(t, file)
+	again.Receive(event(2, "e1", "agent.takeover.e1"))
+	again.Receive(event(3, "e2", "github.delivery-1"))
+	again.Receive(event(4, "e3", "github.delivery-2"))
+	again.waitPut("e1", "e1", "e3")
 }
 
 func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
@@ -145,14 +188,14 @@ func (i *inbox) isSaved(id string) {
 	settled := i.settle[id]
 	i.mu.Unlock()
 	require.NotNil(i.t, settled, "%s was never put in", id)
-	settled()
+	settled("")
 }
 
 func text(m Message) string { return m.Blocks[0].Text.Text }
 
 func TestAMessageIsConfirmedOnlyWhenItIsSaved(t *testing.T) {
 	i := startMail(t)
-	i.Receive(frame(t, 7, fromAgent("m7", "Use main.")))
+	i.Receive(frame(t, 7, agentSent("m7", "Use main.")))
 	i.waitPut("m7")
 	i.read(func() {
 		require.Equal(t, []string{"reply-7 received"}, i.replies)
@@ -166,9 +209,9 @@ func TestAMessageIsConfirmedOnlyWhenItIsSaved(t *testing.T) {
 
 func TestARedeliveredFrameJoinsItsOpenOne(t *testing.T) {
 	i := startMail(t)
-	again := frame(t, 7, fromAgent("m7", "Use main."))
+	again := frame(t, 7, agentSent("m7", "Use main."))
 	again.Reply = "reply-7-again"
-	i.Receive(frame(t, 7, fromAgent("m7", "Use main.")))
+	i.Receive(frame(t, 7, agentSent("m7", "Use main.")))
 	i.Receive(again)
 	i.waitPut("m7")
 	i.isSaved("m7")
@@ -179,8 +222,8 @@ func TestARedeliveredFrameJoinsItsOpenOne(t *testing.T) {
 
 func TestAnOpenMessageSaysThatItIsHeld(t *testing.T) {
 	i := startMail(t)
-	i.Receive(frame(t, 7, fromAgent("m7", "Use main.")))
-	i.Receive(frame(t, 8, fromAgent("m8", "Use main.")))
+	i.Receive(frame(t, 7, agentSent("m7", "Use main.")))
+	i.Receive(frame(t, 8, agentSent("m8", "Use main.")))
 	i.waitPut("m7", "m8")
 	i.isSaved("m7")
 	i.holding()
@@ -198,7 +241,7 @@ func TestTheProbeIsAnswered(t *testing.T) {
 func TestAFrameThatCannotBeReadIsNotHeldForEver(t *testing.T) {
 	i := startMail(t)
 	i.Receive(&nats.Msg{Reply: "no-headers", Data: []byte("{}")})
-	broken := frame(t, 9, fromAgent("m9", "x"))
+	broken := frame(t, 9, agentSent("m9", "x"))
 	broken.Data = []byte("no JSON")
 	i.Receive(broken)
 	i.waitPut(stream + ":9")
@@ -212,7 +255,7 @@ func TestTheResumePointIsBeforeTheOldestOpenMessage(t *testing.T) {
 	i := startMail(t)
 	require.Nil(t, i.Registration().Resume)
 	for seq := uint64(5); seq <= 7; seq++ {
-		i.Receive(frame(t, seq, fromAgent(fmt.Sprint("m", seq), "x")))
+		i.Receive(frame(t, seq, agentSent(fmt.Sprint("m", seq), "x")))
 	}
 	i.waitPut("m5", "m6", "m7")
 	i.isSaved("m7")
@@ -251,6 +294,61 @@ func TestAPersonIsNamedOnlyWhenDispatchConfirmsIt(t *testing.T) {
 	})
 }
 
+func TestCorrectedWordsGoInOnceAndTheSameWordsAreARepeat(t *testing.T) {
+	i := startMail(t)
+	m := stored("d1", "ana@example.com", "Use main.")
+	i.dispatch = func(string) (*StoredMessage, error) { return m, nil }
+	i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "Use main.")))
+	i.waitPut("d1")
+
+	corrected := stored("d1", "ana@example.com", "Use the release branch.")
+	corrected.EditedAt = new(time.Date(2026, 12, 30, 5, 1, 12, 123456000, time.UTC))
+	i.read(func() { i.dispatch = func(string) (*StoredMessage, error) { return corrected, nil } })
+	const id = "d1@2026-12-30T05:01:12.123456Z"
+	i.Receive(frame(t, 2, fromPerson(t, "d1", "ana@example.com", "Use main.")))
+	i.waitPut("d1", id)
+	i.read(func() { require.Equal(t, "Use the release branch.", text(i.put[1])) })
+
+	again := startMail(t)
+	again.dispatch = func(string) (*StoredMessage, error) { return corrected, nil }
+	again.Receive(frame(t, 3, fromPerson(t, "d1", "ana@example.com", "Use main.")))
+	again.waitPut(id)
+}
+
+func TestOneEventByTwoRoutesIsOneMessage(t *testing.T) {
+	i := startMail(t)
+	for seq, topic := range []string{"notifications.github.o.r.pr.7", "notifications.team.infra.all"} {
+		i.Receive(frame(t, uint64(seq+1), listenerwire.Envelope{
+			EventID: fmt.Sprint("e", seq), Source: "github", SourceEventID: "delivery-1", DedupeKey: "github.delivery-1", Topic: topic, Payload: "{}",
+		}))
+	}
+	i.read(func() {
+		require.Len(t, i.put, 2)
+		require.Equal(t, "e0", i.put[0].ID)
+		require.Equal(t, i.put[0].ID, i.put[1].ID, "the conversation takes the second for the first")
+	})
+}
+
+func TestTheSenderHearsThatItsMessageNeverGoesIn(t *testing.T) {
+	i := startMail(t)
+	daemon := agentSent("m3", "/plan this")
+	daemon.SourceSession = contracts.LegionDaemonSessionPrefix + "default"
+	i.Receive(frame(t, 1, agentSent("m1", "/plan this")))
+	i.Receive(frame(t, 2, agentSent("m2", "x")))
+	i.Receive(frame(t, 3, daemon))
+	settle := map[string]func(string){}
+	i.read(func() { maps.Copy(settle, i.settle) })
+	settle["m1"]("plan_mode")
+	settle["m2"]("taken_back")
+	settle["m3"]("plan_mode")
+	testwait.Eventually(t, "all three to be confirmed", func() bool {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		return slices.Contains(i.replies, "reply-1 done") && slices.Contains(i.replies, "reply-2 done") && slices.Contains(i.replies, "reply-3 done")
+	})
+	i.read(func() { require.Equal(t, []string{"session-2 plan_mode"}, i.told) })
+}
+
 func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	m := stored("d1", "ana@example.com", "x")
 	m.Target = new("session:session-0")
@@ -287,9 +385,9 @@ func TestWhileDispatchDoesNotAnswerPersonsWaitInOrderAndOthersGoOn(t *testing.T)
 		return nil, errors.New("Dispatch does not answer")
 	}
 	i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "First.")))
-	i.Receive(frame(t, 2, fromAgent("m2", "Between.")))
+	i.Receive(frame(t, 2, agentSent("m2", "Between.")))
 	i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))
-	i.Receive(frame(t, 4, fromAgent("m4", "Last.")))
+	i.Receive(frame(t, 4, agentSent("m4", "Last.")))
 	i.waitPut("m2", "m4")
 	i.isSaved("m2")
 	i.isSaved("m4")
@@ -330,7 +428,7 @@ func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 	i.Receive(frame(t, 2, event("session-2", "comment.created", map[string]any{"quiet": true})))
 	i.Receive(frame(t, 3, event("session-2", "subscription.removed", map[string]any{"payload": map[string]any{"session_id": "session-3"}})))
 	i.Receive(frame(t, 4, event("session-2", "comment.created", nil)))
-	i.waitPut("session-2comment.created0")
+	i.waitPut("e")
 	i.read(func() {
 		require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received", "reply-2 done", "reply-3 received", "reply-3 done", "reply-4 received"}, i.replies)
 		require.Contains(t, text(i.put[0]), "Done.")
@@ -341,7 +439,7 @@ func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 
 func TestAGapIsToldOnceAndConfirmedWhenItIsSaved(t *testing.T) {
 	i := startMail(t)
-	gap := frame(t, 9, fromAgent("m9", "x"))
+	gap := frame(t, 9, agentSent("m9", "x"))
 	bus.MarkRelayGap(gap.Header, bus.RelayGapRetention)
 	gap.Header.Set(bus.RelayHeaderGapStreamID, "gap-stream")
 	gap.Header.Set(bus.RelayHeaderGapStreamSeq, "4")
@@ -351,20 +449,24 @@ func TestAGapIsToldOnceAndConfirmedWhenItIsSaved(t *testing.T) {
 	i.isSaved("envoy-gap:gap-stream:4")
 	key := listenerwire.GapKey{StreamID: "gap-stream", Sequence: 4}
 	require.Equal(t, key, *i.Registration().ConfirmedGap)
-	i.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream})
+	i.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream}, []string{"notifications.agent.session-1", "notifications.team.infra.all"})
 	require.Nil(t, i.Registration().ConfirmedGap)
+
+	i.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream, GapKey: &listenerwire.GapKey{StreamID: "gap-stream", Sequence: 5}}, []string{"notifications.agent.session-1", "notifications.team.infra.all"})
+	i.waitPut("envoy-gap:gap-stream:4", "m9", "envoy-gap:gap-stream:5")
+	i.read(func() { require.Contains(t, text(i.put[2]), "This session follows: notifications.team.infra.all.") })
 }
 
 func TestANewStreamStartsThePositionAgain(t *testing.T) {
 	i := startMail(t)
-	old := frame(t, 900, fromAgent("m900", "x"))
+	old := frame(t, 900, agentSent("m900", "x"))
 	old.Header.Set(bus.RelayHeaderStreamID, "stream-0")
 	i.Receive(old)
 	i.waitPut("m900")
 	i.isSaved("m900")
 	require.Equal(t, listenerwire.SubscribeResume{StreamID: "stream-0", Seq: new(uint64(900))}, *i.Registration().Resume)
 	for range 2 {
-		i.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream, ConsumerStart: 3, Gap: new(true)})
+		i.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream, ConsumerStart: 3, Gap: new(true)}, []string{"notifications.agent.session-1", "notifications.team.infra.all"})
 	}
 	i.waitPut("m900", "envoy-gap:"+stream+":3")
 	require.Equal(t, listenerwire.SubscribeResume{StreamID: stream, Seq: new(uint64(2))}, *i.Registration().Resume)
@@ -401,7 +503,7 @@ func TestTheTextOfAnAsksNews(t *testing.T) {
 }
 
 func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
-	e := fromAgent("m1", "Is main green?")
+	e := agentSent("m1", "Is main green?")
 	e.Sender = &listenerwire.EnvelopeSender{Title: "INFRA-12 implementer"}
 	e.InReplyTo, e.Urgency = "event-0", "high"
 	shown := cardText(e, "notifications.agent."+ownSession, "")

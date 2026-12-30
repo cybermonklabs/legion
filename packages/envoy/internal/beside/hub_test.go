@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"sync"
@@ -39,6 +40,7 @@ type hub struct {
 	waiting      []string
 	states       map[string]string
 	never        map[string]string
+	sources      string
 	refuses      map[string]bool
 	clients      map[*hubClient]bool
 	joins        []legionacp.AttachParams
@@ -146,6 +148,9 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		state := acp.Meta{}
 		if h.turn != "" {
 			state = meta(h.t, legionacp.KeyTurn, h.turn)
+		}
+		if h.sources != "" {
+			maps.Copy(state, meta(h.t, keySources, json.RawMessage(h.sources)))
 		}
 		c.reply(id, legionacp.AttachResult{SessionID: h.session, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: state}, nil)
 	case legionacp.MethodSteering:

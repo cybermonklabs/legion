@@ -2,6 +2,7 @@ package beside
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,7 +33,7 @@ func join(t *testing.T, h *hub) *running {
 
 func (r *running) put(ids ...string) {
 	for _, id := range ids {
-		r.Put(Message{ID: id, Writer: "agent:other", Blocks: []acp.ContentBlock{acp.TextBlock("text of " + id)}}, func() { r.settled.Add(id) })
+		r.Put(Message{ID: id, Writer: "agent:other", Blocks: []acp.ContentBlock{acp.TextBlock("text of " + id)}}, func(string) { r.settled.Add(id) })
 	}
 }
 
@@ -214,7 +216,7 @@ func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
 	h.noPictures = true
 	h.begin()
 	r := join(t, h)
-	r.Put(Message{ID: "m1", Blocks: []acp.ContentBlock{acp.TextBlock("look"), acp.ImageBlock("aGVsbG8=", "image/png")}}, func() {})
+	r.Put(Message{ID: "m1", Blocks: []acp.ContentBlock{acp.TextBlock("look"), acp.ImageBlock("aGVsbG8=", "image/png")}}, func(string) {})
 	h.waitFor("m1")
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -224,8 +226,8 @@ func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
 func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {
 	h := startHub(t)
 	r := join(t, h)
-	r.Put(Message{ID: "m1", Writer: "person:ana@example.com", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func() {})
-	r.Put(Message{ID: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func() {})
+	r.Put(Message{ID: "m1", Writer: "person:ana@example.com", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	r.Put(Message{ID: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
 	h.waitFor("m1", "m2")
 	require.Equal(t, map[string]string{"m1": "person:ana@example.com", "m2": ""}, h.writers)
 	require.Len(t, h.joins, 1)
@@ -284,4 +286,23 @@ func TestAnotherSessionGetsNoneOfTheMessages(t *testing.T) {
 	require.ErrorIs(t, err, ErrSessionEnded)
 	require.Empty(t, h.said())
 	require.Empty(t, h.waiting)
+}
+
+func TestTheRegistrationSaysWhereTheConversationComesFrom(t *testing.T) {
+	for stated, want := range map[string]string{
+		"":                `{"kind":"incomplete","sessions":[]}`,
+		`{"kind":"none"}`: `{"kind":"none"}`,
+	} {
+		h := startHub(t)
+		h.sources = stated
+		r := join(t, h)
+		r.put("m1")
+		h.waitFor("m1")
+		sent, err := json.Marshal(registration{TranscriptSources: r.Sources(), SubscribeRequest: listenerwire.SubscribeRequest{SessionID: "session-1"}})
+		require.NoError(t, err)
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(sent, &body))
+		require.JSONEq(t, want, string(body["transcript_sources"]))
+		require.JSONEq(t, `"session-1"`, string(body["session_id"]))
+	}
 }

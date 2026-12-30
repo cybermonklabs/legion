@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -26,14 +27,23 @@ const (
 	longestAsk = 10 * time.Second
 )
 
-const gapText = "Envoy lost messages for you: it no longer had them when you could take them. " +
-	"Look in Dispatch, in GitHub or with the sender for what you wait for."
+// gapText is the text of the plugins (GAP_MESSAGES, packages/envoy-client/src/consumer-delivery.ts). The
+// listener does not say which messages are gone or since when.
+const gapText = "The notification stream no longer holds some messages published to this session while it was away: " +
+	"messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one " +
+	"or starts again after a stop. Look in Dispatch, in GitHub or with the sender for what you wait for."
 
 // MailConfig is what Mail needs of the program.
 type MailConfig struct {
 	Session string
-	// Put takes a message for the conversation, and calls settled once it has it for good.
-	Put func(m Message, settled func())
+	// Names is the file in which the names of the messages stay, or empty.
+	Names string
+	// Put takes a message for the conversation, and calls settled once it has it for good, or with the
+	// reason why it never goes in.
+	Put func(m Message, settled func(refused string))
+	// Refused tells the agent that sent a message why it never goes in. It answers false when the
+	// program ends before that.
+	Refused func(e listenerwire.Envelope, reason string) bool
 	// Reply answers a frame of the listener with one of the bus.RelayReply words.
 	Reply func(subject, word string)
 	// Stored reads a message from Dispatch, and answers nil where Dispatch has none for this agent.
@@ -55,8 +65,10 @@ type Mail struct {
 	stream    string
 	written   *uint64
 	open      map[string]*delivery
+	names     *names
 	persons   []*delivery
 	gaps      map[string]bool
+	follows   []string
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
 }
@@ -79,7 +91,7 @@ func NewMail(cfg MailConfig) *Mail {
 	if cfg.AskAgain == 0 {
 		cfg.AskAgain = time.Second
 	}
-	m := &Mail{cfg: cfg, wake: make(chan struct{}, 1), open: map[string]*delivery{}, gaps: map[string]bool{}}
+	m := &Mail{cfg: cfg, wake: make(chan struct{}, 1), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
 	m.Reconnected()
 	return m
 }
@@ -172,11 +184,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
-	message := Message{ID: firstOf(e.EventID, d.key), Blocks: textBlocks(cardText(e, d.topic, ""))}
-	// A sender may use its own key for many messages, and a repeat of an ID is not put in.
-	if contracts.DedupeKeyNamesTheUpstreamEvent(e) {
-		message.ID = e.DedupeKey
-	}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic, ""))}
 	if e.SourceSession != "" {
 		message.Writer = "agent:" + e.SourceSession
 	}
@@ -185,7 +193,18 @@ func (m *Mail) take(d *delivery, data []byte) {
 
 // put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
-	m.cfg.Put(message, func() {
+	m.cfg.Put(message, func(refused string) {
+		// A message that a person took back was in the conversation.
+		if e := d.envelope; refused != "" && refused != "taken_back" && fromAgent(e) {
+			go func() {
+				if m.cfg.Refused(e, refused) {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.close(d)
+				}
+			}()
+			return
+		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.close(d)
@@ -260,7 +279,7 @@ func (m *Mail) askDispatch(ctx context.Context) {
 }
 
 func (m *Mail) person(d *delivery, stored *StoredMessage) {
-	message := Message{ID: d.event.Payload.ID}
+	message := Message{ID: firstOf(stored.version(), d.event.Payload.ID)}
 	switch {
 	case stored.gone():
 		m.close(d)
@@ -281,7 +300,11 @@ func (m *Mail) tellGap(gap listenerwire.GapKey, named bool) {
 		return
 	}
 	m.gaps[id] = true
-	m.cfg.Put(Message{ID: id, Blocks: textBlocks(gapText)}, func() {
+	text := gapText
+	if len(m.follows) > 0 {
+		text += " This session follows: " + strings.Join(m.follows, ", ") + "."
+	}
+	m.cfg.Put(Message{ID: id, Blocks: textBlocks(text)}, func(string) {
 		if named {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -322,9 +345,10 @@ func (m *Mail) Registration() *listenerwire.SubscribeDelivery {
 }
 
 // Registered takes the listener's answer to the registration that Registration described.
-func (m *Mail) Registered(answer *listenerwire.DeliveryAnswer) {
+func (m *Mail) Registered(answer *listenerwire.DeliveryAnswer, topics []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.follows = slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, "notifications.agent.") })
 	if sent := m.sentGap; sent != nil && (answer.GapKey == nil || *answer.GapKey != *sent) {
 		m.confirmed = m.confirmed[1:]
 		delete(m.gaps, fmt.Sprint("envoy-gap:", sent.StreamID, ":", sent.Sequence))

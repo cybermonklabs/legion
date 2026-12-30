@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "conversation.go",
         "mail.go",
+        "names.go",
         "pictures.go",
         "program.go",
         "text.go",

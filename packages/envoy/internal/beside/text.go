@@ -29,6 +29,7 @@ type StoredMessage struct {
 	IssueKey    *string          `json:"issue_key"`
 	Target      *string          `json:"target"`
 	BroadcastID *string          `json:"broadcast_id"`
+	EditedAt    *time.Time       `json:"edited_at"`
 	DeletedAt   *time.Time       `json:"deleted_at"`
 	Deliveries  []StoredDelivery `json:"deliveries"`
 	// Replaced is the session that this one took over from, where the message went to that one.
@@ -39,6 +40,16 @@ type StoredMessage struct {
 type StoredDelivery struct {
 	Attempt     int        `json:"attempt"`
 	WithdrawnAt *time.Time `json:"withdrawn_at"`
+}
+
+// version is the ID of the message with this text: the message's own for its first words, and with the
+// time of the edit for corrected ones. So a repeat of the same words is a repeat after a restart too,
+// and corrected words go in.
+func (m *StoredMessage) version() string {
+	if m == nil || m.EditedAt == nil {
+		return ""
+	}
+	return m.ID + "@" + m.EditedAt.UTC().Format(time.RFC3339Nano)
 }
 
 // gone reports whether the message was deleted or its newest delivery was taken back.
@@ -131,6 +142,11 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 	return false
 }
 
+// fromAgent reports a message of a session that can be answered.
+func fromAgent(e listenerwire.Envelope) bool {
+	return e.Source == "agent" && e.SourceSession != "" && !strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix)
+}
+
 // cardText is the text of a message that is not a person's own: a head with one field on each line, an
 // empty line, and the body.
 func cardText(e listenerwire.Envelope, topic, note string) string {
@@ -168,7 +184,7 @@ func cardText(e listenerwire.Envelope, topic, note string) string {
 	line("payload_ref", e.PayloadRef)
 
 	body, reply := firstOf(e.Payload, e.PayloadSummary), ""
-	if e.Source == "agent" && e.SourceSession != "" && !strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix) {
+	if fromAgent(e) {
 		reply = "envoy send --message-file <file> " + e.SourceSession
 	}
 	event := dispatchEvent{}
