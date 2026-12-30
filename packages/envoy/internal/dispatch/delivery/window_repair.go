@@ -25,6 +25,7 @@ const (
 	windowLeftBound      = "more pull requests owed than one pass reads"
 	windowLeftFailed     = "a repair read failed"
 	windowLeftCodeOwners = "the CODEOWNERS file was not read"
+	windowLeftEvents     = "the window's events were not applied through the pass's start"
 )
 
 const (
@@ -97,11 +98,9 @@ func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
 // production does, through Repair. No production caller builds it.
 func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
-// WithEventFeed has the repair pass read the stream at its start and the delivery durable at its
-// end, after every repository's read. A partial read moves read_at to the pass's start only if it
-// made every read it owed and the durable counts as caught up at the pass's end (caughtUp): the
-// events the durable applied during the pass are applied just the same. With no feed, every pass
-// reads each repository whole, as Pass does.
+// WithEventFeed has the repair pass read the stream at its start and the delivery durable when
+// it records a repository. A bounded repair can advance read_at only if the durable counts as
+// caught up (caughtUp). With no feed, every pass reads each repository whole, as Pass does.
 func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 	r.events = feed
 	return r
@@ -157,7 +156,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		repos = r.repos
 	}
 	colds := 0
-	var files, counted []string
+	var files []string
 	for i, full := range repos {
 		if ctx.Err() != nil {
 			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
@@ -179,7 +178,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 				continue
 			}
 		}
-		readWhole, counts, err := r.readRepository(ctx, full, whole, &cost)
+		readWhole, err := r.readRepository(ctx, full, whole, through, &cost)
 		if readWhole {
 			colds++
 		}
@@ -187,22 +186,13 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		} else {
 			files = append(files, full)
-			if counts {
-				counted = append(counted, full)
-			}
 		}
 	}
 	caughtUp := false
-	var moved []string
 	if !complete {
 		var err error
 		if caughtUp, err = r.finishWindowEvents(ctx, through, stream); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's events: %w", err))
-		}
-		if caughtUp {
-			if moved, err = r.stampRepairReads(ctx, through, counted); err != nil {
-				errs = append(errs, fmt.Errorf("record the repositories' repair reads: %w", err))
-			}
 		}
 		if _, err := duty.ExecFenced(ctx, r.pool, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
 			errs = append(errs, fmt.Errorf("forget old gaps: %w", err))
@@ -216,7 +206,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), files, &cost)...)
 	r.logUnread(&cost)
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
-		"events_caught_up", caughtUp, "read_at_moved", moved, "failed", len(errs),
+		"events_caught_up", caughtUp, "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
@@ -280,18 +270,6 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
 }
 
-func (r *WindowReconcile) stampRepairReads(ctx context.Context, through *windowEventsThrough, repos []string) ([]string, error) {
-	if len(repos) == 0 {
-		return nil, nil
-	}
-	moved, err := duty.CollectFenced(ctx, r.pool, pgx.RowTo[string], `
-		update merge_window_repositories set read_at = $2
-		where repo = any($1) and read_at < $2
-		returning repo`, repos, through.at)
-	slices.Sort(moved)
-	return moved, err
-}
-
 func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windowEventsThrough, stream WindowStream) (bool, error) {
 	if through == nil {
 		return false, nil
@@ -322,33 +300,29 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	return caughtUp, tx.Commit(ctx)
 }
 
-func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) (string, error) {
+func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) ([]string, error) {
 	due, more, err := r.windowRepairsDue(ctx, repo, checkMode)
-	left := ""
+	var left []string
 	if more {
-		left = windowLeftBound
+		left = append(left, windowLeftBound)
 	}
 	if err != nil || len(due) == 0 {
 		return left, err
 	}
-	var started time.Time
-	var owed []int
-	var owedAt []time.Time
-	if err := r.pool.QueryRow(ctx, `
-		select clock_timestamp(), array_agg(number), array_agg(owed_at)
-		from merge_window_repairs where repo = $1 and number = any($2)`, repo.full, due).Scan(&started, &owed, &owedAt); err != nil {
-		return "", err
+	owed, err := r.owedWindowRepairs(ctx, repo.full, due)
+	if err != nil {
+		return left, err
 	}
 	readErr := r.readDirect(ctx, repo, due, cost)
-	if err := r.endWindowRepairs(ctx, repo.full, owed, owedAt, started); err != nil {
-		return "", errors.Join(readErr, err)
+	if err := r.endWindowRepairs(ctx, repo.full, owed); err != nil {
+		return left, errors.Join(readErr, err)
 	}
 	if readErr != nil {
 		if _, limited := githubapp.AsRateLimit(readErr); limited || ctx.Err() != nil {
-			return "", readErr
+			return left, readErr
 		}
 		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
-		return windowLeftFailed, nil
+		left = append(left, windowLeftFailed)
 	}
 	return left, nil
 }
@@ -395,13 +369,28 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
-func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, owedAt []time.Time, started time.Time) error {
+type windowRepairsOwed struct {
+	at      time.Time
+	numbers []int
+	owedAt  []time.Time
+}
+
+func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, numbers []int) (windowRepairsOwed, error) {
+	var owed windowRepairsOwed
+	err := r.pool.QueryRow(ctx, `
+		select clock_timestamp(), array_agg(number), array_agg(owed_at)
+		from merge_window_repairs where repo = $1 and ($2::boolean or number = any($3::int[]))`,
+		repo, numbers == nil, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
+	return owed, err
+}
+
+func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owed windowRepairsOwed) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
 		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
 			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4
 				and (d.reason <> $5 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
-		repo, numbers, owedAt, started, windowRepairMergeable)
+		repo, owed.numbers, owed.owedAt, owed.at, windowRepairMergeable)
 	return err
 }
 

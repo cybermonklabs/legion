@@ -10,14 +10,14 @@ import (
 
 // GitHubReadBound limits the age of a completed repository read's start time.
 // The reconciler stores that start time as read_at only after the read completes.
-// A repair pass's partial read renews it with the pass's start, only where the read made every read
-// it owed and the window's events were applied through that start by the pass's end.
+// A repair pass's partial read renews it with the pass's start, only where the read made every
+// read owed at the repository's turn and the window's events were applied through that start.
 // A read_at older than this bound makes the repository unread
 // as a whole (Snapshot.Unread), and the window gives way (Snapshot.GiveWay, GivesWay).
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.
 // Each head the window would hold gets a success saying it could not judge and why.
-// Holds can apply again after a fresh complete read.
+// Holds can apply again once a read renews read_at.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute
