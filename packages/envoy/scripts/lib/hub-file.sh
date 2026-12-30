@@ -37,7 +37,7 @@ hub_auth_conf() {
       other) echo "$volume takes a file from something other than a ConfigMap or an annotation"; return 1 ;;
     esac
     object="the ConfigMap $namespace/$configmap"
-    if ! "$@" "$configmap" >"$auth_conf.configmap" 2>"$auth_conf.unread"; then
+    if ! "$@" -n "$namespace" get configmap -o json -- "$configmap" >"$auth_conf.configmap" 2>"$auth_conf.unread"; then
       echo "$object of $of could not be read: $(grep -m1 '[^[:space:]]' "$auth_conf.unread")"
       return 1
     fi
@@ -74,6 +74,14 @@ hub_auth_conf() {
   fi
   if [ "$held" != "$statefulset-config" ] && [ "$held" != "$(hub_file_name "$statefulset" "$auth_conf")" ]; then
     echo "$object is not named $statefulset-config, and its name does not hold the hash of its auth.conf"
+    return 1
+  fi
+  if ! "$@" -n "$namespace" get statefulset -o json -- "$statefulset" >"$auth_conf.hub" 2>"$auth_conf.unread"; then
+    echo "$of could not be read again after its auth.conf: $(grep -m1 '[^[:space:]]' "$auth_conf.unread")"
+    return 1
+  fi
+  if ! jq -e -s '.[0].metadata.resourceVersion == .[1].metadata.resourceVersion' "$hub" "$auth_conf.hub" >/dev/null 2>&1; then
+    echo "$of changed while its auth.conf was read: run the gate again"
     return 1
   fi
   echo "$held"

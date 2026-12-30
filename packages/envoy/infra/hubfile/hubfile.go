@@ -1,11 +1,12 @@
-// Package hubfile finds the file that the servers of a clustered hub run: the auth.conf and the
-// nats.conf that the hub's StatefulSet mounts, and those of each of its pods. It reads them as the
+// Package hubfile finds the file that the servers of a clustered hub are told to run: the auth.conf and
+// the nats.conf that the hub's StatefulSet mounts, and those of each of its pods. It reads them as the
 // kubelet writes them into the volume, where "./auth.conf" is auth.conf. Of two sources of one file the
 // kubelet keeps the later one, and hubfile refuses both. So it needs no ConfigMap's name from its
 // caller, and one function answers for a hub whose file is in <StatefulSet>-config, for one whose files
 // are each in a ConfigMap of their own, and for one in the middle of a roll between them.
 //
-// It needs get on the StatefulSet, its pods and its ConfigMaps, and no list.
+// It needs get on the StatefulSet, its pods and its ConfigMaps, and no list. OfPods gets the pods beside
+// the declared range too.
 package hubfile
 
 import (
@@ -22,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
@@ -31,6 +33,8 @@ const (
 	configVolume = "config"
 	authConf     = "auth.conf"
 	natsConf     = "nats.conf"
+
+	ordinalsAbove = 8
 )
 
 // File is one file of a hub: its two texts, and the ConfigMap that holds AuthConf.
@@ -49,9 +53,9 @@ func ConfigMapName(statefulSet string, authConf []byte) string {
 
 func sharedName(statefulSet string) string { return statefulSet + "-config" }
 
-// Now is the hub's file of now: the one that the StatefulSet's pod template mounts, also where some of
-// its pods do not have it yet. An error names the object that is missing or wrong, and gives no line of
-// a file.
+// Now is the file that the hub's servers are told to run: the one that the StatefulSet's pod template
+// mounts, also where some of its pods do not have it yet. An error names the object that is missing or
+// wrong, and gives no line of a file.
 func Now(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (File, error) {
 	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
 	if err != nil {
@@ -71,11 +75,18 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 }
 
 // OfPods is the file that each pod of the StatefulSet mounts, by the pod's name. A server that the
-// StatefulSet declares and that has no pod is left out. A server that a change took out of the declared
-// range keeps its pod until its clients are gone, so it is an error where the StatefulSet or its status
-// changed while OfPods read its pods, which another call can pass, and where its status is from before
-// its last change or counts more pods than OfPods found. One moment stays open: until the controller
-// counts a pod that it has just made, such a server can be left out with no error. Only a list of the
+// StatefulSet declares and that has no pod is left out.
+//
+// A server that a change took out of the declared range keeps its pod until its clients are gone, so
+// OfPods answers for the whole hub or gives an error, and another call can pass once the hub has settled.
+// It is an error where a pod stands below the declared range or on one of the eight ordinals above it,
+// where a declared pod is not one that the StatefulSet counts, because its owner or its labels are
+// others, where the status is from before the StatefulSet's last change or counts more pods than OfPods
+// found, and where the StatefulSet or its status changed while OfPods read the pods.
+//
+// A server further above the range shows in the status's count alone. OfPods leaves it out with no error
+// in two cases: until the controller counts a pod that it has just made, and for as long as the
+// StatefulSet does not count that server, because its owner or its labels are others. Only a list of the
 // pods would show it, which needs the right to list them.
 func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (map[string]File, error) {
 	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
@@ -83,18 +94,27 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 		return nil, err
 	}
 	first, count := kubeclient.DeclaredRange(hub)
+	selector, err := metav1.LabelSelectorAsSelector(hub.Spec.Selector)
+	if err != nil {
+		return nil, fmt.Errorf("the selector of the StatefulSet %s/%s: %w", namespace, statefulSet, err)
+	}
 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]*corev1.ConfigMap{}}
 	files := map[string]File{}
-	for _, name := range kubeclient.DeclaredServers(statefulSet, first, count) {
+	for ordinal, name := range kubeclient.DeclaredServers(statefulSet, 0, first+count+ordinalsAbove) {
+		outside := ordinal < first || ordinal >= first+count
 		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		switch {
+		case apierrors.IsNotFound(err):
 			continue
+		case err != nil:
+			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
+		case outside:
+			return nil, fmt.Errorf("the StatefulSet %s/%s does not declare %s, and this server still has a pod, so the declared servers are not the whole hub", namespace, statefulSet, name)
+		case !metav1.IsControlledBy(pod, hub) || !selector.Matches(labels.Set(pod.Labels)):
+			return nil, fmt.Errorf("the StatefulSet %s/%s does not count the pod %s, whose owner or labels are others, so its status does not tell which pods it has", namespace, statefulSet, name)
 		}
-		if err == nil {
-			files[name], err = r.file(ctx, pod.Spec, pod.Annotations)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
+		if files[name], err = r.file(ctx, pod.Spec, pod.Annotations); err != nil {
+			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, err)
 		}
 	}
 	after, err := statefulSetOf(ctx, client, namespace, statefulSet)
@@ -107,7 +127,7 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 	case hub.Status.ObservedGeneration != hub.Generation:
 		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
 	case int(hub.Status.Replicas) > found:
-		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, hub.Status.Replicas, found)
+		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still have a pod", namespace, statefulSet, hub.Status.Replicas, found)
 	}
 	return files, nil
 }

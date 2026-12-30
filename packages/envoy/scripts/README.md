@@ -1885,8 +1885,10 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
   listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`,
   which the volume `config` of the `--hub-statefulset`'s pod template takes from one ConfigMap. Where
-  that is not `<name>-config`, its name must be that and the hash of the file. The file is in the shape
-  `infra/core`'s `Authorization.Render` writes, each line read whole
+  that is not `<name>-config`, its name must be that and the hash of the file. The gate reads the
+  StatefulSet again after the ConfigMap, and one that changed makes the reading `UNKNOWN`. The file is
+  in the shape `infra/core`'s `Authorization.Render` writes, with the entry `envoy-file` that
+  `natslayout.WithFileEntry` may have added to its `server_metadata`, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
   that has none, which allows every subject, unless one deny entry matches every notification

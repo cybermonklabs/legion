@@ -355,8 +355,7 @@ if [ -n "$since" ]; then
     if [ -n "$hub_error" ]; then
       auth_error=$hub_error
     else
-      auth_configmap=$(hub_auth_conf "$job_namespace" "$hub_statefulset" "$work/hub.json" "$work/auth.conf" \
-        kc -n "$job_namespace" get -o json configmap) ||
+      auth_configmap=$(hub_auth_conf "$job_namespace" "$hub_statefulset" "$work/hub.json" "$work/auth.conf" kc) ||
         { auth_error=$auth_configmap; auth_configmap=""; }
     fi
   fi

@@ -5,7 +5,7 @@
 # must fail: TestAHubThatCannotBeReadAgainIsNotPassedOver
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -82,6 +82,10 @@
+@@ -93,6 +93,10 @@
  	if err != nil {
  		return nil, err
  	}
@@ -14,10 +14,10 @@
 +		return nil, err
 +	}
  	first, count := kubeclient.DeclaredRange(hub)
- 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]*corev1.ConfigMap{}}
- 	files := map[string]File{}
-@@ -97,10 +101,6 @@
- 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
+ 	selector, err := metav1.LabelSelectorAsSelector(hub.Spec.Selector)
+ 	if err != nil {
+@@ -117,10 +121,6 @@
+ 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, err)
  		}
  	}
 -	after, err := statefulSetOf(ctx, client, namespace, statefulSet)

@@ -216,14 +216,36 @@ check "the file abc has the name that infra/hubfile gives it" "$own" "$(hub_file
 
 mkdir "$work/configmaps"
 configmap() { jq -n "$2" >"$work/configmaps/$1.json"; }
-read_configmap() {
-  [ "$1" != example-cut ] || { printf '{"data": {"auth.conf": "user EXAMPLE'; printf '\nit stopped half way\nand more\n' >&2; return 1; }
-  cat "$work/configmaps/$1.json" 2>/dev/null || { echo "it is not there" >&2; return 1; }
+kubectl_double() {
+  local operands=() namespace="" output=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --) shift; operands+=("$@"); break ;;
+      -n) namespace=$2; shift 2 ;;
+      -o) output=$2; shift 2 ;;
+      --output=*) output=${1#--output=}; shift ;;
+      -*) echo "kubectl took $1 for an option" >&2; return 1 ;;
+      *) operands+=("$1"); shift ;;
+    esac
+  done
+  case "$output" in
+    json) ;;
+    jsonpath-file=*) echo "error parsing jsonpath $(head -n 1 "${output#*=}")" >&2; return 1 ;;
+    *) echo "kubectl was asked for the output $output" >&2; return 1 ;;
+  esac
+  case "$namespace ${operands[*]}" in
+    "example-hub get configmap example-cut") printf '{"data": {"auth.conf": "user EXAMPLE'; printf '\nit stopped half way\nand more\n' >&2; return 1 ;;
+    "example-hub get configmap "*) cat "$work/configmaps/${operands[2]}.json" 2>/dev/null || { echo "it is not there" >&2; return 1; } ;;
+    "example-hub get statefulset example-nats") cat "$work/hub-after.json" 2>/dev/null || { echo "the hub is not there" >&2; return 1; } ;;
+    *) echo "kubectl was asked for ${operands[*]} in $namespace" >&2; return 1 ;;
+  esac
 }
 finds() {
   local found status=0
-  jq -n "{spec: {template: {spec: {volumes: $1}}}}" >"$work/hub.json"
-  found=$(hub_auth_conf example-hub example-nats "$work/hub.json" "$work/found.conf" read_configmap) || status=$?
+  jq -n "{metadata: {resourceVersion: \"41\"}, spec: {template: {spec: {volumes: $1}}}}" >"$work/hub.json"
+  rm -f "$work/hub-after.json"
+  [ "${2:-}" = gone ] || jq "${2:-.}" "$work/hub.json" >"$work/hub-after.json"
+  found=$(hub_auth_conf example-hub example-nats "$work/hub.json" "$work/found.conf" kubectl_double) || status=$?
   if [ "$status" = 0 ]; then
     echo "$found: $(cat "$work/found.conf")"
   else
@@ -278,6 +300,12 @@ check "a ConfigMap that is not there" \
 check "a read that fails half way, with its first line alone and nothing of the object" \
   "refused: the ConfigMap example-hub/example-cut of $the_hub could not be read: it stopped half way" \
   "$(finds '[{name: "config", configMap: {name: "example-cut"}}]')"
+echo "EXAMPLE-LOCAL-TEXT" >"$work/local"
+for name in "--output=jsonpath-file=$work/local" "-example" "--"; do
+  check "a name $name that kubectl could take for an option" \
+    "refused: the ConfigMap example-hub/$name of $the_hub could not be read: it is not there" \
+    "$(finds "[{name: \"config\", configMap: {name: \"$name\"}}]")"
+done
 check "a read that answers nothing" "refused: the ConfigMap example-hub/example-nothing is no JSON object that holds auth.conf" \
   "$(finds '[{name: "config", configMap: {name: "example-nothing"}}]')"
 check "auth.conf from an annotation" "refused: the volume config of $the_hub takes auth.conf from an annotation" \
@@ -290,6 +318,15 @@ check "no volume config" "refused: $the_hub has no volume config that takes its 
   "$(finds '[{name: "other", configMap: {name: "example-nats-config"}}]')"
 check "a volume config of another kind" "refused: $the_hub has no volume config that takes its files from a ConfigMap" \
   "$(finds '[{name: "config", emptyDir: {}}]')"
+
+echo "case: a StatefulSet that is not the same after its auth.conf was read is refused"
+moved="[{name: \"config\", projected: {sources: [$its_own, $annotation]}}]"
+changed="refused: $the_hub changed while its auth.conf was read: run the gate again"
+check "a later version" "$changed" "$(finds "$moved" '.metadata.resourceVersion = "42"')"
+check "no version" "$changed" "$(finds "$moved" 'del(.metadata.resourceVersion)')"
+check "a second read that answers nothing" "$changed" "$(finds "$moved" empty)"
+check "a StatefulSet that is not there or cannot be read" \
+  "refused: $the_hub could not be read again after its auth.conf: the hub is not there" "$(finds "$moved" gone)"
 
 settles() {
   local servers

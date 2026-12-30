@@ -3,12 +3,12 @@
 # must fail: TestAPodThatCannotBeReadIsNamed
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -93,7 +93,7 @@
- 	files := map[string]File{}
- 	for _, name := range kubeclient.DeclaredServers(statefulSet, first, count) {
+@@ -104,7 +104,7 @@
+ 		outside := ordinal < first || ordinal >= first+count
  		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
--		if apierrors.IsNotFound(err) {
-+		if err != nil || apierrors.IsNotFound(err) {
+ 		switch {
+-		case apierrors.IsNotFound(err):
++		case err != nil || apierrors.IsNotFound(err):
  			continue
- 		}
- 		if err == nil {
+ 		case err != nil:
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))

@@ -17,10 +17,13 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The verifier brings in NATS server subject validation for the plugin and command.
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
-- `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers run.
+- `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
   It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config`, as the kubelet writes it.
   So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
-  A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while the StatefulSet's status counts a pod that is none of the declared ones.
+  A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while such a server has a pod.
+  The status cannot show it alone, because it does not count a pod that the controller has just made, so `hubfile` also gets the pods beside the range by name.
+  The doc comment of `OfPods` names the two cases in which a server far above the range is still left out.
+  A StatefulSet that changes during the reads is an error too, and another call can pass.
   It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
   Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
   The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.

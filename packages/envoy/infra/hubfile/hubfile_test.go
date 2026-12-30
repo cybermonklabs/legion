@@ -31,7 +31,11 @@ const (
 	flatText    = "authorization {\n  users: []\n}\n"
 	oneAccount  = "accounts {\n  EXAMPLE_A {}\n}\n"
 	generation  = 7
+	hubUID      = "example-uid"
+	farAbove    = 20
 )
+
+var hubLabels = map[string]string{"example.org/hub": statefulSet}
 
 type cluster struct {
 	t       *testing.T
@@ -94,9 +98,10 @@ func (c *cluster) hub(template corev1.PodTemplateSpec, first, replicas int32) {
 
 func (c *cluster) hubWithStatus(template corev1.PodTemplateSpec, first, replicas int32, status appsv1.StatefulSetStatus) {
 	c.objects[hubPath] = appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: statefulSet, Namespace: namespace, Generation: generation},
-		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas, Ordinals: &appsv1.StatefulSetOrdinals{Start: first}, Template: template},
-		Status:     status,
+		ObjectMeta: metav1.ObjectMeta{Name: statefulSet, Namespace: namespace, UID: hubUID, Generation: generation},
+		Spec: appsv1.StatefulSetSpec{Replicas: &replicas, Ordinals: &appsv1.StatefulSetOrdinals{Start: first},
+			Selector: &metav1.LabelSelector{MatchLabels: hubLabels}, Template: template},
+		Status: status,
 	}
 }
 
@@ -106,8 +111,18 @@ func podPath(ordinal int) string {
 
 func (c *cluster) pod(ordinal int, template corev1.PodTemplateSpec) {
 	name := fmt.Sprintf("%s-%d", statefulSet, ordinal)
-	c.objects[podPath(ordinal)] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: template.Annotations}, Spec: template.Spec}
+	hub := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: statefulSet, UID: hubUID}}
+	c.objects[podPath(ordinal)] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: hubLabels, Annotations: template.Annotations,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(hub, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: template.Spec}
 }
+
+func (c *cluster) changePod(ordinal int, change func(*corev1.Pod)) {
+	pod := c.objects[podPath(ordinal)].(corev1.Pod)
+	change(&pod)
+	c.objects[podPath(ordinal)] = pod
+}
+
+func relabel(pod *corev1.Pod) { pod.Labels = map[string]string{"example.org/hub": "another"} }
 
 func templateOf(annotations map[string]string, config corev1.VolumeSource) corev1.PodTemplateSpec {
 	return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: annotations},
@@ -225,27 +240,32 @@ func TestAFileInADirectoryIsNotTheHubsFile(t *testing.T) {
 func TestAStatefulSetWithoutARangeDeclaresOneServer(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
-	c.objects[hubPath] = appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: statefulSet, Namespace: namespace},
-		Spec:       appsv1.StatefulSetSpec{Template: flatTemplate()},
-		Status:     appsv1.StatefulSetStatus{Replicas: 1},
-	}
+	c.hub(flatTemplate(), 0, 1)
+	hub := c.objects[hubPath].(appsv1.StatefulSet)
+	hub.Spec.Replicas, hub.Spec.Ordinals = nil, nil
+	c.objects[hubPath] = hub
 	c.pod(0, flatTemplate())
 	flat := hubfile.File{ConfigMap: oldPlace, AuthConf: flatText, NatsConf: oldNatsConf}
 	c.requireFiles(flat, map[string]hubfile.File{"example-nats-0": flat})
 }
 
-// Only a pod that is not there is left out. One that cannot be read can run another file.
+// Only a pod that is not there is left out. One that cannot be read can run another file, also beside
+// the declared range.
 func TestAPodThatCannotBeReadIsNamed(t *testing.T) {
 	t.Parallel()
-	c := newCluster(t)
-	c.hub(flatTemplate(), 0, 2)
-	c.pod(0, flatTemplate())
-	c.refused = "/api/v1/namespaces/" + namespace + "/pods/example-nats-1"
-	files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
-	require.Empty(t, files)
-	require.ErrorContains(t, err, "the pod "+namespace+"/example-nats-1")
-	require.ErrorContains(t, err, "the test refuses")
+	for name, ordinal := range map[string]int{"declared": 2, "below the range": 0, "above the range": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.hub(flatTemplate(), 1, 2)
+			c.pod(1, flatTemplate())
+			c.refused = podPath(ordinal)
+			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+			require.Empty(t, files)
+			require.ErrorContains(t, err, fmt.Sprintf("the pod %s/%s-%d", namespace, statefulSet, ordinal))
+			require.ErrorContains(t, err, "the test refuses")
+		})
+	}
 }
 
 // A server that a change took out of the declared range keeps its pod and its file until its clients
@@ -257,19 +277,25 @@ func TestAPodOutsideTheDeclaredRangeIsNotPassedOver(t *testing.T) {
 	}
 	for name, row := range map[string]struct {
 		first, replicas int32
+		pods            []int
 		status          appsv1.StatefulSetStatus
 		says            string
 	}{
-		"the last server ends":                                    {0, 2, seen(3), "counts 3 pods"},
-		"the first server ends":                                   {1, 2, seen(3), "counts 3 pods"},
-		"the first server ends and a new one has no pod yet":      {1, 3, seen(3), "counts 3 pods"},
-		"the status is of the StatefulSet before its last change": {0, 2, appsv1.StatefulSetStatus{ObservedGeneration: generation - 1, Replicas: 2}, "last change"},
+		"the last server ends":                                   {0, 2, []int{0, 1, 2}, seen(3), "does not declare example-nats-2"},
+		"the first server ends":                                  {1, 2, []int{0, 1, 2}, seen(3), "does not declare example-nats-0"},
+		"the first server ends and a new one is not counted yet": {1, 2, []int{0, 1, 2}, seen(2), "does not declare example-nats-0"},
+		"the range moves up by two with the nearer server gone and a new one not counted yet":           {2, 3, []int{0, 2, 3}, seen(2), "does not declare example-nats-0"},
+		"two servers fewer with the nearer one gone and a new one not counted yet":                      {0, 3, []int{0, 1, 2, 4}, seen(3), "does not declare example-nats-4"},
+		"a server ends on the last ordinal that is read above and a new one is not counted yet":         {0, 3, []int{0, 1, 2, 10}, seen(3), "does not declare example-nats-10"},
+		"a server far above the range ends":                                                             {0, 2, []int{0, 1, farAbove}, seen(3), "counts 3 pods"},
+		"a server far above the range ends and a new one has no pod yet":                                {0, 3, []int{0, 1, farAbove}, seen(3), "counts 3 pods"},
+		"a server far above the range ends and the status is of the StatefulSet before its last change": {0, 2, []int{0, 1, farAbove}, appsv1.StatefulSetStatus{ObservedGeneration: generation - 1, Replicas: 2}, "last change"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := newCluster(t)
 			c.hubWithStatus(flatTemplate(), row.first, row.replicas, row.status)
-			for ordinal := range 3 {
+			for _, ordinal := range row.pods {
 				c.pod(ordinal, flatTemplate())
 			}
 			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
@@ -278,6 +304,42 @@ func TestAPodOutsideTheDeclaredRangeIsNotPassedOver(t *testing.T) {
 			require.ErrorContains(t, err, row.says)
 		})
 	}
+}
+
+// The status counts the pods that the StatefulSet controls and whose labels fit its selector. A declared
+// pod that is none of these would stand in the count for a server outside the range.
+func TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*corev1.Pod){
+		"other labels":            relabel,
+		"no owner":                func(pod *corev1.Pod) { pod.OwnerReferences = nil },
+		"a StatefulSet of before": func(pod *corev1.Pod) { pod.OwnerReferences[0].UID = "another" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.hub(flatTemplate(), 0, 2)
+			for _, ordinal := range []int{0, 1, farAbove} {
+				c.pod(ordinal, flatTemplate())
+			}
+			c.changePod(1, change)
+			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+			require.Empty(t, files)
+			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" does not count the pod example-nats-1")
+		})
+	}
+	t.Run("and the first server ends", func(t *testing.T) {
+		t.Parallel()
+		c := newCluster(t)
+		c.hub(flatTemplate(), 1, 2)
+		for ordinal := range 3 {
+			c.pod(ordinal, flatTemplate())
+		}
+		c.changePod(2, relabel)
+		files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+		require.Empty(t, files)
+		require.ErrorContains(t, err, "does not declare example-nats-0")
+	})
 }
 
 // The hub can change while OfPods reads its pods, so a count of them is of the same moment as they are
@@ -301,15 +363,15 @@ func TestAHubThatChangesBetweenTheReadsIsNotPassedOver(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := newCluster(t)
-			c.hubWithStatus(flatTemplate(), 1, 3, appsv1.StatefulSetStatus{ObservedGeneration: generation, Replicas: row.counts})
-			for ordinal := range 4 {
+			c.hubWithStatus(flatTemplate(), 0, 3, appsv1.StatefulSetStatus{ObservedGeneration: generation, Replicas: row.counts})
+			for _, ordinal := range []int{0, 1, 2, farAbove} {
 				c.pod(ordinal, flatTemplate())
 			}
 			held := c.objects[hubPath].(appsv1.StatefulSet)
 			hub := held.DeepCopy()
 			hub.ResourceVersion = "a later one"
 			row.change(hub)
-			c.hubFrom = map[string]*appsv1.StatefulSet{podPath(3): hub}
+			c.hubFrom = map[string]*appsv1.StatefulSet{podPath(2): hub}
 			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
 			require.Empty(t, files)
 			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" changed while its pods were read")
