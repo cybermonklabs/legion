@@ -112,6 +112,28 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	elsewhere.requireNoLoss(t, "to the session that follows another issue", expiryReturn{topics: []string{other}, resume: &elsewhere.resume})
 }
 
+func TestAPrivateIssueEventThatExpiresIsALossToAStoppedFollowerWhoseTopicNamesNoProject(t *testing.T) {
+	t.Parallel()
+	const everything = "ses_expiry_everything"
+	rig := expiryRigOn(t, expiryRelay(t))
+	keyWild, all, elsewhere := rig.as(expiryFollower), rig.as(everything), rig.as(expiryNamed)
+	keyWild.join(t, expiryFollower, issueKeyWild)
+	all.join(t, everything, issueWild)
+	elsewhere.join(t, expiryNamed, issueKeyWildElse)
+	for _, stopped := range []*expiryRig{keyWild, all, elsewhere} {
+		stopped.leave(t)
+	}
+	event := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "a comment")), privateLaneEvent, "")
+	sequence := rig.storeRaw(t, privateLaneEvent, event)
+	rig.pass(t, walkedAge)
+	keyWild.requireOwed(t, "with a follow of every issue key", sequence)
+	all.requireOwed(t, "with a follow that takes both public spellings of the event", sequence)
+	elsewhere.requireOwed(t, "with a follow of another event type")
+	rig.ageOut(t, sequence)
+	keyWild.requireLoss(t, "to the session that follows every issue key", expiryReturn{topics: []string{issueKeyWild}, resume: &keyWild.resume}, sequence)
+	elsewhere.requireNoLoss(t, "to the session that follows another event type", expiryReturn{topics: []string{issueKeyWildElse}, resume: &elsewhere.resume})
+}
+
 func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	const follow = "notifications.dispatch.>"

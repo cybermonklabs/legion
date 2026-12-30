@@ -1795,6 +1795,10 @@ func relayRestartCallBudget() time.Duration {
 func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
 	run.restartedAt.Store(at)
 	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	if start.FilterRefused != nil {
+		m.logger.Warn("the session's filter is too large for the bus; its consumer keeps the filter it has, so the session receives nothing that only the new filter takes",
+			slog.String("session_id", run.sessionID), slog.String("consumer", start.Name), slog.String("error", start.FilterRefused.Error()))
+	}
 	m.consumerCounts().started(run.sessionID, start)
 	return m.relayStarted(run, start)
 }

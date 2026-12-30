@@ -7,6 +7,16 @@ body: |-
   its retention durable is `keep-to-max-age-g11`. A session that follows a public topic gets the
   private messages of that topic for each project it may read. The event store takes none of them.
 
+  Before a program publishes the events there, each listener must run this release. A listener of
+  an earlier release acknowledges a private issue, project or document event and gives no session
+  a filter that takes it.
+
+  A session's consumer gets a private filter beside each topic the session follows, so its filter
+  is longer. About 6,000 follows of an issue, or 4,500 of a document with a long name, fit in one
+  NATS message of 1 MiB. A registration past that is refused with `413`. A relay that restarts
+  with such a list keeps the consumer with the filter it has and writes a warning: the session
+  gets nothing that only the longer filter takes, such as the private events.
+
   Login level 2 adds one deny: only a listener, Dispatch, fan-out and role storage may publish
   `private.<PROJECT>.notifications.legion.wake`. The stream captures that subject. So before a
   listener of this release starts, roll out the auth service of this release and set

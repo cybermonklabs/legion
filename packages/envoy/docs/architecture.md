@@ -92,6 +92,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A session that answers nothing would be sent it again at each restart, with every other unconfirmed message behind it, so a restart after a probe that found its message outside the filter deletes and creates the consumer instead (`RestartAtFloorDroppingUnfollowed`).
   Where the answer to either update shows a pull request that waits, another relay's or one that a lost connection left, that request takes what is put back, so the restart deletes and creates the consumer instead.
   A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits, the filter changed or the probe's message is outside it, or where a pull request still waits after a pull of this listener's own relay ended and the server may still hold its request, in this receive term or in the one before (`sessionRelays.mayMeetOwnRequest`), or where a pull request waits when a relay that found no consumer looks again (`sessionRelays.restart`, `run.missingUntil`).
+  A restart whose filter does not fit one request to the server does all of this with the filter the consumer has, judged before anything is deleted (`SessionConsumers.fittingFilters`).
+  The session then keeps its deliveries, gets nothing that only the new filter takes, such as the private events of its follows, and the relay writes the WARN line `the session's filter is too large for the bus; its consumer keeps the filter it has, so the session receives nothing that only the new filter takes`.
   A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
   The relay counts the deliveries of a message put back from the first one it receives, and from 1 again where another listener made the consumer again meanwhile, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
   The consumer is deleted when the session deregisters (`DELETE /v1/sessions/<id>`), when the session reaper deletes its record (`session.SessionReaper.DeleteConsumer`), when a shared listener's sweep finds the session gone (`sessionConsumerSweep.pass`), or by name in a holder-owned sweep interval after a shared listener that has held the session consumers' grant saw another listener delete its record (`sessionDelivery.keepObserved`).
@@ -1797,7 +1799,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `no_grant` (`sessionDelivery.consumerFor`): the listener's NATS grant may not manage session consumers, answered 503.
 
-- `too_large` (`sessionDelivery.consumerFor`): the consumer's filter is too large for the bus, answered 413.
+- `too_large` (`sessionDelivery.consumerFor`): the consumer's filter is too large for the bus, answered 413; a consumer the session has already stays as it is.
 
 - `consumer_limit` (`sessionDelivery.consumerFor`): the stream holds as many consumers as its `max_consumers` allows, answered 503; fault-only
 
@@ -2150,7 +2152,7 @@ A route can have lines from more than one pass, so a count counts each pair of e
 Each site in the listener, Dispatch, the intake receiver or the daemon that handles a JetStream API answer writes one `envoy.jetstream_api_error` line for an answer that carries an error code a server sent.
 It writes it through `eventline.APIError`, which takes the caller's name, the API family and the answer, or through `eventline.APIErrorCode`, with the code the caller decoded from a raw request's answer.
 `family` is the request's subject after `$JS.API.` up to its stream or consumer name (`CONSUMER.INFO`, `STREAM.MSG.GET`), `code` the error code (10014 for a missing consumer) and `caller` the function that handled the answer, as `census -jsapi` names it ("The tools that check the lines", below).
-A request helper or a wrapper of the bus whose own body handles an answer, rather than handing it to its caller, writes that answer's line in the body, under the body's name: `refusalReads.AddConsumer`'s consumer read before its create, `KeyValue.tooLarge`'s read of the bucket's limit and `sentAgainOn`'s reads.
+A request helper or a wrapper of the bus whose own body handles an answer, rather than handing it to its caller, writes that answer's line in the body, under the body's name: `refusalReads.AddConsumer`'s consumer read before its create, `KeyValue.tooLarge`'s read of the bucket's limit and `KeyValue.StreamGone`'s reads.
 A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `leaderInfo` and `storedValue`.
 `Client.Subscribe` in the bus reads a push consumer itself where the caller gives no address, and writes the line of that read as `CONSUMER.INFO` (`deliveryAddress`).
 After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and, where that read finds no consumer or no stream, sends the create and returns the create's answer.

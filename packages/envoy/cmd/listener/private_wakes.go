@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 const (
@@ -314,7 +315,11 @@ func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage,
 		return
 	}
 	item.Topic = public
-	end := reportFollowedWakes(cfg, message, item, cfg.registry.Match(cfg.machineID, public), wakeEvent{projects: []string{project}, lane: true})
+	var owned []store.Interest
+	for _, spelling := range contracts.PublicSpellings(subject) {
+		owned = append(owned, cfg.registry.Match(cfg.machineID, spelling)...)
+	}
+	end := reportFollowedWakes(cfg, message, item, owned, wakeEvent{projects: []string{project}, lane: true})
 	if !cfg.sentBackForWakes(message, end) {
 		message.answer(end.reply(), 0)
 	}

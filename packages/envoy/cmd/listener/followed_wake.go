@@ -161,7 +161,18 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	if cfg.edge != nil {
 		return followedWakesSettled
 	}
-	stopped := cfg.registry.MatchStopped(item.Topic)
+	subject, spellings := item.Topic, []string{item.Topic}
+	switch {
+	case event.lane:
+		subject = contracts.PrivateSubject(event.projects[0], item.Topic)
+		spellings = contracts.PublicSpellings(subject)
+	case message.msg != nil:
+		subject = message.msg.Subject
+	}
+	var stopped []store.Interest
+	for _, spelling := range spellings {
+		stopped = append(stopped, cfg.registry.MatchStopped(spelling)...)
+	}
 	if len(owned) == 0 && len(stopped) == 0 {
 		return followedWakesSettled
 	}
@@ -171,18 +182,11 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	var reports errgroup.Group
 	started := false
 	var seen map[string]struct{}
-	if len(owned) > 0 && len(stopped) > 0 {
+	if len(spellings) > 1 || len(owned) > 0 && len(stopped) > 0 {
 		seen = make(map[string]struct{})
 	}
 	var failed, held atomic.Int64
 	var withheld atomic.Pointer[unsentWake]
-	subject := item.Topic
-	switch {
-	case event.lane:
-		subject = contracts.PrivateSubject(event.projects[0], item.Topic)
-	case message.msg != nil:
-		subject = message.msg.Subject
-	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(contracts.PublicForm(subject))
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	report := func(sessionID string) {

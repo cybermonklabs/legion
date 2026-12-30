@@ -9,9 +9,10 @@ body: |-
   message, so it receives no private message of another project. After a restart the age is not
   known until the waiting messages come again.
 
-  The consumer that a daemon with scoped intake opens for its own project's private events
-  filters on `project.*`. Roll out the Secrets Broker of this release first: an earlier one
-  refuses that filter, and the daemon's intake then does not open.
+  The consumer `legion-go-<project>-private-project`, which a daemon with scoped intake opens for
+  its own project's private project events, filters on `project.*`. Roll out the Secrets Broker of
+  this release first: the NATS auth service of an earlier one refuses that filter, and the
+  daemon's intake then does not open.
 time: 2026-12-30T12:00:00Z
 custom:
   Issue: private-event-lanes

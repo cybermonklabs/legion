@@ -13,7 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const privateLaneEvent = "private.PRIV." + privEvent
+const (
+	privateLaneEvent = "private.PRIV." + privEvent
+	issueKeyWild     = "notifications.dispatch.issue.*.comment.created"
+	issueKeyWildElse = "notifications.dispatch.issue.*.comment.deleted"
+)
 
 func requireNothingInPublic(t *testing.T, harness listenerDeliveryHarness, handle func()) {
 	t.Helper()
@@ -53,6 +57,9 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	putWakeFollower(t, harness, author, issueWild, true)
 	putWakeFollower(t, harness, "ses_stopped_elsewhere", "notifications.dispatch.issue.PRIV.PRIV-2.>", true)
 	putWakeFollower(t, harness, gone, issueWild, false)
+	putWakeFollower(t, harness, "ses_stopped_key_wildcard", issueKeyWild, true)
+	putWakeFollower(t, harness, "ses_gone_key_wildcard", issueKeyWild, false)
+	putWakeFollower(t, harness, "ses_stopped_other_type", issueKeyWildElse, true)
 	cfg := harness.config
 	now := time.Now().Truncate(followedWakeInterval)
 	cfg.now = func() time.Time { return now }
@@ -68,10 +75,10 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
 	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), stopped, event(privateLaneEvent, "private-2"))
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
-	for _, follower := range []string{stopped, "ses_stopped_legacy_follower", gone} {
+	for _, follower := range []string{stopped, "ses_stopped_legacy_follower", gone, "ses_stopped_key_wildcard", "ses_gone_key_wildcard"} {
 		requireWakesOn(t, follower, everyWakeOf(t, harness.client, wakeKindFollowed, follower), "private.PRIV."+bus.LegionWakeTopic)
 	}
-	for _, other := range []string{author, "ses_stopped_elsewhere"} {
+	for _, other := range []string{author, "ses_stopped_elsewhere", "ses_stopped_other_type"} {
 		requireWakesOn(t, other, everyWakeOf(t, harness.client, wakeKindFollowed, other))
 	}
 	requireUnsentWakes(t, harness, nil)

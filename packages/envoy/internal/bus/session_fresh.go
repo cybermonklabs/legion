@@ -443,11 +443,17 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		cause := s.recreateBeforeKeep(info, filters, drops)
+		fitting, refused := s.fittingFilters(info.Config, filters)
+		replace := create
+		if refused != nil {
+			drops = min(drops, dropRequests)
+			replace = s.freshCreate(sessionID, fitting, &result, nil, &judged)
+		}
+		cause := s.recreateBeforeKeep(info, fitting, drops)
 		if cause == "" {
-			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, fitting, stream)
 			if err != nil || why == "" {
-				start.Name = name
+				start.Name, start.FilterRefused = name, refused
 				return start, err
 			}
 			if cause = why; past != nil {
@@ -456,7 +462,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		}
 		s.logRecreate(sessionID, info, cause)
 		startSeq := ackFloor(info) + 1
-		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
+		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, replace)
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
@@ -465,12 +471,12 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
-		s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
-		start, err := s.published(ctx, replaced, result, filters)
+		s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, fitting))
+		start, err := s.published(ctx, replaced, result, fitting)
 		if err != nil {
 			return start, err
 		}
-		start.Redeliver = info.NumAckPending > 0
+		start.Redeliver, start.FilterRefused = info.NumAckPending > 0, refused
 		return start.withPrior(info), nil
 	}
 }
