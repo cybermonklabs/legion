@@ -114,22 +114,28 @@ func (world *issueViewWorld) hide(t *testing.T, project string) {
 	})
 }
 
+func (world *issueViewWorld) open(t *testing.T, login string) *testserver.SocketClient {
+	t.Helper()
+	client := world.rig.DialBuild(t, "dev", apitest.AsUser(login))
+	client.Send(t, testserver.DeliverySubscribe("issue", legionIssueSubscription("LIVE-1")))
+	requireIssueBlockers(t, login+"'s first snapshot", client, "issue", []string{"VAULT-1"})
+	return client
+}
+
 func (world *issueViewWorld) openBoth(t *testing.T) {
 	t.Helper()
 	world.notices.Run(t)
-	open := func(login string) *testserver.SocketClient {
-		client := world.rig.DialBuild(t, "dev", apitest.AsUser(login))
-		client.Send(t, testserver.DeliverySubscribe("issue", legionIssueSubscription("LIVE-1")))
-		requireIssueBlockers(t, login+"'s first snapshot", client, "issue", []string{"VAULT-1"})
-		return client
-	}
-	world.alice = open(issueViewAlice)
+	world.alice = world.open(t, issueViewAlice)
 	world.hub.SettleConnected(t)
 	world.hub.SettlePastQuiet(t)
-	world.bob = open(issueViewBob)
+	world.bob = world.open(t, issueViewBob)
 }
 
-func requireIssueBlockers(t *testing.T, what string, client *testserver.SocketClient, sub string, want []string) {
+type snapshotReader interface {
+	Snapshot(t *testing.T, sub string) core.DeliveryLiveSnapshot
+}
+
+func requireIssueBlockers(t *testing.T, what string, client snapshotReader, sub string, want []string) {
 	t.Helper()
 	body := client.Snapshot(t, sub).Body
 	if state := apitest.DecodeLegionIssue(t, body).State; state == nil || !slices.Equal(state.BlockedBy, want) {
@@ -396,7 +402,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 // alice, so each of the two has their own three views. OTHER, which none of the views shows, gets
 // another owner. The hub reads the projects of the two callers once each for that change, not once for
 // each of the twelve subscriptions or the six views, and reads no view again, since nobody's access
-// changed. Control: have legionViewers read the caller of each subscription and it reads them twelve
+// changed. Control: have readLegionViewers read each subscription and it reads them twelve
 // times.
 func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 	t.Parallel()

@@ -5,6 +5,7 @@ package legion_test
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -266,6 +268,144 @@ func TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce(t *testing.T) {
 		t.Errorf("bob's first snapshot of LIVE-1 is %s, want the phase reviewing", body)
 	}
 	requireIssueDelta(t, "alice's delta", alice, "reviewing", []string{"VAULT-1"})
+}
+
+func (world *issueViewWorld) takeFrame(t *testing.T, login string) core.DeliverySubscriptionForTest {
+	t.Helper()
+	server, caller := api.DeliveryHubServerForTest(world.hub.Hub), model.BrowserActor(login)
+	epoch := api.ServerSocketAccessForTest(server).Epoch()
+	viewer, err := api.ServerViewerOfForTest(server, t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects %s sees: %v", login, err)
+	}
+	caller.Viewer = &viewer
+	return core.DeliverySubscriptionForTest{Sub: "issue", View: legionIssueSubscription("LIVE-1"), Caller: caller, ReaderEpoch: epoch}
+}
+
+// TestASubscriptionThatMissedTheCheckOfALossIsRefused: alice holds a live view of LIVE-1 and every
+// project is public, so bob would share it. His access is read for a subscription, and before the hub
+// takes it he becomes a restricted member and the check that this change owes ends without him. The hub
+// then takes the subscription and refuses it NOT_FOUND. Control: have Subscribe answer it whatever its
+// epoch and he is sent alice's snapshot.
+func TestASubscriptionThatMissedTheCheckOfALossIsRefused(t *testing.T) {
+	t.Parallel()
+	world := newIssueViewWorld(t)
+	world.notices.Run(t)
+	world.open(t, issueViewAlice)
+	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+	world.hub.SettleConnected(t)
+	world.hub.SettlePastQuiet(t)
+
+	frame, mark := world.takeFrame(t, issueViewBob), world.hub.Mark()
+	apitest.AccessWrite(t, world.rig.Database, "make bob a restricted member", func(tx pgx.Tx) error {
+		_, err := access.SetMemberKind(t.Context(), tx, issueViewBob, model.MemberRestricted)
+		return err
+	})
+	world.hub.WaitFor(t, mark, "the check of bob's loss, which does not know him", testserver.NoteIs("access checked"))
+	bob := testserver.NewFakeLiveConn()
+	world.hub.Hub.Subscribe(bob, frame)
+	bob.Refusal(t, "issue", "NOT_FOUND")
+}
+
+// TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess: alice holds a live view of LIVE-1,
+// which VAULT-1 blocks, and every project is public. Bob's access is read for a subscription, VAULT
+// becomes private without him, and the check that this change owes is held once it has listed its
+// callers, alice alone. The hub takes the subscription, and bob's first snapshot names no blocker.
+// Control: have Subscribe answer it whatever its epoch and that snapshot names VAULT-1.
+func TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	world := newTracedIssueViewWorld(t, gate)
+	world.notices.Run(t)
+	world.open(t, issueViewAlice)
+	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+	world.hub.SettleConnected(t)
+	world.hub.SettlePastQuiet(t)
+
+	frame := world.takeFrame(t, issueViewBob)
+	reached, released := make(chan struct{}), make(chan struct{})
+	testcleanup.Add(t, sync.OnceFunc(func() { close(released) }))
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(context.Context, *pgx.Conn) {
+		close(reached)
+		<-released
+	})
+	world.hide(t, "VAULT")
+	testwait.Receive(t, "the check to read what alice sees", reached)
+	bob := testserver.NewFakeLiveConn()
+	world.hub.Hub.Subscribe(bob, frame)
+	requireIssueBlockers(t, "bob's first snapshot once VAULT is private", bob, "issue", []string{})
+}
+
+// TestASlowCheckKeepsAReaderWhoHasTheProjectAgain: bob and carol see LIVE-1 through a group. The group is
+// written without them, and the check that this change owes is held once it has read that the first of
+// the two sees LIVE no more. The group is written with both again. Released, the check refuses neither:
+// LIVE-1 changes its phase and each is sent it. Control: have legionViewers return its first answer and
+// the one who was read first is refused NOT_FOUND.
+func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@example.com"
+	gate := storetest.NewStatementGate()
+	world := newTracedIssueViewWorld(t, gate)
+	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, carol, "full", "")
+	world.hideBehindGroup(t, issueViewBob, carol)
+	world.notices.Run(t)
+	readers := map[string]*testserver.SocketClient{"bob": world.open(t, issueViewBob), "carol": world.open(t, carol)}
+	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+	world.hub.SettleConnected(t)
+	world.hub.SettlePastQuiet(t)
+
+	reads, reached, released := 0, make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	testcleanup.Add(t, release)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		if query.SQL == access.VisibleProjectsSQL {
+			reads++
+		}
+		return reads == 2
+	}, func(context.Context, *pgx.Conn) {
+		close(reached)
+		<-released
+	})
+	mark := world.hub.Mark()
+	world.writeGroup(t)
+	testwait.Receive(t, "the check to have read one of the two", reached)
+	epoch := api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.hub.Hub)).Epoch()
+	world.writeGroup(t, issueViewBob, carol)
+	testwait.Receive(t, "the notification that both see LIVE again", epoch)
+	release()
+	testwait.Until(t, "the held check and the second change's own to end (checks ended)", func() (int, bool) {
+		n := world.hub.Count(mark, testserver.NoteIs("access checked"))
+		return n, n >= 2
+	})
+
+	world.recordPhase(t, "reviewing")
+	for who, reader := range readers {
+		requireIssueDelta(t, who+"'s delta", reader, "reviewing", []string{"VAULT-1"})
+	}
+}
+
+// TestALossIsToldWhileAccessKeepsChanging: bob sees LIVE-1 through a group that is written without him,
+// and access changes again during each read of a caller's projects, so no answer of the check is still
+// the present one when it ends. Bob is refused NOT_FOUND all the same. Control: drop the bound of
+// legionViewers and the check never ends, so he is sent nothing.
+func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	world := newTracedIssueViewWorld(t, gate)
+	world.hideBehindGroup(t, issueViewBob)
+	world.openBoth(t)
+	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+	world.hub.Settle(t)
+
+	changes := api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.hub.Hub))
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		if query.SQL == access.VisibleProjectsSQL {
+			changes.Invalidate()
+		}
+		return false
+	}, func(context.Context, *pgx.Conn) {})
+	world.writeGroup(t)
+	world.bob.Refusal(t, "issue", "NOT_FOUND")
 }
 
 // TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed: LIVE is private and bob's live view of

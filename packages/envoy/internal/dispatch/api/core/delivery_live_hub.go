@@ -100,6 +100,10 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
+	if LegionLiveView(spec.kind) && frame.ReaderEpoch != h.Server.SocketAccess.Epoch() {
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+		return true
+	}
 	h.answerJoinedLocked(g, sub, now)
 	return true
 }
@@ -288,7 +292,19 @@ func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) del
 	return spec
 }
 
+const legionViewerReads = 3
+
 func (h *DeliveryHub) legionViewers(g *hubGeneration, views ...*deliveryView) (map[string]model.Viewer, error) {
+	for try := 1; ; try++ {
+		epoch := h.Server.SocketAccess.Epoch()
+		viewers, err := h.readLegionViewers(g, views...)
+		if err != nil || try == legionViewerReads || epoch == h.Server.SocketAccess.Epoch() {
+			return viewers, err
+		}
+	}
+}
+
+func (h *DeliveryHub) readLegionViewers(g *hubGeneration, views ...*deliveryView) (map[string]model.Viewer, error) {
 	callers := map[string]model.Actor{}
 	h.mu.Lock()
 	for _, view := range views {
