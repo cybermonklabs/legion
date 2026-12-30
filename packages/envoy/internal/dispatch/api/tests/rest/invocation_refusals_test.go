@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -395,7 +397,7 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 			t.Fatalf("write after flush corrupted the response: %q", response.Body)
 		}
 	})
-	t.Run("an oversized refusal stops capture", func(t *testing.T) {
+	t.Run("a refusal of any size is held to its end", func(t *testing.T) {
 		response := httptest.NewRecorder()
 		answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
 		answer.Header().Set("Content-Type", "application/json")
@@ -407,8 +409,8 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 			t.Fatalf("oversized write = %d, %v", written, err)
 		}
 		_, _ = answer.Write([]byte(`"}`))
-		if api.InvocationRefusalWriterHoldingForTest(answer) || len(api.InvocationRefusalWriterBodyForTest(answer)) != 0 || response.Code != http.StatusInternalServerError || response.Body.String() != prefix+chunk+`"}` {
-			t.Fatalf("oversized refusal was retained or corrupted: holding=%t held=%d status=%d length=%d", api.InvocationRefusalWriterHoldingForTest(answer), len(api.InvocationRefusalWriterBodyForTest(answer)), response.Code, response.Body.Len())
+		if !api.InvocationRefusalWriterHoldingForTest(answer) || string(api.InvocationRefusalWriterBodyForTest(answer)) != prefix+chunk+`"}` || response.Body.Len() != 0 {
+			t.Fatalf("a large refusal was let go or corrupted before its end: holding=%t held=%d delivered=%d", api.InvocationRefusalWriterHoldingForTest(answer), len(api.InvocationRefusalWriterBodyForTest(answer)), response.Body.Len())
 		}
 	})
 	t.Run("informational headers do not decide the final answer", func(t *testing.T) {
@@ -512,6 +514,67 @@ func TestInvocationRefusalEnriches5xx(t *testing.T) {
 	nested := send("nested-write", "refusal-5xx", digest, "step-4")
 	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, nested)["steps"]); nested.Code != http.StatusInternalServerError || got != wantLater {
 		t.Fatalf("a refusal after a write that another caller's gate admitted: %d steps = %s, want the request's own caller's %s", nested.Code, got, wantLater)
+	}
+}
+
+func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	mux := rig.V2Writes(func(w http.ResponseWriter, r *http.Request) {
+		thing := r.PathValue("thing")
+		if thing == "ok" {
+			testserver.AnswerRun(rig.Runs.Add(1), w, r)
+			return
+		}
+		if thing == "refused-after-write" {
+			if _, err := rig.Database.Pool.Exec(r.Context(), `update request_keys set committed_at = now()
+				where login = 'alice' and idempotency_key like '%/wrote'`); err != nil {
+				t.Error(err)
+			}
+		}
+		size, err := strconv.Atoi(r.URL.Query().Get("size"))
+		if err != nil {
+			t.Error(err)
+		}
+		const opening, closing = `{"code":"REFUSED","error":"`, `"}`
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, opening+strings.Repeat("x", size-len(opening)-len(closing))+closing)
+	})
+	send := func(thing, key string, size int) *httptest.ResponseRecorder {
+		return apitest.InvocationRequest(t, mux, http.MethodPost, fmt.Sprintf("/api/v2/test/%s/writes?size=%d", thing, size), nil, "alice", "a-large-refusal", strings.Repeat("d", 64), key)
+	}
+	steps := func(response *httptest.ResponseRecorder) string {
+		t.Helper()
+		if length := response.Header().Get("Content-Length"); response.Code != http.StatusConflict || length != "" && length != fmt.Sprint(response.Body.Len()) {
+			t.Fatalf("refusal: status %d, Content-Length %q for %d bytes, want 409 and its own length", response.Code, length, response.Body.Len())
+		}
+		return string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"])
+	}
+	if first := send("ok", "first", 0); first.Code != http.StatusCreated {
+		t.Fatalf("the first step: %d %s", first.Code, first.Body)
+	}
+	const earlier = `[{"key":"first","state":"answered","status":201}]`
+	for _, row := range []struct {
+		thing, key string
+		size       int
+		repeat     string
+	}{
+		{"refused", "at-the-limit", core.KeyedAnswerKeptForTest, earlier},
+		{"refused", "over-the-limit", core.KeyedAnswerKeptForTest + 1, earlier},
+		{"refused-after-write", "wrote", core.KeyedAnswerKeptForTest + 1,
+			`[{"key":"first","state":"answered","status":201},{"key":"wrote","state":"answered","status":409}]`},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			refusal := send(row.thing, row.key, row.size)
+			if got := steps(refusal); got != earlier || refusal.Body.Len() <= row.size {
+				t.Errorf("a refusal of %d bytes names the steps %s in %d bytes, want %s", row.size, got, refusal.Body.Len(), earlier)
+			}
+			repeat := send(row.thing, row.key, row.size)
+			if got := steps(repeat); got != row.repeat || !apitest.Replayed(repeat) {
+				t.Errorf("its repeat names the steps %s (replayed %t), want %s and true", got, apitest.Replayed(repeat), row.repeat)
+			}
+		})
 	}
 }
 
