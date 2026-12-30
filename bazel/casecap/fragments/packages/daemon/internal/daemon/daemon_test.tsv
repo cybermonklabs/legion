@@ -11,8 +11,6 @@
 ["TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange"]	120
 ["TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary"]	120
 ["TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange"]	120
-["TestABootListingReadsWhoseMoveDecidesOnceForTheListing"]	120
-["TestABootListingsPersonsBacklogConfirmsNeverMergedWork"]	120
 ["TestABootLogsItsHoldBeforeItMigrates"]	120
 ["TestABootOverARecordWhoseInstallationReadFailsAnswersItsState"]	120
 ["TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason"]	120

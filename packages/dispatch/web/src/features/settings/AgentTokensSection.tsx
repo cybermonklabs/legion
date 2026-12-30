@@ -11,7 +11,6 @@ import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useDrawn } from "../../hooks/useDrawn";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusWithinRing,
@@ -29,9 +28,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { writeFailure } from "../writes/keyed-write";
+import { endedWithoutVerdict, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
@@ -118,7 +117,7 @@ export function AgentTokensSection(): ReactNode {
     lost: LostMint;
     candidates: readonly AgentToken[];
   } | null>(null);
-  const drawn = useDrawn();
+  const drawn = useDrawn(true);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
   // relative time follows, so the token moves under the ended tokens within it.
@@ -334,13 +333,13 @@ export function AgentTokensSection(): ReactNode {
           "changed",
           refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
         );
-  const callerRefusal = me.isError ? (
-    <QueryError
-      message={CALLER_UNREAD}
-      onRetry={() => void me.refetch()}
-      retrying={me.isFetching}
-    />
-  ) : null;
+  const callerRefusal = me.isError
+    ? {
+        message: CALLER_UNREAD,
+        onRetry: () => void me.refetch(),
+        retrying: me.isFetching,
+      }
+    : undefined;
   const mintError = createToken.error instanceof ApiError ? createToken.error : null;
   const projectRefusalMessage =
     mintError?.code === "PROJECTS_REQUIRED"
@@ -355,13 +354,22 @@ export function AgentTokensSection(): ReactNode {
     "Couldn't create the agent token.",
     projectRefusalMessage
   );
-  const mintRefusal = createToken.isError ? (
-    <QueryError
-      message={mintFailure.message}
-      onRetry={mintFailure.retryable ? createToken.retry : undefined}
-      retrying={createToken.isPending}
-    />
-  ) : null;
+  const mintRefusal = (retryable: boolean) => {
+    if (!createToken.isError) return undefined;
+    const { error } = createToken;
+    return {
+      message:
+        !retryable && projectRefusalMessage === undefined && endedWithoutVerdict(error)
+          ? stoppedWriteNote("the new agent token", "made", {
+              anew: "Create token sends what the form shows now.",
+              stopped: error,
+            })
+          : mintFailure.message,
+      onRetry: retryable && mintFailure.retryable ? createToken.retry : undefined,
+      retrying: createToken.isPending,
+    };
+  };
+  const refusedMint = newTokenOpen ? undefined : mintRefusal(true);
 
   return (
     <section aria-labelledby="agent-tokens-heading">
@@ -568,11 +576,17 @@ export function AgentTokensSection(): ReactNode {
               </ul>
             </>
           )}
-          {newTokenOpen || replaceable.length === 0 ? null : callerRefusal}
+          {newTokenOpen || replaceable.length === 0 || callerRefusal === undefined ? null : (
+            <QueryError {...callerRefusal} />
+          )}
         </div>
       )}
       {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
-      {mintRefusal === null || newTokenOpen ? null : <div className="mt-4">{mintRefusal}</div>}
+      {refusedMint === undefined ? null : (
+        <div className="mt-4">
+          <QueryError {...refusedMint} />
+        </div>
+      )}
 
       {newTokenOpen ? (
         <NewTokenDialog
@@ -585,7 +599,7 @@ export function AgentTokensSection(): ReactNode {
           onMint={mint}
           projectError={projects.isError}
           projectKeys={projectKeys}
-          refusal={callerRefusal ?? mintRefusal}
+          refusal={(showsWhatWasSent) => callerRefusal ?? mintRefusal(showsWhatWasSent)}
         />
       ) : null}
       {edited === undefined ? null : (

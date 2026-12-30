@@ -16,7 +16,6 @@ import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { useDrawn } from "../../hooks/useDrawn";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -28,7 +27,7 @@ import {
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -179,10 +178,10 @@ export function ProjectAccessPanel({
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
   const [refused, setRefused] = useState<readonly RefusedChange[]>([]);
-  const drawn = useDrawn();
+  const drawn = useDrawn(project);
   const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
-    inline: () => drawn.current,
+    inline: () => drawn.current === project,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => setRefused((current) => [...current, { error, input }]),

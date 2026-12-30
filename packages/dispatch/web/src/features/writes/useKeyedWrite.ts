@@ -10,6 +10,7 @@ import {
   useMutation,
 } from "@tanstack/react-query";
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -63,7 +64,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
 > & {
   readonly label: (variables: TVariables) => string;
   readonly made?: string | ((variables: TVariables) => string | undefined);
-  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean | "claim");
   readonly file?: (variables: TVariables) => File | undefined;
   readonly endsWithSession?: boolean;
   readonly issue?: string;
@@ -306,6 +307,17 @@ export function useRefusalOfSubject<TVariables>(
     if (gone) reset();
   }, [gone, reset]);
   return write.isError && !gone;
+}
+
+export function useDrawn<T>(shown: T): RefObject<T | undefined> {
+  const drawn = useRef<T | undefined>(undefined);
+  useLayoutEffect(() => {
+    drawn.current = shown;
+    return () => {
+      drawn.current = undefined;
+    };
+  }, [shown]);
+  return drawn;
 }
 
 type WriteCallbacks<TData, TVariables, TContext> = MutateOptions<

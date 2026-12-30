@@ -22,8 +22,6 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  focusBorder,
-  growingField,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
@@ -103,7 +101,6 @@ const ON_PAGE = {
   heading: pageInkText,
   pending: pageQuietText,
   reason: pageMutedText,
-  reasonBox: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
   refusal: pageQuietText,
   review: pageInkText,
 } as const;
@@ -291,9 +288,7 @@ function RequestChangesDialog({
           </h2>
           {}
           <MentionField
-            className={`text-sm ${growingField}`}
             body={reason}
-            fieldClassName={page === null ? undefined : ON_PAGE.reasonBox}
             fieldRef={(handle) => {
               textareaRef.current = handle?.textarea() ?? null;
             }}
@@ -311,6 +306,7 @@ function RequestChangesDialog({
               })
             }
             project={project}
+            start="noteTwoByTouch"
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
           {late === undefined || onStop === undefined ? null : (

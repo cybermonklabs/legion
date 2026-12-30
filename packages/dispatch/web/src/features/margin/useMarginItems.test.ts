@@ -1273,6 +1273,39 @@ test("an action the reader stopped says Retry makes it again, not that it failed
   }
 });
 
+test("an action the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/A/accept", new TypeError("Failed to fetch"))
+  );
+  const { listComments, queryClient, unmount } = renderActionButtons();
+  const open: Comment = {
+    ...comment("A", "m-a", "2026-09-09T00:00:00Z"),
+    suggestion: { accepted: null, replace_with: "new words" },
+  };
+  const commentsKey = issueMarginCommentsKey("CORE-1", artifact.id);
+  try {
+    act(() => queryClient.setQueryData(commentsKey, [open]));
+    listComments.mockResolvedValue(commentThreadPage([open]));
+    await user.click(screen.getByRole("button", { name: "Accept A" }));
+    await stopTheLateWrite(queryClient);
+    expect(actionFailureShown()?.retryable).toBe(true);
+
+    act(() =>
+      queryClient.setQueryData(commentsKey, [
+        { ...open, resolved: true, suggestion: { accepted: false, replace_with: "new words" } },
+      ])
+    );
+    expect(actionFailureShown()).toBeNull();
+  } finally {
+    unmount();
+    acceptComment.mockRestore();
+    listComments.mockRestore();
+    realClock();
+  }
+});
+
 function decisionLink(fromBlock: string, to: string, document = "CORE-1/spec"): DecisionLink {
   return {
     changed_since_tie: false,
