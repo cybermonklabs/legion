@@ -26,25 +26,43 @@ var twinMeasured = map[string][]string{
 	"related_checks":   {"keyword_ms", "meaning_ms", "total_ms"},
 }
 
+var twinPersons = strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`)
+
+var twinSeeded = map[string]string{"search_upkeep_window_slots": "x.touched = 0"}
+
 func twinScrub(text string) string {
-	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinNoise.ReplaceAllString(text, "X"))
+	return twinPersons.Replace(twinNoise.ReplaceAllString(text, "X"))
 }
 func twinStored(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
 	var tables []string
-	if err := database.Pool.QueryRow(t.Context(), `select array_agg(c.relname::text order by c.relname) from pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and not exists (select from pg_inherits h where h.inhrelid = c.oid)`).Scan(&tables); err != nil {
+	var written []bool
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(c.relname::text order by c.relname), array_agg(pg_relation_size(c.oid) > 0 order by c.relname) from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and not exists (select from pg_inherits h where h.inhrelid = c.oid)`).Scan(&tables, &written); err != nil {
 		t.Fatal(err)
 	}
 	all := map[string][]string{}
-	for _, table := range tables {
+	for index, table := range tables {
+		if !written[index] {
+			all[table] = nil
+			continue
+		}
 		value := "to_jsonb(x)"
 		for _, measured := range twinMeasured[table] {
 			value = "case when x." + measured + " is null then " + value + " else jsonb_set(" + value + ", '{" + measured + "}', '0'::jsonb, false) end"
 		}
+		seeded := "false"
+		if condition, holds := twinSeeded[table]; holds {
+			seeded = condition
+		}
 		var rows []string
-		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg((`+value+`)::text), '{}') from `+table+` x`).Scan(&rows); err != nil {
+		var untouched int
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg((`+value+`)::text) filter (where not (`+seeded+`)), '{}'),
+			count(*) filter (where `+seeded+`) from `+table+` x`).Scan(&rows, &untouched); err != nil {
 			t.Fatalf("read %s: %v", table, err)
+		}
+		if untouched > 0 {
+			rows = append(rows, fmt.Sprintf("%d rows as they were seeded", untouched))
 		}
 		for index := range rows {
 			rows[index] = twinScrub(rows[index])
@@ -201,14 +219,17 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 		ran++
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			run := func(person string) (stored, fresh map[string][]string, answers []string) {
+			run := func(person string, first bool) (stored, fresh map[string][]string, answers []string) {
 				database := storetest.Open(t)
 				apitest.SeedIssueWriteProjects(t, database)
 				mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
 				c.seed(t, database)
 				apitest.SeedExec(t, database, "count the seeded issues", `update projects p set next_number = 1 + coalesce((select max(i.number) from issues i where i.project_key = p.key), 0)`)
 				apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
-				before := twinStored(t, database)
+				var before map[string][]string
+				if first || c.row == "B10" {
+					before = twinStored(t, database)
+				}
 				for index, call := range c.calls {
 					response := testserver.IssueWriteRequest(t, mounted, person, call.method, call.path, call.body)
 					if response.Code != c.want[index] {
@@ -256,14 +277,16 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 						}
 					}
 				}
-				for table, rows := range stored {
-					fresh[table] = twinOnly(rows, before[table])
+				if first {
+					for table, rows := range stored {
+						fresh[table] = twinOnly(rows, before[table])
+					}
 				}
 				return stored, fresh, answers
 			}
-			full, fresh, seen := run("alice")
-			again, _, _ := run("alice")
-			outside, _, told := run("bob")
+			full, fresh, seen := run("alice", true)
+			again, _, _ := run("alice", false)
+			outside, _, told := run("bob", false)
 			if c.reach != "" && !slices.ContainsFunc(fresh[c.table], regexp.MustCompile(c.reach).MatchString) {
 				t.Errorf("VACUOUS: the full viewer's write stored nothing that matches %s in %s: %.900s", c.reach, c.table, strings.Join(fresh[c.table], "\n"))
 			}
