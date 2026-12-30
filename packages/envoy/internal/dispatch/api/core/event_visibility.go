@@ -241,13 +241,7 @@ func projectRankOrderEvent(event *model.Event, viewer model.Viewer) (bool, error
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
-	var moved struct {
-		Changed []string `json:"changed"`
-	}
-	if err := json.Unmarshal(payload, &moved); err != nil {
-		return false, fmt.Errorf("decode what event %d changed: %w", event.ID, err)
-	}
-	if !slices.Contains(moved.Changed, model.ProjectRankOrderField) {
+	if _, carried := fields[model.ProjectRankOrderField]; !carried {
 		return false, nil
 	}
 	actorHidden := hideEventActor(event, viewer)
