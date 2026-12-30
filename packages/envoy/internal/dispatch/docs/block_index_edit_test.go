@@ -31,9 +31,11 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 			name    string
 			bound   int
 			indexed bool
-			leaves  bool
+			// uploaded says that an upload adds one block to the indexed document, and leaves its index.
+			uploaded bool
+			leaves   bool
 		}{
-			{name: "of a large document whose index is owed", bound: 2, leaves: true},
+			{name: "of a large document whose index is owed", bound: 2, indexed: true, uploaded: true, leaves: true},
 			{name: "of a large document whose index is complete", bound: 2, indexed: true},
 			{name: "of a small document whose index is owed", bound: 3},
 		} {
@@ -50,8 +52,13 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 						t.Fatalf("run the block index: %v", err)
 					}
 				}
+				version := 2
 				if test.indexed {
 					pass()
+				}
+				if test.uploaded {
+					uploadDocumentVersion(t, database, service, document, markdown+"\nFour.\n")
+					version++
 				}
 				service.blockIndexBound = test.bound
 				requireIndexedAt := func(what string, want bool, version, blocks int) {
@@ -76,12 +83,12 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !test.leaves {
-					requireIndexedAt("after the edit", true, 2, 3)
+					requireIndexedAt("after the edit", true, version, 3)
 					return
 				}
-				requireIndexedAt("after the edit", false, 2, 0)
+				requireIndexedAt("after the edit", false, version, 3)
 				pass()
-				requireIndexedAt("after the pass", true, 2, 3)
+				requireIndexedAt("after the pass", true, version, 4)
 			})
 		}
 	}
