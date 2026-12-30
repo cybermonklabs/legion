@@ -250,14 +250,12 @@ test("a click that names one of two lifted fingers leaves the wait for the other
 
 for (const [lost, signal, after] of [
   [mouse, "a move of that mouse with no button down", () => hover(mouse)],
-  [mouse, "a press of a pen", () => down(pen, document.body)],
   [
     finger,
     "a new first touch",
     () => down({ ...finger, isPrimary: true, pointerId: 3 }, document.body),
   ],
   [pen, "a move of that pen with no button down", () => hover(pen)],
-  [pen, "a press of the mouse", () => down(mouse, document.body)],
 ] as const) {
   test(`a ${lost.pointerType} press whose release never comes ends at ${signal}`, () => {
     const view = render(<Words current="before" />);
@@ -270,6 +268,34 @@ for (const [lost, signal, after] of [
     expect(button()).toHaveTextContent("after");
     view.unmount();
   });
+}
+
+for (const [held, other] of [
+  [mouse, pen],
+  [pen, mouse],
+] as const) {
+  for (const [where, target] of [
+    ["on the card", button],
+    ["elsewhere on the page", () => document.body],
+  ] as const) {
+    test(`a ${other.pointerType} pressed ${where} while a ${held.pointerType} is down on the card does not end the ${held.pointerType}'s press`, () => {
+      const view = render(<Words current="before" />);
+      down(held);
+      view.rerender(<Words current="after" />);
+      down(other, target());
+      pass(5_000);
+      expect(button()).toHaveTextContent("before");
+      up(other, target());
+      click(other, target());
+      pass(5_000);
+      expect(button()).toHaveTextContent("before");
+      up(held);
+      click(held);
+      pass(0);
+      expect(button()).toHaveTextContent("after");
+      view.unmount();
+    });
+  }
 }
 
 test("a context menu after a finger lifts ends the wait for its click", () => {

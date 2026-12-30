@@ -713,7 +713,7 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    commentsError: readFailed(comments),
+    commentsError: readFailed(queryClient, commentsQueryKey),
     commentsFetching: comments.isFetching,
     commentsPending: readsComments && comments.isPending,
     commentRecords: comments.data ?? [],

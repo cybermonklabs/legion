@@ -324,7 +324,7 @@ for (const failed of [
   });
 }
 
-test("a failed read of the comments during a press is drawn once the press has ended, after a thread was resolved with the keyboard", async () => {
+test("a failed read of the comments during a press is drawn once the press has ended, after a thread was resolved with the keyboard and the next read began", async () => {
   const { client, user, view } = drawMargin([first, second]);
   const write = spyOn(api, "resolveComment").mockReturnValue(new Promise(() => {}));
   const read = spyOn(api, "listCommentThreads").mockRejectedValue(
@@ -346,6 +346,16 @@ test("a failed read of the comments during a press is drawn once the press has e
     resolve.focus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(write).toHaveBeenCalled());
+    read.mockReturnValue(new Promise<never>(() => {}));
+    await act(async () => {
+      void client.refetchQueries({
+        queryKey: issueMarginCommentsKey(issue.key, specArtifact.id),
+        type: "active",
+      });
+    });
+    expect(
+      client.getQueryState(issueMarginCommentsKey(issue.key, specArtifact.id))?.fetchStatus
+    ).toBe("fetching");
     expect(screen.queryByText(words)).toBeNull();
     await user.pointer({ keys: "[/MouseLeft]", target: opener });
     expect(await screen.findByText(words)).toBeVisible();
