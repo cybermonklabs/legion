@@ -18,6 +18,7 @@ import {
   type CIResultsStack,
   DISPATCH_HOST,
   type JobRun,
+  type LogMark,
   type StoredResult,
   startCIResultsStack,
   useCIResultsStackDirectory,
@@ -131,7 +132,7 @@ describe.skipIf(!dispatchStackEnabled)(
     async function writeItself(
       run: JobRun,
       check: string
-    ): Promise<{ code: number; printed: string }> {
+    ): Promise<{ code: number; printed: string; stdout: string }> {
       const written = Bun.spawn(
         running().jobCommand([
           process.execPath,
@@ -163,7 +164,21 @@ describe.skipIf(!dispatchStackEnabled)(
         new Response(written.stderr).text(),
         written.exited,
       ]);
-      return { code, printed: `${stderr}${stdout}` };
+      return { code, printed: `${stderr}${stdout}`, stdout };
+    }
+
+    async function resultStatusesSince(mark: LogMark): Promise<unknown[]> {
+      const stack = running();
+      await stack.accessWritten();
+      const resultsPath = `/api/v1/projects/${stack.project}/results`;
+      return stack
+        .linesSince(mark)
+        .access.filter((line) => line.method === "POST" && line.path === resultsPath)
+        .map((line) => line.status);
+    }
+
+    function resultReadBack(commit: string, check: string): string {
+      return `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${commit}&check=${check}"`;
     }
 
     function described(rows: readonly StoredResult[]): string[] {
@@ -336,20 +351,41 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const checkout = checkoutOf("refused-tree", spec);
       const run = jobOf(checkout, 801);
+      const mark = await running().logMark();
       const reported = await lastStep(checkout, run, "go-test-all-pass.jsonl");
       const problems = reported.stderr
         .split("\n")
         .filter((line) => line.includes("/.dispatch/spec/"))
         .map((line) => line.slice(line.indexOf(".dispatch/spec/")));
+      expect(await resultStatusesSince(mark)).toEqual([]);
       const written = await writeItself(run, PROBE);
+      const reply = JSON.parse(written.stdout) as {
+        status?: number;
+        write_outcome_unknown?: string;
+        detail?: string;
+        read_back?: string;
+      };
 
       expect({
         step: { code: reported.code, lines: outcomes(reported), first: problems[0] },
         dispatch: {
           code: written.code,
-          first: /SPEC_FILES_REFUSED: .* The first: (.*)/.exec(written.printed)?.[1],
+          status: reply.status,
+          codeName: reply.write_outcome_unknown,
+          first: reply.detail?.split(" The first: ")[1],
+          readBack: reply.read_back,
         },
-      }).toEqual({ step: { code: 2, lines: [], first }, dispatch: { code: 1, first } });
+      }).toEqual({
+        step: { code: 2, lines: [], first },
+        dispatch: {
+          code: 1,
+          status: 409,
+          codeName: "SPEC_FILES_REFUSED",
+          first,
+          readBack: resultReadBack(checkout.sha, PROBE),
+        },
+      });
+      expect(await resultStatusesSince(mark)).toEqual([409]);
       expect(problems).toEqual([
         first,
         `.dispatch/spec/z-lonely.yaml:1: another-lonely-statement: ${leaf}`,
@@ -373,6 +409,7 @@ describe.skipIf(!dispatchStackEnabled)(
         { job: "lint" }
       );
       expect({ code: own.code, lines: own.lines }).toEqual({ code: 0, lines: [] });
+      const mark = await running().logMark();
       const posing = await lastStep(
         checkout,
         jobOf(checkout, 503, { job: "lint" }),
@@ -381,12 +418,21 @@ describe.skipIf(!dispatchStackEnabled)(
       expect({
         code: posing.code,
         lines: outcomes(posing),
-        refused: posing.lines.map((line) => line.why.startsWith("CHECK_NOT_THIS_JOBS")),
+        refused: posing.lines.map(({ check, result_id, why }) => ({
+          statusAndCode: why.includes("HTTP 409. CHECK_NOT_THIS_JOBS."),
+          usefulDetail: why.includes("submitted check belongs to a different job"),
+          readBack: why.endsWith(resultReadBack(checkout.sha, check)),
+          receipt: result_id ?? "",
+        })),
       }).toEqual({
         code: 1,
         lines: [`${PROBE} pass exit 1`, `${SECOND} pass exit 1`],
-        refused: [true, true],
+        refused: [
+          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
+          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
+        ],
       });
+      expect(await resultStatusesSince(mark)).toEqual([409, 409]);
 
       expect(described(await running().results(checkout.sha))).toEqual([
         `${PROBE} fail job ${JOB} leg - attempt 1 at ${checkout.sha}`,
@@ -527,18 +573,28 @@ describe.skipIf(!dispatchStackEnabled)(
       git(work, checkout.dir, "commit", "--allow-empty", "-q", "-m", "the checkout moves");
       const moved = git(work, checkout.dir, "rev-parse", "HEAD").trim();
       expect(moved).not.toBe(checkout.sha);
+      const mark = await running().logMark();
 
       const reported = await lastStep(checkout, run, "go-test-all-pass.jsonl");
 
       expect({
         code: reported.code,
         lines: outcomes(reported),
-        refused: reported.lines.map((line) => line.why.startsWith("COMMIT_NOT_THE_RUNS:")),
+        refused: reported.lines.map(({ check, result_id, why }) => ({
+          statusAndCode: why.includes("HTTP 403. COMMIT_NOT_THE_RUNS."),
+          usefulDetail: why.includes("submitted commit differs from the commit the job tested"),
+          readBack: why.endsWith(resultReadBack(moved, check)),
+          receipt: result_id ?? "",
+        })),
       }).toEqual({
         code: 1,
         lines: [`${PROBE} pass exit 1`, `${SECOND} pass exit 1`],
-        refused: [true, true],
+        refused: [
+          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
+          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
+        ],
       });
+      expect(await resultStatusesSince(mark)).toEqual([403, 403]);
       expect({
         tested: await running().results(checkout.sha),
         moved: await running().results(moved),

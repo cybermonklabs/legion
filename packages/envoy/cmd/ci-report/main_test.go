@@ -311,12 +311,13 @@ func TestUnconfirmedResultChildAlwaysGivesReadBack(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
-	for _, mode := range []string{"landed", "answer-lost", "unknown", "unknown-exit-0", "unknown-status", "grant-ended-unknown", "tunnel-unknown", "interrupted"} {
+	const token = "envoy-placeholder-result-detail"
+	for _, mode := range []string{"landed", "answer-lost", "unknown", "unknown-exit-0", "unknown-status", "unknown-detail", "grant-ended-unknown", "tunnel-unknown", "interrupted"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			dir, commit := checkout(t, probeSpec)
 			stub := newStub(t)
-			got := runReporter(t, binary, dir, stub.env(mode), p.args(stub.path)...)
+			got := runReporter(t, binary, dir, append(stub.env(mode), envVar(resultsToken, token)), p.args(stub.path)...)
 			expectCalls(t, stub, p.wantCalls(t, commit))
 			if got.code != 1 || !strings.HasSuffix(got.stderr, "; 0 results written, 3 calls failed\n") {
 				t.Errorf("%s wrote or counted an unconfirmed result: exit=%d stderr=%s", mode, got.code, got.stderr)
@@ -331,6 +332,10 @@ func TestUnconfirmedResultChildAlwaysGivesReadBack(t *testing.T) {
 				}
 				if mode == "unknown-status" && (!strings.Contains(row.Why, "FIRST_QUOTA") || !strings.Contains(row.Why, "429")) {
 					t.Errorf("the child's safe status and code were dropped: %s", row.Why)
+				}
+				if mode == "unknown-detail" && (!strings.Contains(row.Why, "The first spec problem was reported for credential [redacted].") ||
+					!strings.Contains(row.Why, "HTTP 409. SPEC_FILES_REFUSED.") || strings.Contains(row.Why, token)) {
+					t.Errorf("want safe status, code and redacted child detail: %s", row.Why)
 				}
 			}
 		})

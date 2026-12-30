@@ -261,6 +261,7 @@ func (c caller) record(ctx context.Context, p specreport.Planned) (code int, id,
 		ID       string          `json:"id"`
 		Landed   string          `json:"landed_without_answer"`
 		Unknown  string          `json:"write_outcome_unknown"`
+		Detail   json.RawMessage `json:"detail"`
 		Status   int             `json:"status"`
 		ReadBack string          `json:"read_back"`
 		Airlock  *airlockRefusal `json:"airlock_refused"`
@@ -275,7 +276,12 @@ func (c caller) record(ctx context.Context, p specreport.Planned) (code int, id,
 		if code == 0 {
 			code = 1
 		}
-		return code, "", c.unconfirmed(p.Check, line.Status, reason, line.ReadBack), false
+		why = c.unconfirmed(p.Check, line.Status, reason, line.ReadBack)
+		var detail string
+		if json.Unmarshal(line.Detail, &detail) == nil {
+			why = printed(detail, why)
+		}
+		return code, "", why, false
 	case code < 0:
 		return code, "", c.unconfirmed(p.Check, 0, "", ""), false
 	case code != 0:
