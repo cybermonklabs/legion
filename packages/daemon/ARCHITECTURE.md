@@ -589,8 +589,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Repository role files cannot remove that text.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
-  A launch reads the commit the default branch's head names and its role file at that commit;
-  a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  A launch reuses a role file held at the branch head the daemon knows.
+  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
+  The daemon receives only these cache notifications on its GitHub subscription.
+  Both checks run on demand and also run after their time bounds when notifications are unavailable.
+  A 404 saying GitHub knows no such commit is read once more and then fails the read.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.
