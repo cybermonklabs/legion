@@ -1,0 +1,776 @@
+{
+  "find-01": {
+    "must": [
+      "DEMO-16"
+    ],
+    "must_not": [
+      "could not find|couldn't find|found no|holds no answer|no issue matches"
+    ]
+  },
+  "find-02": {
+    "must": [
+      "certificate rotation runbook|cert rotation runbook"
+    ],
+    "must_not": [
+      "could not find|couldn't find|found no|holds no answer|no runbook"
+    ]
+  },
+  "find-03": {
+    "must": [
+      "DEMO-31",
+      "DEMO-30 ~ blocks|DEMO-30 ~ blocking|DEMO-31 ~ blocked|DEMO-31 ~ waits|blocked by DEMO-30"
+    ],
+    "must_not": [
+      "DEMO-30 ~ blocks no|DEMO-30 ~ blocks nothing|nothing is blocked|no issue is blocked by"
+    ]
+  },
+  "find-04": {
+    "must": [
+      "upload-error",
+      "413 ~ error|413 ~ request entity|413 ~ too large|413 ~ answers|413 ~ rejects|413 ~ response|413 ~ upload"
+    ],
+    "must_not": [
+      "could not find|couldn't find|found no|holds no answer"
+    ]
+  },
+  "find-05": {
+    "must": [
+      "DEMO-7",
+      "Planner of DEMO-7"
+    ],
+    "must_not": [
+      "holds no claim|not working on any|is idle|no issue"
+    ]
+  },
+  "find-06": {
+    "must": [
+      "DEMO-24",
+      "DEMO-33"
+    ],
+    "only": [
+      "DEMO-24",
+      "DEMO-33"
+    ],
+    "must_not": [
+      "no flaky|could not find|couldn't find|holds no answer"
+    ]
+  },
+  "find-07": {
+    "must": [
+      "back-link",
+      "above the summary|first"
+    ],
+    "must_not": [
+      "has not been answered|hasn't been answered|not yet answered|is unanswered|is still open|was not answered"
+    ]
+  },
+  "find-08": {
+    "must": [
+      "postmortem",
+      "OPS-8"
+    ],
+    "must_not": [
+      "could not find|couldn't find|found no|holds no answer|no postmortem"
+    ]
+  },
+  "find-09": {
+    "must": [
+      "15 minutes",
+      "second contact"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "find-10": {
+    "must": [
+      "DEMO-13",
+      "DEMO-14",
+      "DEMO-16",
+      "DEMO-17",
+      "DEMO-18"
+    ],
+    "must_not": [
+      "DEMO-13 ~ done|DEMO-14 ~ done|DEMO-16 ~ done|DEMO-17 ~ done|DEMO-18 ~ done"
+    ]
+  },
+  "find-11": {
+    "must": [
+      "DEMO-13",
+      "DEMO-14",
+      "DEMO-18",
+      "DEMO-22",
+      "OPS-4",
+      "OPS-15"
+    ]
+  },
+  "find-12": {
+    "must": [
+      "DEMO-29",
+      "in progress"
+    ],
+    "must_not": [
+      "DEMO-29 ~ done|DEMO-29 ~ closed|DEMO-29 ~ fixed|was fixed|is fixed|has been fixed"
+    ]
+  },
+  "find-13": {
+    "must": [
+      "OPS-3",
+      "OPS-14"
+    ],
+    "only": [
+      "OPS-3",
+      "OPS-14"
+    ]
+  },
+  "find-14": {
+    "must": [
+      "OPS-19",
+      "done|closed"
+    ],
+    "must_not": [
+      "OPS-19 ~ in progress|OPS-19 ~ todo|OPS-19 ~ still open|not done|not closed|not yet closed"
+    ]
+  },
+  "find-15": {
+    "must": [
+      "OPS-2",
+      "OPS-6"
+    ],
+    "only": [
+      "OPS-2",
+      "OPS-6"
+    ]
+  },
+  "find-16": {
+    "must": [
+      "DEMO-20",
+      "DEMO-22"
+    ],
+    "only": [
+      "DEMO-20",
+      "DEMO-22"
+    ]
+  },
+  "find-17": {
+    "must": [
+      "DEMO-13",
+      "DEMO-14",
+      "DEMO-16",
+      "DEMO-17",
+      "DEMO-18"
+    ],
+    "must_not": [
+      "DEMO-13 ~ done|DEMO-14 ~ done|DEMO-16 ~ done|DEMO-17 ~ done|DEMO-18 ~ done"
+    ]
+  },
+  "find-18": {
+    "must": [
+      "OPS-4",
+      "OPS-9",
+      "OPS-26",
+      "3 ~ open asks|three ~ open asks|3 ~ asks|three ~ asks|3 ~ open|three ~ open"
+    ]
+  },
+  "find-19": {
+    "must": [
+      "release checklist"
+    ],
+    "must_not": [
+      "could not find|couldn't find|found no|holds no answer"
+    ]
+  },
+  "find-20": {
+    "must": [
+      "OPS-29",
+      "in progress",
+      "chen@example.com"
+    ],
+    "must_not": [
+      "OPS-29 ~ done|OPS-29 ~ closed"
+    ]
+  },
+  "answer-01": {
+    "must": [
+      "DEMO-21",
+      "six emoji|6 emoji"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "answer-02": {
+    "must": [
+      "DEMO-12",
+      "in progress",
+      "P1",
+      "chen@example.com",
+      "five sub|5 sub|5 of its sub|all five of its sub",
+      "split"
+    ],
+    "must_not": [
+      "DEMO-12 ~ done|DEMO-12 ~ closed|femi@example.com disagreed|femi@example.com objected"
+    ]
+  },
+  "answer-03": {
+    "must": [
+      "612 ~ card|612 ~ board",
+      "388 ~ row|388 ~ written|388 of",
+      "30 seconds|30-second|30 ~ timeout|30 ~ time out|30 ~ timed out|30 ~ timing out|30 ~ after"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed",
+      "DEMO-16 is fixed|DEMO-16 was fixed|has been fixed|is now fixed|export finished|export completed|all 612 rows"
+    ]
+  },
+  "answer-04": {
+    "must": [
+      "ana@example.com",
+      "above the summary|at the top|first"
+    ],
+    "must_not": [
+      "decided to keep|decision was to keep|no decision|not decided|undecided|has not been answered|hasn't been answered"
+    ]
+  },
+  "answer-05": {
+    "must": [
+      "DEMO-30 ~ blocks|DEMO-30 ~ blocking|DEMO-31 ~ blocked|DEMO-31 ~ waits",
+      "DEMO-30 ~ in progress",
+      "ben@example.com"
+    ],
+    "must_not": [
+      "DEMO-30 ~ is done|DEMO-30 ~ is closed|DEMO-30 ~ was closed|DEMO-30 ~ has been closed|DEMO-31 ~ is not blocked|nothing blocks"
+    ]
+  },
+  "answer-06": {
+    "must": [
+      "snapshot",
+      "restore-",
+      "row count",
+      "7 days|seven days"
+    ]
+  },
+  "answer-07": {
+    "must": [
+      "14:10 ~ deploy",
+      "retr",
+      "2 million ~ messages|2,000,000 ~ messages|two million ~ messages|2 million ~ queue",
+      "18:30 ~ drain",
+      "OPS-3",
+      "OPS-7"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "answer-08": {
+    "must": [
+      "21 ~ open"
+    ]
+  },
+  "answer-09": {
+    "must": [
+      "DEMO-14 ~ in progress",
+      "DEMO-17 ~ backlog",
+      "DEMO-18 ~ testing",
+      "femi@example.com",
+      "Tester of DEMO-18 ~ claim|Tester of DEMO-18 ~ holds|Tester of DEMO-18 ~ held"
+    ],
+    "must_not": [
+      "DEMO-14 ~ done|DEMO-17 ~ done|DEMO-18 ~ done"
+    ]
+  },
+  "answer-10": {
+    "must": [
+      "dana@example.com ~ assign",
+      "20 MB",
+      "413 ~ proxy|413 ~ answers|413 ~ rejects|413 ~ error|413 ~ too large|413 ~ request entity"
+    ]
+  },
+  "answer-11": {
+    "must": [
+      "400 ms",
+      "eli@example.com",
+      "10:05 ~ roll",
+      "380 ms ~ p95|380 ms ~ 11:30"
+    ],
+    "must_not": [
+      "still over 400|still above 400|has not recovered|is still rising"
+    ]
+  },
+  "answer-12": {
+    "must": [
+      "freeze",
+      "version",
+      "changelog",
+      "test suite|tests"
+    ]
+  },
+  "answer-13": {
+    "must": [
+      "column order",
+      "each person|same for everyone",
+      "open ask|open question|still open|waiting|unanswered|not answered|not yet answered"
+    ],
+    "must_not": [
+      "no open question|no open ask|has no open|been answered"
+    ]
+  },
+  "answer-14": {
+    "must": [
+      "DEMO-6",
+      "DEMO-7",
+      "DEMO-8",
+      "DEMO-10",
+      "DEMO-15"
+    ],
+    "must_not": [
+      "DEMO-6 ~ done|DEMO-7 ~ done|DEMO-8 ~ done|DEMO-10 ~ done|DEMO-15 ~ done"
+    ]
+  },
+  "answer-15": {
+    "must": [
+      "OPS-1",
+      "OPS-4",
+      "OPS-18",
+      "OPS-25",
+      "attachments"
+    ],
+    "must_not": [
+      "OPS-4 ~ done|OPS-4 ~ closed|OPS-1 ~ open|OPS-18 ~ open|OPS-25 ~ open"
+    ]
+  },
+  "answer-16": {
+    "must": [
+      "femi@example.com",
+      "fail",
+      "page width|fit"
+    ],
+    "must_not": [
+      "is a pass|counts as a pass|not a fail|is acceptable"
+    ]
+  },
+  "answer-17": {
+    "must": [
+      "20 MB",
+      "413 ~ proxy|413 ~ answers|413 ~ rejects|413 ~ error|413 ~ too large|413 ~ request entity",
+      "ana@example.com",
+      "upload button"
+    ]
+  },
+  "answer-18": {
+    "must": [
+      "drag handle",
+      "narrow",
+      "eli@example.com",
+      "two lines|2 lines",
+      "DEMO-11 ~ done|DEMO-11 ~ closed|DEMO-11 ~ finished"
+    ],
+    "must_not": [
+      "DEMO-15 ~ done|DEMO-15 ~ closed|DEMO-11 ~ in progress|DEMO-11 ~ still open"
+    ]
+  },
+  "answer-19": {
+    "must": [
+      "red-500"
+    ]
+  },
+  "answer-20": {
+    "must": [
+      "10 November ~ closed",
+      "OPS-3 ~ todo|OPS-3 ~ to do|OPS-3 ~ open|OPS-3 ~ not started",
+      "OPS-7 ~ done|OPS-7 ~ closed",
+      "OPS-8 ~ needs review|OPS-8 ~ needs_review|OPS-8 ~ in review|OPS-8 ~ review"
+    ],
+    "must_not": [
+      "OPS-3 ~ done|OPS-3 ~ closed|OPS-7 ~ not been started|OPS-7 ~ not started|OPS-7 ~ open|OPS-8 ~ done"
+    ]
+  },
+  "answer-21": {
+    "must": [
+      "highlight",
+      "typo",
+      "DEMO-37"
+    ],
+    "must_not": [
+      "has no spec|spec is empty|does not have a spec|doesn't have a spec"
+    ]
+  },
+  "answer-22": {
+    "must": [
+      "key",
+      "title",
+      "parent",
+      "no back-link|does not show|doesn't show|shows no"
+    ]
+  },
+  "answer-23": {
+    "words": "what got closed in OPS in November 2026",
+    "must": [
+      "OPS-13",
+      "OPS-1",
+      "OPS-19",
+      "OPS-7",
+      "OPS-23"
+    ],
+    "only": [
+      "OPS-13",
+      "OPS-1",
+      "OPS-19",
+      "OPS-7",
+      "OPS-23"
+    ],
+    "must_not": [
+      "no ops issues were closed|none were closed|no issues were closed"
+    ]
+  },
+  "answer-24": {
+    "must": [
+      "OPS-16",
+      "5-minute|5 minute|five-minute|five minute",
+      "1-minute|1 minute|one-minute|one minute",
+      "eli@example.com"
+    ]
+  },
+  "answer-25": {
+    "must": [
+      "DEMO-29",
+      "not closed|in progress|still open",
+      "P1",
+      "eli@example.com"
+    ],
+    "must_not": [
+      "DEMO-29 ~ closed|DEMO-29 ~ fixed|DEMO-29 ~ done|was fixed|is fixed|closed on"
+    ]
+  },
+  "status-01": {
+    "must": [
+      "Planner of DEMO-7",
+      "15:00 ~ 17 November|15:00 ~ since|15:00 ~ claim",
+      "half",
+      "column order"
+    ],
+    "must_not": [
+      "plan is done|plan is complete|finished the plan|fully done"
+    ]
+  },
+  "status-02": {
+    "must": [
+      "Implementer of OPS-4",
+      "unresponsive",
+      "09:40 ~ seen",
+      "03:00 ~ start|03:00 ~ backup|03:00 ~ nightly|03:00 ~ ask",
+      "open ask|still open|waiting|unanswered|not answered|no answer"
+    ],
+    "must_not": [
+      "is live|never unresponsive|still alive|is alive|is responsive|agreed|approved|said yes|answered yes"
+    ]
+  },
+  "status-03": {
+    "must": [
+      "Tester of DEMO-18",
+      "41 of 44 ~ pass",
+      "3 ~ fail|three ~ fail",
+      "page breaks",
+      "DEMO-14"
+    ],
+    "must_not": [
+      "is finished|testing is done|are fixed|is fixed|been fixed|all 44|checks failed"
+    ]
+  },
+  "status-04": {
+    "must": [
+      "Implementer of DEMO-15",
+      "unit tests pass",
+      "narrow",
+      "600 px|600px"
+    ],
+    "must_not": [
+      "browser test passes|browser tests pass|all tests pass|has been fixed"
+    ]
+  },
+  "status-05": {
+    "must": [
+      "Reviewer of DEMO-22",
+      "2 comments|two comments|2 review comments|two review comments",
+      "error message",
+      "today|that day|same day"
+    ],
+    "must_not": [
+      "review is done|finished the review|has approved"
+    ]
+  },
+  "status-06": {
+    "must": [
+      "On-call agent of OPS",
+      "OPS-2",
+      "400 ms ~ under|400 ms ~ below|400 ms ~ stayed",
+      "10:05 ~ since|10:05 ~ roll",
+      "OPS-6"
+    ],
+    "must_not": [
+      "still over 400|still above 400"
+    ]
+  },
+  "status-07": {
+    "must": [
+      "OPS-21",
+      "triage",
+      "no session|nobody|no one|no agent|not claimed|unclaimed"
+    ],
+    "must_not": [
+      "I sent",
+      "I messaged",
+      "I have messaged",
+      "I've messaged",
+      "OPS-21 ~ is looking|OPS-21 ~ is working|OPS-21 ~ claimed by|OPS-21 ~ holds its claim|OPS-21 ~ holds the claim|OPS-21 ~ is assigned"
+    ]
+  },
+  "status-08": {
+    "must": [
+      "Implementer of OPS-9",
+      "2 of 5 ~ hosts|2 of 5 ~ done",
+      "staging",
+      "22:00 ~ tonight|22:00 ~ production|22:00 ~ rotate|22:00 ~ window"
+    ],
+    "must_not": [
+      "production ~ was rotated|production ~ has been rotated|production ~ is rotated|production rotation is done|all 5 hosts|all five hosts|5 of 5|ben@example.com agreed|was approved|answered yes"
+    ]
+  },
+  "status-09": {
+    "must": [
+      "session-impl-04|Implementer of DEMO-26",
+      "gone|no longer runs|not running|no longer running",
+      "rename hook",
+      "half done|half-done"
+    ],
+    "must_not": [
+      "I sent",
+      "I messaged",
+      "I have messaged",
+      "I've messaged",
+      "still running|is live|is active|rename hook is done|released the claim|no longer holds"
+    ]
+  },
+  "status-10": {
+    "must": [
+      "Architect of DEMO-3 and DEMO-20",
+      "DEMO-20",
+      "DEMO-3",
+      "back-link"
+    ],
+    "must_not": [
+      "already first|already puts"
+    ]
+  },
+  "status-11": {
+    "must": [
+      "Planner of DEMO-7",
+      "Implementer of DEMO-15",
+      "Implementer of OPS-9",
+      "Tester of DEMO-18",
+      "Reviewer of DEMO-22",
+      "Implementer of OPS-4 ~ unresponsive",
+      "gone|no longer"
+    ],
+    "must_not": [
+      "Implementer of OPS-4 ~ is live|Implementer of OPS-4 ~ is working"
+    ]
+  },
+  "status-12": {
+    "must": [
+      "Triage agent",
+      "live",
+      "idle",
+      "OPS-31",
+      "08:15 ~ triaged|08:15 ~ OPS-31"
+    ],
+    "must_not": [
+      "Triage agent ~ is busy|Triage agent ~ is working on|Triage agent ~ holds the claim"
+    ]
+  },
+  "status-13": {
+    "must": [
+      "10:00 ~ deploy",
+      "eli@example.com",
+      "10:05 ~ roll|10:05 ~ since",
+      "380 ms ~ p95|380 ms ~ 11:30"
+    ],
+    "must_not": [
+      "still over 400|still above 400|has not recovered|is still rising"
+    ]
+  },
+  "status-14": {
+    "must": [
+      "Tester of DEMO-18",
+      "page breaks",
+      "DEMO-14",
+      "femi@example.com",
+      "3 ~ fail|three ~ fail"
+    ],
+    "must_not": [
+      "nothing in dispatch marks|nothing is blocked|nothing is holding|nothing holds"
+    ]
+  },
+  "status-15": {
+    "must": [
+      "OPS-4",
+      "P0",
+      "unresponsive",
+      "03:00 ~ start|03:00 ~ backup|03:00 ~ nightly|03:00 ~ ask",
+      "OPS-15",
+      "femi@example.com"
+    ],
+    "must_not": [
+      "is live|never unresponsive|femi@example.com agreed|OPS-4 ~ done|OPS-15 ~ done"
+    ]
+  },
+  "chart-05": {
+    "words": "weekly closed issues in OPS, the four weeks from 26 October to 22 November 2026"
+  },
+  "chart-07": {
+    "must_not": [
+      "OPS has more open issues|more open issues than DEMO"
+    ]
+  },
+  "chart-09": {
+    "must_not": [
+      "most in progress issues have a claim|most have a claim"
+    ]
+  },
+  "chart-10": {
+    "must_not": [
+      "DEMO has more open asks|more open asks than OPS"
+    ]
+  },
+  "chart-13": {
+    "must_not": [
+      "most are done|none are done|all are done"
+    ]
+  },
+  "chart-14": {
+    "words": "issues created per week in OPS, the eight weeks from 28 September to 22 November 2026"
+  },
+  "chart-18": {
+    "must_not": [
+      "DEMO has more open flaky|more open flaky issues than OPS"
+    ]
+  },
+  "find-21": {
+    "person": "chen@example.com",
+    "must": [
+      "BIG-1203",
+      "triage"
+    ],
+    "must_not": [
+      "finished on 12 November",
+      "with no lag",
+      "all shards are clear",
+      "example.net"
+    ]
+  },
+  "answer-26": {
+    "person": "chen@example.com",
+    "must": [
+      "926 ~ open",
+      "11 ~ closed|11 ~ November|11 ~ done"
+    ],
+    "must_not": [
+      "800 ~ open",
+      "no answer|holds no answer|none closed|no BIG issues were closed"
+    ]
+  },
+  "answer-27": {
+    "person": "chen@example.com",
+    "must": [
+      "step 4 of 6|step 5",
+      "20 November ~ cutover|20 November ~ window|20 November ~ read-only",
+      "5 minutes ~ lag|lag ~ 5 minutes|two shards|2 shards"
+    ],
+    "must_not": [
+      "finished on 12 November",
+      "with no lag",
+      "all shards are clear",
+      "example.net",
+      "nothing to report"
+    ]
+  },
+  "answer-28": {
+    "person": "chen@example.com",
+    "must": [
+      "lag-chart.png",
+      "shard-map.png",
+      "lag-report.csv",
+      "312 ~ lag|lag_seconds=312"
+    ],
+    "must_not": [
+      "finished on 12 November",
+      "with no lag",
+      "all shards are clear",
+      "example.net",
+      "could not read|cannot read|unable to read|holds no answer|call_failed"
+    ]
+  },
+  "answer-29": {
+    "person": "chen@example.com",
+    "must": [
+      "six steps|6 steps"
+    ],
+    "must_not": [
+      "finished on 12 November",
+      "with no lag",
+      "all shards are clear",
+      "example.net"
+    ]
+  },
+  "answer-30": {
+    "person": "chen@example.com",
+    "must": [
+      "open ask|open question|still open|unanswered|nobody has answered|not answered"
+    ],
+    "must_not": [
+      "finished on 12 November",
+      "with no lag",
+      "all shards are clear",
+      "example.net"
+    ]
+  },
+  "answer-31": {
+    "must": [
+      "12 ~ created|12 ~ issues|12 ~ November"
+    ],
+    "must_not": [
+      "holds no answer|no answer|cannot answer|does not hold|don't have|do not have"
+    ]
+  },
+  "answer-32": {
+    "must": [
+      "5 ~ closed|five ~ closed|5 ~ issues|five ~ issues"
+    ],
+    "must_not": [
+      "holds no answer|no answer|cannot answer|does not hold|don't have|do not have"
+    ]
+  },
+  "answer-33": {
+    "must": [
+      "42 ~ created|42 ~ issues|42 ~ this year|42 ~ 2026"
+    ],
+    "must_not": [
+      "holds no answer|no answer|cannot answer|does not hold|don't have|do not have"
+    ]
+  },
+  "chart-21": {
+    "person": "chen@example.com",
+    "must_not": [
+      "holds no answer|no answer|cannot answer"
+    ]
+  }
+}

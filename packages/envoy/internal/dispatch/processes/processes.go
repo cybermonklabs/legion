@@ -32,9 +32,10 @@
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
-// each in the statement that writes the process's server_processes row, and deregister and prune
-// delete each in the statement that deletes it.
+// highest version form the process reads (VersionForms, migration 20261222010750), which the
+// version pass reads before it writes a delta row (LackingVersionForms). admit writes each in the
+// statement that writes the process's server_processes row, and deregister and prune delete each
+// in the statement that deletes it.
 package processes
 
 import (
@@ -142,6 +143,7 @@ type Process struct {
 	FileStore              bool
 	KeywordSpecVectors     int
 	ExcerptsOwedByDocument bool
+	VersionForms           int
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -160,7 +162,8 @@ const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
+		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -263,7 +266,21 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
-	return collectLive(rows)
+	defer rows.Close()
+	var live []Process
+	for rows.Next() {
+		var p Process
+		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
+			&p.ExcerptsOwedByDocument, &p.VersionForms); err != nil {
+			return nil, fmt.Errorf("read the live server processes: %w", err)
+		}
+		live = append(live, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live server processes: %w", err)
+	}
+	return live, nil
 }
 
 // EveryLiveServes reports whether every live process (Live) serves commit, comparing each
@@ -284,38 +301,6 @@ func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool
 		}
 	}
 	return true, nil
-}
-
-// QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
-// round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
-// block's write is its one caller (docs' blockWriteReads).
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func QueueLive(b *pgx.Batch, live *[]Process) {
-	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
-		read, err := collectLive(rows)
-		*live = read
-		return err
-	})
-}
-
-func collectLive(rows pgx.Rows) ([]Process, error) {
-	defer rows.Close()
-	var live []Process
-	for rows.Next() {
-		var p Process
-		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument); err != nil {
-			return nil, fmt.Errorf("read the live server processes: %w", err)
-		}
-		live = append(live, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the live server processes: %w", err)
-	}
-	return live, nil
 }
 
 // LiveDashboardBuilds returns the distinct non-empty dashboard build IDs from Live, in the same
@@ -386,6 +371,24 @@ func NarrowingKeywordVersions(ctx context.Context, db store.Queryer) ([]Process,
 		}
 	}
 	return narrowing, nil
+}
+
+// LackingVersionForms returns the live processes (Live) whose version forms are below
+// VersionForms: a process with no row in server_process_version_forms, of a build that reads a
+// delta row as a file version. Each call of the version pass (versions.Pass) reads it first and
+// writes nothing where it names any. The oldest comes first.
+func LackingVersionForms(ctx context.Context, db store.Queryer) ([]Process, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	var lacking []Process
+	for _, process := range live {
+		if process.VersionForms < VersionForms {
+			lacking = append(lacking, process)
+		}
+	}
+	return lacking, nil
 }
 
 const selectExcerptsOwedByRow = `

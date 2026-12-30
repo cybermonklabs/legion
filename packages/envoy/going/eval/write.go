@@ -171,12 +171,25 @@ func (w *seedWriter) writePeopleAndProjects(ctx context.Context) error {
 			return fmt.Errorf("person %s: %w", person.Login, err)
 		}
 	}
+	creator, err := w.actorJSON(w.creator())
+	if err != nil {
+		return err
+	}
 	for _, project := range w.seed.Projects {
+		visibility := cmp.Or(project.Visibility, ProjectPublic)
 		if _, err := w.tx.Exec(ctx, `
-			insert into projects (key, name, default_assignee, next_number, created_at, last_seq)
-			values ($1, $2, $3, 1, $4, 0)
-		`, project.Key, project.Name, w.creator(), w.earliest()); err != nil {
+			insert into projects (key, name, default_assignee, next_number, created_at, last_seq, owner, visibility)
+			values ($1, $2, $3, 1, $4, 0, $5, $6)
+		`, project.Key, project.Name, w.creator(), w.earliest(), nullable(project.Owner), visibility); err != nil {
 			return fmt.Errorf("project %s: %w", project.Key, err)
+		}
+		for _, member := range project.Members {
+			if _, err := w.tx.Exec(ctx, `
+				insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+				values ($1, 'person', $2, $3::jsonb, $4)
+			`, project.Key, member, creator, w.earliest()); err != nil {
+				return fmt.Errorf("the access of %s to project %s: %w", member, project.Key, err)
+			}
 		}
 	}
 	return nil
@@ -353,8 +366,8 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 			issueKey, project = &artifact.Owner, key
 		}
 		kind := "doc"
-		if artifact.Kind == ArtifactFile {
-			kind = "file"
+		if artifact.Kind != ArtifactDocument {
+			kind = artifact.Kind
 		}
 		if _, err := w.tx.Exec(ctx, `
 			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
@@ -362,7 +375,7 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 		`, id, issueKey, project, artifact.Slug, artifact.Name, kind, creator, artifact.CreatedAt); err != nil {
 			return fmt.Errorf("%s/%s: %w", artifact.Owner, artifact.Slug, err)
 		}
-		if artifact.Kind == ArtifactFile {
+		if artifact.Kind != ArtifactDocument {
 			sum := sha256.Sum256([]byte(artifact.Body))
 			if _, err := w.tx.Exec(ctx, `
 				insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors, named, created_at)
@@ -389,10 +402,6 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err != nil {
 		return fmt.Errorf("render its markdown: %w", err)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
-	}
 	starts, err := versions.TaskRunStarts(1, rendered, nil)
 	if err != nil {
 		return fmt.Errorf("read its task run starts: %w", err)
@@ -412,14 +421,14 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 		return fmt.Errorf("its version: %w", err)
 	}
 	located := text.ExtractAt(rendered, text.Origins{})
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, offsets, located, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}
 	if err := graphstore.Caused(ctx, w.tx, blockWrite, graphstore.NoEvent); err != nil {
 		return fmt.Errorf("record what its block index stated: %w", err)
 	}
-	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, blocks); err != nil {
+	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
 	replacement, err := refs.PlanReplace(ctx, w.tx, "artifact", id, text.Refs(located), &at)
@@ -428,7 +437,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	}
 	if err := store.RunWrite(ctx, w.tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, blocks, located, text.Origins{}))
+		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, offsets, located, text.Origins{}))
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index its references: %w", err)

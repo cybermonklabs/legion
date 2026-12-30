@@ -2,6 +2,8 @@ package testnats
 
 import (
 	"bufio"
+	"bytes"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -35,6 +38,7 @@ func RespondOn(t testing.TB, conn *natsgo.Conn, subject, answer string) {
 
 type UnansweredRelay struct {
 	subject                   string
+	carries                   []byte
 	url                       string
 	listener                  net.Listener
 	rewrite                   func([]byte) ([]byte, bool)
@@ -48,16 +52,24 @@ type UnansweredRelay struct {
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
 	writes                    sync.Mutex
+	shift                     func(time.Time) time.Time
 }
 
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, subject, nil)
+	return startUnansweredRelayOn(t, target, subject, nil, nil)
+}
+
+// StartUnansweredSubjectInfoRelayOn acts only on the STREAM.INFO requests on stream that ask for subject:
+// a bucket's watch reads the same stream without a filter, at times that no test chooses.
+func StartUnansweredSubjectInfoRelayOn(t testing.TB, target, stream, subject string) *UnansweredRelay {
+	t.Helper()
+	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, fmt.Appendf(nil, `"subjects_filter":%q`, subject), nil)
 }
 
 func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, error)) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, subject, func(data []byte) ([]byte, bool) {
+	return startUnansweredRelayOn(t, target, subject, nil, func(data []byte) ([]byte, bool) {
 		out, err := rewrite(data)
 		if err != nil {
 			t.Errorf("rewrite NATS publish to %s: %v", subject, err)
@@ -67,7 +79,7 @@ func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite fu
 	})
 }
 
-func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
+func startUnansweredRelayOn(t testing.TB, target, subject string, carries []byte, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
 	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
@@ -81,6 +93,7 @@ func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([
 	relayed.Host = listener.Addr().String()
 	relay := &UnansweredRelay{
 		subject:  subject,
+		carries:  carries,
 		url:      relayed.String(),
 		listener: listener,
 		rewrite:  rewrite,
@@ -137,8 +150,8 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
 }
 
-func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
-	if subject != r.subject {
+func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
+	if subject != r.subject || !bytes.Contains(payload, r.carries) {
 		return false, "", nil
 	}
 	r.mu.Lock()
@@ -258,7 +271,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, to, release := r.send(fields[1])
+		dropped, to, release := r.send(fields[1], payload)
 		if dropped {
 			continue
 		}
@@ -317,6 +330,7 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
+			line, payload = r.shifted(line, payload)
 		}
 		if _, err := io.WriteString(client, line); err != nil {
 			return

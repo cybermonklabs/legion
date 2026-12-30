@@ -1,3 +1,27 @@
+// Package apicode is the declared list of the codes Dispatch's API refuses a request with.
+//
+// A Code is a struct with unexported fields, so no package but this one makes a code, and a string
+// literal does not convert to one: the API's error writers take a Code.
+// Each code carries the name and status it answers under /api/v2
+// and the name and status it answers under /api/v1, which TestV1CodesAreTheCodesOfC8a44f97 holds to
+// a pair c8a44f97 or a later merge on main wrote, a file of testdata/v1-codes/ lists, or
+// v1CodeExceptions names. Most codes answer alike in both versions.
+//
+// Three kinds of code belong to no API version, so InV1 and InV2 are false for each. A server code
+// is answered off the API (the sign-in routes, the dashboard, the GitHub proxy, a test hook) under
+// one name and one status whatever the version (ServerName, ServerStatus). A frame code is the name
+// of a live-socket frame, which has no status (FrameName). A relayed code is the name and status
+// another system answered and Dispatch passes on (Relayed): it is made at the call that relays it,
+// from text this package never saw, so it is not in All, and a writer judges its shape
+// (IsValidCodeShape) before it writes it.
+//
+// To add a code, declare it in a file of its own named for its name in lower case, as
+// signin_failed_code.go declares SigninFailed, with its doc comment and each condition the change
+// adds for it. All sorts the codes and the BUILD file lists no file, so the code takes no line
+// beside another's. A code /api/v1 answers lists its pair in a file of the api package's
+// testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
+// v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Two changes that each
+// add a code then share no line.
 package apicode
 
 import (
@@ -228,7 +252,7 @@ var (
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	//carry:part legion_codes.go
 
-	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
+	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept")
 )
 
 //carry:part identity_codes.go

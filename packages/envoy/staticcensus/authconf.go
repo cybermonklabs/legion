@@ -58,7 +58,7 @@ func staticUsersOf(text string) ([]staticUser, error) {
 		return nil, errors.New("nats-server's configuration parser refuses it")
 	}
 	var faults []error
-	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "http")
+	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata", "http")
 	authorization := blockOf(&faults, "authorization", top["authorization"], "users", "auth_callout", "timeout")
 	declared := objectOf(&faults, "accounts", top["accounts"])
 	accounts := map[string]map[string]any{}

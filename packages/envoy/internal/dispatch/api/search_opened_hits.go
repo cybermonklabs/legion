@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
@@ -31,20 +32,20 @@ type searchOpenedHit struct {
 func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 	search := r.PathValue("id")
 	if _, err := uuid.Parse(search); err != nil {
-		writeError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
+		core.WriteError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
 		return
 	}
-	hit, err := s.storeSearchOpenedHit(r.Context(), search, v2Body[searchOpenedHitInput](r))
+	hit, err := s.storeSearchOpenedHit(r.Context(), search, core.V2Body[searchOpenedHitInput](r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, hit)
+	core.WriteJSON(w, http.StatusCreated, hit)
 }
 
 func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
 	callerKind, callerID := searchorigin.Caller(ctx)
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return searchOpenedHit{}, err
 	}
@@ -56,18 +57,18 @@ func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input 
 		select caller_kind, caller_id, page_offset, result_kinds, result_ids
 		  from search_records where id = $1::uuid for key share`, search).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return searchOpenedHit{}, errorf(apicode.SearchRecordNotFound,
+		return searchOpenedHit{}, core.Errorf(apicode.SearchRecordNotFound,
 			"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", search)
 	}
 	if err != nil {
 		return searchOpenedHit{}, fmt.Errorf("read search record %s: %w", search, err)
 	}
 	if recordKind != callerKind || recordID != callerID {
-		return searchOpenedHit{}, errorf(apicode.SearchRecordNotYours,
+		return searchOpenedHit{}, core.Errorf(apicode.SearchRecordNotYours,
 			"search record %s is another caller's search: a hit is recorded only for the caller's own search", search)
 	}
 	if place := input.Rank - offset - 1; place < 0 || place >= len(kinds) || kinds[place] != input.Kind || ids[place] != input.ID {
-		return searchOpenedHit{}, errorf(apicode.OpenedHitNotAtRank,
+		return searchOpenedHit{}, core.Errorf(apicode.OpenedHitNotAtRank,
 			"search record %s holds no result of that kind and id at rank %d, the place in its answer's results plus its offset %d",
 			search, input.Rank, offset)
 	}

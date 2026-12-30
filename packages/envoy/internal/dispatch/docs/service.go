@@ -142,6 +142,8 @@ type Service struct {
 	settle                      time.Duration
 	resumePeriod                time.Duration
 	markWait                    time.Duration
+	writerWait                  time.Duration
+	writerGrace                 time.Duration
 	unrecordedMarkTTL           time.Duration
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
@@ -152,6 +154,7 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
+	formsDutyIdle               time.Duration
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
@@ -210,6 +213,7 @@ type Service struct {
 	beforeRefusedAppendClose    func(room string)
 	beforeParkedAppend          func(room string)
 	awaitingParkedAppends       func()
+	whileComputing              func()
 	afterWakeFoundNoRecord      func(room string)
 	beforeWakeRecords           func(room string)
 	settlementWoke              func(room string)
@@ -305,6 +309,7 @@ type artifactOwner struct {
 	Retired  bool
 	Primary  bool
 	Removed  bool
+	lock     store.OwnerLock
 }
 
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
@@ -322,15 +327,16 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 		}
 	}
 	open := true
+	var err error
 	if owner.IssueKey == nil {
-		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
+		if owner.lock, err = store.HoldOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
 			select exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null),
 				exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 			from artifacts a where a.id = $1 and a.issue_key is null
 		`, []any{artifactID}, &owner.Removed, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
-	} else if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
+	} else if owner.lock, err = store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
 		select closed_at is null,
 			not exists (select 1 from artifacts a where a.id = $2
 				and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)),
@@ -375,14 +381,16 @@ func (s *Service) prepareSuppressedPersistence(room string) *suppressSlot {
 func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mutate func(*crdt.Doc) error) ([][]byte, error) {
 	var updates [][]byte
 	var mutationErr error
-	err := s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		unsubscribe := doc.OnUpdate(func(update []byte, updateOrigin any) {
-			if updateOrigin == origin {
-				updates = append(updates, append([]byte(nil), update...))
-			}
+	err := s.whileRoomLoads(ctx, room, func() error {
+		return s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			unsubscribe := doc.OnUpdate(func(update []byte, updateOrigin any) {
+				if updateOrigin == origin {
+					updates = append(updates, append([]byte(nil), update...))
+				}
+			})
+			defer unsubscribe()
+			mutationErr = mutate(doc)
 		})
-		defer unsubscribe()
-		mutationErr = mutate(doc)
 	})
 	if mutationErr != nil {
 		return updates, mutationErr
@@ -396,6 +404,9 @@ func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mu
 var errRoomReplaced = errors.New("document room was replaced")
 
 func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if want != nil && s.srv.GetDoc(room) != want {
+		return nil, nil, errRoomReplaced
+	}
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &identityClosureOrigin{slot: slot}
 	updates, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
@@ -621,6 +632,8 @@ func New(deps Deps) *Service {
 		settle:            settle,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
+		writerWait:        coldReadTimeout + publishedLossTimeout,
+		writerGrace:       store.IdleTransactionTimeout / 3,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
@@ -1223,21 +1236,21 @@ func (s *Service) retrySettle(room string, generation uint64, err error) {
 }
 
 func (s *Service) retrySettleLocked(room string, state *roomState, generation uint64, err error) {
-	counted := state.roomGeneration == generation
-	fails := counted && state.settleFailures+1 >= maxSettleFailures
-	switch {
-	case errors.Is(err, errRoomReplaced):
+	replaced := errors.Is(err, errRoomReplaced)
+	if replaced {
 		s.log().Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
-	default:
+	} else {
 		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
-	if !counted {
+	if state.roomGeneration != generation {
 		return
 	}
-	state.settleFailures++
-	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
-		return
+	if !replaced {
+		state.settleFailures++
+		if state.settleFailures >= maxSettleFailures {
+			s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+			return
+		}
 	}
 	s.scheduleSettleLocked(room, state)
 }
@@ -1641,22 +1654,6 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	return nil
 }
 
-func referenceSource(event model.Event, artifactID string) (string, string, bool) {
-	switch event.Type {
-	case "artifact.version":
-		return "artifact", artifactID, true
-	case "ask.opened":
-		if opened, ok := event.Payload.(model.AskEventPayload); ok {
-			return "ask", opened.Ask.ID, true
-		}
-	case "ask.edited":
-		if edit, ok := event.Payload.(model.AskEditEventPayload); ok {
-			return "ask", edit.Ask.ID, true
-		}
-	}
-	return "", "", false
-}
-
 func (s *Service) ScheduleSettlement(artifactID string) {
 	s.scheduleSettle(artifactID)
 }
@@ -1747,8 +1744,8 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	carried := state.recordStampedAskBlocks(renamed)
 	s.unlockState(artifactID, state)
 	abandon := func(err error) BlockIDBackfill {
-		s.discardSuppressedPersistence(artifactID, slot)
 		s.failRoom(artifactID, err)
+		s.discardSuppressedPersistence(artifactID, slot)
 		if errors.Is(err, ErrDocumentDeleted) {
 			report.Stamped, report.Skipped = 0, "document deleted"
 			return report
@@ -1857,6 +1854,10 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 	}
 }
 
+// deletedRoomCloseTimeout is the longest that the close of a deleted document's room waits for the room to be free. A close
+// that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
+const deletedRoomCloseTimeout = time.Minute
+
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
 		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
@@ -1885,10 +1886,16 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		return err
 	case !owner.Removed && !owner.Retired:
 		return nil
-	case owner.Removed:
+	}
+	if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
+		return err
+	}
+	if owner.Removed {
 		s.closeDeletedRoomSockets(artifactID)
 	}
-	return s.Evict(ctx, artifactID)
+	return store.Within(ctx, s.log(), deletedRoomCloseTimeout, "a deleted document's room to be free", func(ctx context.Context) error {
+		return s.Evict(ctx, artifactID)
+	})
 }
 
 func (s *Service) residentLoadedRooms() []string {
@@ -2304,9 +2311,9 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	done := state.failedDone
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
-	s.purgeSuppressedPersistence(room)
 	failed := s.liveInstance(room)
 	failed.failDelivery(cause)
+	s.purgeSuppressedPersistence(room)
 	state.shadow = nil
 	tracked := s.admit(&s.evictions)
 	go func() {

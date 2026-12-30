@@ -351,3 +351,19 @@ test("an answer waiting on the model service says until when, and its next text 
   draw(withFrame(waiting, text("Here")));
   expect(screen.queryByTestId("going-answer-wait")).toBeNull();
 });
+
+test("a table between two paragraphs of the answer draws as a table in the bar's card", () => {
+  draw(
+    answerOf([
+      text(
+        "Three are open in Core, and two of them wait for a reviewer.\n\n" +
+          "| Issue | State | Priority |\n| --- | --- | --- |\n| CORE-1 | In review | P1 |\n\n" +
+          "CORE-1 is the oldest of the three."
+      ),
+      end(0),
+    ])
+  );
+  expect(screen.getAllByRole("table").length).toBe(1);
+  expect(screen.getAllByRole("row").length).toBe(2);
+  expect(screen.getAllByRole("paragraph").length).toBeGreaterThanOrEqual(2);
+});

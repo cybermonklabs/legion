@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,18 +20,18 @@ import (
 const referencesClosureBound = 2 * time.Second
 
 func (s *server) referencesClosureAllowance() time.Duration {
-	return cmp.Or(s.referencesBound, referencesClosureBound)
+	return cmp.Or(s.ReferencesBound, referencesClosureBound)
 }
 
 func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	bound := s.referencesClosureAllowance()
-	started := s.clock().Now()
-	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
+	started := s.Clock().Now()
+	ctx, cancel := s.Clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
 	var references refs.References
-	err := s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
+	err := s.InSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
+		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound}, who, issueKey, s.Deps.Origins)
 		return err
 	})
 	return references, err
@@ -39,23 +40,7 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"
 
 func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
-	return s.inSettingsRead(ctx, tag+"set local jit = off", read)
-}
-
-func (s *server) inSettingsRead(ctx context.Context, settings string, read func(tx pgx.Tx) error) error {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		rollback, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancelRollback()
-		_ = tx.Rollback(rollback)
-	}()
-	if _, err := tx.Exec(ctx, settings); err != nil {
-		return err
-	}
-	return read(tx)
+	return s.InSettingsRead(ctx, tag+"set local jit = off", read)
 }
 
 type closureBudget struct {
@@ -74,7 +59,7 @@ func (b closureBudget) Query(ctx context.Context, sql string, args ...any) (pgx.
 
 func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := b.spend(ctx); err != nil {
-		return refusedRow{err: err}
+		return core.RefusedRow{Err: err}
 	}
 	return b.tx.QueryRow(ctx, sql, args...)
 }
@@ -82,10 +67,6 @@ func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pg
 func (b closureBudget) spend(ctx context.Context) error {
 	return setStatementBudget(ctx, b.tx, b.bound-b.clock.Now().Sub(b.started))
 }
-
-type refusedRow struct{ err error }
-
-func (r refusedRow) Scan(...any) error { return r.err }
 
 var errClosureBudgetSpent = errors.New("the reference closure's budget has less than 1ms left")
 

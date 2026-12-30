@@ -98,7 +98,7 @@ export const issueFieldWrites = ({
           .describe(
             `Initial spec in Markdown. ${SPEC_WRITING_POINTER} ` +
               "Use a fresh read-only reader when the spec is large or you cannot check a change alone. Legion architects use the readers their role names. " +
-              "On INVALID_ASK_BLOCK, give one or more question paragraphs followed by at most one bulleted list of options. " +
+              "On INVALID_ASK_BLOCK, follow the message: an ask block holds one or more question paragraphs, then at most one bulleted list of options. " +
               CHECK_WRITE_RULES +
               PLAN_TASK_WRITE_RULES
           )
@@ -187,8 +187,8 @@ export const issueFieldWrites = ({
         "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
         "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
         "STATUS_WRITE_NOT_PERMITTED, and a " +
-        "person or the controller can make it. The managing architect has two exceptions: in a project the " +
-        "parent-status rule does not list, it can move its child in todo or in flight to backlog; and it can " +
+        "person or the controller can make it. The managing architect has two exceptions: it can move its " +
+        "child in flight to backlog, but not one waiting in todo; and it can " +
         "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",

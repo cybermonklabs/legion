@@ -20,6 +20,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -30,7 +31,7 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
+import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -1059,6 +1060,123 @@ test("the press that ends a title edit reaches the control under it @phone", asy
     }
   });
 });
+
+async function expectThePagesColours(
+  button: Locator,
+  colorScheme: "light" | "dark"
+): Promise<void> {
+  await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
+    "data-palette",
+    "page"
+  );
+  const { drawn, page: own } = await button.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.cssText =
+      "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+    document.body.append(probe);
+    const look = (one: Element) => {
+      const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
+      return { backgroundColor, borderTopColor, color };
+    };
+    const looks = { drawn: look(element), page: look(probe) };
+    probe.remove();
+    return looks;
+  });
+  expect(drawn, `a button without the page's colours in ${colorScheme}`).toEqual(own);
+}
+
+test("on a phone Open navigation is the shared small button, in the page's colours and the size of the button beside it", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await page.setViewportSize(IPHONE_13);
+    const button = issueHeader(page).getByRole("button", { exact: true, name: "Open navigation" });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await expectThePagesColours(button, colorScheme);
+    }
+    const actions = issueHeader(page).getByRole("button", {
+      exact: true,
+      name: CONTROL_LABELS.issue_actions,
+    });
+    const box = async (drawn: Locator) => {
+      const read = await drawn.boundingBox();
+      if (read === null) throw new Error("the header's button is not drawn");
+      return { height: read.height, width: read.width };
+    };
+    expect(await box(button), "Open navigation is not the size of the button beside it").toEqual(
+      await box(actions)
+    );
+    expect(await box(button.locator("svg")), "its icon is not as high as small words").toEqual({
+      height: 12,
+      width: 12,
+    });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+    await expect(navigation).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(navigation).toBeHidden();
+    await expect(button, "the focus did not come back to Open navigation").toBeFocused();
+  });
+});
+
+test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await openDetails(page);
+      for (const button of [
+        issueHeader(page).getByTestId("issue-details-control"),
+        filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
+        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
+      ]) {
+        await expectThePagesColours(button, colorScheme);
+      }
+    }
+  });
+});
+
+for (const font of [16, 24]) {
+  test(`a press at a side edge of the title's open editor moves the caret to that end of the line, with the browser's font at ${font} px`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedHeader, async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await setDefaultFont(page, font);
+      const heading = issueHeader(page).getByRole("heading", { level: 1 });
+      const title = await heading.innerText();
+      const frame = await heading.boundingBox();
+      const key = await identityBand(page)
+        .getByText(HEADER_PROJECT, { exact: true })
+        .first()
+        .boundingBox();
+      if (frame === null || key === null) throw new Error("the header is not drawn");
+      expect(frame.x + 1 + font / 4, "the title does not start below its key").toBeCloseTo(key.x);
+      const middle = frame.y + frame.height / 2;
+
+      await editTitleButton(page).click();
+      const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+      await expect(editor).toBeFocused();
+      const caret = () => editor.evaluate((box: HTMLTextAreaElement) => box.selectionStart);
+      await page.keyboard.press("Home");
+      await expect.poll(caret).toBe(0);
+      await page.mouse.click(frame.x + frame.width - 1.5, middle);
+      await expect(editor, "a press at the right edge closed the editor").toBeFocused();
+      await expect.poll(caret, "the press at the right edge left the caret").toBe(title.length);
+      await page.mouse.click(frame.x + 1.5, middle);
+      await expect(editor, "a press at the left edge closed the editor").toBeFocused();
+      await expect.poll(caret, "the press at the left edge left the caret").toBe(0);
+    });
+  });
+}
 
 // SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
 // If this test fails because it is brittle, delete it.

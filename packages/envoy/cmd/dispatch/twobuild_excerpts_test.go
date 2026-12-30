@@ -36,7 +36,7 @@ const (
 	decisionsRefsFormsLease       = "refs-forms-decisions"
 	legacyRefsFormsLease          = "refs-forms"
 
-	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
+	excerptLeaseRan = "dispatch duty: leased pass ran"
 
 	excerptItemsOverBlockBound = 2_000
 
@@ -1415,8 +1415,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
 	startExcerptPair(t, prev, curr)
-	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
-	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
+	curr.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1777,11 +1777,11 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 
 	var v7MDShared, v7MDTwin string
 	if err := builds.database.Pool.QueryRow(ctx,
-		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 7`, rollDoc.ID).Scan(&v7MDShared); err != nil {
+		`select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = 7`, rollDoc.ID).Scan(&v7MDShared); err != nil {
 		t.Fatalf("read stored v7 markdown on shared database: %v", err)
 	}
 	if err := twin.database.Pool.QueryRow(ctx,
-		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 7`, twinDoc.ID).Scan(&v7MDTwin); err != nil {
+		`select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = 7`, twinDoc.ID).Scan(&v7MDTwin); err != nil {
 		t.Fatalf("read stored v7 markdown on twin database: %v", err)
 	}
 	releaseShared = holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
@@ -1828,11 +1828,11 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
 	writeBackoffOneHour(t, "shared ready document", builds.database, readyDoc.ID, 4)
 	prev = builds.startPrevious(t, referenceEnv())
-	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	curr = builds.startCurrent(t, referenceEnv())
-	curr.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	curr.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	waitTwoBuildHealthy(t, twin.process)
-	twin.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	twin.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 
 	gotOwed := owedMentionKeysByRefKey(t, "shared database after restart", builds.database)
 	var wantOwed []string
@@ -2077,7 +2077,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		uploadExcerptDoc(t, s.side.process, holderKey, docName, v2MD)
 		var v2Stored string
 		if err := s.side.database.Pool.QueryRow(ctx,
-			`select markdown from artifact_versions where artifact_id = $1::uuid and number = 2`, s.docID).Scan(&v2Stored); err != nil {
+			`select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = 2`, s.docID).Scan(&v2Stored); err != nil {
 			t.Fatalf("%s: read stored version 2 markdown of %s: %v", s.side.name, docName, err)
 		}
 		uploadExcerptDoc(t, s.side.process, holderKey, docName, v2Stored)
@@ -2122,7 +2122,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	writeBackoffOneHour(t, "shared database", builds.database, doc.ID, owedVersion)
 	releaseSharedExcerpts()
 	prev := builds.startPrevious(t, referenceIndexWakeEnv())
-	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
 		database:    builds.database,

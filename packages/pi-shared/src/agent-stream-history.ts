@@ -8,6 +8,7 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamPart,
   compareAgentStreamHistoryPosition,
+  type TranscriptSources,
 } from "@legion/contracts";
 
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
@@ -16,6 +17,7 @@ export interface AgentStreamHistoryRead<M, Body = M> {
   readonly messages: readonly M[];
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
   readonly positionOf?: (message: M) => { readonly at: number } | undefined;
+  readonly transcriptSources?: () => TranscriptSources;
   readonly withMessageBodies: <T>(
     use: (materialize: MaterializeHistoryMessage<M, Body>) => Promise<T>
   ) => Promise<T | undefined>;
@@ -190,19 +192,29 @@ function signHistory(secret: Uint8Array, body: string): string {
   return createHmac("sha256", secret).update(body).digest("base64url");
 }
 
-export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | undefined): string {
-  const body = entry === undefined ? "tail" : `${entry.at}:${historyTie(entry)}`;
+export function signedCursor(secret: Uint8Array, body: string): string {
   return `${body}.${signHistory(secret, body)}`;
 }
 
-export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+export function signedCursorBody(secret: Uint8Array, before: string): string | undefined {
   if (before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES) return undefined;
   const end = before.lastIndexOf(".");
   if (end === -1) return undefined;
   const body = before.slice(0, end);
   const expected = Buffer.from(signHistory(secret, body));
   const received = Buffer.from(before.slice(end + 1));
-  if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
+  return expected.length === received.length && timingSafeEqual(expected, received)
+    ? body
+    : undefined;
+}
+
+export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | undefined): string {
+  return signedCursor(secret, entry === undefined ? "tail" : `${entry.at}:${historyTie(entry)}`);
+}
+
+export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+  const body = signedCursorBody(secret, before);
+  if (body === undefined) return undefined;
   if (body === "tail") return body;
   const separator = body.indexOf(":");
   return { at: Number(body.slice(0, separator)), tie: body.slice(separator + 1) };
@@ -346,6 +358,9 @@ export class TranscriptRows {
   readonly #rows: TranscriptRow[] = [];
   readonly #bySlot = new Map<string, TranscriptRow>();
   #unsorted = false;
+  readonly #added: TranscriptRow[] = [];
+  readonly #byTie = new Map<string, TranscriptRow>();
+  #tied = 0;
 
   add(key: string, at: number, position: number): void {
     const held = this.#bySlot.get(key);
@@ -358,6 +373,7 @@ export class TranscriptRows {
     if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
     this.#rows.push(row);
     this.#bySlot.set(key, row);
+    this.#added.push(row);
   }
 
   move(key: string, at: number): void {
@@ -370,6 +386,18 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
     row.at = at;
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
+  }
+
+  tieNext(): boolean {
+    const row = this.#added[this.#tied];
+    if (row === undefined) return false;
+    this.#byTie.set(historyTie(row), row);
+    this.#tied += 1;
+    return true;
+  }
+
+  positionOfTie(tie: string): number | undefined {
+    return this.#byTie.get(tie)?.position;
   }
 
   page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {

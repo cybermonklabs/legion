@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { FRAME_WAIT_MS } from "../web/src/components/after-components";
 
 import {
   createAsk,
@@ -27,6 +28,7 @@ import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
+import { focusThePage } from "./issue-page-g";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -826,6 +828,43 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await expect(more).toBeFocused();
 });
 
+// SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
+test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "QUEUE", name: "Queued removal" });
+  const issue = await createIssue({ project: "QUEUE", title: "An action a message takes away" });
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const upload = page.getByRole("button", { exact: true, name: "Upload" });
+  await expect(upload).toBeEnabled();
+  await upload.evaluate((button, frameWait) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => button.remove();
+    let clicked = false;
+    const queueInThePressFrame = () => {
+      const pressedAt = performance.now();
+      clicked = false;
+      requestAnimationFrame(() => {
+        if (clicked && performance.now() - pressedAt < frameWait) port2.postMessage(null);
+      });
+    };
+    const noteClick = (event: Event) => {
+      if (event.target instanceof HTMLInputElement) event.preventDefault();
+      clicked = true;
+    };
+    window.addEventListener("keydown", queueInThePressFrame, true);
+    window.addEventListener("click", noteClick, true);
+  }, FRAME_WAIT_MS);
+
+  await expect(async () => {
+    await upload.focus();
+    await page.keyboard.press("Enter");
+    await expect(upload).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
+  await expect(page.getByRole("button", { exact: true, name: "New document" })).toBeFocused();
+});
+
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({
   page,
 }) => {
@@ -849,6 +888,45 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
       true
     );
   }
+});
+
+test("from an open document, the Artifacts tab goes back to the list when it is pressed, chosen with Enter or called by its keys", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", title: "Back to the list" });
+  await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nThe audit's words.\n",
+    name: "audit.md",
+  });
+  const list = `/issues/${issue.key}/artifacts`;
+  const row = page.getByTestId("artifact-audit-md");
+  const artifacts = page.getByRole("tab", { name: /^Artifacts\b/ });
+  const openTheDocument = async () => {
+    await row.getByRole("link").first().click();
+    await expect(page).toHaveURL(`${list}/audit-md`);
+    await expect(documentEditor(page)).toContainText("The audit's words.");
+    await expect(artifacts).toHaveAttribute("aria-selected", "true");
+  };
+
+  await page.goto(list);
+  await openTheDocument();
+  await artifacts.click();
+  await expect(page).toHaveURL(list);
+  await expect(row).toBeVisible();
+
+  await openTheDocument();
+  await artifacts.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(list);
+  await expect(row).toBeVisible();
+
+  await openTheDocument();
+  await focusThePage(page);
+  await page.keyboard.press("t");
+  await page.keyboard.press("a");
+  await expect(page).toHaveURL(list);
+  await expect(row).toBeVisible();
 });
 
 test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({

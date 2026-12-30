@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -1053,7 +1054,8 @@ type Config struct {
 	// or blank, no project is private.
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
-	// pending request expires undecided. Unset, the broker sends nothing. Needs
+	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
@@ -1062,6 +1064,20 @@ type Config struct {
 	// admits every caller's platform token, so no bearer is shared. Required with
 	// BROKER_ENVOY_URL, and read only then.
 	EnvoyAccountTokenFile string
+	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
+	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
+	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
+	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
+	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
+	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	EnvoyWakeOnLane bool
+	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
+	// the hub's audience (BROKER_NATS_K8S_AUDIENCE), read afresh at each login, with which it
+	// connects to BROKER_NATS_URLS as the user service to publish on the lane that
+	// BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is cleared, so the
+	// notices first published on the lane are sent again there. Needs BROKER_NATS_URLS.
+	EnvoyWakeTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
@@ -1095,10 +1111,14 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
+	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
+	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
+	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
@@ -1222,11 +1242,11 @@ type Config struct {
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
-	// paths.
+	// paths and for their lists of projects.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
-	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
-	// connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
+	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
+	// the key of the connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
 	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
 	// The broker starts also while this database is away. Until the broker has read it once, the hub
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
@@ -1456,7 +1476,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
-	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
+	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only the dedicated test broker takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
 }
 
 var ignoredVars = []struct{ name, reason string }{
@@ -3012,6 +3032,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
@@ -3308,6 +3329,18 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
+	}
+	if cfg.EnvoyWakeTokenFile != "" && !cfg.NATS.Enabled() {
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+	}
+	switch lane := strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_LANE")); {
+	case lane == "":
+	case lane != string(native.LaneMessageIDBrokerWake):
+		return Config{}, fmt.Errorf("BROKER_ENVOY_WAKE_LANE must be %s, or unset for wakes through the listener", native.LaneMessageIDBrokerWake)
+	case cfg.EnvoyWakeTokenFile == "":
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_LANE needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+	default:
+		cfg.EnvoyWakeOnLane = true
 	}
 	if cfg.ActorPilot != nil {
 		for _, service := range cfg.NATS.Services {

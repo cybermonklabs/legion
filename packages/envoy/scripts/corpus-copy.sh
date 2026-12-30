@@ -13,16 +13,13 @@ usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 table_list="$here/corpus-copy-tables.txt"
-[[ -f $table_list && -r $table_list ]] && mapfile -t lines < "$table_list" &&
-  ((${#lines[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
-tables=() data_tables=()
+[[ -f $table_list && -r $table_list ]] && mapfile -t tables < "$table_list" &&
+  ((${#tables[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
+data_tables=()
 declare -A listed=()
-for line in "${lines[@]}"; do
-  [[ $line =~ ^([a-z_]+)( optional)?$ ]] || fail 'invalid line in corpus-copy-tables.txt'
-  table=${BASH_REMATCH[1]} kind=required
-  [[ -z ${BASH_REMATCH[2]} ]] || kind=optional
-  tables+=("$table")
-  listed["$table"]=$kind
+for table in "${tables[@]}"; do
+  [[ $table =~ ^[a-z_]+$ ]] || fail 'invalid line in corpus-copy-tables.txt'
+  listed["$table"]=1
 done
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
@@ -61,7 +58,7 @@ done
 port=$((10#$port))
 night_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 [[ -z $night || $night =~ $night_pattern ]] || usage_error 'expected --night YYYY-MM-DD'
-[[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]:-} == required ) ]] || usage_error 'unknown or optional --omit-table'
+[[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]+yes} ) ]] || usage_error 'unknown --omit-table'
 [[ -d $migrations_dir ]] || usage_error '--migrations-dir is not a directory'
 command -v "$migrate" >/dev/null || usage_error '--dispatch-migrate is not executable'
 if [[ $source_path == gs://* ]]; then
@@ -192,7 +189,7 @@ missing_files() {
   local table
   missing=()
   for table in "${tables[@]}"; do
-    [[ ${listed[$table]} == optional || ${objects[$1/$table]+yes} ]] || missing+=("$table")
+    [[ ${objects[$1/$table]+yes} ]] || missing+=("$table")
   done
 }
 choose_files() {
@@ -240,7 +237,6 @@ choose_files() {
     fi
   done
   for table in "${tables[@]}"; do
-    [[ ${objects[$chosen/$table]+yes} ]] || continue
     [[ $table == schema_migrations ]] || data_tables+=("$table")
     item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then
@@ -272,7 +268,6 @@ filter_dump() {
       exit 1
     }
     copying {
-      # pg_dump escapes CR and cannot store NUL. Keep the COPY boundary identical for awk and psql.
       if (index($0, "\r") || index($0, nul)) refuse("unexpected byte in COPY data")
       if ($0 == "\\.") copying = 0
       else if (mode == "versions") {
@@ -378,7 +373,6 @@ FROM corpus_restore.keys ORDER BY child::text, name;
 SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', child, name) FROM corpus_restore.keys
 \gexec
 
--- Indexes owned by an identity constraint (primary, UNIQUE or EXCLUDE) are not secondary.
 CREATE TABLE corpus_restore.indexes AS
   SELECT i.indexrelid::regclass AS idx, pg_get_indexdef(i.indexrelid) AS definition
   FROM pg_index i JOIN corpus_restore.tables t ON t.rel = i.indrelid
@@ -386,7 +380,6 @@ CREATE TABLE corpus_restore.indexes AS
 SELECT format('DROP INDEX %s', idx) FROM corpus_restore.indexes
 \gexec
 
--- Follow the remaining inbound keys, exactly as TRUNCATE CASCADE does after the drop.
 WITH RECURSIVE reached(rel) AS (
   SELECT rel::oid FROM corpus_restore.tables
   UNION
@@ -414,6 +407,80 @@ load_rows() {
     fi
   done
   rm -f -- "$pg_data/corpus-copy-psql.log"
+}
+
+restore_version_texts() {
+  psql_copy >> "$report" <<'SQL'
+BEGIN;
+CREATE TEMP TABLE corpus_copy_version_reads ON COMMIT DROP AS
+WITH newest AS (
+  SELECT artifact_id, max(number) AS number FROM public.artifact_versions
+  WHERE markdown IS NOT NULL GROUP BY artifact_id
+), repaired AS (
+  UPDATE public.artifact_version_forms f SET delta_base = newest.number
+    FROM public.artifact_versions v JOIN newest USING (artifact_id)
+   WHERE v.id = f.version_id AND v.markdown IS NULL AND f.delta_base > newest.number
+  RETURNING v.artifact_id
+)
+SELECT artifact_id FROM repaired
+UNION
+SELECT v.artifact_id
+FROM public.artifact_versions v
+JOIN public.artifact_version_forms f ON f.version_id = v.id
+WHERE v.markdown IS NOT NULL AND f.text_form = 2;
+DO $$
+DECLARE
+  unreadable record;
+BEGIN
+  WITH RECURSIVE metadata AS MATERIALIZED (
+    SELECT v.artifact_id, v.number, v.markdown IS NOT NULL AS whole, f.text_form, f.delta_base
+    FROM public.artifact_versions v
+    LEFT JOIN public.artifact_version_forms f ON f.version_id = v.id
+  ), reached (artifact_id, number, hops) AS (
+    SELECT artifact_id, number, 0 FROM metadata WHERE whole
+    UNION ALL
+    SELECT d.artifact_id, d.number, r.hops + 1
+    FROM reached r
+    JOIN metadata d ON d.artifact_id = r.artifact_id AND d.delta_base = r.number
+    WHERE NOT d.whole AND d.text_form = 2 AND d.number < r.number AND r.hops < 15
+  )
+  SELECT d.artifact_id, d.number INTO unreadable
+  FROM metadata d
+  WHERE NOT d.whole AND d.text_form = 2
+    AND NOT EXISTS (
+      SELECT FROM reached r WHERE r.artifact_id = d.artifact_id AND r.number = d.number
+    )
+  ORDER BY d.artifact_id, d.number LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'cannot read document % version %: SQLSTATE XX001: delta chain does not reach a copied whole version within 15 increasing steps',
+      unreadable.artifact_id, unreadable.number USING ERRCODE = 'XX001';
+  END IF;
+END $$;
+DO $$
+DECLARE
+  checked record;
+BEGIN
+  FOR checked IN
+    SELECT v.artifact_id, v.number FROM public.artifact_versions v
+    JOIN corpus_copy_version_reads s USING (artifact_id)
+    LEFT JOIN public.artifact_version_forms f ON f.version_id = v.id
+    WHERE v.markdown IS NOT NULL OR f.text_form = 2
+    ORDER BY v.artifact_id, v.number
+  LOOP
+    IF public.artifact_version_text(checked.artifact_id, checked.number) IS NULL THEN
+      RAISE EXCEPTION 'document version reads no text' USING ERRCODE = 'XX001';
+    END IF;
+  END LOOP;
+EXCEPTION WHEN OTHERS THEN
+  RAISE EXCEPTION 'cannot read document % version %: %', checked.artifact_id, checked.number,
+    CASE WHEN SQLSTATE = 'XX001' THEN 'SQLSTATE XX001: ' || SQLERRM ELSE 'SQLSTATE ' || SQLSTATE END
+    USING ERRCODE = SQLSTATE;
+END $$;
+SELECT jsonb_build_object('kind', 'ignored', 'name', 'artifact_version_forms', 'rows', count(*))
+FROM public.artifact_version_forms f
+WHERE NOT EXISTS (SELECT FROM public.artifact_versions v WHERE v.id = f.version_id);
+COMMIT;
+SQL
 }
 
 reset_sequences() {
@@ -592,6 +659,7 @@ run_stage read_versions read_versions
 run_stage migrate apply_migrations
 run_stage prepare prepare_tables
 run_stage load load_rows
+run_stage version_texts restore_version_texts
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
 run_stage labels refuse_unlabelled_vectors

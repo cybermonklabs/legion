@@ -35,8 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -45,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -144,7 +144,7 @@ func iapBoot(t *testing.T, keys *oidctest.Issuer, overrides map[string]string) b
 		t.Fatalf("resolve an IAP boot: %v", err)
 	}
 	boot.IAPKeySetURL = keys.URL() + "/keys"
-	boot.OIDCGiveUp = clock.DeadlineAt(testwait.GiveUpAt(t))
+	giveUpOIDCAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	return boot
 }
 
@@ -598,7 +598,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
 	embedErr := embedProblems.first()
 	chatProblems := settingProblems{firstOnly: true}
-	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
+	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), &chatProblems)
 	chatErr := chatProblems.first()
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
@@ -919,7 +919,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &envoybustest.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -952,9 +952,9 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 		{"missing", newStreamPresence(streamMissing, nil), `["ENVOY_NOTIFICATIONS"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var client *bus.Client
+			var client *envoybustest.Client
 			if row.presence != nil {
-				client = &bus.Client{}
+				client = &envoybustest.Client{}
 			}
 			for _, db := range []struct {
 				store  *store.Store
@@ -1170,7 +1170,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 		t.Fatalf("decode health response: %v", err)
 	}
 	want := map[string]any{
-		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
+		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
 	}
 	for field, value := range want {
@@ -1316,7 +1316,7 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	type process struct {
 		outbox  *outbox.Outbox
@@ -1325,7 +1325,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bus.Connect([]string{url})
+		client, err := envoybustest.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
@@ -1780,6 +1780,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
@@ -1882,8 +1883,8 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Asks: 2, Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"asks": 2, "comments": 3, "skipped": 1})
+	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
+	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
@@ -2777,10 +2778,10 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 	}
 }
 
-const (
-	keywordFillTookLine     = `msg="dispatch: the keyword fill took its hold; this process fills the keyword table"`
-	keywordFillStandbyLine  = `msg="dispatch: another process holds the keyword fill's hold; standing by"`
-	keywordFillDeferredLine = `msg="dispatch: the keyword fill is deferred; this process fills no keyword table" setting=DISPATCH_SEARCH_FILL value=off`
+var (
+	keywordFillTookLine     = logLine("dispatch: the keyword fill took its hold; this process fills the keyword table")
+	keywordFillStandbyLine  = logLine("dispatch: another process holds the keyword fill's hold; standing by")
+	keywordFillDeferredLine = logLine("dispatch: the keyword fill is deferred; this process fills no keyword table", "setting", "DISPATCH_SEARCH_FILL", "value", "off")
 )
 
 const quickProcessHeartbeat = time.Second
@@ -2800,19 +2801,21 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
 	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
-		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
+	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, logLineStarting("dispatch embedqueue: search coverage ")} {
+		if process.loggedLine(line) {
+			t.Fatalf("the refused process logged %s; want a keyword fill, a BM25 counts fill and a search coverage report that never started:\n%s", line, process.Output.String())
 		}
+	}
+	var rounds int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from duty_passes where starts_with(lease, $1)`, embedqueue.ReportLease).Scan(&rounds); err != nil || rounds != 0 {
+		t.Fatalf("duty_passes holds %d rounds of the search coverage report that the refused process took (%v), want none", rounds, err)
 	}
 }
 
-const (
-	outboxHoldName     = "dispatch-outbox"
-	outboxHoldTookLine = `msg="dispatch outbox: took the publisher hold"`
-)
+const outboxHoldName = "dispatch-outbox"
 
-// The outbox takes no publisher hold before the registry admits its process.
+var outboxHoldTookLine = logLine("dispatch outbox: took the publisher hold")
+
 func TestAProcessTheRegistryRefusesTakesNoPublisherHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2828,7 +2831,7 @@ func TestAProcessTheRegistryRefusesTakesNoPublisherHold(t *testing.T) {
 	admitted := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{})
 	admitted.waitHealthy(t)
 	awaitRegistryAdmission(t, database, admitted)
-	admitted.waitForLog(t, 30*time.Second, outboxHoldTookLine)
+	admitted.waitForLoggedLine(t, 30*time.Second, outboxHoldTookLine)
 	if holds := outboxHoldRows(t, database); holds != 1 {
 		t.Fatalf("the admitted process logged that it took the publisher hold, and duty_holds holds %d rows of %s; want 1:\n%s", holds, outboxHoldName, admitted.Output.String())
 	}
@@ -2848,7 +2851,7 @@ func startProcessTheRegistryRefuses(t *testing.T, database *store.Store) (*dispa
 		SigningKey: "a-key-the-peer-does-not-share",
 		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
 	})
-	process.waitForLog(t, 30*time.Second, registryRefusalLine)
+	process.waitForLoggedLine(t, 30*time.Second, registryRefusalLine)
 	return process, peer
 }
 
@@ -2868,12 +2871,12 @@ func awaitTheRefusedProcessGivesUp(t *testing.T, process *dispatchProcess, durin
 		}
 		return readWith(since, process.Output), exited
 	})
-	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
-	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
+	gaveUpLine := logLine("dispatch: register this server process").holding("error", "signing key set does not match a live server process")
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(gaveUpLine) {
 		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
 	}
-	gaveUpAt := process.loggedAt(t, gaveUpLine...)
-	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
+	gaveUpAt := process.loggedLineAt(t, gaveUpLine)
+	if waited := gaveUpAt.Sub(process.loggedLineAt(t, registryRefusalLine)); waited < liveWindow {
 		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",
 			waited.Round(time.Millisecond), wait, liveWindow, process.Output.String())
 	}
@@ -2881,7 +2884,7 @@ func awaitTheRefusedProcessGivesUp(t *testing.T, process *dispatchProcess, durin
 
 func requireNoOutboxHold(t *testing.T, database *store.Store, process *dispatchProcess, when string) {
 	t.Helper()
-	if holds, logged := outboxHoldRows(t, database), process.logged(outboxHoldTookLine); holds != 0 || logged {
+	if holds, logged := outboxHoldRows(t, database), process.loggedLine(outboxHoldTookLine); holds != 0 || logged {
 		t.Fatalf("%s, duty_holds holds %d rows of %s and the process logged that it took the hold: %v; want neither:\n%s",
 			when, holds, outboxHoldName, logged, process.Output.String())
 	}
@@ -2917,7 +2920,7 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	return writes
 }
 
-const bm25CountsFillBeganLine = `msg="dispatch: BM25 count fill began"`
+var bm25CountsFillBeganLine = logLine("dispatch: BM25 count fill began")
 
 const bm25OwedItem = "registry-refused-long-comment"
 
@@ -2998,14 +3001,14 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 			"line that a later action could read. A fill that starts anyway tries for the hold "+
 			"immediately and retries within one standby interval.")
 		requireNoKeywordFillWrite(t, database, "at the end of the watch")
-		if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 {
+		if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 {
 			t.Fatalf("the process logged the deferral %d times; want once:\n%s", len(lines), process.Output.String())
 		}
-		if !process.logged(keywordFillDeferredLine + " " + keywordFillTablesEmpty) {
-			t.Fatalf("the deferral does not end with %s, though neither table holds a row:\n%s", keywordFillTablesEmpty, process.Output.String())
+		if !process.loggedLine(keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "none")) {
+			t.Fatalf("the deferral does not say %s, though neither table holds a row:\n%s", keywordFillTablesEmpty, process.Output.String())
 		}
-		for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine} {
-			if process.logged(line) {
+		for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine} {
+			if process.loggedLine(line) {
 				t.Fatalf("the process logged %s; want a keyword fill that never started:\n%s", line, process.Output.String())
 			}
 		}
@@ -3017,13 +3020,13 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		before := writeKeywordFillComments(t, database, 50)
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on"}})
 		process.waitHealthy(t)
-		process.awaitLog(t, keywordFillTookLine)
+		process.awaitLoggedLine(t, keywordFillTookLine)
 		after := writeKeywordFillComments(t, database, 50)
 		textversionstest.AwaitRowsUntil(t, database, append(before, after...), nil)
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
 			t.Fatalf("the fill wrote every event's row, and the read counts %d holds, %d rows and %d cursor rows; want each above 0", writes.holds, writes.rows, writes.cursors)
 		}
-		if process.logged(keywordFillDeferredLine) {
+		if process.loggedLine(keywordFillDeferredLine) {
 			t.Fatalf("the process logged the deferral with DISPATCH_SEARCH_FILL=on:\n%s", process.Output.String())
 		}
 	})
@@ -3076,9 +3079,11 @@ func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=unknown search_text_versions_rows_error="ERROR: relation \"public.search_text_versions\" does not exist (SQLSTATE ` + pgerrcode.UndefinedTable + `)" search_text_versions_fill_rows=some`
-	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
-		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
+	want := keywordFillDeferredLine.with("search_text_versions_rows", "unknown",
+		"search_text_versions_rows_error", `ERROR: relation "public.search_text_versions" does not exist (SQLSTATE `+pgerrcode.UndefinedTable+`)`,
+		"search_text_versions_fill_rows", "some")
+	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
+		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
 }
 
@@ -3107,9 +3112,10 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)"`
-	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
-		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
+	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
+		"search_text_versions_fill_rows_error", "ERROR: canceling statement due to lock timeout (SQLSTATE "+pgerrcode.LockNotAvailable+")")
+	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
+		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
 	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral")
 }
@@ -3127,9 +3133,10 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to statement timeout (SQLSTATE ` + pgerrcode.QueryCanceled + `)"`
-	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
-		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
+	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
+		"search_text_versions_fill_rows_error", "ERROR: canceling statement due to statement timeout (SQLSTATE "+pgerrcode.QueryCanceled+")")
+	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
+		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
 }
 

@@ -25,6 +25,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
 import {
+  DELIVERY_ACCEPT_WINDOW_MS,
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
 } from "@legion/contracts/dispatch-api-constants";
@@ -74,6 +75,7 @@ import {
   createApiClient,
   NetworkError,
 } from "../../api/client";
+import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
@@ -380,6 +382,9 @@ function renderLiveView({
     answer(socket, replay ?? [], SESSION, responding ?? true);
   }
   return Object.assign(queryClient, {
+    answerReads: (next: AgentConversationRead[] | Promise<AgentConversationRead[]>) => {
+      thread = next;
+    },
     frame: (frame: AgentStreamFrame) => {
       const open = socket ?? sockets.latest();
       const subscribed = open
@@ -392,9 +397,10 @@ function renderLiveView({
       });
     },
     respond: (responding: boolean) => answer(socket ?? sockets.latest(), [], SESSION, responding),
-    storeThread: async (next: AgentConversationRead[]) => {
+    storeThread: async (next: AgentConversationRead[], dispatchAt?: number) => {
       thread = next;
       await act(async () => {
+        if (dispatchAt !== undefined) noteDispatchTime(dispatchAt);
         await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
       });
     },
@@ -402,9 +408,10 @@ function renderLiveView({
 }
 
 interface LiveView {
+  answerReads: (messages: AgentConversationRead[] | Promise<AgentConversationRead[]>) => void;
   frame: (frame: AgentStreamFrame) => void;
   respond: (responding: boolean) => void;
-  storeThread: (messages: AgentConversationRead[]) => Promise<void>;
+  storeThread: (messages: AgentConversationRead[], dispatchAt?: number) => Promise<void>;
 }
 
 const RUNNING_TURN = {
@@ -2025,6 +2032,52 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   expect(read).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["says the session can send them", "Waiting to check for earlier turns."],
+  ["says the session cannot send them", "This session cannot send earlier turns."],
+  ["fails", "Waiting to check for earlier turns."],
+] as const)(
+  "the check for earlier turns that a replay with no cursor starts shows one line and no button, before the check answers and after it %s",
+  async (answer, line) => {
+    const check = Promise.withResolvers<Awaited<ReturnType<typeof api.getAgentStreamHistory>>>();
+    const settle = () =>
+      answer === "fails"
+        ? check.reject(new Error("the check failed"))
+        : check.resolve({
+            frames: [],
+            kind: "history",
+            session_id: SESSION,
+            v: 1,
+            ...(answer === "says the session cannot send them" && { supported: false }),
+          });
+    const read = spyOn(api, "getAgentStreamHistory").mockReturnValue(check.promise);
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates(),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    act(() => {
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket),
+        event: "replay",
+        data: { frames: [userFrame(1, 1, "A turn the replay holds")], session_id: SESSION, v: 1 },
+      });
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    expect(await thread.findByText("Waiting to check for earlier turns.")).toBeInTheDocument();
+    expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    await act(async () => settle());
+    expect(await thread.findByText(line)).toBeInTheDocument();
+    expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+  }
+);
+
 test("a person's message the session took as its own turn shows once, still naming its author", async () => {
   const at = (iso: string) => Date.parse(iso);
   renderLiveView({
@@ -3324,6 +3377,224 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
+function reloadWith(view: QueryClient, frames: readonly AgentStreamFrame[]): void {
+  cleanup();
+  liveSocketFor(view).close();
+  renderPage(newClient(), SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, frames);
+}
+
+type AttemptFields = Partial<NonNullable<Message["deliveries"]>[number]>;
+
+const SEND_ACCEPTED_AT = "2026-09-27T21:16:17Z";
+
+function sendRead(
+  id: string,
+  body: string,
+  stored: number,
+  fields: AttemptFields
+): AgentConversationRead {
+  const createdAt = new Date(stored).toISOString();
+  return {
+    message: message(id, body, {
+      created_at: createdAt,
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          attempt: 1,
+          created_at: createdAt,
+          delivery: "steer",
+          envelope_id: `envelope-${id}`,
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: SESSION,
+          state: "sent",
+          ...fields,
+        },
+      ],
+    }),
+    replies: [],
+  };
+}
+
+async function steerBeforeLater(id: string, body: string, fields: AttemptFields = {}) {
+  const { held } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const history = userFrame(1, at, "Last turn before sending");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [history],
+  });
+  const input = await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await type(user, input, body);
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+  const stored = at + 100;
+  const read = sendRead(id, body, stored, fields);
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read]);
+  const send = `dispatch:${id}`;
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", send));
+  const later = assistantFrame(2, stored + 10_000, "Written after the Send was stored");
+  const waiting = [history.message.id, later.message.id, send];
+  const storedPlace = [history.message.id, send, later.message.id];
+  return { history, later, read, row, send, stored, storedPlace, view, waiting };
+}
+
+test.each([
+  ["a posted attempt that names no session yet", { session_id: "", state: "pending" }],
+  ["an attempt no session accepted", {}],
+  ["this session's accept", { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT }],
+  [
+    "an accept the session then refused",
+    {
+      accepted_as: "user_turn",
+      accepted_at: SEND_ACCEPTED_AT,
+      error: "The session refused the turn",
+      state: "failed",
+    },
+  ],
+  [
+    "a Stop's withdrawal",
+    {
+      accepted_as: "user_turn",
+      accepted_at: SEND_ACCEPTED_AT,
+      withdrawn_at: "2026-09-27T21:16:18Z",
+    },
+  ],
+] as const)(
+  "a Send whose attempt shows %s stands below later rows until its accept window has passed by Dispatch's clock, then at its stored place without waiting for a read, as a reload draws it",
+  async (_, fields) => {
+    const body = "Start an agent on the cache costs";
+    const { history, later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+      "window-end",
+      body,
+      fields
+    );
+    await onFakeClock(async () => {
+      await view.storeThread([read], stored + 1_000);
+      view.frame(later);
+      await tick(0);
+      expect(drawnTurns()).toEqual(waiting);
+      view.answerReads(new Promise(() => {}));
+      await jump(DELIVERY_ACCEPT_WINDOW_MS - 1_100);
+      expect(drawnTurns()).toEqual(waiting);
+      await jump(200);
+      expect(drawnTurns()).toEqual(storedPlace);
+    });
+
+    view.answerReads([read]);
+    reloadWith(view, [history, later]);
+    await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+    expect(screen.getAllByText(body)).toHaveLength(1);
+  }
+);
+
+test("a Send the session takes after its accept window moves from its stored place to the take, live and after a reload", async () => {
+  const id = "late-take";
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, send, stored, storedPlace, view } = await steerBeforeLater(
+    id,
+    body,
+    { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT }
+  );
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    view.frame(later);
+    await jump(DELIVERY_ACCEPT_WINDOW_MS);
+    expect(drawnTurns()).toEqual(storedPlace);
+  });
+
+  const take = userFrame(3, stored + 70_000, body, id);
+  const reply = assistantFrame(4, stored + 71_000, "The answer to the Send");
+  view.frame(take);
+  view.frame(reply);
+  const live = [history.message.id, later.message.id, send, reply.message.id];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+
+  reloadWith(view, [history, later, take, reply]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+});
+
+test("a card naming a Send that stands at its stored place moves the Send to the card, live and after a reload", async () => {
+  const id = "card-after-window";
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, row, send, stored, storedPlace, view } = await steerBeforeLater(
+    id,
+    body
+  );
+  view.frame(later);
+  await view.storeThread([read], stored + 66_500);
+  await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+
+  const card = deliveredCard(3, stored + 66_000, id, {
+    cardId: true,
+    sender: "reader",
+    words: body,
+  });
+  const reply = assistantFrame(4, stored + 67_000, "The answer to the card");
+  view.frame(card);
+  view.frame(reply);
+  await screen.findByText("The answer to the card");
+  const live = [history.message.id, later.message.id, send, reply.message.id];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+
+  reloadWith(view, [history, later, card, reply]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+});
+
+test("a Send Dispatch tried again waits below later rows until the accept window of its latest attempt has passed", async () => {
+  const body = "Start an agent on the cache costs";
+  const { later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+    "retried",
+    body
+  );
+  const [first] = read.message.deliveries ?? [];
+  if (first === undefined) throw new Error("The Send has its first attempt");
+  const retry = { ...first, attempt: 2, created_at: new Date(stored + 50_000).toISOString() };
+  const retried = { ...read, message: { ...read.message, deliveries: [first, retry] } };
+  await onFakeClock(async () => {
+    await view.storeThread([retried], stored + 1_000);
+    view.frame(later);
+    view.answerReads(new Promise(() => {}));
+    await jump(DELIVERY_ACCEPT_WINDOW_MS);
+    expect(drawnTurns()).toEqual(waiting);
+    await jump(50_000);
+    expect(drawnTurns()).toEqual(storedPlace);
+  });
+});
+
+test("a reload inside a Send's accept window draws the Send at its stored place at once", async () => {
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+    "reload-inside",
+    body
+  );
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    view.frame(later);
+    await tick(0);
+    expect(drawnTurns()).toEqual(waiting);
+  });
+
+  view.answerReads([read]);
+  reloadWith(view, [history, later]);
+  await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(dispatchNow()).toBeLessThan(stored + DELIVERY_ACCEPT_WINDOW_MS);
+});
+
 const ARCHITECT = {
   id: "architect-session",
   kind: "session",
@@ -3637,7 +3908,7 @@ test("a take evicted before reload keeps its observed position without press slo
   expect(screen.queryByTestId("agent-send-held")).toBeNull();
 });
 
-test("a genuinely never-taken accepted Send stays last live and reloads at its stored time, with no take evidence", async () => {
+test("a never-taken accepted Send stays last live inside its accept window and reloads at its stored time, with no take evidence", async () => {
   const id = "never-taken";
   const body = "Accepted but never entered the conversation";
   const { at, view } = await waitingSteerSend(id, body);
