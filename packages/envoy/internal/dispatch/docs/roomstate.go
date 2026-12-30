@@ -47,7 +47,7 @@ type roomState struct {
 	roomGeneration    uint64
 	liveWriter        *liveWrite
 	settleDeferred    bool
-	settleWarming     bool
+	settleWarming     int
 	warmed            *warmedRoom
 	retiring          chan struct{}
 	settleFailures    int
