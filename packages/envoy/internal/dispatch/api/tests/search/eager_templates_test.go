@@ -45,6 +45,7 @@ var (
 		"TestFilteredSearchAdmissionCoversBothKindsAndReleases",
 		"TestFilteredSliceUsesRemainingDeadlineShare",
 		"TestFilteredSlicesShareOnePreparationPass",
+		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
 	}
 )
 

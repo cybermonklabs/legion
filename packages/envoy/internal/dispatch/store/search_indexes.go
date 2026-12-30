@@ -67,8 +67,15 @@ const (
 	issuesProjectStatusIndex        = "issues_project_status"
 )
 
+// SearchItemsAuthorIDSQL is the id of a row's author in search_items as the filtered count pass's
+// author index holds it and as the pass tests it, so that the pass finds an author's items there. It
+// is the text of author ->> 'id' in another form, and the index serves no test of author ->> 'id': a
+// word count of one author and one kind would take it, and PostgreSQL ANDs no two bitmaps that share
+// a condition, so with the kind in both it would leave out the words' index.
+const SearchItemsAuthorIDSQL = `author #>> '{id}'::text[]`
+
 var searchFilteredPassIndexes = []SearchIndex{
-	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((author ->> 'id'::text)))`),
+	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((`+SearchItemsAuthorIDSQL+`)))`),
 	searchIndexOf(searchIndexProjectKindWrittenAt, `USING btree (project_key, kind, written_at)`),
 	searchIndexOf(searchIndexProjectKindIssueKey, `USING btree (project_key, kind, issue_key)`),
 }
