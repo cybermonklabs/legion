@@ -438,7 +438,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_public_view_isolation_repository_test": [
         "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
-    ],    "telemetry_containers_node_changed_audience_test": [
+    ],
+    "telemetry_containers_node_changed_audience_test": [
         "TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads",
     ],
 }

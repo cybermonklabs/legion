@@ -396,30 +396,44 @@ var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')
 	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
 	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
 
-// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
-// with a sample value (sampleValues) for each parameter system.tables lists for it
-// (parameterized_view_parameters); a table that takes none is not in the map. A view with a
-// parameter of a type no sample stands for is a problem, and is not in the map, so a test that
-// reads every table reports it rather than leave it unread.
-func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
+// viewParameter is a parameter of a parameterized view of the store, as system.tables lists it
+// (parameterized_view_parameters): the view, the parameter's name and its type.
+type viewParameter struct{ view, name, kind string }
+
+// viewParameters lists the parameters of the store's parameterized views, the views by name and
+// each view's parameters in the order system.tables gives them.
+func viewParameters(t *testing.T, store *telemetrytest.Store) []viewParameter {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Admin, "SELECT name, p.1, p.2 FROM system.tables ARRAY JOIN parameterized_view_parameters AS p WHERE database = 'events' ORDER BY name")
 	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`)
-	parameters, unread := map[string][]string{}, map[string]bool{}
-	var problems []string
+	var parameters []viewParameter
 	for line := range strings.Lines(answer) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
 		if len(fields) != 3 {
 			continue
 		}
-		kind := unescape.Replace(fields[2])
-		value, ok := sampleValues[kind]
+		parameters = append(parameters, viewParameter{fields[0], fields[1], unescape.Replace(fields[2])})
+	}
+	return parameters
+}
+
+// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
+// with a sample value (sampleValues) for each parameter system.tables lists for it
+// (viewParameters); a table that takes none is not in the map. A view with a parameter of a type
+// no sample stands for is a problem, and is not in the map, so a test that reads every table
+// reports it rather than leave it unread.
+func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
+	t.Helper()
+	parameters, unread := map[string][]string{}, map[string]bool{}
+	var problems []string
+	for _, parameter := range viewParameters(t, store) {
+		value, ok := sampleValues[parameter.kind]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("events.%s takes %s of type %s, for which no sample value stands, so no test reads it", fields[0], fields[1], kind))
-			unread[fields[0]] = true
+			problems = append(problems, fmt.Sprintf("events.%s takes %s of type %s, for which no sample value stands, so no test reads it", parameter.view, parameter.name, parameter.kind))
+			unread[parameter.view] = true
 			continue
 		}
-		parameters[fields[0]] = append(parameters[fields[0]], fields[1]+" = "+value)
+		parameters[parameter.view] = append(parameters[parameter.view], parameter.name+" = "+value)
 	}
 	arguments := map[string]string{}
 	for view, list := range parameters {
