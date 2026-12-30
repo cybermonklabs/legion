@@ -263,7 +263,7 @@ func TestARewriteSideQuestionOnceDetachedWorkClosedAnswersNoSideAnswer(t *testin
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
-	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), *api.NewAskRewriteRunForTest(api.AskRewriteRunFieldsForTest{}), reviewer.Subject{}, time.Time{})
+	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), api.AskRewriteRunForTest{}, reviewer.Subject{}, time.Time{})
 	if side := testwait.Receive(t, "the refused side question's answer", answers); api.SideAnswerAnswerForTest(&side).Text != "" || api.SideAnswerMessageForTest(&side) != "" {
 		t.Fatalf("the refused side question answered %+v, want no side answer", side)
 	}

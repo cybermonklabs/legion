@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
@@ -54,7 +55,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 	}
 }
 
-func (s *server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *core.ApiError) {
+func (s *server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apicode.Refused) {
 	tooLarge = core.BodyLimitRefusal(route.BodyLimit)
 	if tooLarge == core.ErrUploadTooLarge {
 		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
@@ -93,7 +94,7 @@ type drainingWriter struct {
 	logger        *slog.Logger
 	body          *drainedBody
 	limit         int64
-	tooLarge      *core.ApiError
+	tooLarge      *apicode.Refused
 	askedContinue bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool

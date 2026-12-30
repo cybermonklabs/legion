@@ -231,7 +231,7 @@ func (state *startupState) serve() {
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
 	announcer, issuerHealth, signIn := state.announcer, state.issuerHealth, state.signIn
 	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
-	documentService, appCtx := state.documentService, state.appCtx
+	appCtx := state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
@@ -324,7 +324,7 @@ func (state *startupState) serve() {
 	}
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
-		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
+		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})

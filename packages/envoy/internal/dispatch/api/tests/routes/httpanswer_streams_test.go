@@ -20,7 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -219,14 +220,14 @@ func TestHTTPAnswerModelDraftStreamOutlivesWholeAndCutsABlockedFrame(t *testing.
 		}
 		setDraft(steady, fmt.Sprintf("draft %d", n))
 	}
-	paused := time.NewTimer(frameBound + core.DraftStreamPoll)
+	paused := time.NewTimer(frameBound + draftstream.Poll)
 	defer paused.Stop()
 	<-paused.C
 	setDraft(steady, "the draft after a pause")
 	if frame := readFrame(reader); frame != `draft {"body":"the draft after a pause"}` {
 		t.Fatalf("the steady stream's frame after a pause longer than its frame bound = %q, want the new draft", frame)
 	}
-	rig.AgeHeartbeat(steady, core.RunHeartbeatLapseForTest+time.Second)
+	rig.AgeHeartbeat(steady, askrows.RewriteHeartbeatLapse+time.Second)
 	if frame := readFrame(reader); frame != "end {}" {
 		t.Fatalf("the steady stream's frame after its run stopped = %q, want the end frame", frame)
 	}

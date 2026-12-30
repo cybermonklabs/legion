@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 type layerJudge func(s *server, ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error)
@@ -40,7 +41,7 @@ func (s *server) judgeBodyDrain(ctx context.Context, q core.Queryer, caller core
 		if err != nil {
 			return layerJudgement{}, err
 		}
-		var refusal *core.ApiError
+		var refusal *apicode.Refused
 		if errors.As(judged.refusal, &refusal) {
 			_, status := core.RenderCode(errorlines.Logger(ctx, nil), step.Route.Version, refusal.Code, refusal.StatusOverride)
 			if bodyBoundKeepsStatus(status) {
@@ -226,11 +227,11 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	if err != nil || !found || !sees {
 		return layerJudgement{unreadable: true}, err
 	}
-	kind, err := askKind(ctx, q, step.Path.PathValue("id"))
+	facts, err := askFacts(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return layerJudgement{}, err
 	}
-	return layerJudgement{refusal: approveOnlyAnswerRefusal(true, kind)}, nil
+	return layerJudgement{refusal: asking.RefuseApproveOnly(facts.Kind)}, nil
 }
 
 func (*server) judgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
