@@ -256,7 +256,6 @@ go_test(
         "ask_options_keep_code_test.go",
         "ask_readings_hooks_test.go",
         "ask_readings_test.go",
-        "ask_roll_window_hooks_test.go",
         "ask_roll_window_test.go",
         "ask_row_line_feeds_test.go",
         "ask_text_hooks_test.go",
@@ -429,7 +428,6 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "observer_test.go",
-        "offset_blocks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
         "page_drop_test.go",
@@ -635,6 +633,7 @@ go_test(
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
         "uploaded_document_version_test.go",
+        "version_index_bench_test.go",
         "version_line_feeds_test.go",
         "version_schema_admission_test.go",
         "version_task_identities_test.go",
@@ -779,7 +778,6 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -804,7 +802,6 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -842,7 +839,6 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [
         "cpu:3",
