@@ -46,10 +46,10 @@ const (
 )
 
 func startPodPersonDirectory(t *testing.T) string {
-	return servePodPersonDirectory(t, func() string { return "12345" })
+	return servePodPersonDirectory(t, func() string { return "12345" }, false)
 }
 
-func servePodPersonDirectory(t *testing.T, ownerID func() string) string {
+func servePodPersonDirectory(t *testing.T, ownerID func() string, includeResearchOwner bool) string {
 	t.Helper()
 	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
@@ -74,6 +74,9 @@ func servePodPersonDirectory(t *testing.T, ownerID func() string) string {
 			_ = json.NewEncoder(w).Encode(map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890", "status": "ACTIVE"})
 			return
 		case "/admin/directory/v1/groups/" + podPersonResearch + "/members":
+			if includeResearchOwner {
+				members = append(members, map[string]string{"email": personPodPerson, "type": "USER", "id": id, "status": "ACTIVE"})
+			}
 		default:
 			http.Error(w, `{"error":{"code":404,"errors":[{"reason":"notFound"}]}}`, http.StatusNotFound)
 			return
@@ -207,6 +210,21 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		worker.ControlledBy("engineering", name, name, "sandbox-"+uid, cluster.born)
 		callers = append(callers, caller{cluster.issuer, name, uid, token, legacy, recorded})
 	}
+	if timed {
+		const namespace = "research"
+		const account = "system:serviceaccount:research:agent-session"
+		const name = "ordinary-agent-central-research-old"
+		const uid = name + "-uid"
+		key := central.PublishKey(t, name)
+		legacy := mintNamedPodToken(t, central, key, account, personPodAudience, uid, name)
+		recorded := mintNamedPodToken(t, central, key, account, exchangeAudience, uid, name)
+		labels := podpersontest.Owned("ada")
+		labels["example.com/session"] = "16f8b7b4-20a0-40e1-a729-41cda63bfd45"
+		worker.AddPod(legacy, account, namespace, name, uid, labels, personPodAudience)
+		worker.AddPod(recorded, account, namespace, name, uid, labels, exchangeAudience)
+		worker.ControlledBy(namespace, name, name, "sandbox-"+uid, cutover.Add(-time.Hour))
+		callers = append(callers, caller{podPersonCluster, name, uid, legacy, legacy, recorded})
+	}
 	settings := podperson.ManagedSettings{
 		API: worker.Serve(t, requesterMintedToken), Audience: personPodAudience, Namespaces: []string{"engineering"},
 		NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
@@ -221,7 +239,13 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 			Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 2},
 		})
 	}
-	managed, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: settings, podPersonElsewhere: settings})
+	centralSettings := settings
+	rosters := "engineering=" + podPersonEngineering
+	if timed {
+		centralSettings.Namespaces = []string{"engineering", "research"}
+		rosters += " research=" + podPersonResearch
+	}
+	managed, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: centralSettings, podPersonElsewhere: settings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,13 +267,13 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience + " " + ordinaryAudience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster + "," + podPersonElsewhere,
-		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+		"BROKER_PERSON_ROSTER_GROUPS=" + rosters,
 		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
 		"BROKER_PERSON_POD_API=" + podpersontest.New().Serve(t, requesterMintedToken),
 		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
 		"BROKER_PERSON_DOMAIN=example.com",
 		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
-		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+		"BROKER_DIRECTORY_URL=" + servePodPersonDirectory(t, func() string { return "12345" }, timed),
 		"BROKER_MANAGED_PERSON_PODS=" + string(managed),
 	}
 	if service != "" {
@@ -270,6 +294,9 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		// address bucket has room for the fresh logins at the hard end.
 		rejectionBroker = startBroker(t, brokerOptions{Binary: binary, Env: brokerEnv})
 		rejectionBroker.AwaitRecord(t, "group members read", map[string]any{"group": podPersonEngineering, "result": "ok"})
+		for _, server := range []*brokerProcess{broker, rejectionBroker} {
+			server.AwaitRecord(t, "group members read", map[string]any{"group": podPersonResearch, "result": "ok"})
+		}
 	}
 
 	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
@@ -652,7 +679,7 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
 		"BROKER_PERSON_DOMAIN=example.com",
 		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
-		"BROKER_DIRECTORY_URL=" + servePodPersonDirectory(t, func() string { return state.Load().workspace }),
+		"BROKER_DIRECTORY_URL=" + servePodPersonDirectory(t, func() string { return state.Load().workspace }, false),
 		"BROKER_SIGNIN_ISSUER=" + issuer.URL(),
 		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),
