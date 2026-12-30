@@ -1475,7 +1475,7 @@ function startCodexThreadRuntime(
     codexPid,
     configFile,
     build,
-    podSession,
+    podSession: given,
     warn,
     recordRefused,
   }: CodexRuntimeOptions,
@@ -1485,6 +1485,10 @@ function startCodexThreadRuntime(
     started: Promise<string | undefined>
   },
 ): CodexThreadRuntime {
+  const files = process.getBuiltinModule("node:fs")
+  const first = join(stateDirectory, "first-thread")
+  if (!files.existsSync(first)) files.writeFileSync(first, bound.session_id)
+  const podSession = files.readFileSync(first, "utf8") === bound.session_id ? given : undefined
   let record = bound
   let runtime: ChannelToolRuntime | undefined
   let notReady = "the calling Codex thread is starting"
