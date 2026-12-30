@@ -764,6 +764,20 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+const (
+	taskLaunchCustodyVersion            = 20261228153502
+	claimsNativeTaskStartBindingVersion = 20261228153527
+)
+
+func applyClaimStoreVersions(t *testing.T, store *Store) {
+	t.Helper()
+	for _, version := range []int{taskWorkflowImportsVersion, taskLaunchCustodyVersion, IssueStoppedByVersion, claimsNativeTaskStartBindingVersion} {
+		if timesRecorded(t, store, version) == 0 {
+			applyVersion(t, store, version)
+		}
+	}
+}
+
 const claimStartObligationVersion = 20261217084906
 
 const (

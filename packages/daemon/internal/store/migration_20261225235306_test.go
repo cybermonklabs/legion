@@ -40,7 +40,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		t.Fatalf("after the upgrade the table that carried the tokens is %q, want none", got)
 	}
 
-	applyVersion(t, st, IssueStoppedByVersion)
+	applyClaimStoreVersions(t, st)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	for _, stopped := range []bool{true, false} {
 		c.ProjectReleaseStopped = stopped

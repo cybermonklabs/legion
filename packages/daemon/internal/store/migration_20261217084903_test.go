@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -48,13 +49,65 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back = %q, want %q: each row the release before cannot decode deleted, the start's three keys taken off and every other row and key kept", got, want)
 	}
+	wayBackLeftTheReleaseBefore(t, st, coreRunnerVersion-1, 0)
+}
+
+var taskCustodyOverTheTreeFence = []int{
+	taskWorkflowImportsVersion, taskLaunchCustodyVersion, 20261228153505, 20261228153507, 20261228153508,
+	20261228153510, 20261228153511, 20261228153521, 20261228153533,
+}
+
+func wayBackLeftTheReleaseBefore(t *testing.T, st *Store, below, through int) {
+	t.Helper()
 	before := emptyStore(t)
-	migrateThrough(t, before, coreRunnerVersion-1)
-	applyNoWayBackAbove(t, before, coreRunnerVersion-1)
-	if got, want := slices.DeleteFunc(slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), cancelledCloseSeqKept), schemaShape(t, before); !reflect.DeepEqual(got, want) {
+	migrateThrough(t, before, below)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var overTheFence []int
+	for _, migration := range all {
+		if migration.Version <= below || through != 0 && migration.Version > through {
+			continue
+		}
+		if _, err := migrations.WayBack(migration.Version); !errors.Is(err, migrations.ErrNoWayBack) {
+			continue
+		}
+		if slices.Contains(taskCustodyOverTheTreeFence, migration.Version) {
+			overTheFence = append(overTheFence, migration.Version)
+			continue
+		}
+		applyVersion(t, before, migration.Version)
+	}
+	added, removed := shapeChangesOf(t, overTheFence)
+	got := slices.DeleteFunc(schemaShape(t, st), func(line string) bool {
+		return severalMergesRollbackResidue(line) || keptAfterSliceRollback(line) || slices.Contains(added, line)
+	})
+	want := slices.DeleteFunc(schemaShape(t, before), func(line string) bool { return slices.Contains(removed, line) })
+	if through == 0 || through >= quietTreeNoticeRecoveryVersion {
+		want = append(want, "version "+strconv.Itoa(quietTreeNoticeRecoveryVersion))
+		slices.Sort(want)
+	}
+	if !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
 	}
+}
+
+func shapeChangesOf(t *testing.T, versions []int) (added, removed []string) {
+	t.Helper()
+	if len(versions) == 0 {
+		return nil, nil
+	}
+	store := emptyStore(t)
+	for _, version := range versions {
+		migrateThrough(t, store, version-1)
+		before := schemaShape(t, store)
+		migrateThrough(t, store, version)
+		extra, missing := shapeDiff(schemaShape(t, store), before)
+		added, removed = append(added, extra...), append(removed, missing...)
+	}
+	return added, removed
 }
 
 func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
