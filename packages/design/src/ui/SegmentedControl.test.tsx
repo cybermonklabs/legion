@@ -25,6 +25,19 @@ test("a narrow control draws a part's short words and keeps its full name and it
   expect(screen.getByRole("button", { name: "All" }).textContent).toBe("All");
 });
 
+test("a count of 1,000 has a separator where it is drawn and in the part's name", () => {
+  const [all, blocked] = PARTS;
+  const parts = [all, { ...blocked, count: 1000 }] as const;
+  const { rerender } = render(
+    <SegmentedControl label="Section" onChange={press} parts={parts} value="all" />
+  );
+  const part = screen.getByRole("button", { name: "Blocked on you 1,000" });
+  expect(part.textContent).toBe("Blocked on you 1,000");
+  rerender(<SegmentedControl label="Section" narrow onChange={press} parts={parts} value="all" />);
+  expect(screen.getByRole("button", { name: "Blocked on you 1,000" })).toBe(part);
+  expect(part.textContent).toBe("You · 1,000");
+});
+
 test("a part with a title is named by it, and a count of zero is not drawn", () => {
   const [all, blocked] = PARTS;
   const parts = [all, { ...blocked, count: 0, title: "Blocked on you: nothing waits" }] as const;
