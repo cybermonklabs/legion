@@ -41,7 +41,7 @@ func TestACopyGoesOnOnlyWithTheScrubThatWroteIt(t *testing.T) {
 				name, says, record string
 				change             func(*copyOptions)
 			}{
-				{name: "another private project", says: "other -private-projects", change: func(o *copyOptions) { o.PrivateProjects = []string{"PRVB", "PRVA"} }},
+				{name: "another private project", says: "other -private-projects; names that a scrub replaced cannot be classified again, and the same dump still calls the project public: delete this copy", change: func(o *copyOptions) { o.PrivateProjects = []string{"PRVB", "PRVA"} }},
 				{name: "another seed", says: "other -scrub-seed", change: func(o *copyOptions) { o.ScrubSeed = 7 }},
 				{name: "no record of its rules", says: "does not say which privacy rules", record: `delete from public.loadtest_copy_progress where step = 'scrub-rules'`},
 				{name: "the rules of another build", says: "other privacy rules", record: `update public.loadtest_copy_progress set record = record || '{"rules":"another"}' where step = 'scrub-rules'`},

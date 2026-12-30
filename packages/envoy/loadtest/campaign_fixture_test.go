@@ -691,7 +691,8 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			prepared["search_items_search_old"] = true
 		}
 		write("prepare.json", prepared)
-		copied := map[string]any{"schema": 1, "copy_id": name, "multiple": 10, "source": map[string]any{"kind": copySourceDump, "snapshot_time": snapshot, "build_started_at": j.createdAt}}
+		copied := map[string]any{"schema": 1, "copy_id": name, "multiple": 10, "source": map[string]any{"kind": copySourceDump, "snapshot_time": snapshot, "build_started_at": j.createdAt},
+			"private_projects": []string{"QZXV"}, "project_spans": []copyProjectSpan{{Project: "QZXV"}, {Project: testCopyProjects[0]}, {Project: testCopyProjects[1]}, {Project: probeProjectA}}}
 		if j.outcome != "unready" {
 			copied["ready_at"] = frozenAt
 		}
@@ -1449,13 +1450,37 @@ type testCampaign struct {
 	records    *fakeCampaignRecords
 	start      []string
 	out        bytes.Buffer
+	public     func() []string
+}
+
+// testCopyProjects are the projects of each dump's copies, beside one that the scrub replaced.
+var testCopyProjects = []string{"ACME", "BETA"}
+
+// readPublic stands for an operator who gives the campaign a new reading of the public projects before
+// the one it has ends. A test without one sets public to nil.
+func (tc *testCampaign) readPublic() {
+	tc.t.Helper()
+	inputs := filepath.Join(tc.state, "inputs")
+	if _, err := os.Stat(filepath.Join(inputs, campaignPublicProjectsFile)); err != nil || tc.public == nil {
+		return
+	}
+	if err := writeIndentedJSON(filepath.Join(inputs, campaignPublicProjectsFile), publicProjects{ReadAt: tc.clock.now().Truncate(time.Second), Keys: tc.public()}); err != nil {
+		tc.t.Fatal(err)
+	}
+}
+
+func (tc *testCampaign) sleep(ctx context.Context, d time.Duration) error {
+	err := tc.clock.sleep(ctx, d)
+	tc.readPublic()
+	return err
 }
 
 func (tc *testCampaign) runOn(kube campaignCluster, tools campaignTools, args ...string) error {
 	tc.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
-	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tools, now: tc.clock.now, sleep: tc.clock.sleep, prepareRecall: tc.prepareRecall,
+	tc.readPublic()
+	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tools, now: tc.clock.now, sleep: tc.sleep, prepareRecall: tc.prepareRecall,
 		kube: func(campaignConfig) campaignCluster { return kube }, records: tc.recordsStore, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
 }
 
@@ -1463,7 +1488,8 @@ func (tc *testCampaign) run(args ...string) error {
 	tc.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
-	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.clock.sleep, prepareRecall: tc.prepareRecall,
+	tc.readPublic()
+	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.sleep, prepareRecall: tc.prepareRecall,
 		kube: func(campaignConfig) campaignCluster { return tc.cluster }, records: tc.recordsStore, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
 }
 
@@ -1765,6 +1791,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	at := testCampaignSnapshot.Add(time.Hour)
 	evidence := strings.Join(append(searchAnswers(at, 2, ""), searchAnswers(at, 1, markGraphCold)...), "\n")
 	tc := &testCampaign{t: t, state: filepath.Join(root, "state"), clock: &fakeCampaignClock{at: at}, records: &fakeCampaignRecords{}}
+	tc.public = func() []string { return append([]string{"LATER"}, testCopyProjects...) }
 	for _, name := range []string{"cluster.sh", "loadgen"} {
 		file(name, []byte("#!/bin/sh\n"))
 	}
@@ -1803,6 +1830,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class"}),
 		"-replay-args", file("replay-args.json", []string{"--mix", file("mix.json", map[string]any{"schema": 1}), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}),
 		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
+		"-public-projects", file("public-projects.json", publicProjects{ReadAt: at, Keys: tc.public()}),
 		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
 		"-neighbour-releases", file("neighbour-releases.json", []any{}),
