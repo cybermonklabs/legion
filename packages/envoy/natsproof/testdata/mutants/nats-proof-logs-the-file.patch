@@ -1,0 +1,21 @@
+# nats-proof-logs-the-file: the comparison writes the file, with its crossings, to the log.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreComparedWithoutALogLine
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -19,6 +19,7 @@
+ 	"crypto/rand"
+ 	"errors"
+ 	"fmt"
++	"log"
+ 	"maps"
+ 	"regexp"
+ 	"time"
+@@ -116,6 +117,7 @@
+ 		return "", fmt.Errorf("natsproof: could not compare: read the hub's file: %w", err)
+ 	}
+ 	file = bytes.Clone(file)
++	log.Printf("natsproof: %s", file)
+ 	declared, err := declarationOf(file)
+ 	if err != nil {
+ 		return "", err
