@@ -26,8 +26,7 @@ const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_rea
 	case when w.base_moved_at > ` + windowReadinessLastAttempt + ` then w.base_moved_at end)`
 
 const windowReadinessGapOwed = `(g.repo is null or g.repo = w.repo) and
-	g.recorded_at > coalesce(w.github_readiness_complete_at, '-infinity') and
-	g.recorded_at + interval '5 minutes' > coalesce(w.github_readiness_empty_at, '-infinity')`
+	g.recorded_at > greatest(w.github_readiness_complete_at, w.github_readiness_prior_empty_at, '-infinity')`
 
 // MergeWindowReadinessBackstopChannel wakes the census when a repository starts, a base moves or a gap is recorded.
 const MergeWindowReadinessBackstopChannel = "dispatch_merge_window_readiness_backstop"
@@ -156,23 +155,22 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 				return next, errors.Join(errs...)
 			}
 			failures := min(scope.failures+1, maxReadinessFailures)
-			delay := readinessFailureDelay(failures)
 			if errors.Is(err, errReadinessIncomplete) {
-				failures, delay = 0, windowReadinessRetry
+				failures = 0
 			}
 			if ctx.Err() != nil {
-				failures, delay = scope.failures, windowReadinessRetry
+				failures = scope.failures
 			}
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			_, writeErr := duty.ExecFenced(writeCtx, r.pool, `update merge_window_repositories
 				set github_readiness_retry_at = clock_timestamp() + $2::interval,
 					github_readiness_census_failures = $3
-				where repo = $1`, scope.repo, delay, failures)
+				where repo = $1`, scope.repo, windowReadinessRetry, failures)
 			cancel()
 			if writeErr != nil {
 				errs = append(errs, fmt.Errorf("%s: record readiness retry: %w", scope.repo, writeErr))
 			}
-			retryAt(r.clock.Now().Add(delay))
+			retryAt(r.clock.Now().Add(windowReadinessRetry))
 			continue
 		}
 		var seconds float64
@@ -236,6 +234,15 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if err != nil {
 		return false, err
 	}
+	var pushedBase string
+	if err := r.pool.QueryRow(ctx, `
+		select coalesce((select base_sha from merge_window_repositories w
+			where w.repo = $1 and w.default_branch = $2 and w.base_moved_at <= $3
+				and w.base_moved_at > greatest(w.github_readiness_complete_at, '-infinity')), '')`,
+		repo.full, queue.branch, queue.started).Scan(&pushedBase); err != nil {
+		return false, err
+	}
+	staleBase := pushedBase != "" && queue.base != pushedBase
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
@@ -248,6 +255,9 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		observations := make([]windowReadinessSubject, 0, len(pulls))
 		for _, p := range pulls {
 			cost.readinessSubjects++
+			if pushedBase != "" && p.BaseRef == queue.branch && p.ReadinessBase != nil && p.ReadinessBase.Target.OID != pushedBase {
+				staleBase = true
+			}
 			if scope.candidate(p) {
 				cost.readinessCandidates++
 				candidates = append(candidates, p.Number)
@@ -272,11 +282,15 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	}
 	if len(census.heads) == 0 {
 		_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories w
-			set github_readiness_empty_at = greatest(github_readiness_empty_at, $2), github_readiness_census_failures = null,
+			set github_readiness_prior_empty_at = case when w.github_readiness_empty_at < $2
+					then w.github_readiness_empty_at else w.github_readiness_prior_empty_at end,
+				github_readiness_empty_at = greatest(w.github_readiness_empty_at, $2),
+				github_readiness_census_failures = null,
 				github_readiness_census_push_at = case when known.has_open_pulls then w.github_readiness_census_push_at end,
 				github_readiness_retry_at = case when known.has_open_pulls and w.github_readiness_census_push_at is not null
 					or exists(select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo)
-						and g.recorded_at > coalesce(w.github_readiness_complete_at, '-infinity') and g.recorded_at + $3::interval > $2)
+						and g.recorded_at <= $2
+						and g.recorded_at > greatest(w.github_readiness_complete_at, w.github_readiness_empty_at, '-infinity'))
 					then clock_timestamp() + $3::interval end
 			from (select exists(select from pull_request_heads h where lower(h.repo) = $1 and h.state = 'open') as has_open_pulls) known
 			where w.repo = $1`, repo.full, queue.started, windowReadinessRetry)
@@ -327,6 +341,13 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
+		return false, err
+	}
+	if staleBase {
+		_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories
+			set github_readiness_retry_at = clock_timestamp() + $2::interval,
+				github_readiness_census_failures = null
+			where repo = $1`, repo.full, windowReadinessRetry)
 		return false, err
 	}
 	tag, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories

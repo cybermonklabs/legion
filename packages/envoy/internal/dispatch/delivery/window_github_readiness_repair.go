@@ -83,8 +83,9 @@ const windowReadinessDue = `with open_pulls as (
 			w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at)) as base_sha,
 		case when h.base_ref = w.default_branch then w.base_sha else tip.sha end as moved_to,
 		case when h.base_ref = w.default_branch then w.base_moved_at else tip.observed_at end as moved_at,
-		coalesce(w.github_readiness_push_at, w.github_readiness_census_push_at) is not null
-			and coalesce(w.github_readiness_census_failures, 0) = 0 as listing_owed,
+		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0 and (
+			` + windowReadinessFirstPush + ` is not null
+			or exists(select from merge_window_event_gaps g where ` + windowReadinessGapOwed + `)) as listing_owed,
 		l.number is not null as landing
 	from heads h
 	left join pull_request_window_facts f on f.repo = h.repo and f.number = h.number
@@ -121,7 +122,8 @@ const windowReadinessDue = `with open_pulls as (
 ), due as (
 	select number, trunk, head_sha, base_ref, landing, read_at, head_repair_at, coalesce(base_sha, '') as base_sha,
 		coalesce(evidence->>'non_candidate' = 'true' and evidence->>'head' = head_sha
-			and evidence->>'base_ref' = base_ref and (evidence->>'base' is distinct from base_sha
+			and evidence->>'base_ref' = base_ref and (invalidated_at is null or invalidated_at < read_at)
+			and (evidence->>'base' is distinct from base_sha
 				or evidence->>'mergeability_pending' = 'true'), false) as light,
 		greatest(due_at, case when head_repair_at >= coalesce(invalidated_at, '-infinity')
 			and (not landing or case when head_repair_base_sha is not null

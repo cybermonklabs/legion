@@ -121,6 +121,7 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 
 GitHub's review aggregate, effective rules and check rollup can lag a delivery.
 Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
+An invalidated pull gets the full readiness query so a change in eligibility can be recorded in one read.
 It reads that pull request again five minutes after the event if the earlier read started before that deadline.
 The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 A pull request eligible for a full readiness read gets one retry 15 seconds after the first pending mergeability answer at a given head and base, then retries at five-minute intervals while both stay the same and mergeability remains pending.
@@ -138,14 +139,16 @@ Dispatch lists a repository's open pull requests for initial coverage, after a r
 The first recorded move of the default branch or the target of an open pull request also schedules a census after five minutes.
 Later pushes keep that deadline, and a push during a census can schedule the next one.
 When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.
+A census that still reports the old default-branch tip leaves the newer tip owed for another census after five minutes.
 If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
 The census worker checks deadlines in PostgreSQL at least every five minutes.
-Workers share the retry deadline after a request fails. It starts at two seconds and increases to five minutes.
+Workers share the five-minute census retry deadline after a request fails.
 A finished listing that leaves a pull request uncovered waits five minutes before another census. The repair can still read that pull request by number.
 Each listing logs its start, end, and number of pull requests read.
 An empty listing reports `UNKNOWN`, leaves the coverage timestamp unchanged, and makes known open pull requests due for a by-number read if their evidence predates the listing.
-An empty listing leaves a recorded event gap due for another census if the read began less than five minutes after the gap was recorded.
+A gap remains due until a census started after the gap returns complete coverage or two censuses started after the gap return empty.
+The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly.
 

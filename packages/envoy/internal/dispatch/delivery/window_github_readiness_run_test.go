@@ -117,7 +117,7 @@ func TestRunReadinessRepairsAnUnknownBaseTip(t *testing.T) {
 	rig.require(t, "APPROVED", "base-2", 1)
 }
 
-func TestRunReadinessReadsNonCandidatesWithoutFullProjection(t *testing.T) {
+func TestRunReadinessUsesOneFullQueryForAnInvalidatedPull(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "REVIEW_REQUIRED", true, false)
 	beforeRead, beforeLight := rig.reads.Load(), rig.lightReads.Load()
@@ -126,8 +126,8 @@ func TestRunReadinessReadsNonCandidatesWithoutFullProjection(t *testing.T) {
 	rig.editPull(t, "noncandidate-edit")
 	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "REVIEW_REQUIRED", "base-2", 1)
-	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 0 || light != 1 {
-		t.Errorf("repair of a pull request still awaiting review used %d full and %d lightweight reads, want zero and one", full, light)
+	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 1 || light != 0 {
+		t.Errorf("repair of a pull request still awaiting review used %d full and %d lightweight reads, want one full read", full, light)
 	}
 	beforeRead, beforeLight = rig.reads.Load(), rig.lightReads.Load()
 	rig.answer("APPROVED", "base-3")
@@ -135,8 +135,8 @@ func TestRunReadinessReadsNonCandidatesWithoutFullProjection(t *testing.T) {
 	rig.editPull(t, "approved-edit")
 	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base-3", 1)
-	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 1 || light != 1 {
-		t.Errorf("repair of a newly approved pull request used %d full and %d lightweight reads, want one each", full, light)
+	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 1 || light != 0 {
+		t.Errorf("repair of a newly approved pull request used %d full and %d lightweight reads, want one full read", full, light)
 	}
 }
 

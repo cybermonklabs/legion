@@ -294,6 +294,23 @@ func TestGitHubReadinessPushCensusRecoversPushWithAStaleAnswer(t *testing.T) {
 	}
 }
 
+func TestGitHubReadinessPushCensusRetriesOneStaleBase(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.push(t, "main", "base", "new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the single push should start a census")
+	}
+	f.requireBase(t, "base")
+	f.answer("new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the stale census answer left the push waiting longer than five minutes")
+	}
+	f.requireBase(t, "new-base")
+}
+
 func TestGitHubReadinessPushCensusCoversPendingNonCandidateWithoutDirectRetry(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
@@ -552,6 +569,38 @@ func TestGitHubReadinessLandingRetriesAfterOutOfOrderBaseMove(t *testing.T) {
 	}
 }
 
+func TestGitHubReadinessStoresAttemptedBaseForIncompleteLandingRead(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	seedLandingReadinessPull(t, f.r)
+	f.push(t, "main", "base", "attempted-base")
+	if _, err := f.r.pool.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness_invalidated_at = clock_timestamp() where repo = $1 and number = 7`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.mu.Lock()
+	pull := f.fake.direct[7]
+	pull["reviewDecision"] = "APPROVED"
+	pull["potentialMergeCommit"] = map[string]any{"oid": "unmatched-merge",
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "another-base"}, map[string]any{"oid": "head-7"}}}}
+	f.fake.mu.Unlock()
+	_, err := f.r.refreshGitHubReadiness(t.Context())
+	if !errors.Is(err, errReadinessIncomplete) || f.named.Load() != 1 {
+		t.Fatalf("want one answered but incomplete targeted read, got %d reads and %v", f.named.Load(), err)
+	}
+	var attempted string
+	var storedAtRead bool
+	if err := f.r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence->>'head_repair_base_sha', ''),
+		coalesce((github_readiness_fence->>'head_repair_at')::timestamptz = (github_readiness->>'read_at')::timestamptz
+			and github_readiness->>'base' = 'base', false)
+		from pull_request_window_facts where repo = $1 and number = 7`, pushCensusRepo).Scan(&attempted, &storedAtRead); err != nil {
+		t.Fatal(err)
+	}
+	if attempted != "attempted-base" || !storedAtRead {
+		t.Fatalf("incomplete observation for the old base was not stored with the attempted base, read stored=%t, attempt=%q", storedAtRead, attempted)
+	}
+}
+
 func TestGitHubReadinessPushCensusRetriesFalseZero(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
@@ -592,6 +641,7 @@ func TestGitHubReadinessCensusRetriesFalseZeroAfterEventGap(t *testing.T) {
 	if err := recordWindowGap(ctx, f.r.pool, pushCensusRepo, "test delivery gap"); err != nil {
 		t.Fatal(err)
 	}
+	f.advanceTo(t, f.clock.Now().Add(6*time.Minute))
 	f.fake.mu.Lock()
 	known := f.fake.pulls
 	f.fake.pulls = nil
@@ -616,6 +666,42 @@ func TestGitHubReadinessCensusRetriesFalseZeroAfterEventGap(t *testing.T) {
 		t.Fatal("the empty census lost the event gap's retry")
 	}
 	f.requireBase(t, "base")
+}
+
+func TestGitHubReadinessCensusConfirmsAnEmptyGapTwice(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	ctx := t.Context()
+	if _, err := f.r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = $1`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.mu.Lock()
+	f.fake.pulls = nil
+	f.fake.mu.Unlock()
+	if err := recordWindowGap(ctx, f.r.pool, pushCensusRepo, "test delivery gap"); err != nil {
+		t.Fatal(err)
+	}
+	f.advanceTo(t, f.clock.Now().Add(6*time.Minute))
+	before := f.listings.Load()
+	var last time.Time
+	for attempt := 1; attempt <= 2; attempt++ {
+		last = f.clock.Now()
+		if listed, _ := f.runDue(t); !listed || f.listings.Load()-before != int32(attempt) {
+			t.Fatalf("empty attempt %d: got %d listings since the gap, want %d", attempt, f.listings.Load()-before, attempt)
+		}
+		f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	}
+	if listed, _ := f.runDue(t); listed || f.listings.Load()-before != 2 {
+		t.Fatalf("one gap ran %d listings, want two followed by hourly recovery", f.listings.Load()-before)
+	}
+	f.advanceTo(t, last.Add(59*time.Minute))
+	if listed, _ := f.runDue(t); listed {
+		t.Fatal("the next empty census ran before the hour since the second listing")
+	}
+	f.advanceTo(t, last.Add(time.Hour+time.Second))
+	if listed, _ := f.runDue(t); !listed || f.listings.Load()-before != 3 {
+		t.Fatalf("got %d listings including hourly recovery, want three", f.listings.Load()-before)
+	}
 }
 
 func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
@@ -666,8 +752,13 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 			}
 			f.requireBase(t, "base")
 			retry := f.clock.AwaitArmed(t, "the interrupted push census's retry deadline", 1)[0]
-			if delay := retry.Sub(f.clock.Now()); delay < windowWakeGap || delay > 3*time.Second {
-				t.Fatalf("the interrupted census armed a %s retry, want two to three seconds", delay)
+			delay := retry.Sub(f.clock.Now())
+			if loseLease {
+				if delay < windowWakeGap || delay > 3*time.Second {
+					t.Fatalf("a lost lease armed a %s retry, want two to three seconds", delay)
+				}
+			} else if delay != pushCensusBound {
+				t.Fatalf("a failed census armed a %s retry, want five minutes", delay)
 			}
 			listener := listenConn(t, ctx, f.r.pool, MergeWindowRefreshChannel)
 			f.advanceTo(t, retry)
@@ -680,7 +771,7 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 	}
 }
 
-func TestGitHubReadinessIncompleteCensusKeepsFirstRequestFailureShort(t *testing.T) {
+func TestGitHubReadinessIncompleteCensusThenRequestFailureKeepsCadence(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
 	ctx := t.Context()
@@ -714,8 +805,8 @@ func TestGitHubReadinessIncompleteCensusKeepsFirstRequestFailureShort(t *testing
 	if err == nil || errors.Is(err, errReadinessIncomplete) || failed == 0 {
 		t.Fatalf("control: the second census should get a request failure, sent %d failing requests: %v", failed, err)
 	}
-	if delay := next.Sub(f.clock.Now()); delay != windowWakeGap {
-		t.Fatalf("the first request failure after an incomplete census waited %s, want %s", delay, windowWakeGap)
+	if delay := next.Sub(f.clock.Now()); delay != pushCensusBound {
+		t.Fatalf("the first request failure after an incomplete census waited %s, want %s", delay, pushCensusBound)
 	}
 }
 
@@ -754,7 +845,8 @@ func newPushCensusFixture(t *testing.T, branch string, pulls int) *pushCensusFix
 		and attname in ('github_readiness_push_at', 'github_readiness_census_push_at'))`).Scan(&pushClocks); err != nil {
 		t.Fatal(err)
 	}
-	columns := append(pushClocks, "github_readiness_complete_at", "github_readiness_empty_at", "github_readiness_retry_at", "read_at", "base_moved_at")
+	columns := append(pushClocks, "github_readiness_complete_at", "github_readiness_empty_at", "github_readiness_prior_empty_at",
+		"github_readiness_retry_at", "read_at", "base_moved_at")
 	shifts := make([]string, 0, len(columns))
 	for _, column := range columns {
 		shifts = append(shifts, column+" = "+column+" - $2::interval")
@@ -839,6 +931,8 @@ func (f *pushCensusFixture) age(t *testing.T, by time.Duration) {
 	), pushes as (
 		update merge_window_events set recorded_at = recorded_at - $2::interval, event_at = event_at - $2::interval
 		where repo = $1 and kind = 'main_push'
+	), gaps as (
+		update merge_window_event_gaps set recorded_at = recorded_at - $2::interval where repo = $1
 	)
 	update merge_window_repositories set `+f.shiftRepositoryClocks+` where repo = $1`, pushCensusRepo, by); err != nil {
 		t.Fatal(err)
