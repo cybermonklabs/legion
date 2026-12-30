@@ -43,13 +43,14 @@ func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 }
 
 func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
+	scope := entryScope(entry)
 	if !entry.BrokerToken {
-		return mailAccess{known: entry.CredentialRecorded(), noToken: true}
+		return mailAccess{token: scope.token}
 	}
 	if entry.ProjectsCheckedAt <= 0 || now.Sub(time.UnixMilli(entry.ProjectsCheckedAt)) >= mailProjectCheckLifetime {
-		return mailAccess{named: entry.Projects, stale: true}
+		return mailAccess{named: entry.Projects, token: tokenOld}
 	}
-	return entryScope(entry).mail()
+	return scope.mail()
 }
 
 func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
@@ -95,18 +96,18 @@ func privateProjectsVerdict(private []string, readable bool, held mailAccess, na
 			return frameGivesBack()
 		case !unnamed:
 			return framePasses()
-		case !held.known:
+		case !held.known():
 			return frameGivesBack()
 		}
 		return frameDrops(unread)
 	}
 	for _, project := range named {
 		switch {
-		case held.known && slices.Contains(held.receives, project):
+		case held.known() && slices.Contains(held.receives, project):
 		case !readable:
 			return frameGivesBack()
 		case !slices.Contains(private, project):
-		case !held.known:
+		case !held.known():
 			return frameGivesBack()
 		default:
 			return frameDrops(withheldPrivateProject)
@@ -130,7 +131,7 @@ func (r *privateReader) sees(project string) bool {
 	if slices.Contains(r.held.receives, project) || r.readable && !slices.Contains(r.private, project) {
 		return true
 	}
-	if !r.readable || !r.held.known {
+	if !r.readable || !r.held.known() {
 		r.pending = true
 	}
 	return false
@@ -140,14 +141,14 @@ func (r *privateReader) seesResult(project string) bool {
 	if project != "" && (project == r.owner || slices.Contains(r.held.receives, project)) {
 		return true
 	}
-	seesPublic := project != "" && (r.held.noToken || slices.Contains(r.held.named, project))
+	seesPublic := project != "" && r.held.seesPublic(project)
 	private := slices.Contains(r.private, project)
 	switch {
 	case !r.readable:
-		r.pending = r.pending || !r.held.known || project == "" || seesPublic
+		r.pending = r.pending || !r.held.known() || project == "" || seesPublic
 	case seesPublic && !private:
 		return true
-	case !r.held.known && (private || !r.held.stale):
+	case !r.held.known() && (private || r.held.token != tokenOld):
 		r.pending = true
 	}
 	return false
@@ -161,7 +162,7 @@ func (r *privateReader) seesUnplaced() bool {
 }
 
 func (r *privateReader) seesUnknownQuote() bool {
-	r.pending = r.pending || !r.held.known
+	r.pending = r.pending || !r.held.known()
 	return r.seesEveryProject()
 }
 
@@ -170,17 +171,25 @@ func (r *privateReader) seesEveryProject() bool {
 		r.pending = true
 		return false
 	}
-	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.receives, project) })
+	return r.held.known() && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.receives, project) })
 }
 
 func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {
-	switch {
-	case !slices.ContainsFunc(projects, func(project string) bool { return !r.seesResult(project) }):
-		return framePasses()
-	case r.pending:
+	waits := false
+	for _, project := range projects {
+		one := *r
+		switch {
+		case one.seesResult(project):
+		case one.pending:
+			waits = true
+		default:
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+	}
+	if waits {
 		return frameGivesBack()
 	}
-	return frameDrops(withheldDispatchProjectUnread)
+	return framePasses()
 }
 
 func (r *privateReader) settled(verdict frameVerdict) frameVerdict {

@@ -71,6 +71,7 @@ type KnownScope struct {
 	refused      []string
 	principal    string
 	registration string
+	refreshedAt  int64
 	credential   scopeCredential
 }
 
@@ -84,11 +85,12 @@ func NewKnownScope(principal string, projects TokenProjects) *KnownScope {
 	return &KnownScope{projects: slices.Clone(projects.Named), refused: slices.Clone(projects.Refused), principal: principal}
 }
 
-// WithCredential records on the scope whether its projects come from a broker token, and answers
-// the scope. A record that an earlier build wrote says nothing of it.
+// WithCredential answers a copy of the scope that records whether its projects come from a broker
+// token. A scope without that mark leaves it open, as a record that an earlier build wrote does.
 func (s *KnownScope) WithCredential(brokerToken bool) *KnownScope {
-	s.credential = scopeCredential{recorded: true, brokerToken: brokerToken}
-	return s
+	marked := *s
+	marked.credential = scopeCredential{recorded: true, brokerToken: brokerToken}
+	return &marked
 }
 
 func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
@@ -106,6 +108,7 @@ type knownScopeWire struct {
 	Refused      []string `json:"refused_projects,omitempty"`
 	Principal    string   `json:"principal"`
 	Registration string   `json:"registration,omitempty"`
+	RefreshedAt  int64    `json:"refreshed_at,omitempty"`
 	BrokerToken  *bool    `json:"broker_token,omitempty"`
 	RecordedAt   int64    `json:"recorded_at"`
 }
@@ -118,7 +121,7 @@ func (k KnownSession) MarshalJSON() ([]byte, error) {
 		Scope *knownScopeWire `json:"scope,omitempty"`
 	}{knownSessionFields: knownSessionFields(k)}
 	if k.Scope != nil {
-		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Refused: k.Scope.refused, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Refused: k.Scope.refused, Principal: k.Scope.principal, Registration: k.Scope.registration, RefreshedAt: k.Scope.refreshedAt, RecordedAt: k.LastSeen}
 		if k.Scope.credential.recorded {
 			wire.Scope.BrokerToken = &k.Scope.credential.brokerToken
 		}
@@ -137,9 +140,9 @@ func (k *KnownSession) UnmarshalJSON(data []byte) error {
 	*k = KnownSession(wire.knownSessionFields)
 	k.Scope = nil
 	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
-		k.Scope = &KnownScope{projects: wire.Scope.Projects, refused: wire.Scope.Refused, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+		k.Scope = &KnownScope{projects: wire.Scope.Projects, refused: wire.Scope.Refused, principal: wire.Scope.Principal, registration: wire.Scope.Registration, refreshedAt: wire.Scope.RefreshedAt}
 		if wire.Scope.BrokerToken != nil {
-			k.Scope.WithCredential(*wire.Scope.BrokerToken)
+			k.Scope = k.Scope.WithCredential(*wire.Scope.BrokerToken)
 		}
 	}
 	return nil
@@ -798,11 +801,11 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 		switch {
 		case found && !registration.Holds(entry):
 			return nil, nil
-		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken):
+		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken || registration.UpdatedAt < record.Scope.refreshedAt):
 			return nil, nil
 		}
 		scope := NewKnownScope(record.Principal, projects).WithCredential(true)
-		scope.registration = registration.AdmissionToken
+		scope.registration, scope.refreshedAt = registration.AdmissionToken, registration.UpdatedAt
 		return scope, nil
 	}, sent)
 }
@@ -822,13 +825,16 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
 			return nil, nil
 		}
-		scope := NewKnownScope(held.Principal, entry.TokenProjects()).WithCredential(entry.BrokerToken)
-		scope.registration = entry.AdmissionToken
+		scope := NewKnownScope(held.Principal, entry.TokenProjects())
+		if entry.BrokerToken || entry.CredentialRecorded() {
+			scope = scope.WithCredential(entry.BrokerToken)
+		}
+		scope.registration, scope.refreshedAt = entry.AdmissionToken, entry.UpdatedAt
 		return scope, nil
 	}, sent)
 }
 
-func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, moveSeen bool, live func(context.Context) (SessionEntry, bool, error), scope func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error), sent kvchunk.Sent) error {
+func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, claimed bool, live func(context.Context) (SessionEntry, bool, error), scope func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error), sent kvchunk.Sent) error {
 	if s == nil {
 		return nil
 	}
@@ -870,11 +876,12 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		if next == nil {
 			return nil
 		}
-		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && record.Scope.credential == next.credential && record.tokenProjects().Same(next.tokenProjects()) {
+		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && record.Scope.credential == next.credential && record.tokenProjects().Same(next.tokenProjects()) &&
+			(claimed || record.Scope.refreshedAt == next.refreshedAt) {
 			return nil
 		}
 		record.Scope = next
-		if moveSeen {
+		if claimed {
 			record.LastSeen = s.now().UnixMilli()
 		}
 		buf, err := store.EncodeKeeping(record, unknown)

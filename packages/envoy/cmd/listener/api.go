@@ -3161,12 +3161,16 @@ func (d *listenerDeps) registerPass(
 
 const outageReadShare = 4
 
+func (d *listenerDeps) outageRead(ctx context.Context, budgetEnds time.Time) (context.Context, context.CancelFunc) {
+	clk := d.clk()
+	return clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
+}
+
 func (d *listenerDeps) registrationInOutage(ctx context.Context, logger *logging.Logger, sessionID string, budgetEnds time.Time) (copied, stored []string) {
 	loading := d.registry.Servable() != nil
 	copied = d.registry.CopiedRoles(sessionID)
 	if loading {
-		clk := d.clk()
-		readCtx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
+		readCtx, cancel := d.outageRead(ctx, budgetEnds)
 		defer cancel()
 		registration, err := d.registry.ReadInterestFromLeader(readCtx, sessionID)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {

@@ -370,7 +370,7 @@ func refuseOtherProjectIssue(w http.ResponseWriter, project, issue string) bool 
 }
 
 func (h *privateHold) legionSessionRefusal(scope sessionScope) error {
-	if !scope.known {
+	if !scope.known() {
 		return h.unseen(scope)
 	}
 	if slices.ContainsFunc(scope.projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {

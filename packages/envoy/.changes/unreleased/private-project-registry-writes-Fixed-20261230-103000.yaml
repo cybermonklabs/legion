@@ -5,6 +5,8 @@ body: |-
   Only Dispatch's verified identity can stop or unsubscribe a session on the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`).
   An agent whose last registration or role claim named a private project, and came while the listener could not open its records of known sessions, stays hidden from callers that may not see that project once it has stopped.
   An error of a role message whose key a message to another role already holds names neither that role nor its project.
+  A stopped agent whose record does not hold its projects is woken by a notice about public projects, as one without a record is.
+  A role claim whose record is written late, after a later claim of the same agent and its stop, no longer replaces the later claim's projects.
   `gcp:ClusteredNatsHub` takes `privateProjects` beside a `tailnet.listener` that serves callers without a credential.
   The name of each NATS connection of a listener ends in ` privacy-required`, after its build, so a check that compares a whole connection name needs the new one.
   The short connection with which a service tries its next NATS token has ` probe` after the first word of the service's connection name, and no longer at the end.

@@ -190,7 +190,7 @@ test("a send or a publish whose key another sender's message holds is not delive
     clientInstanceID: INSTANCE,
   }
   const notDelivered = (again: string) => ({
-    message: `not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
+    message: `not delivered: another message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
     event_id: "evt-alice",
     topic: "notifications.agent.ses_receiver",
     delivered: false,

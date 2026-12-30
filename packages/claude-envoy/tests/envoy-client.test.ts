@@ -59,7 +59,7 @@ function keyTaken(target: string): Record<string, unknown> {
 }
 
 const KEY_TAKEN_LINE =
-  "not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one"
+  "not delivered: another message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one"
 
 function storedSend(result: SentEnvoyMessage | KeyTakenResult): SentEnvoyMessage {
   if (result.keyTaken !== undefined) {

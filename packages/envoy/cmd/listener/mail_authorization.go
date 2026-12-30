@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -42,7 +41,11 @@ func (a *mailAuthorization) names(sessionID string) bool {
 }
 
 func (a *mailAuthorization) reads(topic string) bool {
-	return a == nil || a.deps.privateProjects.holdOf(a.request).publishRefusal(topic) == nil
+	if a == nil {
+		return true
+	}
+	refused, err := a.deps.privateProjects.holdOf(a.request).topicRefused("", topic)
+	return err == nil && !refused
 }
 
 func (a *mailAuthorization) roles(held []string) []string {
@@ -124,8 +127,7 @@ func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *liste
 }
 
 func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) error {
-	clk := d.clk()
-	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
+	ctx, cancel := d.outageRead(ctx, budgetEnds)
 	defer cancel()
 	return registrationCleanupAuthority(ctx, r, d, sessionID, proof)
 }

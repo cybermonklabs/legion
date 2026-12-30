@@ -126,13 +126,16 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 	entry, _ := cfg.sessions.Lookup(sessionID)
 	record, recorded := cfg.known.Get(sessionID)
 	scopes, held, unread := stoppedScopes(cfg.known, entry, record, recorded)
-	if !held {
-		scopes = []sessionScope{{noToken: unread == nil}}
+	switch {
+	case unread != nil:
+		scopes = []sessionScope{{token: tokenNames}}
+	case !held:
+		scopes = []sessionScope{{}}
 	}
 	for _, last := range scopes {
-		access := last.mail()
-		if last.noToken || !last.known {
-			access = mailAccess{known: true, noToken: last.noToken}
+		access := mailAccess{token: tokenAbsent}
+		if last.token == tokenNames {
+			access = last.mail()
 		}
 		switch privateFrameVerdict(access, cfg.private.current, published()).action {
 		case framePass:

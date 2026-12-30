@@ -138,6 +138,9 @@ func TestARepeatInASendersNameThroughAPublicRoleShowsNoMessageToItsPrivateRole(t
 				if shown := strings.Contains(raw, privRole) && answer.PayloadSummary == words; shown != row.shown || !shown && (strings.Contains(raw, privRole) || strings.Contains(raw, words)) {
 					t.Errorf("the message to the public role answers %s, want the message to the private role in it %t", raw, row.shown)
 				}
+				if taken := answer.EventID == first.EventID && answer.PayloadSummary == ""; !row.shown && taken != reads {
+					t.Errorf("a client that reads the key-taken answer %t is answered %s, want the key taken alone %t", reads, raw, reads)
+				}
 			})
 		}
 	}

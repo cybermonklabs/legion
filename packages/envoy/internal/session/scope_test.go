@@ -73,6 +73,9 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 	if got := second.session().ScopeProjects(); !slices.Equal(got, []string{"INFRA"}) {
 		t.Errorf("a caller's change reached the scope rows share: %v", got)
 	}
+	if other := first.session().Scope.WithCredential(false); other == first.session().Scope || !second.session().Scope.credential.brokerToken {
+		t.Errorf("a caller's mark of a scope without a token reached the scope rows share")
+	}
 	other := record
 	other.Scope = NewKnownScope(record.Principal, TokenProjects{Named: []string{"PRIV"}})
 	if newKnownRow(other, kvchunk.Layout{}).session().Scope == first.session().Scope {
@@ -590,7 +593,7 @@ func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *te
 			known := openKnown(t, now)
 			const sessionID = "ses_scope_refused_write"
 			first := scoped(sessionID, principal, row.leader)
-			first.Scope.WithCredential(row.brokerToken)
+			first.Scope = first.Scope.WithCredential(row.brokerToken)
 			if err := register(t, known, first); err != nil {
 				t.Fatalf("record the first registration: %v", err)
 			}
@@ -600,7 +603,7 @@ func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *te
 			}
 			useKnownKV(t, known, writesRefused{known.watch().KV().Legacy()})
 			registration := scoped(sessionID, principal, []string{"INFRA", "PRIV"})
-			registration.Scope.WithCredential(true)
+			registration.Scope = registration.Scope.WithCredential(true)
 			registration.Topics = []string{"notifications.team.second"}
 			err = known.RecordRegistrationWithin(testwait.Context(t), admission, registration, nil)
 			if got := errors.Is(err, ErrRecordStands); got != row.stands {
@@ -814,7 +817,7 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			t.Errorf("write registration B's record: %v", err)
 		}
 	}
-	stopped := func(t *testing.T, known *KnownSessions, admission string) {
+	stopped := func(t *testing.T, known *KnownSessions, admission string, refreshedAt int64) {
 		t.Helper()
 		if err := register(t, known, scoped(sessionID, principal, []string{"PUB"})); err != nil {
 			t.Fatalf("record the registration: %v", err)
@@ -822,7 +825,7 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 		if admission == "" {
 			return
 		}
-		stopping := SessionEntry{AdmissionToken: admission, Projects: []string{"PUB"}, BrokerToken: true}
+		stopping := SessionEntry{AdmissionToken: admission, Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: refreshedAt}
 		if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(stopping, true), nil); err != nil {
 			t.Fatalf("copy the stopping registration's scope: %v", err)
 		}
@@ -873,15 +876,23 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			}
 		}, []string{"INFRA"}, false},
 		{"a clean stop of the claim's registration before the claim's record write", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
-			stopped(t, known, claim.AdmissionToken)
+			stopped(t, known, claim.AdmissionToken, claim.UpdatedAt)
 			return live(SessionEntry{}, false)
 		}, []string{"PRIV"}, true},
+		{"a clean stop by an earlier build, which records no time of the refresh", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
+			stopped(t, known, claim.AdmissionToken, 0)
+			return live(SessionEntry{}, false)
+		}, []string{"PRIV"}, true},
+		{"a clean stop after a second claim of the same registration", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
+			stopped(t, known, claim.AdmissionToken, claim.UpdatedAt+1)
+			return live(SessionEntry{}, false)
+		}, []string{"PUB"}, false},
 		{"control: a clean stop of a newer registration", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
-			stopped(t, known, "admission-b")
+			stopped(t, known, "admission-b", claim.UpdatedAt)
 			return live(SessionEntry{}, false)
 		}, []string{"PUB"}, false},
 		{"control: a clean stop that recorded no registration", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
-			stopped(t, known, "")
+			stopped(t, known, "", 0)
 			return live(SessionEntry{}, false)
 		}, []string{"PUB"}, false},
 		{"control: a claim whose registration was replaced before it began", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
@@ -924,11 +935,13 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 		found     bool
 		want      []string
 		wantToken string
+		marked    bool
 	}{
-		{"a broker registration's entry", SessionEntry{AdmissionToken: "admission-a", Projects: []string{"PRIV"}, BrokerToken: true, UpdatedAt: 7, CredentialAt: 7}, true, []string{"PRIV"}, "admission-a"},
-		{"a recorded service registration's entry", SessionEntry{AdmissionToken: "admission-a", Projects: []string{}, UpdatedAt: 7, CredentialAt: 7}, true, []string{}, "admission-a"},
-		{"control: an entry whose credential nothing recorded", SessionEntry{AdmissionToken: "admission-a", UpdatedAt: 7}, true, []string{"PUB"}, ""},
-		{"control: no live entry", SessionEntry{}, false, []string{"PUB"}, ""},
+		{"a broker registration's entry", SessionEntry{AdmissionToken: "admission-a", Projects: []string{"PRIV"}, BrokerToken: true, UpdatedAt: 7, CredentialAt: 7}, true, []string{"PRIV"}, "admission-a", true},
+		{"a recorded service registration's entry", SessionEntry{AdmissionToken: "admission-a", Projects: []string{}, UpdatedAt: 7, CredentialAt: 7}, true, []string{}, "admission-a", true},
+		{"an earlier build's entry, which names projects and records no credential", SessionEntry{AdmissionToken: "admission-a", Projects: []string{"PRIV"}, UpdatedAt: 7}, true, []string{"PRIV"}, "admission-a", false},
+		{"control: an entry whose credential nothing recorded", SessionEntry{AdmissionToken: "admission-a", UpdatedAt: 7}, true, []string{"PUB"}, "", false},
+		{"control: no live entry", SessionEntry{}, false, []string{"PUB"}, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -954,6 +967,9 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 			if !stored.ScopeRecorded() || !slices.Equal(stored.ScopeProjects(), row.want) || stored.Scope.Registration() != row.wantToken || stored.Principal != principal {
 				t.Errorf("after the stop the record reads scope %v (recorded %t) for registration %q under %q; want %v recorded for %q under %q",
 					stored.ScopeProjects(), stored.ScopeRecorded(), stored.Scope.Registration(), stored.Principal, row.want, row.wantToken, principal)
+			}
+			if _, marked := stored.ScopeCredential(); marked != row.marked {
+				t.Errorf("after the stop the record says whether its credential was a broker token: %t, want %t", marked, row.marked)
 			}
 		})
 	}

@@ -42,7 +42,7 @@ func TestMailUsesTheProjectCheckForNineMinutes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			entry := session.SessionEntry{Projects: row.projects, RefusedProjects: row.refused, BrokerToken: row.broker, UpdatedAt: now.UnixMilli(), CredentialAt: now.UnixMilli(), ProjectsCheckedAt: row.checked}
 			got := mailScope(entry, now)
-			if got.known != row.known || !slices.Equal(got.receives, row.receives) {
+			if got.known() != row.known || !slices.Equal(got.receives, row.receives) {
 				t.Fatalf("access = %+v, want %v known %t", got, row.receives, row.known)
 			}
 			verdict := privateFrameVerdict(got, listedCopy("PRIV").current, messageScope("ses_old_mail", bus.SessionMessage{Subject: privEvent}))
@@ -332,5 +332,70 @@ func TestAPersonlessProjectTokenKeepsPrivateMailWithAFreshCheck(t *testing.T) {
 	item, _ := rig.storeEvent(t, privEvent)
 	if got := standIn.receive(t, 1)[0].item.EventID; got != item.EventID {
 		t.Fatalf("personless project token received %q, want %q", got, item.EventID)
+	}
+}
+
+func TestMailProjectConfirmationAgeDoesNotHideARegisteredSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		checkedAt int64
+	}{
+		{"no confirmation", 0},
+		{"expired confirmation", time.Now().Add(-10 * time.Minute).UnixMilli()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.ownedPrivRole(t)
+			rig.makePrivate(t, "PRIV")
+			rig.makePrivate(t, "OTHER")
+			entry, err := rig.deps.sessions.Get(privOwner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry.ProjectsCheckedAt = row.checkedAt
+			if err := rig.deps.sessions.Put(privOwner, entry); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the registry's copy of the old project confirmation", func() bool {
+				entry, err := rig.deps.sessions.Get(privOwner)
+				return err == nil && entry.ProjectsCheckedAt == row.checkedAt
+			})
+			relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
+			for _, frame := range []struct {
+				subject string
+				want    frameAction
+			}{
+				{privEvent, frameGiveBack},
+				{infraEvent, framePass},
+			} {
+				if verdict := relays.privateWithholds(privOwner, bus.SessionMessage{Subject: frame.subject}); verdict.action != frame.want {
+					t.Errorf("%s: action %d (%q), want %d", frame.subject, verdict.action, verdict.reason, frame.want)
+				}
+			}
+			outsider := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.sendTo(t, outsider, privOwner), http.StatusNotFound, "the outsider's send")
+			if storedOn(t, rig, privOwner) {
+				t.Error("the outsider's refused send stored a message")
+			}
+			member := rig.personToken(privIntruder, "INFRA", "PRIV")
+			call := func(method, path, body string) *httptest.ResponseRecorder {
+				return rig.call(t, method, member, path, body)
+			}
+			if _, shown := listed(t, call(http.MethodGet, "/v1/sessions", ""))[privOwner]; !shown {
+				t.Error("the member's session list hid the registered session")
+			}
+			if _, shown := readInterestRows(t, call(http.MethodGet, "/v1/interests/", ""), "/v1/interests/")[privOwner]; !shown {
+				t.Error("the member's interest list hid the registered session")
+			}
+			for _, path := range []string{"/v1/registry/" + privOwner, "/v1/interests/" + privOwner, "/v1/roles/" + privRole} {
+				requireStatus(t, call(http.MethodGet, path, ""), http.StatusOK, "the member's read of "+path)
+			}
+			requireStatus(t, rig.sendTo(t, member, privOwner), http.StatusOK, "the member's send")
+			if !storedOn(t, rig, privOwner) {
+				t.Error("the member's send stored no message")
+			}
+		})
 	}
 }

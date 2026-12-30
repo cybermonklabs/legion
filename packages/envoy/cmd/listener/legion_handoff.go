@@ -108,7 +108,7 @@ func (h *legionHandoff) knownScopes(ctx context.Context, known *session.KnownSes
 	} else {
 		scopes, err = recordedScopes(ctx, h.sessions, known, sessionID)
 	}
-	return slices.DeleteFunc(scopes, func(scope sessionScope) bool { return !scope.known }), err
+	return slices.DeleteFunc(scopes, func(scope sessionScope) bool { return !scope.known() }), err
 }
 
 type legionHandoff struct {

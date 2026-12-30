@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The answer to a message whose `idempotency_key` is taken says that another message holds the key, and no longer that the message is another sender's: it can be an earlier one of the same sender.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: INFRA-9504

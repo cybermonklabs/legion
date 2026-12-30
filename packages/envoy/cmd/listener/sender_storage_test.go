@@ -223,6 +223,9 @@ func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 	putLegionAgent(t, agents, elsewhere)
 	stateAnswering(t, agents, inProject.LegionProject, true)
 	rig.rebuildRoutes()
+	elsewhereToken := rig.personToken(elsewhere.SessionID, "INFRA")
+	requireStatus(t, rig.subscribe(t, elsewhereToken, elsewhere.SessionID), http.StatusOK, "register the agent of INFRA")
+	requireStatus(t, rig.call(t, http.MethodDelete, elsewhereToken, "/v1/sessions/"+elsewhere.SessionID, ""), http.StatusOK, "stop the agent of INFRA")
 	rig.makePrivate(t, "PRIV")
 	for _, row := range []struct {
 		session, project, role string

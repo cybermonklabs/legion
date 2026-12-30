@@ -270,6 +270,8 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker entry with an expired project confirmation, a notice that names no projects", known, "ses_stale", undeliveredSubject, undelivered(), frameDrop},
 		{"a broker entry with an expired project confirmation, a notice of an event of PRIV", known, "ses_stale", undeliveredSubject, undelivered("INFRA", "PRIV"), frameGiveBack},
 		{"a broker entry with an expired project confirmation, a notice of an event of PRIV, which its token does not name", known, "ses_stale_pub", undeliveredSubject, undelivered("INFRA", "PRIV"), frameGiveBack},
+		{"a broker entry with an expired project confirmation, a notice of an event of PRIV and of a public project that its token does not name", known, "ses_stale", undeliveredSubject, undelivered("PRIV", "PUB"), frameDrop},
+		{"the same, the public project first", known, "ses_stale", undeliveredSubject, undelivered("PUB", "PRIV"), frameDrop},
 		{"a broker entry with an expired project confirmation, a notice of an event of a public project, no list", blind, "ses_stale_pub", undeliveredSubject, undelivered("INFRA", "PUB"), frameGiveBack},
 		{"a broker session that PUB refused, a notice of an event of PUB, which is public again", known, "ses_refused", undeliveredSubject, undelivered("INFRA", "PUB"), framePass},
 		{"a broker session that PRIV refused, a notice of an event of PRIV", known, "ses_refused", undeliveredSubject, undelivered("INFRA", "PRIV"), frameDrop},

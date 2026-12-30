@@ -175,7 +175,7 @@ func TestAnOldProjectCheckKeepsNoMembersWakeBack(t *testing.T) {
 	_, gone := harness.sessions.Windows()
 	harness.sessionClock.Advance(gone + time.Second)
 	entry, state := harness.sessions.Lookup(wakeMember)
-	if state != session.Gone || mailScope(entry, harness.sessionClock.Now()).known {
+	if state != session.Gone || mailScope(entry, harness.sessionClock.Now()).known() {
 		t.Fatalf("precondition: the member's entry reads %s with projects checked at %d; want it gone, and its check too old for a message", state, entry.ProjectsCheckedAt)
 	}
 	rig := startFollowedWakeRig(t, harness, openKnownSessionsOn(t, harness.client.Conn, time.Now), privateList(harness, "PRIV"))
@@ -271,7 +271,7 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 		named, narrow                 = "ses_stopped_named", "ses_stopped_narrow"
 		unheard, earlier              = "ses_stopped_unheard", "ses_stopped_earlier"
 		withToken, withoutToken       = "ses_stopped_with_token", "ses_stopped_without_token"
-		unmarked                      = "ses_stopped_unmarked"
+		unmarked, unscoped, narrowed  = "ses_stopped_unmarked", "ses_stopped_unscoped", "ses_stopped_narrowed"
 	)
 	rig := newPrivateRig(t)
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(shared, "epoch-1", issueWild)), http.StatusOK, "the registration with the shared key")
@@ -303,13 +303,24 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 	projects := session.TokenProjects{Named: []string{"INFRA", "PRIV"}}
 	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects).WithCredential(true), withToken)
 	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects).WithCredential(false), withoutToken)
-	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects), unmarked)
-	for _, id := range []string{identified, unheard, earlier, withToken, withoutToken, unmarked} {
+	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects), unmarked, unscoped)
+	rewriteWithout(t, rig.harness.client.JS(), bus.KnownSessionBucket, unscoped, "scope")
+	testwait.Eventually(t, "the copy of a record that says nothing of its projects", func() bool {
+		record, recorded := rig.deps.known.Get(unscoped)
+		return recorded && !record.ScopeRecorded()
+	})
+	if err := rig.deps.sessions.Put(narrowed, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	if left, narrows, err := rig.deps.sessions.NarrowCredentialWithin(testwait.Context(t), narrowed, session.TokenProjects{Named: []string{"INFRA"}}); err != nil || !narrows || len(left) != 0 {
+		t.Fatalf("narrow %s's entry to a token of INFRA: it names %v, narrowed %t, %v; want no project left", narrowed, left, narrows, err)
+	}
+	for _, id := range []string{identified, unheard, earlier, withToken, withoutToken, unmarked, unscoped, narrowed} {
 		putWakeFollower(t, rig.harness, id, issueWild, true)
 	}
 	wakes := startFollowedWakeRig(t, rig.harness, rig.deps.known, rig.private)
 	wakes.hand(t, subject, private, withToken, unmarked)
-	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier, withoutToken)
+	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier, withoutToken, unscoped, narrowed)
 }
 
 func TestAListenerWithoutAPrivateListLeavesTheWakesItCannotJudgeToTheOthers(t *testing.T) {

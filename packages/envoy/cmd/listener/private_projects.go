@@ -531,7 +531,7 @@ func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
 	}
 	var scope sessionScope
 	if project != "" && project != contracts.NoProject {
-		scope = sessionScope{projects: []string{project}, known: true}
+		scope = sessionScope{projects: []string{project}, token: tokenNames}
 	}
 	return h.unseen(scope)
 }
@@ -623,46 +623,75 @@ func (h *privateHold) hides(projects []string) (bool, error) {
 	return !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }), nil
 }
 
+type tokenState int
+
+const (
+	tokenUnrecorded tokenState = iota
+	tokenUnmarked
+	tokenAbsent
+	tokenOld
+	tokenNames
+)
+
 type sessionScope struct {
 	projects []string
 	refused  []string
-	known    bool
-	noToken  bool
+	token    tokenState
+}
+
+func (s sessionScope) known() bool {
+	return s.token == tokenAbsent || s.token == tokenNames || len(s.projects) > 0
 }
 
 type mailAccess struct {
 	receives []string
 	named    []string
-	known    bool
-	stale    bool
-	noToken  bool
+	token    tokenState
+}
+
+func (a mailAccess) known() bool { return a.token == tokenAbsent || a.token == tokenNames }
+
+func (a mailAccess) seesPublic(project string) bool {
+	return a.token == tokenAbsent || a.token == tokenUnmarked || slices.Contains(a.named, project)
 }
 
 func (s sessionScope) mail() mailAccess {
 	receives := slices.DeleteFunc(slices.Clone(s.projects), func(project string) bool { return slices.Contains(s.refused, project) })
-	return mailAccess{receives: receives, named: s.projects, known: s.known}
+	return mailAccess{receives: receives, named: s.projects, token: s.token}
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {
-	return sessionScope{
-		projects: entry.Projects, refused: entry.RefusedProjects,
-		known: len(entry.Projects) > 0 || entry.CredentialRecorded(), noToken: !entry.BrokerToken,
+	scope := sessionScope{projects: entry.Projects, refused: entry.RefusedProjects}
+	switch {
+	case entry.BrokerToken && (entry.CredentialRecorded() || len(entry.Projects) > 0):
+		scope.token = tokenNames
+	case entry.BrokerToken:
+		scope.token = tokenUnrecorded
+	case entry.CredentialRecorded():
+		scope.token = tokenAbsent
+	default:
+		scope.token = tokenUnmarked
 	}
+	return scope
 }
 
 func recordScope(record session.KnownSession) sessionScope {
+	if !record.ScopeRecorded() {
+		return sessionScope{}
+	}
 	brokerToken, marked := record.ScopeCredential()
 	if !marked {
 		brokerToken = !ciphertoken.TokenlessPrincipal(record.Principal)
 	}
-	return sessionScope{
-		projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(),
-		known: record.ScopeRecorded(), noToken: record.ScopeRecorded() && !brokerToken,
+	scope := sessionScope{projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(), token: tokenAbsent}
+	if brokerToken {
+		scope.token = tokenNames
 	}
+	return scope
 }
 
 func (s sessionScope) same(other sessionScope) bool {
-	return s.known == other.known && s.noToken == other.noToken && (!s.known || slices.Equal(s.projects, other.projects) && slices.Equal(s.refused, other.refused))
+	return s.token == other.token && slices.Equal(s.projects, other.projects) && slices.Equal(s.refused, other.refused)
 }
 
 var errSessionUnjudged = fmt.Errorf("read a session's known-session record, which says whose session it is: %w", session.ErrKnownSessionsUnavailable)
@@ -696,7 +725,7 @@ func stoppedScopes(known *session.KnownSessions, entry session.SessionEntry, rec
 			return nil, false, errSessionUnjudged
 		}
 		if unrecorded != nil {
-			scopes = append(scopes, sessionScope{projects: unrecorded.Projects, refused: unrecorded.Refused, known: true})
+			scopes = append(scopes, sessionScope{projects: unrecorded.Projects, refused: unrecorded.Refused, token: tokenNames})
 		}
 		return scopes, true, nil
 	}
@@ -806,7 +835,7 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	}
 	for _, scope := range scopes {
 		hidden, err := h.hides(scope.projects)
-		if !scope.known {
+		if !scope.known() {
 			var unnamed []string
 			unnamed, err = h.unnamed()
 			hidden = len(unnamed) > 0
