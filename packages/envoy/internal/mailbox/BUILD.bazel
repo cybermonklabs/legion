@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mailbox",
+    srcs = [
+        "form.go",
+        "mailbox.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/mailbox",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@org_golang_x_sync//errgroup"],
+)
+
+go_test(
+    name = "mailbox_test",
+    size = "small",  # keep
+    srcs = [
+        "form_test.go",
+        "mailbox_test.go",
+    ],
+    race = "on",  # keep
+    deps = [
+        ":mailbox",
+        "//packages/envoy/internal/mailbox/mailboxtest",
+    ],
+)
