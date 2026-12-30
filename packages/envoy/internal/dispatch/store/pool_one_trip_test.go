@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -803,6 +804,7 @@ func underTheCutDecorator(t *testing.T, pool *store.Pool) *store.Pool {
 func seedOneTripComment(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	const id = "00000000-0000-0000-0000-000000000001"
+	facts.LoadHandWrittenRows(t, pool)
 	for _, sql := range []string{
 		`update schema_migrations set applied_at = '2026-11-10 11:00Z' where version = 20261110224508`,
 		`insert into projects (key, name, default_assignee) values ('TRIP', 'Trips', 'alice')`,
