@@ -964,7 +964,7 @@ func TestOnlyARestartsCreateReadsTheStreamAgain(t *testing.T) {
 	waitForAckPending(t, r.consumers, session, 1)
 	r.leavePullWaiting(t, session, name)
 	created := during(restart(true))
-	if got, want := [3]int{registered, kept, created}, [3]int{1, 1, 3}; got != want {
+	if got, want := [3]int{registered, kept, created}, [3]int{1, 1, 4}; got != want {
 		t.Errorf("a registration's create, a kept restart and a creating restart read the stream %v times, want %v", got, want)
 	}
 }

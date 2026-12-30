@@ -94,6 +94,11 @@ func (r *restartRig) reads(t *testing.T, step restartStep) {
 	_, r.read[step] = storeAs(t, r.relayRig, "ses_restart_reading", "reading-")
 }
 
+func (r *restartRig) restarted(t *testing.T, step restartStep) {
+	t.Helper()
+	r.read[step] = r.createRead(t, r.read[step])
+}
+
 func (r *restartRig) reasons(t *testing.T) map[string]float64 {
 	t.Helper()
 	return seriesOf(t, chainMetrics(r.met)(t), consumerRestartsMetric)
@@ -285,6 +290,7 @@ func (r *restartRig) starts(t *testing.T) landedRestart {
 	if next.pull == nil {
 		t.Fatalf("the relay's start = %+v, want a pull", next)
 	}
+	r.restarted(t, byStart)
 	r.takes(t, next.pull)
 	return next
 }
@@ -496,6 +502,7 @@ func (r *restartRig) endsDuringARestart(t *testing.T, told bool) {
 	if _, pull, _ := r.relays.restart(ctx, r.run); pull != nil {
 		t.Fatal("the plant did not take: the restart of an ended session opened a pull")
 	}
+	r.restarted(t, byStart)
 	consumers.SetInfoFault(nil)
 	r.relays.runExited(r.run, relayCancelSessionGone)
 	r.deletes(t)
@@ -756,6 +763,7 @@ func restartRows() []restartRow {
 			if first := r.restart(t); first.pull != nil {
 				t.Fatalf("the plant did not take: the restart whose create got no answer = %+v", first)
 			}
+			r.restarted(t, byEarlierStart)
 			if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{heldAdded}); err != nil {
 				t.Fatalf("store another topic for the session: %v", err)
 			}
@@ -818,6 +826,7 @@ func restartRows() []restartRow {
 			if _, pull, _ := r.relays.restart(testwait.Context(t), r.run); pull != nil {
 				pull.Stop()
 			}
+			r.restarted(t, byStart)
 			r.relays.runExited(r.run, relayCancelSessionGone)
 			r.replacedElsewhere(t)
 			r.deletes(t)
@@ -1445,6 +1454,27 @@ func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 			t.Errorf("the docs list of %s names the wrong case %s, which no row plays", architectureDoc, window)
 		}
 	}
+}
+
+// A start past the stream's end stays judged so until a create is answered. So where a restart's
+// create makes its consumer and loses its answer, the retry replaces that consumer too, and both
+// replacements count.
+func TestARetryForAStartPastTheStreamsEndCountsASecondReplacement(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	planted, marker := r.info(t), streamLastSeq(t, r.harness.client)+1
+	r.vanishes(t)
+	if err := r.createsConsumer(t, planted.Name, planted.Config, marker+10, planted.Config.FilterSubjects); err != nil {
+		t.Fatalf("create the session's consumer past the stream's end: %v", err)
+	}
+	r.takesOver()
+	r.losesNextAnswer(t, 1, func() {})
+	if start := r.starts(t).start; !start.Created {
+		t.Fatalf("the plant did not take: the restart after the lost answer = %+v, want the consumer made again", start)
+	}
+	r.read[byEarlierStart], r.read[byStart] = marker, marker+2
+	want := []countedRestart{{reason: metrics.Other, from: byEarlierStart}, {reason: metrics.Other}}
+	r.requireCounted(t, "after the retry", want, r.readings(want))
 }
 
 func TestARelaysOwnBoundaryIsInItsRecordsWhereTheNextRelayBeginsFirst(t *testing.T) {

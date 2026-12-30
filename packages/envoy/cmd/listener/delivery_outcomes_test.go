@@ -587,6 +587,33 @@ func TestAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T)
 	})
 }
 
+// A relay's first start takes its boundary from the stream's end as its create read it, so a message
+// that is stored after that read, before the restart puts its resume record back, was handed to no
+// relay. Control: a boundary at that record.
+func TestAMessageStoredWhileAStartMakesTheConsumerAgainIsNoReceiptAfterAHandOver(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	const sessionID = "ses_outcome_stored_in_start"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	held, heldSeq := storeAs(t, rig.relayRig, sessionID, "done-")
+	pullAsAnEndedListener(t, rig.relayRig, sessionID, heldSeq)
+	leavePullRequest(t, rig.relayRig, sessionID)
+
+	consumers, stored := rig.deps.consumers.consumers, make(chan contracts.Envelope, 1)
+	consumers.SetCreateFault(func(string) error {
+		consumers.SetCreateFault(nil)
+		later, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+		stored <- later
+		return nil
+	})
+	rig.relays.setOwned(true)
+	later := testwait.Receive(t, "the relay's first start to come to its create", stored)
+	requireFrames(t, standIn.receive(t, 2), held, later)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1})
+}
+
 // A pass that a pause ends leaves the run, and the relay: the session's registration with the
 // same epoch wakes the paused run into its probe at once, which sends the frame it paused on again
 // under that frame's token, and the session's received to the probe takes the run into a new pass,
@@ -773,6 +800,7 @@ var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_in
 func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consumers *bus.SessionConsumers, admin *natsgo.Conn, answer []byte) func() {
 	t.Helper()
 	const read = "$JS.API.STREAM.INFO." + bus.Stream
+	stall.pass(`"subjects_filter"`)
 	consumers.SetCreateFault(func(string) error {
 		consumers.SetCreateFault(nil)
 		stall.stallFirst(1, read)

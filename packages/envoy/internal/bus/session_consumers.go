@@ -442,7 +442,7 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name)
 	updated, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated != nil}.withPrior(info), err
 }
@@ -673,7 +673,6 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			}
 			cause, judged = why, past
 		}
-		s.logRecreate(sessionID, info, cause)
 		break
 	}
 	var startSeq uint64
@@ -697,6 +696,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			}
 			return SessionConsumerStart{}, err
 		}
+		s.logRecreate(sessionID, info, cause)
 		s.setPendingStart(name, startSeq)
 		if pastEnd {
 			s.setPendingPastEnd(name)
@@ -801,7 +801,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 	}
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name)
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
@@ -1686,7 +1686,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq)
+	s.takeBackRestartRecord(ctx, c.sessionID, name)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", c.sessionID),
@@ -1704,7 +1704,6 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	}
 	start := c.Start
 	start.CreatedAt = info.Created
-	start.LastSeq = lastSeq
 	return start, nil
 }
 

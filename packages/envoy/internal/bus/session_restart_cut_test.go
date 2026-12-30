@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -181,12 +182,13 @@ func holdOneUnderAWaitingPull(t *testing.T, owner *Client, consumers *SessionCon
 	return held
 }
 
-func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
+func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 	t.Helper()
 	start, err := consumers.RestartAtFloor(testwait.Context(t), session, append(filters, "notifications.github.o.r.push"))
 	if err != nil || !start.Created {
 		t.Fatalf("control: RestartAtFloor = %+v, %v; want the consumer made again", start, err)
 	}
+	return start
 }
 
 func TestALaterCreateAfterARestartHandsNoFinishedMessageAgain(t *testing.T) {
@@ -320,9 +322,16 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1) })
 		return nil
 	}
-	requireMadeAgain(t, consumers, session, filters)
+	start := requireMadeAgain(t, consumers, session, filters)
 	if written != nil {
 		t.Fatalf("write the deregistration's record: %v", written)
+	}
+	kinds := map[SessionConsumerStepKind]int{}
+	for _, step := range start.Steps {
+		kinds[step.Kind]++
+	}
+	if want := map[SessionConsumerStepKind]int{ConsumerFound: 2, ConsumerReplaced: 1, ConsumerCreateSent: 1}; !maps.Equal(kinds, want) {
+		t.Errorf("the restart whose record came second took %v steps of each kind, want %v: its consumer read twice, and replaced once", kinds, want)
 	}
 	if _, err := other.delete(ctx, fixedName(t, session)); err != nil {
 		t.Fatalf("the deregistration's delete: %v", err)
@@ -394,24 +403,17 @@ func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
 	requireResumeFloor(t, next, session, 0, false)
 }
 
-func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
+func TestACreateAfterAFailedRestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_record_sequence_taken_again"
-	owner, consumers, filters, _ := heldRestartSession(t, session)
+	_, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
 		t.Fatalf("record another listener's deregistration: %v", err)
 	}
-	stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))
-	if err != nil {
-		t.Fatalf("read the deregistration's record: %v", err)
-	}
-	name := fixedName(t, session)
 	consumers.pendingMu.Lock()
-	record, ok := consumers.restartRecords[name]
-	record.at = stored.Sequence
-	consumers.restartRecords[name] = record
+	_, ok := consumers.restartRecords[fixedName(t, session)]
 	consumers.pendingMu.Unlock()
 	if !ok {
 		t.Fatal("control: the failed restart kept nothing of its record")
@@ -628,6 +630,26 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 			}
 			requireNext(t, pullSession(t, consumers, session), unseen, "the new stream's first message, which the session never saw")
 		})
+	}
+}
+
+// The failed restart still reports the consumer that it read, which nothing else keeps once the
+// consumer is gone. Control: a step that is taken after the record's write.
+func TestARestartWhoseConsumerIsGoneReportsItWhenItsRecordCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_gone_reported"
+	owner, consumers, filters, _ := heldRestartSession(t, session)
+	gone := consumerInfo(t, consumers, session)
+	consumers.SetRequeueHold(func(context.Context) error { return owner.JS().DeleteConsumer(Stream, gone.Name) })
+	unwritten := errors.New("the resume record was not written")
+	setRecordFault(consumers, func(string) error { return unwritten })
+	failed, err := consumers.RestartAtFloor(testwait.Context(t), session, filters)
+	if !errors.Is(err, unwritten) {
+		t.Fatalf("UNKNOWN: RestartAtFloor of a consumer removed under it, whose record cannot be written = %+v, %v; want that failure", failed, err)
+	}
+	last := failed.Steps[len(failed.Steps)-1]
+	if last.Kind != ConsumerMissing || last.Open || !last.Prior.PriorCreated.Equal(gone.Created) || last.Prior.PriorSent != 1 {
+		t.Fatalf("the failed restart's last step = %+v, want the consumer created at %s missing, with one message handed out and no start kept before", last, gone.Created)
 	}
 }
 
