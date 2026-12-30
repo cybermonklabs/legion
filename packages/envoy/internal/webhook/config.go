@@ -26,6 +26,8 @@ const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
 
 const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
 
+const RepositoryCacheEnvVar = "ENVOY_GITHUB_REPOSITORY_CACHE"
+
 type WebhookConfig struct {
 	GitHub     *GitHubWebhook
 	Slack      *SlackWebhook
@@ -42,6 +44,7 @@ type GitHubWebhook struct {
 	CILane            bool
 	CICopies          bool
 	Bodies            bool
+	RepositoryCache   bool
 }
 
 type SlackWebhook struct {
@@ -135,6 +138,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return err
 	}
+	repositoryCache, err := onOrUnset(RepositoryCacheEnvVar)
+	if err != nil {
+		return err
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
@@ -145,6 +152,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 		CILane:            ciLane,
 		CICopies:          ciCopies,
 		Bodies:            bodies,
+		RepositoryCache:   repositoryCache,
 	}
 	return nil
 }

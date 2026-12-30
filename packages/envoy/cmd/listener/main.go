@@ -473,7 +473,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 				append([]webhook.GitHubOption{
 					webhook.WithCILane(lane, ciLane), webhook.WithStatusApp(github.MergeWindowAppID),
 					webhook.WithMergeState(mergeState), webhook.WithCISessionFollowers(followers),
-					webhook.WithBodies(github.Bodies), webhook.WithCICopySizeHistogram(copySizes),
+					webhook.WithBodies(github.Bodies), webhook.WithRepositoryCache(github.RepositoryCache), webhook.WithCICopySizeHistogram(copySizes),
 				}, copyOpts...)...)
 		}})
 	}
@@ -1038,6 +1038,11 @@ func main() {
 			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review and push envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit")
 		} else {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
+		}
+		if webhookCfg.GitHub.RepositoryCache {
+			logger.Info(webhook.RepositoryCacheEnvVar + "=on: a branch push, and a repository's rename, transfer or change of default branch, is also published on " + listenerwire.GitHubRepositoryCacheSubject)
+		} else {
+			logger.Info(webhook.RepositoryCacheEnvVar + " unset: nothing is published on " + listenerwire.GitHubRepositoryCacheSubject)
 		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")

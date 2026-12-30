@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The webhook listener publishes on `notifications.github.repository_cache` only with
+  `ENVOY_GITHUB_REPOSITORY_CACHE=on`. Unset, the default, it publishes nothing there, and a daemon
+  checks the head of a branch again only once its copy is 30 minutes old.
+
+  Set it only once the ClickHouse migrations `20261228093907` and `20261229200410` are recorded.
+  Before them, each branch push adds a lasting extra row to `events.github_deliveries`. A listener
+  with the setting unset can run this release before the migrations.
+time: 2026-12-30T14:30:00Z
+custom:
+  Issue: INFRA-8612
