@@ -1399,7 +1399,9 @@ impl World {
     }
 
     fn read(&self, call: &Call) {
-        if call.arch != 0xc000_003e || call.nr as u32 & 0x4000_0000 != 0 {
+        // An x32 call has the x86_64 word and this bit in its number; aarch64 numbers have no such bit.
+        let is_x32 = cfg!(target_arch = "x86_64") && call.nr as u32 & 0x4000_0000 != 0;
+        if call.arch != crate::regs::ARCH || is_x32 {
             return self.gap(call.tid, "call", "a 32-bit call: its numbers are not read here".to_owned());
         }
         let args = &call.args;
