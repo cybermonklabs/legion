@@ -28,6 +28,10 @@ import (
 const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
+	return runGhWithOwnerCheck(ctx, args, stdout, stderr, nil)
+}
+
+func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.Writer, check func(string) error) (status int) {
 	started := time.Now()
 	environ := ghRoutedEnviron(os.Environ())
 	env := clicmd.EnvironmentOf(environ)
@@ -143,6 +147,12 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		call.repository = target.Owner + "/" + target.Repo
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
+	if check != nil {
+		if err := check(call.owner); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	relays := call.relays
 	var buffered []byte
 	read := leakguard.GhReadWhole
@@ -250,7 +260,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return status
 	}
 	steps.write(ghStepGh)
-	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
+	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, call)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()
