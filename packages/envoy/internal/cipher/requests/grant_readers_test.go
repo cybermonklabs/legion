@@ -358,8 +358,20 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	}
 	recordEveryOtherRequest(t, ctx, pool, holder, other, fixtureOperator)
 	recordEveryOtherRequest(t, ctx, pool, movedFrom, movedFrom, otherPerson)
-	recordEveryOtherRequest(t, ctx, pool, other, managedPod, fixtureOperator)
-	recordEveryOtherRequest(t, ctx, pool, managedPod, other, fixtureOperator)
+	// A live ordinary grant must resolve to a managed request enrollment.
+	linked, err := pool.Exec(ctx, `with chosen as (
+			select request_id from grants where enrollment_id = $1 and revoked_at is null
+				and (expires_at is null or expires_at > now()) order by created_at desc limit 1
+		), added as (
+			insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at)
+			select 'grant-readers-managed-' || request_id, '{}', 'agent_secret', $2, $3, now() + interval '1 day'
+			from chosen returning id
+		)
+		update requests r set record_id = added.id from chosen, added where r.id = chosen.request_id`,
+		other, fixtureOperator, managedPod)
+	if err != nil || linked.RowsAffected() != 1 {
+		t.Fatalf("link a live grant to the managed request enrollment: %d rows, error %v", linked.RowsAffected(), err)
+	}
 	if _, err := pool.Exec(ctx, `update requests set decision_detail = 'fixture denial detail' where state = 'denied'`); err != nil {
 		t.Fatalf("seed denial detail: %v", err)
 	}
