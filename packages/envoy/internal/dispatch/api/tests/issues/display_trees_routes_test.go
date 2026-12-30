@@ -389,7 +389,7 @@ func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson)
 		if trees {
-			request.Header.Set(core.DisplayTreesHeader, "1")
+			request.Header.Set(texttrees.Header, "1")
 		}
 		response := apitest.WantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), world.Rig.Serve(request), http.StatusOK)
 		return apitest.DecodeBody[map[string]any](t, response)
