@@ -943,7 +943,7 @@ CREDENTIAL_FREE_BUILDS = {
     "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
     "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
-    "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
+    "infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
 }
 
 
@@ -1314,7 +1314,7 @@ def check_release_calls() -> None:
     shapes = {
         "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
-        "infra_publish": (INFRA, ["infra_build", "nats_hub_build", "postgres_fixture_build"]),
+        "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
     for name, (signer, builds) in shapes.items():
         target = required_job(RELEASE, name, "preserves the main signer graph after planning")
