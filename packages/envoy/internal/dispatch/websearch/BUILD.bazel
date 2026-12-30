@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "ceramic_test.go",
         "fake_kind_test.go",
+        "guard_test.go",
         "keywords_test.go",
         "model_test.go",
         "parallel_test.go",
