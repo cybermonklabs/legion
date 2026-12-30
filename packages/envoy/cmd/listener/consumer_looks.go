@@ -35,19 +35,32 @@ func (l consumerLook) foundNone() bool {
 	return slices.ContainsFunc(l.steps, func(step bus.SessionConsumerStep) bool { return step.Kind == bus.ConsumerMissing })
 }
 
-func (l consumerLook) endsWithNone() bool {
-	if !l.start.CreatedAt.IsZero() {
-		return false
+type lookEnd uint8
+
+const (
+	lookEndsUnknown lookEnd = iota
+	lookEndsWithNone
+	lookEndsWithOne
+)
+
+func (l consumerLook) ends() lookEnd {
+	switch {
+	case !l.start.CreatedAt.IsZero():
+		return lookEndsWithOne
+	case l.pauses:
+		return lookEndsWithNone
 	}
 	for _, step := range slices.Backward(l.steps) {
 		switch {
 		case step.Kind == bus.ConsumerMissing:
-			return true
+			return lookEndsWithNone
+		case step.Kind == bus.ConsumerReplaced:
+			return lookEndsUnknown
 		case step.Kind == bus.ConsumerFound && !step.CreatedAt.IsZero():
-			return false
+			return lookEndsWithOne
 		}
 	}
-	return false
+	return lookEndsUnknown
 }
 
 func (l consumerLook) relayID() string {
@@ -335,7 +348,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	case !finds:
 	case look.pauses:
 		seen.none, seen.missing, seen.began = true, true, nil
-	case look.by == lookRestart && look.endsWithNone():
+	case look.by == lookRestart && look.ends() == lookEndsWithNone:
 		seen.none = true
 	}
 }

@@ -72,7 +72,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 |---|---|
 | The delivered position of the consumer that a create replaced (`PriorDelivered`, `PriorSent`, `PriorCreated`) | `TestALandedCreateKeepsItsFactsForTheRelaysNextStart` |
 | That a frame which carries the gap ends the relay's hold on it | `TestAStartsGapIsHeldUntilAFrameCarriesIt` |
-| The gauge of sessions without a consumer | `TestARelayThatFindsNoConsumerCountsTheSessionWithoutOneUntilItsRegistration`, `TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge` |
+| The gauge of sessions without a consumer | `TestARelayThatFindsNoConsumerCountsTheSessionWithoutOneUntilItsRegistration`, `TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge`, `TestASessionLeavesTheGaugeOnceARestartFindsItsConsumer`, `TestARestartThatFindsTheConsumerAgainCountsNoSessionWithoutOne` |
 | The records of a relay's start and end, and the move that a start judges | `TestTheRelayLogRecordsSplitByListenerRelayAndRun`, `TestAGainStartKeepsItsBindAfterTheProcessRebinds` |
 
 ## What the names' walk leaves out

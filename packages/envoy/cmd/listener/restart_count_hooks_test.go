@@ -284,34 +284,84 @@ func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) 
 }
 
 // The last look of a restart decides: one that found the consumer gone, then found another process's,
-// and then failed for another reason leaves a session that has a consumer. Control: a relay that
-// counts any restart which once found none counts this one.
+// and then failed for another reason leaves a session that has a consumer. The answer to the update
+// that restores the consumer is such a look. Control: a relay that counts any restart which once
+// found none counts both rows, and one that takes that answer for no look counts the second.
 func TestARestartThatFindsTheConsumerAgainCountsNoSessionWithoutOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		unread bool
+		passes int
+	}{
+		{"its next update fails", false, 2},
+		{"its next read fails", true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFixed)
+			r.leavesMessage(t)
+			gone, consumers := r.info(t), r.deps.consumers.consumers
+			missing := seriesValue(t, r.met, consumerMissingMetric)
+			var made time.Time
+			passes, vanishes := 0, sync.OnceFunc(func() { r.vanishes(t) })
+			consumers.SetRequeueFault(func() bool { vanishes(); return false })
+			consumers.SetRequeueHold(func(context.Context) error {
+				if passes++; passes > 1 {
+					return errors.New("the other process's consumer was not updated")
+				}
+				made = r.makesElsewhere(t, gone, 0)
+				r.leavesMessage(t)
+				if row.unread {
+					consumers.SetInfoFault(func(string) error { return errors.New("the other process's consumer was not read") })
+				}
+				return nil
+			})
+			failed := r.restart(t)
+			consumers.SetRequeueFault(nil)
+			consumers.SetRequeueHold(nil)
+			consumers.SetInfoFault(nil)
+			if failed.pull != nil || failed.outcome != relayRetry || passes != row.passes || !r.info(t).Created.Equal(made) {
+				t.Fatalf("the plant did not take: the restart = %+v after %d passes, want a retry after %d, with the other process's consumer of %s in place", failed, passes, row.passes, made)
+			}
+			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+			if next := r.restart(t); next.pull == nil {
+				t.Fatalf("the next restart = %+v, want a pull", next)
+			}
+			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+		})
+	}
+}
+
+// A session in the gauge has a consumer again as soon as a restart finds one, also where that restart
+// then fails. Control: a relay that takes a session out only at a restart which succeeds leaves the
+// gauge at 1.
+func TestASessionLeavesTheGaugeOnceARestartFindsItsConsumer(t *testing.T) {
 	t.Parallel()
 	r := newRestartRig(t, consumernames.ModeFixed)
 	r.leavesMessage(t)
 	gone, consumers := r.info(t), r.deps.consumers.consumers
 	missing := seriesValue(t, r.met, consumerMissingMetric)
-	var made time.Time
-	passes, vanishes := 0, sync.OnceFunc(func() { r.vanishes(t) })
-	consumers.SetRequeueFault(func() bool { vanishes(); return false })
-	consumers.SetRequeueHold(func(context.Context) error {
-		if passes++; passes > 1 {
-			return errors.New("the other process's consumer was not updated")
-		}
-		made = r.makesElsewhere(t, gone, 0)
-		r.leavesMessage(t)
-		return nil
-	})
-	failed := r.restart(t)
+	consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+	consumers.SetCreateFault(func(string) error { return errCreateRefused })
+	if first := r.restart(t); first.pull != nil || first.outcome != relayRetry {
+		t.Fatalf("the plant did not take: the restart whose create is refused = %+v, want a retry", first)
+	}
 	consumers.SetRequeueFault(nil)
+	consumers.SetCreateFault(nil)
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: missing + 1})
+	made := r.makesElsewhere(t, gone, 0)
+	r.leavesMessage(t)
+	consumers.SetRequeueHold(func(context.Context) error { return errors.New("the consumer was not updated") })
+	for try := range 3 {
+		if failed := r.restart(t); failed.pull != nil || failed.outcome != relayRetry || !r.info(t).Created.Equal(made) {
+			t.Fatalf("the plant did not take: restart %d = %+v, want a retry with the other process's consumer in place", try+1, failed)
+		}
+		requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
+	}
 	consumers.SetRequeueHold(nil)
-	if failed.pull != nil || failed.outcome != relayRetry || passes != 2 || !r.info(t).Created.Equal(made) {
-		t.Fatalf("the plant did not take: the restart = %+v after %d passes, want a retry after 2, with the other process's consumer of %s in place", failed, passes, made)
-	}
-	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
 	if next := r.restart(t); next.pull == nil {
-		t.Fatalf("the next restart = %+v, want a pull", next)
+		t.Fatalf("the restart whose update is answered = %+v, want a pull", next)
 	}
-	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
 }

@@ -601,6 +601,10 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read
 		if restoreErr != nil || !restored.Created.Equal(read.Created) {
 			s.stepRecreates(ctx, read, recreateConsumerGone)
 			s.setPendingStart(name, ackFloor(read)+1)
+			if restoreErr == nil {
+				stepFound(ctx, restored)
+			}
+
 		}
 		return nil, cmp.Or(restoreErr, errConsumerMadeAgain)
 	}

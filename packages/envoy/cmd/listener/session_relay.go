@@ -1982,12 +1982,13 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, start bus.Ses
 		look.pauses = errors.Is(err, bus.ErrSessionConsumerNotFound)
 	}
 	m.looks.look(run.sessionID, look)
-	switch {
-	case look.findsNothing:
+	if look.findsNothing {
 		return false
-	case look.pauses || look.endsWithNone():
+	}
+	switch look.ends() {
+	case lookEndsWithNone:
 		return m.consumerCounts().foundNone(ctx, run.sessionID)
-	case !look.start.CreatedAt.IsZero():
+	case lookEndsWithOne:
 		m.consumerCounts().clear(run.sessionID)
 	}
 	return false
@@ -2059,7 +2060,7 @@ type sessionConsumerCounts struct {
 func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 	return &sessionConsumerCounts{
 		without: met.NewFixedGauge(sessionsWithoutConsumerMetric,
-			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener"),
+			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration or repair has given them one, no later restart of the relay has found or made one, and their relay has not left this listener"),
 		missing: met.NewFixedCounter(consumerMissingMetric,
 			"Restarts of a session's relay on this listener that found no consumer for the session, one for each time it went missing"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
