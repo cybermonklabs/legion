@@ -26,19 +26,19 @@ type legacyNameRace struct {
 }
 
 const (
-	legacyNameSession = "legacy-pane"
-	legacyMachine     = "account:system:serviceaccount:example-ns:example-legacy"
-	firstMachine      = "account:system:serviceaccount:example-ns:example-first"
-	secondMachine     = "account:system:serviceaccount:example-ns:example-second"
-	firstPerson       = "ada@example.com"
+	legacyNameSession   = "legacy-pane"
+	legacyMachine       = "account:system:serviceaccount:example-ns:example-legacy"
+	firstBrokerMachine  = "account:system:serviceaccount:example-ns:example-first"
+	secondBrokerMachine = "account:system:serviceaccount:example-ns:example-second"
+	firstPerson         = "ada@example.com"
 )
 
 // raceTwoLegacyNameWrites makes two writes of a name bound before names were bound to a person,
-// which records its machine (legacyMachine) and no person: a write of firstMachine for firstPerson
-// and then one of secondMachine for secondPerson, each with a PersonOf of its own, as two brokers
-// whose settings name those persons for the name's machine. Each reads the name with no person
-// while a third transaction locks the name's row, and the second waits behind the first. Then it
-// commits that transaction.
+// which records its machine (legacyMachine) and no person: a write of firstBrokerMachine for
+// firstPerson and then one of secondBrokerMachine for secondPerson, each with a PersonOf of its
+// own, as two brokers whose settings name those persons for the name's machine. Each reads the
+// name with no person while a third transaction locks the name's row, and the second waits behind
+// the first. Then it commits that transaction.
 func raceTwoLegacyNameWrites(t *testing.T, secondPerson string) legacyNameRace {
 	t.Helper()
 	ctx := t.Context()
@@ -65,12 +65,12 @@ func raceTwoLegacyNameWrites(t *testing.T, secondPerson string) legacyNameRace {
 		}()
 		return answered
 	}
-	firstWrite := register(firstMachine, firstPerson)
+	firstWrite := register(firstBrokerMachine, firstPerson)
 	testwait.UntilBeforeAnswer(t, "the first broker's write waits on the lock of the name's row", "the first broker's write", firstWrite, func() ([]int32, bool) {
 		waiting := storetest.LockWaitersBehind(t, pool, blockerPID)
 		return waiting, len(waiting) == 1
 	})
-	secondWrite := register(secondMachine, secondPerson)
+	secondWrite := register(secondBrokerMachine, secondPerson)
 	testwait.UntilBeforeAnswer(t, "the second broker's write waits behind the first", "the second broker's write", secondWrite, func() ([]int32, bool) {
 		waiting := storetest.LockWaitersBehind(t, pool, blockerPID)
 		return waiting, len(waiting) == 2
@@ -108,8 +108,8 @@ func TestTwoBrokersThatGiveALegacyNameToDifferentPersonsDoNotBothRegisterIt(t *t
 	if race.person != firstPerson {
 		t.Fatalf("%s records the person %q, want %s", legacyNameSession, race.person, firstPerson)
 	}
-	if !slices.Equal(race.machines, []string{firstMachine}) {
-		t.Fatalf("the registrations of %s are those of %v, want only %s's", legacyNameSession, race.machines, firstMachine)
+	if !slices.Equal(race.machines, []string{firstBrokerMachine}) {
+		t.Fatalf("the registrations of %s are those of %v, want only %s's", legacyNameSession, race.machines, firstBrokerMachine)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestTwoWritesThatGiveALegacyNameToOnePersonBothRegisterIt(t *testing.T) {
 	if race.person != firstPerson {
 		t.Fatalf("%s records the person %q, want %s", legacyNameSession, race.person, firstPerson)
 	}
-	if !slices.Equal(race.machines, []string{firstMachine, secondMachine}) {
-		t.Fatalf("the registrations of %s are those of %v, want %s's and %s's", legacyNameSession, race.machines, firstMachine, secondMachine)
+	if !slices.Equal(race.machines, []string{firstBrokerMachine, secondBrokerMachine}) {
+		t.Fatalf("the registrations of %s are those of %v, want %s's and %s's", legacyNameSession, race.machines, firstBrokerMachine, secondBrokerMachine)
 	}
 }
 
