@@ -244,7 +244,11 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	writeProofFile(t, mcpConfig, string(raw))
 	prompt := r.releaseBeforePrompt(token)
 	session := claudelaunch.NewSessionID()
-	argv := claudelaunch.Argv(claudelaunch.Paths{Legion: r.rt.legion, Claude: r.rt.claude.Binary, PluginDir: r.rt.claude.PluginDir},
+	slow := filepath.Join(configDir, "slow-claude")
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\nsleep 4\nexec "+r.rt.claude.Binary+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argv := claudelaunch.Argv(claudelaunch.Paths{Legion: r.rt.legion, Claude: slow, PluginDir: r.rt.claude.PluginDir},
 		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcpConfig, Session: session, PromptFile: prompt})
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
