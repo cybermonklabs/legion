@@ -195,6 +195,18 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
   return { ended, failure, own, phase: "failure" };
 }
 
+const FAILURE_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type FailureKept = "expired" | "kept" | undefined;
+
+export function failureKept(run: ChangeRun | undefined): FailureKept {
+  if (run === undefined) return undefined;
+  const { ended, own, phase } = phaseOf(run);
+  if (!ended || own || phase !== "failure") return undefined;
+  const failedAt = Date.parse(run.finished_at ?? run.created_at);
+  return Date.now() - failedAt < FAILURE_KEPT_MS ? "kept" : "expired";
+}
+
 function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefined) {
   if (plan?.state !== "waiting") return NOTHING_CHANGED;
   const rows = plan.rows ?? [];

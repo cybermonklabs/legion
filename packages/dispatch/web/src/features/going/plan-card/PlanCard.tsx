@@ -68,7 +68,7 @@ import {
 } from "./plan-rows";
 import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
 import { forgetRun } from "./run-store";
-import { phaseOf, useRunRead } from "./useRun";
+import { failureKept, phaseOf, useRunRead } from "./useRun";
 
 export type RunPhase =
   | "working"
@@ -1210,7 +1210,7 @@ function keptLead(run: ChangeRun | undefined): string | undefined {
   if (run === undefined) return undefined;
   const { ended, phase } = phaseOf(run);
   if (!ended) return undefined;
-  if (phase !== "result") return KEPT_LEADS[phase];
+  if (phase !== "result") return run.state === "failed" ? "Failed" : KEPT_LEADS[phase];
   return run.plan === undefined ? "Done" : resultWords(run.plan);
 }
 
@@ -1227,10 +1227,12 @@ export interface KeptRun {
 function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
   const statusId = useId();
   const { gone, lost, run } = useRunRead(line.id);
+  const failed = failureKept(run);
+  const ends = gone || failed === "expired";
   useEffect(() => {
-    if (gone) forgetRun(line.id);
-  }, [gone, line.id]);
-  if (gone) return null;
+    if (ends) forgetRun(line.id);
+  }, [ends, line.id]);
+  if (ends) return null;
   const lead = keptLead(run);
   const asked = `“${run?.words ?? line.typed}”`;
   const status = lead === undefined ? asked : `${lead}: ${asked}`;
@@ -1247,6 +1249,15 @@ function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
       <Button aria-describedby={statusId} onClick={line.onOpen} variant="secondary-compact">
         Open
       </Button>
+      {failed === "kept" ? (
+        <Button
+          aria-describedby={statusId}
+          onClick={() => forgetRun(line.id)}
+          variant="secondary-compact"
+        >
+          Hide
+        </Button>
+      ) : null}
     </li>
   );
 }

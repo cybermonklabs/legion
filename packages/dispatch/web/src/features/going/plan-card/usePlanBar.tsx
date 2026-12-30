@@ -55,6 +55,7 @@ import {
 } from "./run-store";
 import {
   errorWords,
+  failureKept,
   type Run,
   type RunLocal,
   STOPPED,
@@ -587,10 +588,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const words = takeBarDraft(input.login);
     if (words !== undefined) input.onReturn(words);
   }, [input.login, input.onReturn]);
+  const failedKept = failureKept(run) === "kept";
   useEffect(() => {
     if (id === undefined) return;
-    if (gone || (settled && !undoOpen && phase !== "question")) forgetRun(id);
-  }, [gone, id, phase, settled, undoOpen]);
+    if (gone || (settled && !undoOpen && phase !== "question" && !failedKept)) forgetRun(id);
+  }, [failedKept, gone, id, phase, settled, undoOpen]);
   useEffect(() => {
     if (shown !== undefined && phase === "question") input.inputRef.current?.focus();
   }, [input.inputRef, phase, shown]);
