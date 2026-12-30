@@ -306,7 +306,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	switch {
 	case unread != "":
 		fmt.Fprintf(&text, "\nThe newest read of the Verification document is not usable, so this task lists no check. The cause: %s.", unread)
-		fmt.Fprintf(&text, " The daemon asked for a fresh read of the checks. Read the checks yourself with `dispatch results --issue %s`.", issue.Key)
+		fmt.Fprintf(&text, " Read the checks yourself with `dispatch results --issue %s`.", issue.Key)
 		text.WriteString(" Run each after_merge or default_branch check it lists that names no ci_check in production, and record each result with dispatch result.")
 		fmt.Fprintf(&text, " Record a production or graph check's result at %s.", resultCommit(dispatch.CheckBlock{Subject: dispatch.CheckSubjectProduction}, merge))
 		fmt.Fprintf(&text, " Record any other check's result at %s.", resultCommit(dispatch.CheckBlock{}, merge))
@@ -342,7 +342,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	if len(reassessment) > 0 {
 		text.WriteString("A fail leaves this next change open for its corrective work. Send it to no controller. ")
 	} else {
-		text.WriteString("A fail starts the next change of this issue, so send it to no controller. ")
+		text.WriteString("A fail becomes a defect of this issue, so send it to no controller. ")
 	}
 	text.WriteString("For a defect outside this issue, follow \"Fix defects here.\" in \"In an issue's pod\". " +
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")

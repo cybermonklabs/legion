@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The tester's prompt and its production check task say that a failed look becomes a defect of
+  the issue. They said that it starts the next change, but a failed look starts none. A task
+  whose read of the checks is not usable no longer says that the daemon asked for another read.
+time: 2026-12-30T10:00:00Z
+custom:
+  Issue: production-fail-text

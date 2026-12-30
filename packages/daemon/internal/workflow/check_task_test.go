@@ -170,7 +170,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	for _, last := range []bool{false, true} {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
-			"A fail starts the next change of this issue, so send it to no controller.",
+			"A fail becomes a defect of this issue, so send it to no controller.",
 			`For a defect outside this issue, follow "Fix defects here." in "In an issue's pod".`,
 			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
@@ -288,7 +288,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 				t.Fatalf("the task (last %t) of a read that is not usable (%s) = %q, want a line saying so", last, unread, task)
 			}
 			line := lines[at]
-			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
+			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "Read the checks yourself with",
 				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
 				"Record a production or graph check's result at the commit dispatch results names as its program's deploy, which must hold merge commit merge-43.",
 				"Record any other check's result at a commit of the default branch that holds merge commit merge-43."} {

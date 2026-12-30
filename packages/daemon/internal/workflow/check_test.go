@@ -865,7 +865,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	return results
 }
 
-func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) {
+func TestALookOverAnUnusableReadNamesItsCause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -927,7 +927,7 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 				}
 				return
 			}
-			for _, want := range []string{"is not usable", tc.unread, "The daemon asked for a fresh read of the checks.", "`dispatch results --issue " + child.Key + "`"} {
+			for _, want := range []string{"is not usable", tc.unread, "Read the checks yourself with", "`dispatch results --issue " + child.Key + "`"} {
 				if !strings.Contains(task, want) {
 					t.Fatalf("the look's task over a read that is not usable =\n%s\nwant it to say %q", task, want)
 				}

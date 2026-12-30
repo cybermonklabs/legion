@@ -39,7 +39,7 @@ Use the change in production as its user reaches it. Confirm that the deployment
 - **Retained production look.** Use this path for a `Production check of` brief with `check_opened_at` and `look_id`. Copy both fields unchanged from the current look. Send `summary` and `verdict` with `handoff_complete`. Give `wake_at` only for `pending` before the last look. Omit `task_report`, `report`, `return_to` and `failed_tasks`.
   - If a production or graph check lacks deploy evidence, record a failed live result at the merge commit that identifies the missing deploy. Report `pending` in the look. Dispatch treats that result as unknown while the look remains `pending`.
   - For any other check, missing deploy evidence is no result. Run the check at the commit the brief names and record the observation.
-  - Report `fail` only for an observed unmet requirement. It starts the next change on this issue. File no issue or ask for it. At the last look, report `pending` if the deployment still has not shown a requirement that only it can show. First explain why on the pull request.
+  - Report `fail` only for an observed unmet requirement. It becomes a defect of this issue. File no issue or ask for it. At the last look, report `pending` if the deployment still has not shown a requirement that only it can show. First explain why on the pull request.
   - The session can receive messages between looks. A message starts no look and changes no look time, bound or verdict. End the turn after you report.
 
 ## Working with Legion
