@@ -46,8 +46,9 @@ def resolve(root, steps):
         for spec in step["packages"]:
             key = (module, spec)
             if key not in resolved:
+                # Go finds no package where every file needs a tag that the call leaves out.
                 result = subprocess.run(
-                    ["go", "-C", str(module), "list", "-find", "-json=Dir,ImportPath", spec],
+                    ["go", "-C", str(module), "list", "-find", "-tags=testhooks", "-json=Dir,ImportPath", spec],
                     env=go_env, text=True, stdout=subprocess.PIPE, check=False,
                 )
                 if result.returncode:

@@ -10,15 +10,18 @@ from pathlib import Path
 PLANNER = Path(__file__).resolve().with_name("daemon-go-job-bazel.py")
 
 # Stands in for go: a package's tests are the lines of its tests file, "<name>" or "<name> <tag that it needs>".
+# As go does, it lists no package whose every file needs a tag that the call does not give.
 GO = """
     #!/usr/bin/env python3
     import json, os, sys
     module, args = sys.argv[2], sys.argv[3:]
+    tags = next((arg.removeprefix("-tags=").split(",") for arg in args if arg.startswith("-tags=")), [])
     if args[0] == "list":
         directory = os.path.normpath(os.path.join(module, args[-1]))
+        if not any(set(line.split()[1:]) <= set(tags) for line in open(os.path.join(directory, "tests"))):
+            sys.exit(f"build constraints exclude all Go files in {directory}")
         print(json.dumps({"Dir": directory, "ImportPath": "example.test/" + os.path.relpath(directory, os.environ["TREE"])}))
         sys.exit()
-    tags = next((arg.removeprefix("-tags=").split(",") for arg in args if arg.startswith("-tags=")), [])
     for path in args[args.index("-list") + 2:]:
         directory = os.path.normpath(os.path.join(module, path))
         package = "example.test/" + os.path.relpath(directory, os.environ["TREE"])
