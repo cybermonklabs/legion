@@ -1099,7 +1099,6 @@ What each part is for:
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
   Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
-  A role can supply its own route with `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN` when the deployment leaves both `model_key_command` and `ANTHROPIC_API_KEY` unset.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
