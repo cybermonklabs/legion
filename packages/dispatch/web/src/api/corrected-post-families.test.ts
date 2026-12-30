@@ -790,7 +790,7 @@ const PREFIX_READ = ["references", "to", "dispatch://CORE-1/comment/5e6f7a8b"];
 function prefixRefusal(): ApiError {
   const item = (id: string, first_line: string): IDCandidate => ({
     first_line,
-    first_line_tree: WORDS_TREE,
+    first_line_tree: { content: [{ text: first_line, type: "text" }], type: "doc" },
     id,
     issue_key: "CORE-1",
     kind: "comment",
