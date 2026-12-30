@@ -1123,7 +1123,7 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 			settings := seedDeliverySettings(t, ctx, pool)
 			ctx = withDeliveryID(ctx, "delivery-42")
 			handle := func(ctx context.Context, settings DeliverySettings, label string, duringRead func()) (bool, error) {
-				client := populationMergeClient(t, label, duringRead, nil)
+				client := populationMergeClient(t, duringRead, nil, label)
 				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, client, settings, deployMergePayload(42), 42, nil)
 			}
 			saved := settings
@@ -1168,14 +1168,14 @@ func TestAnInFlightMergeWhoseReceiptWouldHideNewerFactsIsJudgedAgain(t *testing.
 		return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, client, settings, deployMergePayload(42), 42, nil)
 	}
 
-	other := populationMergeClient(t, "non-task", func() {}, nil)
+	other := populationMergeClient(t, func() {}, nil, "non-task")
 	finishOther := sync.OnceFunc(func() {
 		if stored, err := handle(other); err != nil || !stored {
 			t.Errorf("the other handler stored the merge = %t, %v", stored, err)
 		}
 	})
 	var requests replayRequests
-	client := populationMergeClient(t, "task", finishOther, requests.record)
+	client := populationMergeClient(t, finishOther, requests.record, "task")
 	if stored, err := handle(client); stored || err == nil || !mergeOf42Stored(t, ctx, pool) {
 		t.Fatalf("the in-flight handler answered %t, %v, want the newer row left in place and a retry", stored, err)
 	}
@@ -1193,8 +1193,9 @@ func TestAnInFlightMergeWhoseReceiptWouldHideNewerFactsIsJudgedAgain(t *testing.
 	if stored, err := handle(client); stored || err != nil {
 		t.Fatalf("the handled duplicate answered %t, %v", stored, err)
 	}
-	if got := requests.between(readBeforeDuplicate, requests.mark()); len(got) != 0 {
-		t.Errorf("the handled duplicate made GitHub requests %v, want none", got)
+	got := requests.between(readBeforeDuplicate, requests.mark())
+	if len(got) != 2 || !replayAsked(got, "GET", "/repos/acme/widgets/pulls/42") || !replayAsked(got, "GET", "/repos/acme/widgets/pulls/42/commits") {
+		t.Errorf("the next delivery made GitHub requests %v, want only the current pull request and first commit reads", got)
 	}
 }
 
@@ -1216,7 +1217,7 @@ func TestAnInFlightMergeDeletesAnOlderRowAndKeepsTheWinningReceipt(t *testing.T)
 		t.Fatalf("hold the pull request head lock: %v", err)
 	}
 
-	older := populationMergeClient(t, "non-task", func() {}, nil)
+	older := populationMergeClient(t, func() {}, nil, "non-task")
 	olderDone := make(chan struct{})
 	t.Cleanup(func() { <-olderDone })
 	go func() {
@@ -1237,7 +1238,7 @@ func TestAnInFlightMergeDeletesAnOlderRowAndKeepsTheWinningReceipt(t *testing.T)
 		}
 		testwait.Receive(t, "the older handler to finish its write", olderDone)
 	})
-	newer := populationMergeClient(t, "task", finishOlder, nil)
+	newer := populationMergeClient(t, finishOlder, nil, "task")
 	stored, err := handle(newer)
 	if left := mergeOf42Stored(t, ctx, pool); stored || err != nil || left {
 		t.Fatalf("the in-flight handler answered %t, %v with row left = %t, want the older row deleted without a retry", stored, err, left)
@@ -1245,16 +1246,124 @@ func TestAnInFlightMergeDeletesAnOlderRowAndKeepsTheWinningReceipt(t *testing.T)
 	if claimed, err := effectClaimed(ctx, pool, effectPullRequest); err != nil || !claimed {
 		t.Errorf("the receipt after the guarded delete is present = %t, %v, want true, nil", claimed, err)
 	}
+	if stored, err := handle(older); !stored || err != nil || !mergeOf42Stored(t, ctx, pool) {
+		t.Errorf("after the labels return to the measured population, the replay answered %t, %v, want the row restored", stored, err)
+	}
 }
 
-func populationMergeClient(t *testing.T, label string, duringRead func(), record func(*http.Request)) *githubapp.Client {
+func TestReviewInFlightInclusionAfterExclusion(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "delivery-42")
+	handle := func(client *githubapp.Client) (bool, error) {
+		return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, client, settings, deployMergePayload(42), 42, nil)
+	}
+	excluding := populationMergeClient(t, func() {}, nil, "task")
+	var exclusionFinished atomic.Bool
+	finishExclusion := sync.OnceFunc(func() {
+		if stored, err := handle(excluding); stored || err != nil {
+			t.Errorf("the excluding handler answered %t, %v, want false, nil", stored, err)
+			return
+		}
+		exclusionFinished.Store(true)
+	})
+	including := populationMergeClient(t, finishExclusion, nil, "non-task")
+	stored, err := handle(including)
+	if !exclusionFinished.Load() {
+		t.Fatal("the exclusion did not finish during the including handler's read")
+	}
+	if present := mergeOf42Stored(t, ctx, pool); !stored || err != nil || !present {
+		t.Fatalf("the including handler answered %t, %v with row present = %t, want the measured row stored", stored, err, present)
+	}
+}
+
+func TestAReplayedMergeUsesCurrentPopulationLabels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, action  string
+		before, after []string
+		initiallyIn   bool
+	}{
+		{"remove task", "unlabeled", []string{"task", "non-task"}, []string{"non-task"}, false},
+		{"add task", "labeled", []string{"non-task"}, []string{"non-task", "task"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			writer := pullRequestWriter{
+				pool: pool, github: populationMergeClient(t, func() {}, nil, tc.before...),
+				events: events.NewBroker(), attributor: NewAttributor(), clock: clock.Real(), deadlines: clock.Real(), log: slog.Default(),
+			}
+			merge := deployMergePayload(42)
+			mergeCtx := withDeliveryID(ctx, "delivery-42")
+			if _, err := writer.apply(mergeCtx, &settings, merge); err != nil {
+				t.Fatalf("handle the original merge: %v", err)
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != tc.initiallyIn {
+				t.Fatalf("after the original merge, measured row present = %t, want %t", got, tc.initiallyIn)
+			}
+
+			var requests replayRequests
+			writer.github = populationMergeClient(t, func() {}, requests.record, tc.after...)
+			label := deployMergePayload(42)
+			label["action"], label["updated_at"] = tc.action, "2024-01-01T03:00:00Z"
+			if _, err := writer.apply(withDeliveryID(ctx, "label-42"), &settings, label); err != nil {
+				t.Fatalf("handle the %s delivery: %v", tc.action, err)
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != tc.initiallyIn {
+				t.Fatalf("after the %s delivery, measured row present = %t, want %t until the close replays", tc.action, got, tc.initiallyIn)
+			}
+
+			before := requests.mark()
+			wrote, err := writer.apply(mergeCtx, &settings, merge)
+			if got := mergeOf42Stored(t, ctx, pool); got == tc.initiallyIn || wrote == tc.initiallyIn || err != nil {
+				t.Fatalf("the replay answered %t, %v with measured row present = %t, want the replay to classify with labels %v", wrote, err, got, tc.after)
+			}
+			if got := requests.between(before, requests.mark()); !replayAsked(got, "GET", "/repos/acme/widgets/pulls/42") {
+				t.Errorf("the replay made GitHub requests %v, want it to read the current labels", got)
+			}
+		})
+	}
+}
+
+func TestAMergeSupersededByReopenRecordsNoTimelineReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	writer := pullRequestWriter{
+		pool: pool, github: populationMergeClient(t, func() {}, nil, "non-task"),
+		events: events.NewBroker(), attributor: NewAttributor(), clock: clock.Real(), deadlines: clock.Real(), log: slog.Default(),
+	}
+	reopen := deployMergePayload(42)
+	reopen["action"], reopen["state"], reopen["merged"] = "reopened", "open", "false"
+	reopen["updated_at"] = "2024-01-01T03:00:00Z"
+	delete(reopen, "merged_at")
+	if _, err := writer.apply(withDeliveryID(ctx, "reopen-42"), &settings, reopen); err != nil {
+		t.Fatalf("handle the later reopen: %v", err)
+	}
+	mergeCtx := withDeliveryID(ctx, "delivery-42")
+	if stored, err := writer.apply(mergeCtx, &settings, deployMergePayload(42)); stored || err != nil || mergeOf42Stored(t, ctx, pool) {
+		t.Fatalf("the earlier close answered %t, %v, want the reopen to prevent a measured row", stored, err)
+	}
+	if claimed, err := effectClaimed(mergeCtx, pool, effectPullRequest); claimed || err != nil {
+		t.Errorf("the earlier close has a measured-row receipt = %t, %v, want false, nil", claimed, err)
+	}
+}
+
+func populationMergeClient(t *testing.T, duringRead func(), record func(*http.Request), labels ...string) *githubapp.Client {
 	t.Helper()
 	fake := newFakeGitHub(t)
+	liveLabels := make([]map[string]string, 0, len(labels))
+	for _, label := range labels {
+		liveLabels = append(liveLabels, map[string]string{"name": label})
+	}
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
 		duringRead()
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
+			"user": map[string]any{"login": "octocat"}, "labels": liveLabels,
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
 		})
 	})
@@ -1355,7 +1464,7 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, natsClient)
-	const lost = "dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost"
+	const lost = "dispatch delivery: could not retain the owed envelope for reconcile"
 	if _, found := logtest.LineWhere(logs(), func(line map[string]any) bool { return line["msg"] == lost }); !found {
 		t.Errorf("no %q line in %v", lost, logs())
 	}

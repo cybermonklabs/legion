@@ -170,7 +170,7 @@ func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
 			parked: registry.NewCounter("dispatch_delivery_envelopes_parked_total",
 				"Rows the GitHub intake wrote in delivery_owed_envelopes for the reconcile, one per authority envelope parked on its first failed delivery at or past the park age (35 minutes since the stream stored it, when the envelope becomes parkable; that delivery can start later, behind the other handlers of its key, and a lost acknowledgement adds the consumer's AckWait), by kind; it counts the row written, not the acknowledgement that follows it"),
 			startPastEnd: registry.NewCounter("dispatch_delivery_start_past_end_total",
-				"Creations of a durable a take-over moved to the stream's first message, by durable; moved_to is always first: the start lay past one read of the stream's end (a recorded start of a durable that was gone, or a durable's floor), or that read showed the stream was created after the durable, and its first message lay below that start; counted after the creation succeeds"),
+				"Successful creations of a durable at the stream's first message after a take-over found the planned start beyond the end of the stream"),
 			floorAges: map[string]int64{},
 		}
 		registry.NewGaugeSetFunc("dispatch_delivery_ack_floor_age_seconds",

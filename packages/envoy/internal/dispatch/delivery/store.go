@@ -430,21 +430,24 @@ func deleteMergedDelivery(ctx context.Context, pool *store.Pool, settings Delive
 	if err != nil {
 		return err
 	}
-	if !left {
-		return tx.Commit(ctx)
+	var retry error
+	if left {
+		retry = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repo, number)
+		if claimed {
+			return retry
+		}
 	}
-	if !claimed {
-		// The other handler finished during this read. Its receipt would stop the retry.
+	if delivery := deliveryIDOf(ctx); delivery != "" && (claimed || left) {
 		if _, err := tx.Exec(ctx, `
 			delete from applied_deliveries where delivery_id = $1 and effect = $2
-		`, deliveryIDOf(ctx), effectPullRequest); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
+		`, delivery, effectPullRequest); err != nil {
 			return err
 		}
 	}
-	return fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repo, number)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return retry
 }
 
 func deletePullRequest(ctx context.Context, q dbWriter, settings DeliverySettings, repo string, number int, readFrom time.Time) (bool, error) {
@@ -548,15 +551,20 @@ const runNotOlder = `
 			>= (coalesce(delivery_runs.run_attempt, 0), coalesce(delivery_runs.completed_at, '-infinity'))`
 
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
+	return upsertRun(ctx, pool, run, effectRun, false)
+}
+
+func upsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun, effect string, repeat bool) error {
 	var conclusion *string
 	if run.Conclusion != nil {
 		c := string(*run.Conclusion)
 		conclusion = &c
 	}
-	return appliedOnce(ctx, pool, effectRun, func(q dbWriter) error {
+	write := func(q dbWriter, claimed bool) error {
 		_, err := q.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+		where $15 or exists (select 1 from delivery_runs where repo = $1 and run_id = $2 and kind <> $3)
 		on conflict (repo, run_id) do update set
 			kind = excluded.kind,
 			pr_number = excluded.pr_number,
@@ -572,10 +580,15 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			run_attempt = excluded.run_attempt,
 			jobs_complete = delivery_runs.jobs_complete and delivery_runs.run_attempt is not distinct from excluded.run_attempt,
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
-				then delivery_runs.jobs_complete_attempt end`+runNotOlder,
-			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
+				then delivery_runs.jobs_complete_attempt end`+runNotOlder+`
+				and ($15 or delivery_runs.kind <> excluded.kind)`,
+			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt, claimed)
 		return err
-	})
+	}
+	if deliveryIDOf(ctx) == "" {
+		return write(pool, true)
+	}
+	return writeWithReceipt(ctx, pool, effect, repeat, write)
 }
 
 func runSuperseded(ctx context.Context, q store.Queryer, repo string, runID int64, attempt *int) (bool, error) {
@@ -613,9 +626,10 @@ var ErrRunGone = errors.New("the run is not stored")
 var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt read")
 
 type JobsListing struct {
-	afterEnd bool
-	short    bool
-	attempt  *int
+	afterEnd        bool
+	short           bool
+	attempt         *int
+	attemptMismatch bool
 }
 
 func ListedWhileRunning() JobsListing { return JobsListing{} }
@@ -626,12 +640,23 @@ func listedAfterEnd(attempt *int, whole bool) JobsListing {
 	return JobsListing{afterEnd: true, short: !whole, attempt: attempt}
 }
 
+func (listing JobsListing) withJobAttempts(jobs []FetchedJob) JobsListing {
+	listing.attemptMismatch = slices.ContainsFunc(jobs, func(job FetchedJob) bool {
+		return job.RunAttempt > 0 && (listing.attempt == nil || job.RunAttempt != *listing.attempt)
+	})
+	return listing
+}
+
 const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
 		j.name, extract(epoch from j.started_at), extract(epoch from j.completed_at),
 		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))
 	from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
 
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing) error {
+	return upsertRunJobs(ctx, pool, repo, runID, attempt, jobs, listing, effectRunJobs, false)
+}
+
+func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing, effect string, refresh bool) error {
 	complete := jobsComplete(jobs)
 	final := listing.afterEnd && !listing.short && complete
 	type foldedJob struct {
@@ -672,15 +697,17 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
 			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
-	var found, current, proved bool
+	var found, current, proved, keepProof bool
 	write := func(q dbWriter) error {
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id, run_attempt,
-				$12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves
-			from delivery_runs where repo = $1 and run_id = $2 for no key update
+			select r.repo, r.run_id, r.run_attempt,
+				$12 and r.completed_at is not null and r.run_attempt is not distinct from $11::integer as proves,
+				case when not $13 and r.jobs_final_attempt_verified is true and r.jobs_final_attempt = r.run_attempt
+					then r.jobs_final_digest = `+runJobsDigest+` else false end as keep_proof
+			from delivery_runs r where r.repo = $1 and r.run_id = $2 for no key update
 		), read_attempt as materialized (
-			select repo, run_id, proves from locked where run_attempt is not distinct from $10::integer
+			select repo, run_id, proves, keep_proof from locked where run_attempt is not distinct from $10::integer
 		), run as (
 			update delivery_runs r
 			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9,
@@ -702,8 +729,10 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
 		)
-		select exists (select 1 from locked), exists (select 1 from read_attempt), coalesce((select proves from read_attempt), false)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt, listing.attempt, final).Scan(&found, &current, &proved); err != nil {
+		select exists (select 1 from locked), exists (select 1 from read_attempt),
+			coalesce((select proves from read_attempt), false), coalesce((select keep_proof from read_attempt), false)
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt, listing.attempt, final,
+			listing.attemptMismatch).Scan(&found, &current, &proved, &keepProof); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
@@ -714,16 +743,21 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 		return nil
 	}
-	if !final {
-		return appliedOnce(ctx, pool, effectRunJobs, write)
-	}
-	return appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
-		if err := write(q); err != nil || !proved {
+	return writeWithReceipt(ctx, pool, effect, refresh, func(q dbWriter, _ bool) error {
+		if err := write(q); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_digest = `+runJobsDigest+`
-			where r.repo = $1 and r.run_id = $2`, repo, runID); err != nil {
-			return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
+		if proved {
+			if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_digest = `+runJobsDigest+`,
+				jobs_final_attempt_verified = case when $3 and r.run_attempt > 0 then true end
+				where r.repo = $1 and r.run_id = $2`, repo, runID, !listing.attemptMismatch); err != nil {
+				return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
+			}
+		} else if keepProof {
+			if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_attempt_verified = true
+				where r.repo = $1 and r.run_id = $2 and r.jobs_final_digest = `+runJobsDigest, repo, runID); err != nil {
+				return fmt.Errorf("retain the final jobs proof of run %d: %w", runID, err)
+			}
 		}
 		return nil
 	})
@@ -758,39 +792,31 @@ func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) 
 	return tracked, err
 }
 
-// trackedRun is what delivery_runs holds of one run: whether it tracks it, the attempt it stored
-// (0 where GitHub named none), and whether the run's stored jobs are final.
+// trackedRun describes the stored route, attempt and terminal jobs of a workflow run.
 type trackedRun struct {
-	tracked bool
+	kind    DeliveryRunKind
 	attempt int
 	final   bool
 }
 
-// holds is whether the row stores attempt of the run or a later one. An event that names no
-// attempt (0) proves nothing.
-func (r trackedRun) holds(attempt int) bool { return attempt > 0 && r.tracked && r.attempt >= attempt }
-
-// finalFor is whether a read of the run for an event of attempt can add nothing: the stored jobs
-// are final for that attempt or a later one.
-func (r trackedRun) finalFor(attempt int) bool { return r.holds(attempt) && r.final }
-
-// storedRunJobs reads run runID of repo from delivery_runs. Its jobs are final when the run
-// completed and its jobs hold the proof of a listing made after its stored attempt ended
-// (jobs_final_attempt and jobs_final_digest as UpsertRunJobs wrote them, under the production
-// settings that stand), the proof ListRunIDsSkippingJobs reads for a listed attempt. A read of a
-// final run's jobs adds nothing. A run GitHub could not list jobs of (jobs_unfetchable_at) is not
-// final: a later read is how that marker clears.
+// storedRunJobs checks the run, the jobs of its stored attempt and the current production settings.
+// The digest comes from a whole listing made after the attempt ended.
 func storedRunJobs(ctx context.Context, q store.Queryer, repo string, runID int64) (trackedRun, error) {
-	run := trackedRun{tracked: true}
+	var run trackedRun
+	var kind string
 	err := q.QueryRow(ctx, `
-		select coalesce(r.run_attempt, 0), coalesce(r.completed_at is not null
+		select r.kind, coalesce(r.run_attempt, 0), coalesce(r.completed_at is not null and r.jobs_unfetchable_at is null
+			and r.jobs_final_attempt_verified is true
 			and r.jobs_final_attempt = coalesce(r.run_attempt, 0)
 			and r.jobs_final_digest is not null and r.jobs_final_digest = `+runJobsDigest+`
+			and not exists (select 1 from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id
+				and j.completed_at is null and j.conclusion is null)
 			and not exists (`+runJobRowUnderOtherProduction+`), false)
-		from delivery_runs r where r.repo = $1 and r.run_id = $2`, repo, runID).Scan(&run.attempt, &run.final)
+		from delivery_runs r where r.repo = $1 and r.run_id = $2`, repo, runID).Scan(&kind, &run.attempt, &run.final)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return trackedRun{}, nil
 	}
+	run.kind = DeliveryRunKind(kind)
 	return run, err
 }
 

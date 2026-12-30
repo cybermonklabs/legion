@@ -57,8 +57,9 @@ type pendingRun struct {
 	timer      clock.Timer
 }
 
+var jobSubject = contracts.GithubFilter("*.*.job.>")
+
 const (
-	jobSubject       = "notifications.github.*.*.job.>"
 	jobQuiet         = 2 * time.Second
 	jobMaxWait       = 10 * time.Second
 	jobMaxAckPending = 64
@@ -211,7 +212,8 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, ListedWhileRunning()); err != nil {
+	listing := JobsListing{attempt: attempt}.withJobAttempts(fetched)
+	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, listing); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

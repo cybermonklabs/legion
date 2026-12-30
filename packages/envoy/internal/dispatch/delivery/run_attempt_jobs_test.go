@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -479,7 +481,7 @@ func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *
 	if err := handle(); err != nil {
 		t.Fatalf("the repeat that GitHub answered with the run unfinished: %v", err)
 	}
-	if effects := appliedEffects(t, ctx, pool, "late-in-progress"); effects[effectRunJobs] != 0 {
+	if effects := appliedEffects(t, ctx, pool, "late-in-progress"); effects[effectRunJobs]+effects["run_jobs pr_checks"] != 0 {
 		t.Fatalf("after the repeat that found the run unfinished the delivery holds %v; want no %s, since it still owes the jobs", effects, effectRunJobs)
 	}
 	ended.Store(true)
@@ -504,11 +506,8 @@ func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *
 	}
 }
 
-// A deploy run's jobs record its production deploy, so a repeat of a deploy run's in-progress
-// delivery still writes them when GitHub's completed delivery and job events of the run were lost:
-// it reads the run and, now GitHub answers it completed, its jobs, once. A further repeat reads
-// nothing. With final jobs already stored, an in-progress replay reads only the current attempt,
-// while a completed replay that wrote the jobs reads nothing.
+// A replay reads and stores jobs whose completion event was lost. Once the requested attempt has
+// terminal jobs, its in-progress and completed deliveries can replay without requesting GitHub.
 func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -570,16 +569,14 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 
 	before := requests()
 	handle("final-in-progress", final, "in_progress")
-	afterInProgress := before
-	afterInProgress[2]++
-	if got := requests(); got != afterInProgress {
-		t.Fatalf("the in-progress replay of final run %d made run and jobs reads %v; want %v, one run read and no jobs read beyond %v",
-			ids[final], got, afterInProgress, before)
+	if got := requests(); got != before {
+		t.Fatalf("the in-progress replay of final run %d made run and jobs reads %v, want no reads beyond %v",
+			ids[final], got, before)
 	}
 	handle("final-completed", final, "completed")
-	if after := requests(); after != afterInProgress {
-		t.Fatalf("the completed replay of final run %d made run and jobs reads %v; want %v, no additional reads",
-			ids[final], after, afterInProgress)
+	if after := requests(); after != before {
+		t.Fatalf("the completed replay of final run %d made run and jobs reads %v, want no reads beyond %v",
+			ids[final], after, before)
 	}
 
 	handle("lost-in-progress", lost, "in_progress")
@@ -590,9 +587,234 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", int64(ids[lost])); err != nil || len(jobs) != 1 {
 		t.Fatalf("after the repeat, run %d holds jobs %+v, %v; want the one listed", ids[lost], jobs, err)
 	}
+	if completedWithConclusion(t, ctx, pool, int64(ids[lost])) {
+		t.Fatalf("control: the replay completed run %d despite its existing in-progress run receipt", ids[lost])
+	}
+	before = requests()
+	handle("lost-in-progress", lost, "in_progress")
+	if after := requests(); after[0]-before[0] != 1 || after[1]-before[1] != 1 {
+		t.Fatalf("the repeat with run %d still stored unfinished made requests %v after %v, want one more run read and one more jobs listing",
+			ids[lost], after, before)
+	}
+	handle("lost-completed", lost, "completed")
+	if !completedWithConclusion(t, ctx, pool, int64(ids[lost])) {
+		t.Fatalf("control: the late completion did not complete run %d", ids[lost])
+	}
 	before = requests()
 	handle("lost-in-progress", lost, "in_progress")
 	if after := requests(); after != before {
-		t.Fatalf("the repeat after run %d's jobs were written made requests: %v before, %v after; want none", ids[lost], before, after)
+		t.Fatalf("the repeat after completion of run %d made requests %v after %v, want no more reads", ids[lost], after, before)
+	}
+}
+
+func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		repairFirst   bool
+		refuseJobs    bool
+		legacy        bool
+		restoreDeploy bool
+		otherProof    bool
+		otherChecks   bool
+	}{
+		{name: "redelivery first"},
+		{name: "repair first", repairFirst: true},
+		{name: "redelivery first after storing the deploy run", refuseJobs: true},
+		{name: "repair first after storing the deploy run", repairFirst: true, refuseJobs: true},
+		{name: "repair first after storing a legacy deploy receipt", repairFirst: true, refuseJobs: true, legacy: true},
+		{name: "redelivery after restoring the deploy route with a legacy receipt", repairFirst: true, refuseJobs: true, legacy: true, restoreDeploy: true},
+		{name: "restore deploy after another delivery proved terminal jobs", repairFirst: true, refuseJobs: true, restoreDeploy: true, otherProof: true},
+		{name: "legacy deploy receipt with another delivery's terminal checks jobs", repairFirst: true, refuseJobs: true, legacy: true, otherChecks: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			const id = 955
+			var restored atomic.Bool
+			var runReads, jobReads atomic.Int32
+			fake := newFakeGitHub(t)
+			fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", id), func(w http.ResponseWriter, _ *http.Request) {
+				runReads.Add(1)
+				if !restored.Load() && !tc.refuseJobs {
+					http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+					return
+				}
+				run := shippedRun(id)
+				run["run_attempt"] = 1
+				mustEncode(t, w, run)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id), func(w http.ResponseWriter, _ *http.Request) {
+				jobReads.Add(1)
+				if !restored.Load() {
+					http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+					return
+				}
+				mustEncode(t, w, shippedRunJobs())
+			})
+			natsClient := intakeTestClient(t)
+			cache := loadedSettingsCache(t, ctx, pool)
+			client := fake.newTestClient()
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), cache, NewAttributor()))
+			awaitBoundDurable(t, natsClient)
+			guid := testID(t)
+			topic := contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "in_progress")
+			payload := map[string]string{
+				"kind": "workflow", "repo": deliveryRepo, "path": settings.DeployWorkflowPath,
+				"action": "in_progress", "run_id": fmt.Sprint(id), "run_attempt": "1",
+			}
+			publish := func(guid string) {
+				t.Helper()
+				publishDelivery(t, natsClient, topic, guid, payload)
+				awaitAcknowledged(t, natsClient)
+			}
+			publish(guid)
+			if reads, owed := runReads.Load(), owedCount(t, ctx, pool); reads != 1 || owed != 1 {
+				t.Fatalf("control: refused deploy read the run %d times and left %d owed rows, want one each", reads, owed)
+			}
+			if tc.refuseJobs {
+				var kind string
+				if err := pool.QueryRow(ctx, `select kind from delivery_runs where repo = $1 and run_id = $2`, deliveryRepo, id).Scan(&kind); err != nil || kind != "deploy" {
+					t.Fatalf("control: jobs refusal left run %d with kind %q, %v, want the stored deploy row", id, kind, err)
+				}
+				if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); got != "no row" {
+					t.Fatalf("control: jobs refusal left a production job [%s]", got)
+				}
+			}
+			if tc.legacy {
+				if _, err := pool.Exec(ctx, `update applied_deliveries set effect = 'run' where delivery_id = $1 and effect = 'run deploy'`, guid); err != nil {
+					t.Fatalf("store the deploy receipt in its old form: %v", err)
+				}
+			}
+			publish(guid)
+			if reads := runReads.Load(); reads != 1 {
+				t.Fatalf("control: replay on the parked route read the run %d times total, want only the original read", reads)
+			}
+
+			if _, err := pool.Exec(ctx, `update delivery_settings set pr_checks_workflow_path = deploy_workflow_path,
+				deploy_workflow_path = '.github/workflows/new-deploy.yml' where singleton`); err != nil || !cache.reload(ctx) {
+				t.Fatalf("move the workflow from deploy to checks: %v", err)
+			}
+			restored.Store(true)
+			proveWithOtherDelivery := func(kind DeliveryRunKind) {
+				t.Helper()
+				other := testID(t)
+				publish(other)
+				stored, err := storedRunJobs(ctx, pool, deliveryRepo, id)
+				if effects := appliedEffects(t, ctx, pool, other); err != nil || stored.kind != kind ||
+					stored.attempt != 1 || !stored.final || effects["run_jobs "+string(kind)] != 1 {
+					t.Fatalf("control: the other delivery left run %+v, %v, and receipts %v, want final %s attempt 1 with its jobs receipt",
+						stored, err, effects, kind)
+				}
+			}
+			if tc.otherChecks {
+				proveWithOtherDelivery(DeliveryRunKindPRChecks)
+			}
+			assertStored := func(after, wantKind string) {
+				t.Helper()
+				var kind string
+				if err := pool.QueryRow(ctx, `select kind from delivery_runs where repo = $1 and run_id = $2`, deliveryRepo, id).Scan(&kind); err != nil || kind != wantKind {
+					t.Errorf("after %s, run %d has kind %q, %v, want %s", after, id, kind, err, wantKind)
+				}
+				if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); got == "no row" {
+					t.Errorf("after %s, run %d has no stored production job", after, id)
+				}
+				effects := appliedEffects(t, ctx, pool, guid)
+				runs := effects["run "+wantKind]
+				if wantKind == "deploy" && tc.legacy {
+					runs += effects[effectRun]
+				}
+				wantJobs := 1
+				if tc.otherProof {
+					wantJobs = 0
+				}
+				if runs != 1 || effects["run_jobs "+wantKind] != wantJobs {
+					t.Errorf("after %s, workflow receipts = %v, want one run and %d jobs receipts for %s", after, effects, wantJobs, wantKind)
+				}
+			}
+			r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+			var now time.Time
+			if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+				t.Fatalf("read the clock for the owed repair: %v", err)
+			}
+			repair := func() {
+				t.Helper()
+				if _, err := r.replayOwedDeliveries(ctx, cache.Load(), now, true, nil); err != nil {
+					t.Fatalf("repair the owed workflow: %v", err)
+				}
+			}
+			beforeRuns := runReads.Load()
+			beforeJobs := jobReads.Load()
+			if tc.repairFirst {
+				repair()
+				var due time.Time
+				err := pool.QueryRow(ctx, `select next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&due)
+				if reads, jobs := runReads.Load(), jobReads.Load(); reads != beforeRuns || jobs != beforeJobs || err != nil || !due.After(now) {
+					t.Errorf("repair before redelivery left %d run reads, %d jobs listings and debt due at %v (%v), want %d, %d, and retained debt deferred past this pass",
+						reads, jobs, due, err, beforeRuns, beforeJobs)
+				}
+				if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); !tc.otherChecks && got != "no row" {
+					t.Errorf("repair before redelivery left the production job [%s], want no row", got)
+				}
+				if err := expireOwedDeliveries(ctx, pool, now, slog.New(slog.DiscardHandler)); err != nil {
+					t.Fatalf("expire ordinary past-window debt: %v", err)
+				}
+				if owed := owedCount(t, ctx, pool); owed != 1 {
+					t.Errorf("after age-out, %d transferred workflow debts remain, want one waiting for redelivery", owed)
+				}
+			}
+			wantKind := "pr_checks"
+			if tc.restoreDeploy {
+				if _, err := pool.Exec(ctx, `update delivery_settings set deploy_workflow_path = $1,
+					pr_checks_workflow_path = $2 where singleton`, settings.DeployWorkflowPath, settings.PRChecksWorkflowPath); err != nil || !cache.reload(ctx) {
+					t.Fatalf("restore the deploy route: %v", err)
+				}
+				wantKind = "deploy"
+				wantRuns, wantJobs := beforeRuns, beforeJobs
+				if tc.otherProof {
+					proveWithOtherDelivery(DeliveryRunKindDeploy)
+					wantRuns, wantJobs = beforeRuns+1, beforeJobs+1
+					if effects := appliedEffects(t, ctx, pool, guid); effects["run deploy"] != 1 || effects["run_jobs deploy"] != 0 {
+						t.Fatalf("control: the parked delivery has receipts %v, want its original run receipt only", effects)
+					}
+				}
+				if err := pool.QueryRow(ctx, `select next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&now); err != nil {
+					t.Fatalf("read the deferred workflow's repair time: %v", err)
+				}
+				repair()
+				if reads, jobs, owed := runReads.Load(), jobReads.Load(), owedCount(t, ctx, pool); reads != wantRuns || jobs != wantJobs || owed != 1 {
+					t.Errorf("repair with deploy restored left %d run reads, %d job listings and %d debts, want %d, %d and 1",
+						reads, jobs, owed, wantRuns, wantJobs)
+				}
+			}
+			publish(guid)
+			assertStored("redelivery", wantKind)
+			if owed := owedCount(t, ctx, pool); owed != 0 {
+				t.Errorf("after redelivery, %d owed rows remain, want none", owed)
+			}
+			if !tc.repairFirst {
+				oweEnvelope(t, ctx, pool, guid, topic, replayPayload(t, payload), "")
+				if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+					t.Fatalf("read the clock after restoring the debt: %v", err)
+				}
+				repair()
+				if owed := owedCount(t, ctx, pool); owed != 0 {
+					t.Errorf("repair with durable checks proof left %d owed rows, want none", owed)
+				}
+			}
+			wantRunReads, wantJobReads := int32(2), int32(1)
+			if tc.otherChecks {
+				wantRunReads++
+				wantJobReads++
+			}
+			if tc.refuseJobs {
+				wantJobReads++
+			}
+			if runs, jobs := runReads.Load(), jobReads.Load(); runs != wantRunReads || jobs != wantJobReads {
+				t.Errorf("initial delivery, redelivery and repair read the run %d times and listed jobs %d times, want %d and %d",
+					runs, jobs, wantRunReads, wantJobReads)
+			}
+		})
 	}
 }

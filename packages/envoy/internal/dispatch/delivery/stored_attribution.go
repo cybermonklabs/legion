@@ -483,7 +483,8 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+	// A receipt records an earlier write. The current classification can restore or update the row.
+	if _, err := claimEffect(ctx, tx, effectPullRequest); err != nil {
 		return false, err
 	}
 	orderedAt := mergeEventAt
@@ -501,9 +502,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
-		// The head was reopened after this merge, so the merge writes no row. The delivery is
-		// handled all the same: commit its claim, so a repeat of it reads nothing from GitHub.
-		return false, tx.Commit(ctx)
+		return false, nil
 	}
 	stale := false
 	pr.IssueKey = ownerIssue

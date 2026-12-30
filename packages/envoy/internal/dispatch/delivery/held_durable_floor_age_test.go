@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -22,9 +23,8 @@ const floorAgeGauge = "dispatch_delivery_ack_floor_age_seconds"
 // outside the durable's filters and, at least two seconds later by the stream's clock, a GitHub
 // message the durable takes. The durable delivers that message to a subscription that never
 // acknowledges it, so its ack floor stands just below the other subject's message. It returns a
-// heldDurable that reads through reader and holds that subscription, the durable's config, and the
-// time the stream stored the message the durable waits on.
-func waitingDurable(t *testing.T, client, reader *bus.Client) (*heldDurable, natsgo.ConsumerConfig, time.Time) {
+// heldDurable that reads through reader and holds that subscription, and the durable's config.
+func waitingDurable(t *testing.T, client, reader *bus.Client, age time.Duration) (*heldDurable, natsgo.ConsumerConfig) {
 	t.Helper()
 	config := deliveryConsumerConfig(tuningFor(t))
 	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
@@ -60,9 +60,24 @@ func waitingDurable(t *testing.T, client, reader *bus.Client) (*heldDurable, nat
 		t.Fatalf("control: the durable's ack floor stands at %d, want it just below the other subject's message %d, so that the sequence after the floor is not the message the durable waits on",
 			info.AckFloor.Stream, foreign.Sequence)
 	}
-	held := newHeldDurable(tuningFor(t), reader, nil, func(*intakeTuning) natsgo.ConsumerConfig { return config }, nil, nil)
+	pool, ctx := deliveryTestPool(t)
+	held := newHeldDurable(tuningFor(t), reader, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config }, nil, nil)
+	if age > 0 {
+		held.holdClock = clocktest.New(waitingAt.Add(age))
+	}
+	if held.takeHold(ctx); !held.holds() {
+		t.Fatal("take the hold for the waiting durable")
+	}
+	t.Cleanup(func() {
+		release, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
+		defer cancel()
+		if err := held.hold.Release(release); err != nil {
+			t.Errorf("release the waiting durable's hold: %v", err)
+		}
+	})
 	held.subject = config.DeliverSubject
-	return &held, config, waitingAt
+	held.recorded.subject = config.DeliverSubject
+	return &held, config
 }
 
 // The floor-age gauge of a held durable reads the time since the stream stored the oldest message
@@ -79,8 +94,7 @@ func TestTheAckFloorAgeOfANewSubscriptionIsTheStreamAgeOfTheMessageItsDurableWai
 	registry := metrics.New()
 	WithMetrics(registry)(tuningFor(t))
 	client := intakeTestClient(t)
-	d, config, waitingAt := waitingDurable(t, client, client)
-	d.holdClock = clocktest.New(waitingAt.Add(90 * time.Second))
+	d, config := waitingDurable(t, client, client, 90*time.Second)
 
 	d.check(testwait.Context(t))
 	if d.subject != config.DeliverSubject {
@@ -111,7 +125,7 @@ func TestACheckOfAHeldDurableThatCannotReadItsFloorAgeGivesNoSample(t *testing.T
 	}
 	closeReader := sync.OnceFunc(func() { bustest.Close(t, reader) })
 	t.Cleanup(closeReader)
-	d, config, _ := waitingDurable(t, client, reader)
+	d, config := waitingDurable(t, client, reader, 0)
 	ctx := testwait.Context(t)
 	sample := func() string { return registryValue(registry, floorAgeGauge, `name="`+config.Durable+`"`) }
 
