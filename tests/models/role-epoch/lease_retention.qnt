@@ -50,6 +50,7 @@ module lease_retention {
       e.age < 2 or (s <= compactablePrefix(lease, mailbox, e.project) and s > compactionTarget(lease, mailbox, e.project)),
       commit({
         ...now,
+        bucket: windowPassed(bucket),
         mailbox: { ...mailbox, entries: mailbox.entries.setBy(s, x => { ...x, age: x.age + 1 }) },
         outcome: { ...outcomeOf("ageCopy", "aged", lease), project: e.project, seq: s, pub: e.pub },
       }),
@@ -121,9 +122,10 @@ module lease_retention {
   }
   pure def admissionPurged(n: Now, pub: int): Now = {
     val r = n.bucket.records.get(pub)
+    val b = heard(windowPassed(n.bucket), pub)
     {
       ...n,
-      bucket: { ...n.bucket, purged: n.bucket.purged.union(Set(pub)), records: n.bucket.records.keys().exclude(Set(pub)).mapBy(k => n.bucket.records.get(k)) },
+      bucket: { ...b, purged: b.purged.union(Set(pub)), records: b.records.keys().exclude(Set(pub)).mapBy(k => b.records.get(k)) },
       outcome: { ...outcomeOf("purgeAdmission", "purged", n.lease), project: r.project, seq: r.seq, pub: pub },
     }
   }

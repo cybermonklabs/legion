@@ -248,7 +248,7 @@ module lease_inputs {
       grant({
         ...now,
         lease: l,
-        bucket: { ...b, records: b.records.keys().mapBy(pub => recovered(l, mailbox, b, g, pub)) },
+        bucket: leftBehind({ ...b, records: b.records.keys().mapBy(pub => recovered(l, mailbox, b, g, pub)) }, l),
         ledger: named.fold(g, (h, pub) => decide(h, pub, b.records.get(pub).project, decisionOf(l, mailbox, b, pub), "unknown", nonceOf(mailbox, b, g, pub, decisionOf(l, mailbox, b, pub)))),
         outcome: outcomeOf("restorePreClaim", "restored", lease),
       }),

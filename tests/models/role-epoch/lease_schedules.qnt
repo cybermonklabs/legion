@@ -91,6 +91,9 @@ module lease_schedules {
       .then(storeCopy("a"))
       .then(publish("a"))
       .expect(not(mailbox.entries.get(1).indexed) and mailbox.entries.get(2).indexed and not(bucket.records.get(1).answered))
+      .then(deliver("a"))
+      .then(deliver("a"))
+      .expect(world.host.log == [{ pub: 1, project: "a", kind: "data" }, { pub: 2, project: "a", kind: "data" }])
       .then(receipt(2))
       .expect(outcome.result == "retry" and stateA.handled == 0)
       .then(receipt(1))
@@ -126,6 +129,59 @@ module lease_schedules {
       .then(storeNotice("a"))
       .then(clearSlot("a"))
       .expect(not(bucket.records.get(2).owed) and mailbox.notices.filter(n => n.pub == 2 and n.reason == "lost").size() == 1)
+
+  // A restore finds an old send's loss that no marker told yet: its record names no sequence and its
+  // project's slot is free. The recovery stores the marker before the role serves and before new
+  // mail, and the loss is then told once. The sender's retry is answered at once throughout.
+  run oldLossIsMarkedBeforeServingTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("b"))
+      .then(publish("a"))
+      .then(publishDuplicate("a"))
+      .then(endSend(3))
+      .then(retrySend(3))
+      .expect(outcome.result == "lost" and bucket.records.get(3).seq == 0 and stateA.slot == EMPTY_SLOT)
+      .then(restoreStream(1))
+      .then(reconcileRecord(2))
+      .then(reconcileRecord(3))
+      .expect(mailbox.entries.get(3) == markerEntry("a", 3, "loss", 3, 2) and bucket.records.get(3).owed)
+      .then(recoveryDone)
+      .then(retrySend(3))
+      .expect(outcome.result == "lost")
+      .then(publish("a"))
+      .then(installOwed(3))
+      .expect(stateA.slot.marker)
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .expect(stateA.slot == EMPTY_SLOT and mailbox.notices.filter(n => n.pub == 3).size() == 1 and not(bucket.records.get(3).owed))
+
+  // The role does not serve while that marker is missing.
+  run unmarkedOldLossHoldsServingTest =
+    refuses(startAt(RECEIPTS_NOW)
+      .then(publish("b"))
+      .then(publish("a"))
+      .then(publishDuplicate("a"))
+      .then(endSend(3))
+      .then(restoreStream(1))
+      .then(reconcileRecord(2)), asked("recoveryDone", "serving"), _ => recoveryDone)
+
+  // A restore takes away the marker of an old send's loss that was told in full. The recovery stores
+  // one more marker and no second notice.
+  run restoredOldLossGetsItsMarkerAgainTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("b"))
+      .then(publishDuplicate("a"))
+      .then(endSend(2))
+      .then(installOwed(2))
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .expect(bucket.records.get(2).seq == 2 and not(bucket.records.get(2).owed))
+      .then(restoreStream(1))
+      .expect(markersOf(mailbox, 2, "lost", NOWHERE) == Set())
+      .then(reconcileRecord(2))
+      .then(recoveryDone)
+      .expect(mailbox.entries.get(2) == markerEntry("a", 2, "loss", 2, 2) and mailbox.notices.size() == 1 and not(bucket.records.get(2).owed))
 
   // Open counterexample to oneDecisionPerMessage. A recovery loses the record of a refused send, and the
   // sender's retry stores a second copy under the same id. A bucket copy from before both brings back
@@ -322,6 +378,11 @@ module lease_schedules {
       .then(recoveryDone)
       .then(publish("b"))
       .expect(outcome.seq == 6)
+      .then(deliver("b"))
+      .then(deliver("b"))
+      .then(deliver("b"))
+      .then(deliver("b"))
+      .expect(world.host.log == [{ pub: 3, project: "b", kind: "gap" }, { pub: 4, project: "b", kind: "gap" }, { pub: 5, project: "b", kind: "gap" }, { pub: 6, project: "b", kind: "data" }])
       .then(installOwed(3))
       .expect(stateB.slot.kind == "lost" and stateB.slot.readState == "unknown" and stateB.slot.marker)
       .then(storeNotice("b"))
@@ -334,6 +395,69 @@ module lease_schedules {
       .then(clearSlot("b"))
       .expect(mailbox.notices.filter(n => n.reason == "lost" and n.readState == "unknown").size() == 3)
 
+  // A move leaves a finished record in the generation before. There it answers for 72 hours after its
+  // first answer, and then its id is new. The move takes an open record along, which answers on.
+  run leftRecordAnswersForItsWindowTest =
+    startAt(RECOVER_NOW)
+      .then(sweep(1))
+      .then(restoreStream(4))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(retrySend(1))
+      .expect(outcome.result == "stored" and outcome.seq == 1 and mailbox.tail == 5)
+      .then(ageCopy(2))
+      .expect(bucket.records.get(1).state == "handled")
+      .then(retrySend(1))
+      .expect(outcome.result == "stored" and outcome.seq == 6 and mailbox.entries.get(6).pub == 1 and bucket.records.get(1).seq == 6)
+
+  // A recovery that writes a left record again takes it into the new generation, where it stays for as
+  // long as it owes its decision.
+  run rewrittenRecordIsNotLeftTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(publish("b"))
+      .then(restoreStream(1))
+      .expect(bucket.left == Set(1))
+      .then(reconcileRecord(1))
+      .then(reconcileRecord(2))
+      .then(recoveryDone)
+      .then(ageCopy(1))
+      .expect(bucket.records.keys() == Set(1, 2) and bucket.records.get(1).owed)
+
+  // A record that answers no more still serves a recovery: after a restore from before the marker of a told
+  // expiry, the decision is owed again, so the marker is stored again and the holder gets its gap.
+  run silentRecordServesARecoveryTest =
+    startAt(DECIDED_NOW)
+      .then(restoreStream(4))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(ageCopy(1))
+      .then(restoreStream(3))
+      .then(reconcileRecord(2))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .expect(bucket.records.get(2).owed and gapsKeepDurableEvidence and gapBeforeLaterMail)
+      .then(installOwed(2))
+      .then(storeMarker("a"))
+      .then(deliver("a"))
+      .expect(world.host.log == [{ pub: 2, project: "a", kind: "gap" }])
+
+  // A send under an id whose record answers no more is a new message, and the old message's decision says
+  // nothing of its copy.
+  run newSendUnderAnEndedIdTest =
+    startAt(SWEPT_NOW)
+      .then(storeCopy("b"))
+      .then(restoreStream(7))
+      .then(recoveryDone)
+      .then(ageCopy(5))
+      .then(retrySend(1))
+      .expect(outcome.result == "stored" and bucket.records.get(1).state == "open" and gapsKeepDurableEvidence)
+
   // Schedule 5: the lease bucket is made again empty while the stream stays; every orphan copy
   // gets its record back with unknown read state, the vacant lease of the next generation invents
   // no handled progress, and a copy whose deadline passes expires with unknown read state.
@@ -345,9 +469,10 @@ module lease_schedules {
       .then(reconcileOrphan(3))
       .then(reconcileOrphan(4))
       .then(reconcileOrphan(5))
+      .expect(bucket.records.keys().forall(pub => not(bucket.records.get(pub).answered)))
       .then(recoveryDone)
       .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).uncertain))
-      .expect(bucket.records.keys().forall(pub => not(bucket.records.get(pub).answered)))
+      .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).answered))
       .expect(lease.holder == "" and lease.pair == { generation: 2, count: 0 } and stateA.handled == 0)
       .then(ageCopy(1))
       .then(expire("a"))
@@ -521,6 +646,10 @@ module lease_schedules {
       .then(storeMarker("a"))
       .then(storeNotice("a"))
       .then(clearSlot("a"))
+      .then(deliver("a"))
+      .then(deliver("a"))
+      .then(deliver("a"))
+      .expect(world.host.log == [{ pub: 1, project: "a", kind: "gap" }, { pub: 2, project: "a", kind: "gap" }, { pub: 3, project: "a", kind: "data" }])
       .then(receipt(3))
       .expect(stateA.handled == 3 and mailbox.notices.map(n => n.pub) == Set(1, 2))
 
@@ -553,6 +682,22 @@ module lease_schedules {
       .then(storeNotice("a"))
       .then(expiryResume)
       .expect(outcome.result == "expired" and stateB.floor == 2)
+
+  // A new admission writes the lease again, so an expiry that read the lease before it gives up. The
+  // completion of a stored copy writes no lease key.
+  run admissionRaisesTheRevisionTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(ageCopy(1))
+      .then(storeCopy("b"))
+      .then(expiryPause("a"))
+      .then(publish("b"))
+      .then(expiryResume)
+      .expect(outcome.result == "retry" and stateA.floor == 0)
+      .then(expiryPause("a"))
+      .then(writeIndex(2))
+      .then(expiryResume)
+      .expect(outcome.result == "expired" and stateA.floor == 1)
 
   // ICV1: a claim authorized while expiry is due but uncommitted makes the paused expiry give up;
   // the expiry then commits with unknown read state, a new claim against it answers expired, and
@@ -985,7 +1130,8 @@ module lease_schedules {
       .expect(replicas.serving and lease.state == "absent")
 
   // With a retained copy, the recovery rebuilds the vacant lease (g, 0) on the listener side,
-  // legacy conservative, and the copy's record with unknown read state.
+  // legacy conservative, and the copy's record with unknown read state, which counts as answered
+  // from the recovery's end.
   run generationRecoveryWithCopyTest =
     startAt(RECEIPTS_NOW)
       .then(publish("a"))
@@ -996,7 +1142,7 @@ module lease_schedules {
       .expect(outcome.result == "copied" and lease == recoveredLease(2) and ledger.pairs == [FIRST_PAIR, { generation: 2, count: 0 }])
       .then(moveServe(1))
       .expect(replicas.serving and lease.pair == { generation: 2, count: 0 } and lease.side == "listener" and lease.conservative)
-      .expect(bucket.records.get(1).state == "open" and bucket.records.get(1).uncertain and not(bucket.records.get(1).answered))
+      .expect(bucket.records.get(1).state == "open" and bucket.records.get(1).uncertain and bucket.records.get(1).answered)
 
   // After an outside writer rolls the object back to generation 1's serving value, the start
   // raises the object it read by one, to 2; the move's first step finds no key above generation 2

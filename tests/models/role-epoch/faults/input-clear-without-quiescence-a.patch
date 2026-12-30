@@ -1,4 +1,4 @@
-# input-clear-without-quiescence-a: an owner clear that accepts a timeout as proof violates exposureCoversLiveAttempts.
+# input-clear-without-quiescence-a: an owner clear that accepts a timeout as proof lets the copy expire known unread while the attempt can still commit, which violates knownUnreadIsTrue.
 --- a/tests/models/role-epoch/lease_inputs.qnt
 +++ b/tests/models/role-epoch/lease_inputs.qnt
 @@ -137,7 +137,7 @@

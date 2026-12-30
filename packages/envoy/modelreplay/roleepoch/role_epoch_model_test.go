@@ -152,6 +152,7 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"pending-notice-overwritten":                {"everyDecisionReachesSender", "expiry"},
 	"recovery-old-coordinate":                   {"lossMarkersUseCurrentCoordinates", "recover"},
 	"recovery-serves-before-loss-marker":        {"gapBeforeLaterMail", "recover"},
+	"recovery-passes-unmarked-loss":             {"gapBeforeLaterMail", "recover"},
 	"recovery-floor-past-unread-copy":           {"noExpiryPastUndecidedCopy", "recover"},
 	"recovery-position-past-unread-copy":        {"noCreditPastUndecidedCopy", "recover"},
 	"recovery-decides-again":                    {"toldDecisionNeverMadeAgain", "recover"},
@@ -176,7 +177,7 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"input-replacement-loses-uncertainty":       {"exposureCoversLiveAttempts", "owner"},
 	"input-clear-wrong-attempt-a":               {"exposureCoversLiveAttempts", "owner"},
 	"input-clear-wrong-attempt-b":               {"cancellationProvesNoAttempt", "owner"},
-	"input-clear-without-quiescence-a":          {"exposureCoversLiveAttempts", "owner"},
+	"input-clear-without-quiescence-a":          {"knownUnreadIsTrue", "owner"},
 	"input-clear-without-quiescence-b":          {"cancelledNeverAdmitted", "owner"},
 	"input-exclusive-slot-blocks-cancellation":  {"validClaimAuthorized", "owner"},
 	"input-notice-recomputes-read-state":        {"noticeKeepsFrozenReadState", "inputs"},
@@ -350,48 +351,41 @@ func faultsBreak(t *testing.T, group int) {
 }
 
 func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string, foci []modelFocus) {
-	type runCoverage struct{ traces, states int }
-	results := make([]runCoverage, len(foci))
+	results := make([]traceCoverage, len(foci))
 	if !t.Run("foci", func(t *testing.T) {
 		for i, focus := range foci {
 			t.Run(focus.name, func(t *testing.T) {
 				t.Parallel()
+				traces := quint.Run(t, runOptions(main, focus.name))
+				if len(traces) == 0 {
+					t.Fatalf("focus %s at seed %s produced no trace", focus.name, modelSeed)
+				}
+				covered := make([]traceCoverage, len(traces))
+				if !t.Run("traces", func(t *testing.T) {
+					for j, trace := range traces {
+						t.Run(trace.Name, func(t *testing.T) {
+							t.Parallel()
+							covered[j] = checkTrace(t, focus.name, trace)
+						})
+					}
+				}) {
+					return
+				}
 				c := &results[i]
-				reached := make(map[string]int)
-				for _, trace := range quint.Run(t, runOptions(main, focus.name)) {
-					c.traces++
-					decoded := decodeTrace(t, trace)
-					for j, state := range decoded {
-						c.states++
-						if state.Focus != focus.name {
-							t.Errorf("%s, state %d (%s): focus %q, want %q", trace.Name, state.index, state.action, state.Focus, focus.name)
-						}
-						for _, property := range modelProperties {
-							if broken := property.check(state.modelState); broken != "" {
-								t.Errorf("%s, state %d (%s): %s breaks: %s", trace.Name, state.index, state.action, property.name, broken)
-							}
-						}
-						for _, witness := range modelWitnesses {
-							if witness.reached(state.modelState) {
-								reached[witness.name]++
-							}
-						}
-						if j > 0 {
-							if err := checkStep(decoded[j-1], state, reached); err != nil {
-								t.Errorf("%s, state %d (%s): %v", trace.Name, state.index, state.action, err)
-							}
-						}
+				c.reached = make(map[string]int)
+				for _, one := range covered {
+					c.traces += one.traces
+					c.states += one.states
+					for key, n := range one.reached {
+						c.reached[key] += n
 					}
 				}
-				if c.traces == 0 {
-					t.Errorf("focus %s at seed %s produced no trace", focus.name, modelSeed)
-				}
 				for _, key := range focus.reaches {
-					if reached[key] == 0 {
+					if c.reached[key] == 0 {
 						t.Error(missed(key, c.traces))
 					}
 				}
-				t.Logf("states reaching each witness and steps under each rule: %v", reached)
+				t.Logf("states reaching each witness and steps under each rule: %v", c.reached)
 			})
 		}
 	}) {
@@ -407,6 +401,38 @@ func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string, foc
 		names = append(names, property.name)
 	}
 	t.Logf("the model holds %s on every one of %d states of %d traces", strings.Join(names, ", "), states, traces)
+}
+
+type traceCoverage struct {
+	traces, states int
+	reached        map[string]int
+}
+
+func checkTrace(t *testing.T, focus string, trace modelreplay.Trace) traceCoverage {
+	t.Helper()
+	decoded := decodeTrace(t, trace)
+	c := traceCoverage{traces: 1, states: len(decoded), reached: make(map[string]int)}
+	for i, state := range decoded {
+		if state.Focus != focus {
+			t.Errorf("state %d (%s): focus %q, want %q", state.index, state.action, state.Focus, focus)
+		}
+		for _, property := range modelProperties {
+			if broken := property.check(state.modelState); broken != "" {
+				t.Errorf("state %d (%s): %s breaks: %s", state.index, state.action, property.name, broken)
+			}
+		}
+		for _, witness := range modelWitnesses {
+			if witness.reached(state.modelState) {
+				c.reached[witness.name]++
+			}
+		}
+		if i > 0 {
+			if err := checkStep(decoded[i-1], state, c.reached); err != nil {
+				t.Errorf("state %d (%s): %v", state.index, state.action, err)
+			}
+		}
+	}
+	return c
 }
 
 func missed(key string, traces int) string {
@@ -771,6 +797,7 @@ type answer struct {
 type ledger struct {
 	Decisions []decision       `json:"decisions"`
 	Erased    []decision       `json:"erased"`
+	Older     []decision       `json:"older"`
 	Pairs     []pair           `json:"pairs"`
 	Answers   map[int64]answer `json:"answers"`
 	Answered  []int64          `json:"answered"`
@@ -1267,7 +1294,9 @@ func gapWithoutEvidence(s modelState) string {
 				held = append(held, seq)
 			}
 		}
-		needed := pr.Slot.Pub != d.Pub && !s.Bucket.Records[d.Pub].Owed && slices.ContainsFunc(held, func(seq int64) bool { return seq > pr.Handled })
+		r, recorded := s.Bucket.Records[d.Pub]
+		unplaced := d.Kind == "lost" && recorded && r.Seq == 0
+		needed := pr.Slot.Pub != d.Pub && !r.Owed && (unplaced || slices.ContainsFunc(held, func(seq int64) bool { return seq > pr.Handled }))
 		evidence := slices.ContainsFunc(held, func(seq int64) bool {
 			e := s.Mailbox.Entries[seq]
 			return (e.Present && e.Kind != "data") || pr.Range.covers(seq)
@@ -1305,7 +1334,7 @@ func laterMailBeforeGap(s modelState) string {
 		if !gapKind(d.Kind) || seqOf(s, d.Pub) > 0 {
 			continue
 		}
-		if r, ok := s.Bucket.Records[d.Pub]; ok && (r.Origin == "old_record" || r.Seq <= s.Lease.Projects[d.Project].Handled) {
+		if r, ok := s.Bucket.Records[d.Pub]; ok && (r.Origin == "old_record" && !slices.Contains(s.Ledger.Older, d) || r.Seq > 0 && r.Seq <= s.Lease.Projects[d.Project].Handled) {
 			continue
 		}
 		for seq, e := range s.Mailbox.Entries {

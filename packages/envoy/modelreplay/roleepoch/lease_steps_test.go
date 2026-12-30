@@ -967,7 +967,21 @@ func (w *lrWorld) drain() (rolelease.DrainState, error) {
 		answer.Messages = append(answer.Messages, rolelease.DrainMessage{Entry: e, Previous: answer.End.Last})
 		answer.End.Last = e.Revision
 	}
-	return rolelease.DecideDrain(w.gen, lrRole, lrActivationID(w.before().Lease.Activation.ID), w.facts.prepareAck, answer, w.ended)
+	ended := map[string]bool{}
+	for key := range w.ended {
+		ended[key] = w.attemptEnded(key)
+	}
+	return rolelease.DecideDrain(w.gen, lrRole, lrActivationID(w.before().Lease.Activation.ID), w.facts.prepareAck, answer, ended)
+}
+
+func (w *lrWorld) endAttempt(key string) {
+	entry, _ := w.leases.Peek(key)
+	w.ended[key] = entry.Revision
+}
+
+func (w *lrWorld) attemptEnded(key string) bool {
+	entry, stored := w.leases.Peek(key)
+	return stored && !entry.Deleted && w.ended[key] == entry.Revision
 }
 
 func (w *lrWorld) quiesceStep(outcome) (string, error) {

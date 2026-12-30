@@ -175,6 +175,7 @@ type lrImpl struct {
 	end           func(w *lrWorld, key string, read rolelease.Entry, now time.Time) (rolelease.SendRecord, *rolelease.Batch, error)
 	settleBinding func(key string, read rolelease.Entry, binding rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error)
 	applyMove     func(key string, read rolelease.Entry, apply rolelease.MoveApply) (*rolelease.Batch, error)
+	switchForward func(read rolelease.ForwardRead, now time.Time, evidence string) (rolelease.Batch, error)
 	skip          string
 }
 
@@ -195,6 +196,7 @@ func lrReal() lrImpl {
 		},
 		settleBinding: rolelease.SettleBinding,
 		applyMove:     rolelease.ApplyMoveSend,
+		switchForward: rolelease.SwitchForward,
 	}
 }
 
@@ -242,7 +244,7 @@ type lrWorld struct {
 	started     rolelease.GenerationBody
 	cuts        map[uint64]leasetest.MailboxCut
 	digests     map[native.PublicationDigest]int64
-	ended       map[string]bool
+	ended       map[string]uint64
 }
 
 type lrHeld struct {
@@ -336,7 +338,7 @@ func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 		nonces:   newLRBijection[int64](), placed: map[lrPlace]time.Time{}, stamps: map[string]stamp{},
 		bodies: map[genObject]rolelease.GenerationBody{}, records: map[int64]string{}, host: map[string]int64{},
 		faulty: map[*rolelease.Batch]bool{}, cuts: map[uint64]leasetest.MailboxCut{},
-		digests: map[native.PublicationDigest]int64{}, ended: map[string]bool{}, facts: newLRFacts(),
+		digests: map[native.PublicationDigest]int64{}, ended: map[string]uint64{}, facts: newLRFacts(),
 	}
 	s := states[0]
 	w.gen = uint64(s.World.Object.Generation)

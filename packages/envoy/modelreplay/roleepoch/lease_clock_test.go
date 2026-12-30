@@ -179,7 +179,7 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 					break
 				}
 			}
-		case o.Name == "switchForward" && !o.Refused:
+		case o.Name == "switchForward":
 			raised := slices.IndexFunc(states, func(s decodedState) bool { return s.Forward.Turn == before.Forward.Barrier })
 			c.atLeast(steps[k], steps[raised], rolelease.ForwardSwitchWait)
 		case o.Name == "commitActivation":

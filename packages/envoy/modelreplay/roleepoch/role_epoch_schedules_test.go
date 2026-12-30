@@ -15,7 +15,11 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const requiredSchedules = "schedule|icv"
+const (
+	requiredSchedules = "schedule|icv"
+	firstSchedules    = "[a-g]"
+	middleSchedules   = "R::|[h-q]"
+)
 
 var requiredVariants = []string{
 	"schedule1LaterCopyBeforeEarlierDeadlineTest",
@@ -69,6 +73,10 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedules(t *testing.T) {
 			t.Fatalf("without the replay of %s, the schedules %v are missing", removed, missing)
 		}
 	})
+	t.Run("another caller's record under the same id fails", func(t *testing.T) {
+		schedule := scheduled(t, traces, "schedule1LaterCopyBeforeEarlierDeadlineTest")
+		synctest.Test(t, func(t *testing.T) { anotherCallersRecordFails(t, schedule) })
+	})
 	t.Run("a copy with a time-to-live fails", func(t *testing.T) {
 		impl, schedule := lrReal(), scheduled(t, traces, "schedule1LaterCopyBeforeEarlierDeadlineTest")
 		impl.copy = func(record rolelease.SendRecord, streamID string, predecessor uint64) (rolelease.Publish, error) {
@@ -87,7 +95,12 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedules(t *testing.T) {
 
 func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedulesRest(t *testing.T) {
 	t.Parallel()
-	traces := replaySchedules(t, "(?!"+requiredSchedules+")")
+	forwardSettlementFaultFails(t, replaySchedules(t, "(?!"+requiredSchedules+")(?:"+firstSchedules+")"))
+}
+
+func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedulesRest2(t *testing.T) {
+	t.Parallel()
+	traces := replaySchedules(t, "(?!"+requiredSchedules+"|"+firstSchedules+")(?:"+middleSchedules+")")
 	t.Run("an old record that waits for its project's slot fails", func(t *testing.T) {
 		impl := lrReal()
 		impl.end = func(w *lrWorld, key string, read rolelease.Entry, now time.Time) (rolelease.SendRecord, *rolelease.Batch, error) {
@@ -114,7 +127,12 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedulesRest(t *testing.T) {
 	forwardFaultsFail(t, traces)
 }
 
-func forwardFaultsFail(t *testing.T, traces []modelreplay.Trace) {
+func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedulesRest3(t *testing.T) {
+	t.Parallel()
+	replaySchedules(t, "(?!"+requiredSchedules+"|"+firstSchedules+"|"+middleSchedules+")")
+}
+
+func forwardSettlementFaultFails(t *testing.T, traces []modelreplay.Trace) {
 	t.Run("a settlement on another action's binding fails", func(t *testing.T) {
 		impl := lrReal()
 		impl.settleBinding = func(key string, read rolelease.Entry, binding rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
@@ -130,6 +148,17 @@ func forwardFaultsFail(t *testing.T, traces []modelreplay.Trace) {
 			return rolelease.SettleBinding(key, read, binding, s)
 		}
 		faultFailsSchedule(t, scheduled(t, traces, "forwardSettlesOnItsOwnEvidenceTest"), impl, "wrongForward", `the code answers "settled"`)
+	})
+}
+
+func forwardFaultsFail(t *testing.T, traces []modelreplay.Trace) {
+	t.Run("a switch that ignores the outstanding count fails", func(t *testing.T) {
+		impl := lrReal()
+		impl.switchForward = func(read rolelease.ForwardRead, now time.Time, evidence string) (rolelease.Batch, error) {
+			read.Record.Outstanding = 0
+			return rolelease.SwitchForward(read, now, evidence)
+		}
+		faultFailsSchedule(t, scheduled(t, traces, "outstandingForwardStopsTheSwitchTest"), impl, "switchForward", `the code answers "switched"`)
 	})
 	t.Run("a move that forgets its duplicate observation fails", func(t *testing.T) {
 		impl := lrReal()
@@ -194,6 +223,41 @@ func faultFailsSchedule(t *testing.T, states []decodedState, impl lrImpl, step, 
 	})
 }
 
+func anotherCallersRecordFails(t *testing.T, states []decodedState) {
+	first := states[1].Outcome
+	w, err := newLRWorld(states, lrReal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.k = 1
+	if err := w.replayStep(first); err != nil || first.Name != "publish" {
+		t.Fatalf("the schedule starts with %s: %v", first.Name, err)
+	}
+	send := lrSend(first.Pub, lrProject(first.Project), w.now())
+	send.Caller.Identity, send.Caller.Session, send.StatedSender = "agent-2", "ses_03sender", "ses_03sender"
+	send.OriginSubject = "envoy.roles.v1.send.session.ses_03sender"
+	lease, err := w.record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := lrVerified([]string{send.Project})
+	sender.Caller.Identity, sender.Caller.Session = send.Caller.Identity, send.Caller.Session
+	lookup, err := rolelease.LookUpSend(w.ctx, w.leases, lease, rolelease.SendIdentity{Sender: sender, PublicationID: send.PublicationID, StatedSender: send.StatedSender})
+	if err != nil || lookup.Step != rolelease.LookupNew {
+		t.Fatalf("the other caller's lookup finds %s: %v", lookup.Step, err)
+	}
+	_, batch, err := rolelease.AdmitSend(send, lookup, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.apply(&batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.compare(); err == nil || !strings.Contains(err.Error(), lookup.Key) {
+		t.Fatalf("the comparison of two callers' records under one id with the model's one answers %v, want it to name %s", err, lookup.Key)
+	}
+}
+
 func restartDropsTheCopy(t *testing.T, states []decodedState, impl lrImpl) {
 	w, err := newLRWorld(states, impl)
 	if err != nil {
@@ -225,14 +289,15 @@ func replaySchedules(t *testing.T, prefix string) []modelreplay.Trace {
 	t.Helper()
 	entry := readModelEntry(t, repositoryRoot(t))
 	traces := modelreplay.Quint(t).Schedules(t, modelreplay.ScheduleOptions{Main: entry.Dir + "/lease_schedules.qnt", Prefix: prefix, Seed: leaseReplaySeed})
-	replayed := map[lrOutcome]int{}
+	replayed, claims := map[lrOutcome]int{}, map[string]map[string]int{}
 	for _, trace := range traces {
 		t.Run(trace.Name, func(t *testing.T) {
 			if !slices.Contains(trace.Vars, "lease") {
+				claims[trace.Name] = map[string]int{}
 				if trace.Refused {
 					t.Fatal("the schedule of today's claims ends in a step that the model refuses, which no replay step takes")
 				}
-				replayTrace(t, testnats.URL(t), decodeVariables(t, trace, claimVariables), scheduledClaimSteps, map[string]int{})
+				replayTrace(t, testnats.URL(t), decodeVariables(t, trace, claimVariables), scheduledClaimSteps, claims[trace.Name])
 				return
 			}
 			states := decodeVariables(t, trace, leaseVariables)
@@ -245,6 +310,10 @@ func replaySchedules(t *testing.T, prefix string) []modelreplay.Trace {
 				}
 			})
 		})
+	}
+	const adopting = "R::keepsAndRaisesTest"
+	if taken, replayed := claims[adopting]; replayed && taken["adoption"] != 1 {
+		t.Errorf("%s replays %v, want its one adoption", adopting, taken)
 	}
 	t.Logf("(action, outcome) pairs the schedules replayed: %s", lrCounts(replayed, replayed))
 	return traces
@@ -267,7 +336,10 @@ func scheduledClaimSteps(before, after decodedState) ([]claimStep, error) {
 	case len(changed) == 0:
 		return keptClaimSteps(after), nil
 	case len(changed) == 1 && after.Store[changed[0]].Kind == "claim":
-		rec := after.Store[changed[0]]
+		rec, held := after.Store[changed[0]], before.Store[changed[0]]
+		if held.Kind == "claim" && !held.HandedBack && held.Process == "" && held.Session == rec.Session && rec.Process != "" {
+			return []claimStep{{action: "adopt", role: changed[0], process: rec.Process}}, nil
+		}
 		if rec.HandedBack {
 			return []claimStep{{action: "handBack", role: changed[0]}}, nil
 		}

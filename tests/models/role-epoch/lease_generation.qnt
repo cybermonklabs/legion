@@ -15,7 +15,6 @@ module lease_generation {
   pure val HELPERS = Set(1, 2)
   pure val NO_HELPER: Helper = { stamp: NO_STAMP, token: 0, rev: 0 }
 
-  pure def keyGenerations(b: Bucket): Set[int] = b.generations.keys()
   // The generations that the bucket names: those of its keys and that of its stamp value.
   pure def namedGenerations(b: Bucket): Set[int] = keyGenerations(b).union(Set(b.stamp.gen))
   // The operator's advance at a restore: a Replace to a generation above the object's and above
@@ -37,8 +36,6 @@ module lease_generation {
   pure def drawn(b: Bucket): Bucket = { ...b, nonce: b.nonce + HELPERS.size() }
   pure def helperOf(r: Replicas, h: int): Helper = if (r.helpers.keys().contains(h)) r.helpers.get(h) else NO_HELPER
   pure def without(r: Replicas, h: int): int -> Helper = r.helpers.keys().exclude(Set(h)).mapBy(k => r.helpers.get(k))
-  pure def keysOf(b: Bucket, g: int): Keys =
-    if (b.generations.keys().contains(g)) b.generations.get(g) else { lease: false, complete: false, writes: Set(), rev: 0 }
   // A write of the object, which takes a new token.
   pure def withObject(w: World, o: GenObject): World = { ...w, object: o, token: w.token + 1, objects: w.objects.union(Set(o)) }
 
@@ -124,12 +121,12 @@ module lease_generation {
     val orphans = PROJECTS.map(p => presentData(mailbox, p)).flatten()
     val records = if (not(rebuilt)) bucket.records else orphans.map(s => mailbox.entries.get(s).pub).mapBy(pub => {
       val s = seqOf(mailbox, pub)
-      { ...openRecord(mailbox.entries.get(s).project, s, mailbox.entries.get(s).history), generation: g, uncertain: true }
+      { ...openRecord(mailbox.entries.get(s).project, s, mailbox.entries.get(s).history), generation: g, uncertain: true, answered: true }
     })
     val n = {
       ...now,
       lease: l,
-      bucket: { ...drawn(bucket), seq: bucket.seq + 1, records: records, generations: frozen.put(g, { lease: carried, complete: true, writes: keysOf(bucket, g).writes.union(source.writes), rev: 0 }) },
+      bucket: { ...leftBehind({ ...drawn(bucket), records: records }, l), seq: bucket.seq + 1, generations: frozen.put(g, { lease: carried, complete: true, writes: keysOf(bucket, g).writes.union(source.writes), rev: 0 }) },
       replicas: { ...replicas, helpers: acknowledged(bucket, g, world.token) },
       outcome: { ...outcomeOf("moveCopy", if (carried) "copied" else "empty", lease), generation: g },
     }
@@ -226,7 +223,7 @@ module lease_generation {
     commit({
       ...now,
       lease: ABSENT_LEASE,
-      bucket: { ...bucket, purged: Set(), records: Map(), generations: Map(), stamp: NO_STAMP, seq: 0 },
+      bucket: { ...bucket, purged: Set(), left: Set(), silent: Set(), records: Map(), generations: Map(), stamp: NO_STAMP, seq: 0 },
       world: { ...world, outside: "loss" },
       ledger: { ...ledger, answered: Set() },
       replicas: { ...replicas, serving: false },

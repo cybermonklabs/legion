@@ -5,8 +5,8 @@
    // names no copy.
    action publishDuplicate(p: str): bool = {
      val pub = bucket.pubs + 1
--    val stored = seqOf(mailbox, pub) > 0
-+    val stored = true
+-    val copied = seqOf(mailbox, pub) > 0
++    val copied = true
      all {
        lease.state == "active",
        not(replicas.recovering),

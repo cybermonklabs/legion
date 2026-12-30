@@ -364,7 +364,7 @@ func (w *lrWorld) switchForwardStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	batch, err := rolelease.SwitchForward(*forward, w.now(), lrForwardEvidence)
+	batch, err := w.impl.switchForward(*forward, w.now(), lrForwardEvidence)
 	if errors.Is(err, rolelease.ErrSwitchRefused) {
 		return "refused", nil
 	} else if err != nil {

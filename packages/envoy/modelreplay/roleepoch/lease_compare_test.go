@@ -277,8 +277,9 @@ func (w *lrWorld) compareRecords() error {
 		}
 		pub := w.modelPub(record.Send.PublicationID)
 		_, held := records[pub]
-		if _, forwarded := w.state().Forward.Sends[pub]; !held && !forwarded {
-			return fmt.Errorf("the code holds an admission of %s, %+v, which the model has not", record.Send.PublicationID, *record.Send)
+		_, forwarded := w.state().Forward.Sends[pub]
+		if !held && !forwarded || e.Key != lrAdmissionKey(w.gen, pub) {
+			return fmt.Errorf("the code holds an admission of %s at %s, %+v, which the model has not", record.Send.PublicationID, e.Key, *record.Send)
 		}
 	}
 	return nil

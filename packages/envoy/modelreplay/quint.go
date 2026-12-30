@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -282,19 +283,34 @@ func loadTraces(t testing.TB, main, dir string, read func(io.Reader) (Trace, err
 	if err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint left no ITF traces of %s in %s (%v)", main, dir, err)
 	}
-	traces := make([]Trace, 0, len(files))
-	for _, path := range files {
-		trace, err := readTraceFile(path, read)
-		if err != nil {
-			t.Fatalf("model replay unavailable: %s: %v", filepath.Base(path), err)
+	traces, faults := make([]Trace, len(files)), make([]error, len(files))
+	var readers sync.WaitGroup
+	free := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, path := range files {
+		readers.Go(func() {
+			free <- struct{}{}
+			defer func() { <-free }()
+			traces[i], faults[i] = readTraceFile(path, read)
+		})
+	}
+	readers.Wait()
+	for i, trace := range traces {
+		if faults[i] != nil {
+			t.Fatalf("model replay unavailable: %s: %v", trace.Name, faults[i])
 		}
 		t.Logf("read %s: %d states", trace.Name, len(trace.States))
-		traces = append(traces, trace)
 	}
 	return traces
 }
 
 func (opts RunOptions) main() string { return opts.Main }
+
+func (opts RunOptions) threads() int {
+	if opts.Invariant != "" {
+		return 1
+	}
+	return 4
+}
 
 func (opts RunOptions) inputs() string {
 	return fmt.Sprintf("main %s\nmodule %s\nseed %s\ntraces %d\nsamples %d\nsteps %d\ninvariant %s\n",
@@ -311,7 +327,7 @@ func (opts RunOptions) export(t testing.TB, q QuintRunner, dir string) []Trace {
 	args := []string{"--mbt", "--out-itf=" + filepath.Join(dir, tracePrefix+"{seq}"+traceSuffix),
 		"--n-traces=" + strconv.Itoa(opts.Traces), "--max-samples=" + strconv.Itoa(opts.Samples),
 		"--max-steps=" + strconv.Itoa(opts.Steps), "--seed=" + opts.Seed,
-		"--n-threads=1", "--backend=rust", "--verbosity=1"}
+		"--n-threads=" + strconv.Itoa(opts.threads()), "--backend=rust", "--verbosity=1"}
 	if opts.Module != "" {
 		args = append(args, "--main="+opts.Module)
 	}
