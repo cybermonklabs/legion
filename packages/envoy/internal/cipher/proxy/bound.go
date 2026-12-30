@@ -549,7 +549,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The create of an event subscription names its repository in its body, which the binding
 		// read (resourceURLName), and the swap below reads the values again after it.
 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
-		chosen.slot = requests.GitHubSlot(picked.Account)
 		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
 		account = picked
 	}
