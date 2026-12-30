@@ -7,7 +7,10 @@ body: |-
   build as owed and go on. They build a marked index of a smaller table in the step within one
   30-second budget that the run's builds share: a build the budget ends or that deadlocks with
   another session, and each later one of the run, is recorded as owed too, and the run does not
-  fail. A marked build on a partitioned table is
+  fail. One build is the exception and is never owed: the unique index
+  `pull_request_heads_one_row`, which the inserts of its own release name as their conflict
+  target, so the step builds it whatever the size of its table and the release waits for it. A
+  marked build on a partitioned table is
   refused before the migration is recorded. The job starts once a process serves, builds the owed
   indexes one at a time under an advisory key of its own, drops an INVALID leftover of an owed index
   before it builds, and leaves a build running in its backend when its process stops. A migration

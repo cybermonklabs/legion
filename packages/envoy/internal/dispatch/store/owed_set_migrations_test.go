@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -199,6 +200,29 @@ func TestALaterMigrationThatReliesOnAHeldBuildFails(t *testing.T) {
 			t.Errorf("after the drop of ib_held_k without its retirement the owed set is %v; want it to hold public.ib_held_k", owed)
 		}
 	})
+}
+
+func TestOneShippedIndexBuildIsNeverOwed(t *testing.T) {
+	t.Parallel()
+	store := &Store{}
+	owable, err := store.OwableIndexes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var never []string
+	for _, migration := range shippedMigrations(t) {
+		build, ok := pgmigrate.ReadConcurrentIndexBuild(migration.SQL)
+		if !migration.NonTransactional || !ok || store.retires(IndexName{cmp.Or(build.Schema, migrationSchema), build.Index}) {
+			continue
+		}
+		if !slices.ContainsFunc(owable, func(index OwableIndex) bool { return index.Version == migration.Version }) {
+			never = append(never, migration.Name)
+		}
+	}
+	if want := []string{"20261229000827_pull_request_heads_one_row.up.sql"}; !slices.Equal(never, want) {
+		t.Errorf("the step builds %v at any size of their tables, so the release waits for each; want %v alone: "+
+			"a later migration joins neededByTheirRelease only with a person's approval of that migration", never, want)
+	}
 }
 
 func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {

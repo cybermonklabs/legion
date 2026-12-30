@@ -1895,7 +1895,15 @@ owed and goes on, and the `owed index build` job of the processes whose roles in
 timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
 The two builds whose indexes migrations `20261124011837` and `20261124011838` drop are the exception:
 while either drop is still pending in the run, the run builds them whatever their table's size.
-It builds an index on a smaller table within one 30-second budget that the run's builds share, and
+The build of `20261229000827_pull_request_heads_one_row` is a third exception, always and with no budget:
+the writes of its own release name the index as their conflict target, so the release waits for the build.
+That build fails with SQLSTATE `23505`, and names the key, where two rows of `pull_request_heads` have the
+same number and repository names that differ only in letter case. The release then stops.
+So count such keys right before that release, and remove one row of each first:
+`select lower(repo), number from pull_request_heads group by 1, 2 having count(*) > 1`.
+The header of the migration's file holds the statements that remove a row with its former heads.
+After a failed build, remove the row and run `migrate` again: it drops the INVALID index and builds a new one.
+A run builds an index on a smaller table within one 30-second budget that the run's builds share, and
 records a build that the budget ends, and each later one, as owed too.
 Every server reads the owed index builds as soon as its database is open, a step-on server while it
 waits for its release prerequisites too, and then each hour, and logs
