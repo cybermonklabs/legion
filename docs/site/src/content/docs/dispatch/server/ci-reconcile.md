@@ -2,7 +2,7 @@
 title: Legacy CI reconcile
 ---
 
-In legacy serving, Dispatch checks for known pull request heads that still need a continuous integration (CI) read at startup, on reconnect to PostgreSQL, and when a head changes. It also wakes when a known CI record expires or a failed read is due for retry.
+In legacy serving, Dispatch uses its first leased pass to check known pull request heads at startup. Once a pass lists the heads successfully, Dispatch checks again on PostgreSQL reconnects, head changes, record expiry, and retry deadlines.
 The verify loop answers the webhook listener's requests for CI evidence. With `ENVOY_CI_VERIFY` off, a head that other webhooks recorded can settle without a run that GitHub never delivered.
 
 - **A stopped head that is current again.**

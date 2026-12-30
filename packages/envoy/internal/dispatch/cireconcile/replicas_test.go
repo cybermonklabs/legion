@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -193,7 +195,10 @@ func TestReconcileDoesNotDeferStartupRollupsPastAnEmptyPass(t *testing.T) {
 		name string
 		run  func(*harness)
 	}{
-		{name: "idle discovery", run: func(h *harness) { h.reconciler.runScheduled(h.ctx, nil) }},
+		{name: "scheduled startup", run: func(h *harness) {
+			ticks := clock.NewTicker(clocktest.New(time.Now()), Interval, true)
+			h.reconciler.runStartup(h.ctx, storetest.Leases(h.t, h.pool), ticks)
+		}},
 		{name: "leased pass", run: func(h *harness) { h.pass() }},
 	} {
 		t.Run(first.name, func(t *testing.T) {
@@ -209,7 +214,7 @@ func TestReconcileDoesNotDeferStartupRollupsPastAnEmptyPass(t *testing.T) {
 				h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha,
 					checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 			}
-			h.reconciler.runScheduled(h.ctx, storetest.Leases(t, h.pool))
+			h.pass()
 			if got := h.github.countPath(graphQLPath); got != 0 {
 				t.Errorf("the first nonempty pass after an empty start sent %d startup rollup queries, want none", got)
 			}
@@ -220,6 +225,39 @@ func TestReconcileDoesNotDeferStartupRollupsPastAnEmptyPass(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReconcileStartupRepairsAHeadThatBecomesEligibleBeforeFirstTick(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	carried := head(301)
+	h.staleHead(carried, h.databaseTime(9*time.Minute), h.marked(h.runningRecord()))
+	leases := storetest.Leases(t, h.pool)
+	wall := clocktest.New(time.Now())
+	ticks := clock.NewTicker(wall, Interval, false)
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.reconciler.runStartup(ctx, leases, ticks)
+	}()
+	t.Cleanup(func() {
+		testwait.ReceiveInCleanup(t, "the startup pass to stop", done)
+	})
+	h.exec(`update pull_request_heads set event_at = now() - interval '14 minutes'
+		where repo = $1 and number = $2`, gitHubRepository, carried.number)
+
+	wall.Advance(Interval)
+	testwait.Receive(t, "the first startup pass to finish", done)
+	if got := h.github.countPath(graphQLPath); got != 1 {
+		t.Errorf("the first eligible startup pass sent %d rollup queries, want one", got)
+	}
+	if got := h.github.countPath(runsOf(carried)); got != 1 {
+		t.Errorf("the first eligible startup pass sent %d check-run reads, want one", got)
+	}
+	wantRunCompleted(t, h.stateAt(gitHubRepository, carried.number, carried.sha), "after the startup pass")
 }
 
 func TestReconcileReopenIgnoresUnpublishedRetry(t *testing.T) {

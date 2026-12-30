@@ -132,6 +132,7 @@ func TestLegacyCIReconcileWakesForOwedHead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	bucketURL := startLegacyReconcileForTest(t, database, startCIReconcileGitHub(t).URL, time.Hour)
+	clearLegacyReconcileStartupPeriod(t, database)
 	seedCIReconcileHead(t, database)
 	waitForLegacyReconcileRecord(t, bucketURL)
 }
@@ -148,6 +149,7 @@ func TestLegacyCIReconcileWakesAtRecordExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	bucketURL := startLegacyReconcileForTest(t, database, startCIReconcileGitHub(t).URL, time.Hour)
+	clearLegacyReconcileStartupPeriod(t, database)
 	var changed, expires time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		update pull_request_heads set ci_record_expires_at = now() + interval '3 seconds'
@@ -159,6 +161,19 @@ func TestLegacyCIReconcileWakesAtRecordExpiry(t *testing.T) {
 		t.Fatalf("reconcile did not observe the head while its expiry was still in the future: read at %s, expiry %s", readAt, expires)
 	}
 	waitForLegacyReconcileRecord(t, bucketURL)
+}
+
+func clearLegacyReconcileStartupPeriod(t *testing.T, database *store.Store) {
+	t.Helper()
+	// Keep the one-hour interval so a periodic fallback could not satisfy the test.
+	testwait.Until(t, "legacy CI reconcile to record its startup lease period", func() (int64, bool) {
+		tag, err := database.Pool.Exec(t.Context(), `
+			delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')`, cireconcile.Lease)
+		if err != nil {
+			t.Fatalf("clear the reconcile startup lease period: %v", err)
+		}
+		return tag.RowsAffected(), tag.RowsAffected() > 0
+	})
 }
 
 func startLegacyReconcileForTest(t *testing.T, database *store.Store, apiBase string, interval time.Duration) string {
@@ -198,6 +213,7 @@ func startLegacyReconcileForTest(t *testing.T, database *store.Store, apiBase st
 		runner:              jobRunner{roles: roles.All},
 		leases:              leases,
 		boot: bootConfig{
+			CIReconcileAtStart:      true,
 			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 			GitHubAPIBase:           apiBase,
 			VerdictAppID:            ciReconcileVerdictApp,

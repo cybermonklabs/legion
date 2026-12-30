@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -69,12 +70,32 @@ func (s readScheduleResult) next(earliest time.Time) time.Time {
 	return earliest
 }
 
-// RunReconcile discovers work on startup, on database notifications and at known deadlines.
-// It shares the periodic worker's fenced lease and read budget during rolling releases.
-func (r *Reconciler) RunReconcile(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+// RunReconcile keeps the startup rollup on the first successful leased listing. After that
+// listing it discovers work on database notifications and at known deadlines.
+func (r *Reconciler) RunReconcile(ctx context.Context, leases duty.Leases, wake <-chan struct{}, startup *clock.Ticker) {
+	r.runStartup(ctx, leases, startup)
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, Pass: func(ctx context.Context) time.Time {
 		return r.runScheduled(ctx, leases)
 	}})
+}
+
+func (r *Reconciler) runStartup(ctx context.Context, leases duty.Leases, startup *clock.Ticker) {
+	defer startup.Stop()
+	for !r.startRead {
+		select {
+		case <-ctx.Done():
+			return
+		case due := <-startup.C():
+			if ctx.Err() != nil {
+				return
+			}
+			startup.Took()
+			duty.ExclusiveFenced(ctx, r.Logger, leases, Lease, due, r.period(), r.Pass)
+		}
+		if !r.startRead {
+			startup.Next()
+		}
+	}
 }
 
 func (r *Reconciler) runScheduled(ctx context.Context, leases duty.Leases) time.Time {
@@ -84,7 +105,6 @@ func (r *Reconciler) runScheduled(ctx context.Context, leases duty.Leases) time.
 		return r.scheduleAgain(ctx, err)
 	}
 	if !work.ready() {
-		r.startRead = true
 		r.recordIdleSchedule(ctx, &work.owed)
 		r.report(&counts{owed: &work.owed}, nil, time.Since(started))
 		return work.next(time.Time{})

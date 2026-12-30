@@ -37,6 +37,10 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 			stop()
 		}
 	}()
+	firstTick := duty.TickAfterInterval
+	if s.boot.CIReconcileAtStart {
+		firstTick = duty.TickAtStart
+	}
 	for ctx.Err() == nil {
 		serving, err := cievents.Serving(ctx, s.database.Pool)
 		if ctx.Err() != nil {
@@ -55,6 +59,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				}
 				endWatch(time.Time{})
 				endWatch = nil
+				firstTick = duty.TickAtStart
 			}
 		case stop == nil:
 			watch := newCIVerifyWatch()
@@ -69,15 +74,18 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				runCtx, cancel := context.WithCancel(ctx)
 				var stopped sync.WaitGroup
 				if s.runner.allows(jobCIReconcile) {
+					tick := firstTick
 					stopped.Go(func() {
+						startup := clock.NewTicker(clock.Real(), s.ciReconcileInterval, tick == duty.TickAtStart)
 						if s.serving != nil {
 							select {
 							case <-s.serving:
 							case <-runCtx.Done():
+								startup.Stop()
 								return
 							}
 						}
-						r.RunReconcile(runCtx, s.leases.jobs[jobCIReconcile], s.wakes.ciReconcile)
+						r.RunReconcile(runCtx, s.leases.jobs[jobCIReconcile], s.wakes.ciReconcile, startup)
 					})
 				}
 				if s.runner.allows(jobCIVerify) {
