@@ -28,6 +28,8 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "block.invalid": "no_text",
   "block.repaired": "no_text",
   "check.state_changed": "no_text",
+  "check_in.changed": "no_text",
+  "check_in.reminded": "no_text",
   "child.added": "no_text",
   "child.removed": "no_text",
   "child.status": "no_text",

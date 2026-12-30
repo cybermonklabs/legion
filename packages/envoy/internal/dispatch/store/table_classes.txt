@@ -54,6 +54,8 @@ block_refs link repositories
 branch_commits owned repositories
 broadcasts link content
 browser_principals none issues
+check_in_reminders project content
+check_ins project content
 check_result_retractions link content
 check_result_supersessions link content
 check_results link content
@@ -198,6 +200,7 @@ graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
 index_build_declarations none operations
+issue_check_in_settings project content
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content

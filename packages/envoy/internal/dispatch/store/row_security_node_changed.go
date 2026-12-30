@@ -29,18 +29,21 @@ func JudgesEventType(eventType string) bool { return slices.Contains(judgedEvent
 // UnjudgedEventTypeSQL is the opposite of JudgesEventType as a condition on the column that holds the event type.
 func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
 
+// beforeNodeChanged is classes with the stamp of events as 20261229080210 made it: it judges neither node.changed nor
+// checkInEventTypes, which came after it.
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed"
+		return kind == "node.changed" || slices.Contains(checkInEventTypes, kind)
 	}))
 	classes["events"] = events
 	return classes
 }
 
-// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
+// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed. It is the stamp as
+// 20261230165500 made it, before 20261231053256 judged checkInEventTypes (beforeCheckIns).
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(nodeChangedKeysHead, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -29,7 +30,8 @@ var judgedEventTypes = []string{
 	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
-	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
+	"child.added", "child.removed",
 	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
@@ -45,6 +47,40 @@ var judgedEventTypes = []string{
 	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "thread.follower_added",
 	"thread.follower_removed", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
+}
+
+// checkInEventTypes are the types of judgedEventTypes that 20261231053256 judges (RowSecurityCheckInEventsSQL). The files of
+// the content stages and of 20261230165500, which came before them, keep the list that they shipped with.
+var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
+
+// beforeCheckIns is classes with the stamp of events as it stood before 20261231053256: it judges no type of
+// checkInEventTypes.
+func beforeCheckIns(classes RowSecurityList) RowSecurityList {
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
+		return slices.Contains(checkInEventTypes, kind)
+	}))
+	classes["events"] = events
+	return classes
+}
+
+// RowSecurityCheckInEventsSQL renders the stamp of events that judges checkInEventTypes. It is the function
+// alone: the stamp reads the same columns as before, so the triggers that the content stages made stay as they are.
+func RowSecurityCheckInEventsSQL() (string, error) {
+	stamp, err := RowSecurityClasses.stampSQL("events")
+	if err != nil {
+		return "", err
+	}
+	function, _, found := strings.Cut(stamp, "create or replace trigger ")
+	if !found {
+		return "", errors.New("row security: the stamp of events has no trigger to leave out")
+	}
+	return "-- 20261231053256_events_check_in_judged.up.sql: the stamp of events judges " + strings.Join(checkInEventTypes, " and ") + ",\n" +
+		"-- so that an event of these types takes the project of its issue. The stamp before gave each type\n" +
+		"-- that nobody judged to the readers of every project.\n" +
+		"--\n" +
+		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
+		"-- content stages made stay as they are.\n" + function, nil
 }
 
 var contentRelations = []string{

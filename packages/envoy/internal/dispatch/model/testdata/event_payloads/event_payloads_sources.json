@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 95,
+    "event_types": 97,
     "production_recordings": 249,
-    "additional_recordings": 181,
-    "total_recordings": 430
+    "additional_recordings": 183,
+    "total_recordings": 432
   },
   "copied_recordings": [
     {
@@ -2110,6 +2110,22 @@
           "symbol": "CheckStateChangedEventPayload.MarshalJSON"
         }
       ]
+    },
+    {
+      "file": "check_in.changed-writer.json",
+      "event_type": "check_in.changed",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+      "source_symbol": "CheckInChangedPayload",
+      "notes": "The struct came after base_commit, with this fixture. No production writer exists yet. Values are manually constructed serialization states, not observed writer output."
+    },
+    {
+      "file": "check_in.reminded-writer.json",
+      "event_type": "check_in.reminded",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+      "source_symbol": "CheckInRemindedPayload",
+      "notes": "The struct came after base_commit, with this fixture. No production writer exists yet. Values are manually constructed serialization states, not observed writer output."
     },
     {
       "file": "child.added-writer.json",
@@ -4448,6 +4464,34 @@
       ]
     },
     {
+      "event_type": "check_in.changed",
+      "files": [
+        "check_in.changed-writer.json"
+      ],
+      "payload_members": [
+        "change",
+        "check_in_id",
+        "previous_session_id",
+        "session_id",
+        "state",
+        "thread_id"
+      ]
+    },
+    {
+      "event_type": "check_in.reminded",
+      "files": [
+        "check_in.reminded-writer.json"
+      ],
+      "payload_members": [
+        "check_in_id",
+        "due_at",
+        "recorded_at",
+        "session_id",
+        "text",
+        "thread_id"
+      ]
+    },
+    {
       "event_type": "child.added",
       "files": [
         "child.added-writer.json"
@@ -6095,6 +6139,6 @@
   "construction_counts": {
     "manually_constructed_from_writer": 166,
     "retired_shape": 5,
-    "manually_constructed_from_struct": 10
+    "manually_constructed_from_struct": 12
   }
 }

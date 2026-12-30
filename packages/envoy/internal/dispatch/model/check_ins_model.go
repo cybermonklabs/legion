@@ -1,0 +1,39 @@
+package model
+
+import "time"
+
+// CheckInChanged and CheckInReminded are the event types of a check-in on a comment thread.
+const (
+	CheckInChanged  = "check_in.changed"
+	CheckInReminded = "check_in.reminded"
+)
+
+// CheckInChangedEvent and CheckInRemindedEvent hold each writer and reader of the two event types to
+// the payload types below.
+var (
+	CheckInChangedEvent  = declareEventPayload[CheckInChangedPayload](CheckInChanged)
+	CheckInRemindedEvent = declareEventPayload[CheckInRemindedPayload](CheckInReminded)
+)
+
+// CheckInChangedPayload is one check-in after one change of it. SessionID is the agent session the
+// check-in names now, and PreviousSessionID the one it named before, where the change moved it.
+// Change is one of created, agent, paused, resumed, removed, settings, claim_takeover or reopened.
+type CheckInChangedPayload struct {
+	CheckInID         string `json:"check_in_id"`
+	ThreadID          string `json:"thread_id"`
+	SessionID         string `json:"session_id"`
+	PreviousSessionID string `json:"previous_session_id,omitempty"`
+	State             string `json:"state"`
+	Change            string `json:"change"`
+}
+
+// CheckInRemindedPayload is one reminder that Dispatch recorded: the due time it is for, the time
+// Dispatch recorded it, and the issue's prompt at that time.
+type CheckInRemindedPayload struct {
+	CheckInID  string    `json:"check_in_id"`
+	ThreadID   string    `json:"thread_id"`
+	SessionID  string    `json:"session_id"`
+	DueAt      time.Time `json:"due_at"`
+	RecordedAt time.Time `json:"recorded_at"`
+	Text       string    `json:"text"`
+}

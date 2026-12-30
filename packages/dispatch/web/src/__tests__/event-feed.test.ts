@@ -2360,6 +2360,29 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
   ),
+  "check_in.changed": event(
+    "check_in.changed",
+    {
+      change: "created",
+      check_in_id: "check-in-1",
+      session_id: "s1",
+      state: "active",
+      thread_id: "comment-1",
+    },
+    { notify: false }
+  ),
+  "check_in.reminded": event(
+    "check_in.reminded",
+    {
+      check_in_id: "check-in-1",
+      due_at: "2026-12-30T12:00:00Z",
+      recorded_at: "2026-12-30T12:00:01Z",
+      session_id: "s1",
+      text: "What merged since the last check-in?",
+      thread_id: "comment-1",
+    },
+    { actor: { id: "s1", kind: "session" }, notify: false }
+  ),
   "node.changed": event(
     "node.changed",
     {

@@ -647,12 +647,13 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 }
 
 // ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
-// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
-// stored as published, so the outbox never takes it up, and the write that made it names no
+// a withdrawn message, an agent's report that it ended its own subscription, and a check-in
+// reminder, which the plugin in the named agent's session gives and no copy repeats. Such an event
+// is stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
 func ReachesNobody(eventType string, payload []byte) bool {
 	switch eventType {
-	case "message.withdrawn":
+	case "message.withdrawn", model.CheckInReminded:
 		return true
 	case "subscription.removed":
 		stored, err := model.DecodeEventPayload(eventType, payload)
@@ -683,6 +684,10 @@ func Quiet(e model.Event) bool {
 	case "project.updated":
 		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
+		return true
+	case model.CheckInChanged:
+		// It is for the sessions that its payload names alone (outbox.addCheckInSessions), not for
+		// the issue's route, claimant or followers.
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
 		return true

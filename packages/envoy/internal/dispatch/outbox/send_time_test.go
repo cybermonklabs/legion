@@ -312,6 +312,7 @@ var sessionLabels = []string{
 	"publish follower route to",
 	"publish answer party route to",
 	"publish claim change to",
+	"publish check-in change to",
 	"publish unsubscribe request to",
 }
 

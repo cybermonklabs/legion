@@ -485,6 +485,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":
       return "Workflow wait declared.";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

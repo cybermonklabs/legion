@@ -1,0 +1,11 @@
+{
+  "type": "check_in.changed",
+  "payload": {
+    "check_in_id": "77777777-7777-4777-8777-777777777777",
+    "thread_id": "66666666-6666-4666-8666-666666666666",
+    "session_id": "session-review",
+    "previous_session_id": "session-earlier",
+    "state": "active",
+    "change": "claim_takeover"
+  }
+}

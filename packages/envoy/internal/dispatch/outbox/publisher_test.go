@@ -553,6 +553,73 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 	}
 }
 
+func TestACheckInChangeReachesTheNamedAndThePreviousSession(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	named := model.Actor{Kind: "session", ID: "s-new"}
+	change := func(actor model.Actor, kind, previous string) model.Event {
+		return model.Event{IssueKey: new("T-1"), Type: model.CheckInChanged, Actor: actor, Payload: model.CheckInChangedPayload{
+			CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22",
+			SessionID: named.ID, PreviousSessionID: previous, State: "active", Change: kind,
+		}}
+	}
+	for _, tc := range []struct {
+		name    string
+		route   *string
+		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
+	}{
+		{
+			name: "a claim takeover that the new session wrote reaches it and the session that lost the check-in",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				takeover := appendEvent(t, database, broker, change(named, "claim_takeover", "s-old"))
+				return []recipientCheck{{event: takeover, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name:  "a person's change on a routed issue reaches the named session and not the issue's route",
+			route: new("session:s-route"),
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				paused := appendEvent(t, database, broker, change(alice, "paused", ""))
+				// The same person's notice to the same session on the same issue reaches the route too.
+				control := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "thread.follower_added", Actor: alice,
+					Payload: model.ThreadFollowerEventPayload{CommentID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22", SessionID: named.ID, By: alice}})
+				return []recipientCheck{{event: paused, want: []string{"s-new"}}, {event: control, want: []string{"s-route", "s-new"}}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", tc.route)
+			checkSessionRecipients(t, database, tc.arrange(t, database, broker))
+		})
+	}
+}
+
+func TestACheckInReminderReachesNoSessionOrPerson(t *testing.T) {
+	t.Parallel()
+	person := model.Actor{Kind: "user", ID: "p@example.com"}
+	follower := model.Actor{Kind: "session", ID: "s-b"}
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	root := seedThreadComment(t, database, "T-1", "", person, nil)
+	chooseThread(t, database, root, follower.ID, true)
+	reminder := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: model.CheckInReminded,
+		Actor: model.Actor{Kind: "session", ID: "s-a"}, Payload: model.CheckInRemindedPayload{
+			CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
+			DueAt: fixtureTime, RecordedAt: fixtureTime.Add(time.Minute), Text: "Ask s-b and p@example.com what merged.",
+		}})
+	// A person's reply in the same thread reaches the follower, so the build can see it.
+	reply := seedThreadComment(t, database, "T-1", "", person, &root)
+	control := appendCommentEvent(t, database, broker, "comment.created", person, model.Comment{ID: reply, ReplyTo: &root})
+	checkSessionRecipients(t, database, []recipientCheck{{event: reminder}, {event: control, want: []string{follower.ID}}})
+	if topics := readEventRow(t, database, reminder.ID).destinations; len(topics) != 0 {
+		t.Fatalf("the reminder was published to %v, want no topic at all", topics)
+	}
+}
+
 func TestPublishPreviousClaimantTellsTheSessionThatLostTheClaim(t *testing.T) {
 	t.Parallel()
 	previous := &model.IssueClaim{
