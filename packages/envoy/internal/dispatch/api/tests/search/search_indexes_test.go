@@ -408,3 +408,65 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 		t.Fatalf("the task wrote %d built lines; want 1", len(built))
 	}
 }
+
+// TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs runs both loops of a worker process on a
+// database that misses a search index and whose one partition awaits its five graphs. The graph
+// loop's first pass builds nothing and says at INFO that it waits for the index, so the search
+// build's first try finds every key free and builds it, and the graph loop's next pass, a minute
+// later, builds the graphs.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TURN', 'Turn', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'; drop index search_items_kind_written_at`); err != nil {
+		t.Fatal(err)
+	}
+	standing := func() (names []string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indisvalid and (i.indrelid = 'public.meaning_vectors_p_turn'::regclass and c.relname like '%hnsw' or c.relname = 'search_items_kind_written_at')`).Scan(&names); err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	loops, stop := context.WithCancel(ctx)
+	graphs, search := clocktest.New(time.Now()), clocktest.New(time.Now())
+	graphsDone, searchDone := make(chan struct{}), make(chan struct{})
+	defer func() {
+		stop()
+		testwait.Receive(t, "the graph loop to stop", graphsDone)
+	}()
+	go func() {
+		defer close(graphsDone)
+		api.RunMeaningVectorIndexBuildOnForTest(loops, graphs, database, store.GraphBuildBudget{})
+	}()
+	graphs.AwaitArmed(t, "the graph loop's wait after its first pass", 1)
+	if names := standing(); len(names) != 0 {
+		t.Fatalf("after the graph loop's first pass %q stand, want no graph beside a missing search index", names)
+	}
+	if lines := apitest.LinesOf(records, slog.LevelInfo, api.MeaningVectorIndexBuildDeferredLineForTest); len(lines) != 1 {
+		t.Errorf("the graph loop's first pass wrote %d lines that it waits, want 1", len(lines))
+	}
+	go func() {
+		defer close(searchDone)
+		api.RunSearchIndexBuildOnForTest(loops, search, slog.New(records), database, time.Minute)
+	}()
+	testwait.Receive(t, "the search build to end with every index built", searchDone)
+	if names := standing(); !slices.Equal(names, []string{"search_items_kind_written_at"}) {
+		t.Fatalf("once the search build ended %q stand, want search_items_kind_written_at alone", names)
+	}
+	graphs.Advance(time.Minute)
+	graphs.AwaitArmed(t, "the graph loop's wait after its second pass", 1)
+	if names := standing(); len(names) != 1+len(store.MeaningGraphKinds) {
+		t.Fatalf("after the graph loop's second pass %q stand, want the search index and the partition's %d graphs", names, len(store.MeaningGraphKinds))
+	}
+}

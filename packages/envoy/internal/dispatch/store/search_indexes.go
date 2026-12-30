@@ -648,6 +648,32 @@ func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking)
 	return missing, nil
 }
 
+const missingIndexesOfSearchItemsSQL = `select coalesce(array_agg(w.name order by w.place), '{}')
+	from unnest($1::text[]) with ordinality w (name, place)
+	where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass('search_items') and c.relname = w.name and ` + searchIndexReadable + `)`
+
+func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) (missing []string, age time.Duration, err error) {
+	ranking, err := s.SearchRanking(ctx, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	var names []string
+	for _, index := range ranking.needs(searchIndexes) {
+		names = append(names, index.Name)
+	}
+	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&missing); err != nil {
+		return nil, 0, fmt.Errorf("read which search indexes are missing: %w", err)
+	}
+	if len(missing) == 0 {
+		s.searchIndexesMissingSince.Store(nil)
+		return nil, 0, nil
+	}
+	now := s.clk().Now()
+	s.searchIndexesMissingSince.CompareAndSwap(nil, &now)
+	return missing, now.Sub(*s.searchIndexesMissingSince.Load()), nil
+}
+
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on
 // search_items valid, ready and live under its name with the definition this build builds, and no
 // index stands under a swap's other names (searchIndexCatalog's settled). The boot builds nothing

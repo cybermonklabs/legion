@@ -60,6 +60,8 @@ const RelatedExcludeLimitForTest = relatedExcludeLimit
 
 var RunBM25CountsFillOnForTest = runBM25CountsFillOn
 
+var RunMeaningVectorIndexBuildOnForTest = runMeaningVectorIndexBuildOn
+
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn

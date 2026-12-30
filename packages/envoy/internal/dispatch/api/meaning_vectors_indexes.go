@@ -11,7 +11,10 @@ import (
 )
 
 func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
-	c := clock.Real()
+	runMeaningVectorIndexBuildOn(ctx, clock.Real(), database, budget)
+}
+
+func runMeaningVectorIndexBuildOn(ctx context.Context, c clock.Clock, database *store.Store, budget store.GraphBuildBudget) {
 	for ctx.Err() == nil {
 		runMeaningVectorIndexPass(ctx, database, budget)
 		if c.Sleep(ctx, time.Minute) != nil {
@@ -24,6 +27,7 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budge
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("dispatch: meaning vector partition maintenance failed", "error", err)
 	}
+	budget.OwedFirst = IndexBuildOverdueAfter
 	built, err := database.BuildMeaningVectorIndexes(ctx, budget)
 	switch {
 	case err == nil, ctx.Err() != nil:

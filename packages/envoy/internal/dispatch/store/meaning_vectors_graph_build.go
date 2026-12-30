@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,11 +45,14 @@ func readyMeaningGraphBuildSession(ctx context.Context, conn LockWaiter) error {
 var ErrMeaningVectorIndexBuildHeld = errors.New("another session holds the meaning vector index build lock")
 
 // GraphBuildBudget is what the meaning graph builds of one pass use together. Its zero value is
-// the defaults, which build one graph at a time, serially, at no more than 1 GB.
+// the defaults, which build one graph at a time, serially, at no more than 1 GB. An index that the
+// owed index build owes, or a search index that is missing, goes before the graphs until it has been
+// so for OwedFirst; at zero no index does.
 type GraphBuildBudget struct {
 	MemoryBytes int64
 	CPUs        int
 	Workers     int
+	OwedFirst   time.Duration
 	lockTimeout time.Duration
 	inFlight    int
 }
@@ -313,6 +317,9 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	if held {
 		return nil, fmt.Errorf("another process's meaning graph builds still run (store.MeaningGraphBuildsKey): %w", ErrMeaningVectorIndexBuildHeld)
 	}
+	if err := s.deferGraphsToOwedIndexes(ctx, conn, budget.OwedFirst); err != nil {
+		return nil, err
+	}
 	builds, err := prepare(ctx, conn)
 	if err != nil {
 		return nil, err
@@ -328,7 +335,7 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	if spare < 2*budget.inFlight {
 		locking.WatchConn = noGraphBuildWatch
 	}
-	pass := &graphPass{s: s, coordinator: conn, locking: locking, workers: budget.Workers}
+	pass := &graphPass{s: s, coordinator: conn, locking: locking, workers: budget.Workers, owedFirst: budget.OwedFirst}
 	return graphScheduler{budget: budget, launcher: pass, clock: s.clk()}.run(ctx, planMeaningGraphs(builds, budget))
 }
 
@@ -337,6 +344,7 @@ type graphPass struct {
 	coordinator *pgx.Conn
 	locking     pgmigrate.Locking
 	workers     int
+	owedFirst   time.Duration
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
@@ -359,6 +367,9 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	}
 	if state == searchIndexValid {
 		return graphLaunch{}, nil
+	}
+	if err := p.s.deferGraphsToOwedIndexes(ctx, p.coordinator, p.owedFirst); err != nil {
+		return graphLaunch{}, err
 	}
 	worker := poolguard.ForConcurrentWorker(ctx)
 	waiting, cancel := p.s.clk().WithTimeout(worker, p.s.lockTimeout())
@@ -404,6 +415,33 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		done <- graphReturn{backend: backend, err: err}
 	}()
 	return graphLaunch{started: true, backend: backend}, nil
+}
+
+func (s *Store) deferGraphsToOwedIndexes(ctx context.Context, q Queryer, within time.Duration) error {
+	if within == 0 {
+		return nil
+	}
+	owed, err := s.owedIndexesOn(ctx, q)
+	if err != nil {
+		return err
+	}
+	missing, age, err := s.searchIndexesMissingFor(ctx, q)
+	if err != nil {
+		return err
+	}
+	var first []string
+	for _, index := range owed {
+		if index.Age < within {
+			first = append(first, index.Name().String())
+		}
+	}
+	if age < within {
+		first = append(first, missing...)
+	}
+	if len(first) == 0 {
+		return nil
+	}
+	return deferredIndexBuild{reasons: []error{fmt.Errorf("%s waits to be built, and a meaning graph would hold its build back for hours", strings.Join(first, ", "))}}
 }
 
 func deferGraphBuild(ctx context.Context, conn *pgx.Conn) error {

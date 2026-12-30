@@ -47,7 +47,8 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // before each build), the index retirement holds its key (for a search or a meaning vector index
 // build), a session holds the key under which a process of the release before this one builds the
 // index migrations it defers (for a search index build), another session builds a partial or expression index, by their
-// earlier read or their read right before the build's statement, an index build of the owed
+// earlier read or their read right before the build's statement, an index waits to be built that
+// goes before the meaning graphs (GraphBuildBudget.OwedFirst), an index build of the owed
 // index's table is in progress, the drop of its leftover was refused or timed out, an index of its
 // name arrived after the job's earlier read, or the job's read of an index it leaves alone, or the
 // drop of that index's leftover, fails in a way no retry fixes.
@@ -280,6 +281,10 @@ var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - 
 // OwedIndexes reads the store's owed set (OwedIndex), in version order, in one statement over
 // OwableIndexes on a connection of the shared pool.
 func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
+	return s.owedIndexesOn(ctx, s.Pool)
+}
+
+func (s *Store) owedIndexesOn(ctx context.Context, q Queryer) ([]OwedIndex, error) {
 	owable, err := s.OwableIndexes()
 	if err != nil || len(owable) == 0 {
 		return nil, err
@@ -289,7 +294,7 @@ func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	for i, index := range owable {
 		versions[i], schemas[i], tables[i], names[i], uniques[i] = int64(index.Version), index.Schema, index.Table, index.Index, index.Unique
 	}
-	rows, err := s.Pool.Query(ctx, owedIndexesSQL, versions, schemas, tables, names, uniques)
+	rows, err := q.Query(ctx, owedIndexesSQL, versions, schemas, tables, names, uniques)
 	if err != nil {
 		return nil, fmt.Errorf("read the owed indexes: %w", err)
 	}

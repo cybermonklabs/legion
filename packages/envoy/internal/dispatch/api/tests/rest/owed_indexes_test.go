@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -758,5 +759,51 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 	slices.Sort(tables)
 	if !slices.Equal(tables, []string{"a.b.first", "a.second"}) {
 		t.Errorf("overdue tables = %q; want both distinct indexes once, including one also declared", tables)
+	}
+}
+
+// TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst: with OWGR's partition awaiting its graphs and
+// t_k owed for an hour, a pass of the meaning graph builds builds nothing and says at INFO that it
+// waits for t_k. Once t_k is owed for 7 hours, longer than the overdue alert allows, the pass
+// builds the graphs, so an index that never builds does not stop them.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
+	ctx := testwait.Context(t)
+	_, database := owingStores(t, map[string]string{
+		"29991231000001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
+		"29991231000002_t_k.up.sql": markedIndexBuild("t_k", "t (k)"),
+	})
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OWGR', 'Owed', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		hours, lines int
+		built        bool
+	}{{1, 1, false}, {7, 0, true}} {
+		owedHoursAgo(t, database, 29991231000002, row.hours)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+		var waits int
+		for _, line := range apitest.LinesOf(records, slog.LevelInfo, api.MeaningVectorIndexBuildDeferredLineForTest) {
+			if why, ok := attrOf(line, "why"); ok && strings.Contains(why.String(), "public.t_k") {
+				waits++
+			}
+		}
+		if waits != row.lines {
+			t.Errorf("with t_k owed for %d hours the pass wrote %d lines that it waits for it, want %d", row.hours, waits, row.lines)
+		}
+		var valid bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid from pg_index
+			where indexrelid = to_regclass('public.meaning_vectors_p_owgr_issue_hnsw')), false)`).Scan(&valid); err != nil || valid != row.built {
+			t.Errorf("with t_k owed for %d hours OWGR's issue graph is valid %t (%v) after the pass, want %t", row.hours, valid, err, row.built)
+		}
 	}
 }
