@@ -113,7 +113,6 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
   "/dev/fd/0",
   "/proc/self/fd/0",
 ]);
-const QUESTION_FIELD = "question";
 const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
 const OPTION_SEPARATOR = ": ";
 
@@ -208,17 +207,37 @@ function surfaceFor(tool: string): CommandSurface {
     (candidate) => candidate.name === tool
   );
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
+  const surface = surfaceOf(spec);
+  surfaces.set(tool, surface);
+  return surface;
+}
+
+function surfaceOf(spec: DispatchToolSpec): CommandSurface {
   const fields = fieldKinds(spec);
-  const positional = POSITIONAL_SURFACES[tool];
-  const surface: CommandSurface = {
+  const positional = POSITIONAL_SURFACES[spec.name];
+  return {
     spec,
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
   };
-  surfaces.set(tool, surface);
-  return surface;
+}
+
+function textTwin(surface: CommandSurface, flag: string): string | undefined {
+  const entry = surface.flags.get(flag);
+  if (entry?.action !== "set") return undefined;
+  if (surface.spec.name === LOCAL_FILE_FIELD.tool && entry.field === LOCAL_FILE_FIELD.field) {
+    return undefined;
+  }
+  for (const [twin, other] of surface.flags) {
+    if (other.field === entry.field && other.action === "file") return twin;
+  }
+  return undefined;
+}
+
+export function stdinPathTwin(spec: DispatchToolSpec, flag: string): string | undefined {
+  return textTwin(surfaceOf(spec), flag);
 }
 
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
@@ -671,11 +690,14 @@ export function parseCommand(
               ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
-        } else if (field === QUESTION_FIELD && STDIN_PATHS.has(value) && !stdinLiterals.has(flag)) {
-          stdinLiterals.add(flag);
-          problems.push(
-            `${flag} ${value} sends the text "${value}" as the question, not what stdin holds. ${flag}-file - reads the question from stdin.`
-          );
+        } else if (STDIN_PATHS.has(value) && !stdinLiterals.has(flag)) {
+          const twin = textTwin(surface, flag);
+          if (twin !== undefined) {
+            stdinLiterals.add(flag);
+            problems.push(
+              `${flag} ${value} sends the text "${value}", not what stdin holds. ${twin} - reads ${flag} from stdin.`
+            );
+          }
         }
         break;
       }

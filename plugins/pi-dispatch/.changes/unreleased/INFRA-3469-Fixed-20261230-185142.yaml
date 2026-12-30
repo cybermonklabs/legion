@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
-  `dispatch ask` and `dispatch edit-ask` refuse a `--question` that is only a path to standard input
-  (`/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0`) before any request, and name `--question-file -`,
-  which reads the question from standard input. Before, the person was asked the path itself.
+  `dispatch` refuses a text flag that has a `-file` twin, such as `ask --question`, `comment --body`,
+  `request-approval --summary` or `search --query`, when its whole value is a path to standard input
+  (`/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0`). It exits 2 before any request and names the
+  flag's twin, for example `--question-file -`, which reads the value from standard input. Before,
+  the path itself was sent as the text. `artifact --path` still reads the file it names.
 time: 2026-12-30T18:51:42Z
 custom:
   Issue: INFRA-3469
