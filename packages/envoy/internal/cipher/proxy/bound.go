@@ -1111,7 +1111,7 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 	defer cancel()
 	if fence != nil {
 		bounded := check
-		var holding, passed atomic.Bool
+		var holding atomic.Bool
 		check = requests.WithScopeTokenHandoff(recheckedOnConnection(bounded, func() error {
 			holding.Store(true)
 			err := fence(bounded)
@@ -1121,11 +1121,10 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 			if err != nil {
 				return err
 			}
-			passed.Store(true)
 			holding.Store(false)
 			return nil
 		}), recipient)
-		check = requests.WithScopeTokenFence(check, func() bool { return holding.Load() && !passed.Load() })
+		check = requests.WithScopeTokenFence(check, holding.Load)
 	}
 	names := refuser.ScopeTokenRefused(check, token)
 	for _, name := range names {
