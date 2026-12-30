@@ -217,7 +217,8 @@ func TestAnUnreadableDispatchMessageStillHoldsItsTarget(t *testing.T) {
 		for _, sent := range []*jetstream.PubAck{issueSent, rankSent, foreignSent} {
 			_, err := stream.GetMsg(ctx, sent.Sequence)
 			unreadable := slices.Contains(state.unreadable, sent.Sequence)
-			if unreadable && !errors.Is(err, jetstream.ErrMsgNotFound) || !unreadable && err != nil {
+			var refused *jetstream.APIError
+			if unreadable && !(errors.As(err, &refused) && refused.ErrorCode == 10051) || !unreadable && err != nil {
 				t.Fatalf("%s: store GET %d returned %v, want unreadable %t", state.name, sent.Sequence, err, unreadable)
 			}
 		}

@@ -154,7 +154,7 @@
   {
     "step": "session",
     "kind": "jsread",
-    "user": "service",
+    "user": "jsread-notifications",
     "account": "READER_NOTIFICATIONS",
     "always": false
   },
@@ -170,28 +170,28 @@
     "kind": "jsread",
     "user": "jsread-mailboxes",
     "account": "READER_MAILBOXES",
-    "always": true
+    "always": false
   },
   {
     "step": "session",
     "kind": "jsread",
     "user": "jsread-roleleases",
     "account": "READER_ROLELEASES",
-    "always": true
+    "always": false
   },
   {
     "step": "session",
     "kind": "jsread",
     "user": "jsread-rolesuccession",
     "account": "READER_ROLESUCCESSION",
-    "always": true
+    "always": false
   },
   {
     "step": "session",
     "kind": "jsread",
     "user": "jsread-store",
     "account": "READER_STORE",
-    "always": true
+    "always": false
   },
   {
     "step": "session",

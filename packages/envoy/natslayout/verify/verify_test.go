@@ -573,8 +573,8 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: "clickhouse"}, natslayout.ClientsAccount)
 		}, RuleClickHouseAccount, "clickhouse/clickhouse", false},
 		{"jsread-in-store", session, func(t *testing.T, in *Input) {
-			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "service"}, natslayout.StoreAccount)
-		}, RuleReaderAccount, "jsread/service", false},
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "jsread-notifications"}, natslayout.StoreAccount)
+		}, RuleReaderAccount, "jsread/jsread-notifications", false},
 		{"reader-pattern-two-stores", session, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.MailboxesAccount), natslayout.StoreAccount, "$JS.API.STREAM.INFO.*", "")
 		}, RuleReaderAccount, "$JS.API.STREAM.INFO.*", false},
