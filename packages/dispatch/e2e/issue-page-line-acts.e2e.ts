@@ -353,7 +353,7 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
 });
 
 // SLOW(>=2s): a sign-in on a touch screen and two loads of the page, one with Details open.
-test("on a touch screen Unfollow and Unpin of a question in Details press apart, and the header leaves its own controls a whole press", async ({
+test("on a touch screen Unfollow and Pin of a question in Details press apart, and the header leaves its own controls a whole press", async ({
   browser,
 }) => {
   const { key } = await seedTalk();
@@ -383,7 +383,7 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart,
     await page.setViewportSize({ height: 900, width: 1280 });
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
-    for (const name of ["Unfollow", CONTROL_LABELS.unpin]) {
+    for (const name of ["Unfollow", CONTROL_LABELS.pin]) {
       const control = facts.getByRole("button", { exact: true, name });
       await expect(control).toBeVisible();
       const [read] = await readPresses(control);
