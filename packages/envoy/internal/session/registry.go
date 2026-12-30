@@ -1349,7 +1349,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 // NarrowTokenProjectsWithin narrows what sessionID's entry records of its token's projects to token,
 // the token of a registration (cmd/listener's narrowRecorded), so the relay of every listener
 // withholds a project that token does not name, or that Dispatch refused it, from the moment its
-// session cache holds the write (cmd/listener's privateWithholds and edgeWithholds). The entry keeps
+// session cache holds the write (cmd/listener's privateCheckedWithholds and edgeCheckedWithholds). The entry keeps
 // those of its projects that token names, and takes token's refused ones among them and the time of
 // token's check, as one value. It never adds a project, and it writes no other field but one: the
 // broker-token mark, the machine, the delivery, the registration time and the admission token stand

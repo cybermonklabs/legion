@@ -1,4 +1,4 @@
-package bus
+package copyrules
 
 import (
 	"encoding/json"
@@ -134,8 +134,7 @@ func TestTheLaneRuleAppliesOnlyAWritersMessageStoredUnderItsLane(t *testing.T) {
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			stored := StoredMessage{Sequence: 9, Subject: row.subject, Data: []byte(`{"topic":"notifications.agent.ses_a"}`), HeaderBlock: row.block}
-			if got := LaneMessageRefusal(stored); got != row.want {
+			if got := LaneMessageRefusal(row.subject, row.block); got != row.want {
 				t.Fatalf("LaneMessageRefusal(%s, %q) = %q, want %q", row.subject, row.block, got, row.want)
 			}
 		})
