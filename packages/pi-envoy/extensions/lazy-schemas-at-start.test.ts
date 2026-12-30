@@ -1,20 +1,25 @@
-// The zod schemas a session's start builds are the ones its modules define eagerly: every other
-// module-level schema of `@legion/contracts`, `@legion/envoy-client` and `@legion/pi-shared` is a
-// lazy one (`@legion/contracts/lazy-schema`), built at its first use, and the start of a session
-// in a pod uses none of them. That is what holds the memory the plugin's load saves at the size a
-// pod saves too: a lazy schema a start path reaches is built in every pod, so it costs the build
-// and the Proxy both, and it belongs among the eager ones. The rows below are that check. One
-// imports the entry in a process of its own and reads what the import built; the other drives a
+// The zod schemas a session's start builds are the ones its modules define plainly: every other
+// module-level schema of `@legion/contracts`, `@legion/envoy-client`, `@legion/pi-shared` and this
+// package is a lazy one (`@legion/contracts/lazy-schema`), built at its first use. That is what
+// holds the memory the plugin's load saves at the size a pod saves too: a lazy schema a start path
+// reaches is built in every pod, so it costs the build and the Proxy both, and it belongs among
+// the plain ones. The rows below are that check. One imports the entry in a process of its own and
+// refuses each definition that builds a schema and is not on `USED_AT_START`; the other drives a
 // session pod's start through the extension harness, from the factory to the end of its first
 // turn, and reads every lazy schema that start used, built or not, since the `bun test` process
 // it runs in has built schemas for other files' rows (`watchLazySchemaUses`). A row that fails
-// names each lazy schema the start reached: make it eager, at its definition, or take the start
-// path off it. A path only some starts reach (a delivered message, a send, a Dispatch frame, a
-// tool call, an error answer) is not driven here, and its schemas stay lazy.
+// names each definition: make one that no start uses lazy, and one that every start uses plain, at
+// its definition, or take the start path off it. A path only some starts reach (a delivered
+// message, a send, a Dispatch frame, a tool call, an error answer) is not driven here, and its
+// schemas stay lazy.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
+import {
+  importFaults,
+  type StartDefinitions,
+  usedBy,
+} from "@legion/pi-shared/test/lazy-schema-checks";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -47,14 +52,64 @@ const SESSION = "ses_lazy_start";
 const ROLE = "lazy-start-role";
 const FOLLOWED = "notifications.dispatch.issue.CORE-1.>";
 
+/**
+ * `legionStepRole` alone is not this plugin's: every start of pi-legion uses it, from the same
+ * module.
+ */
+const USED_AT_START: StartDefinitions = {
+  "packages/contracts/src/legion-claim-recovery.ts": ["legionStepRole"],
+  "packages/envoy-client/src/consumer-delivery.ts": ["ConsumerDeliverySnapshotSchema"],
+  "packages/envoy-client/src/delivery-ledger.ts": ["LedgerStateSchema"],
+  "packages/envoy-client/src/envoy-config.ts": [
+    "httpUrlSchema",
+    "DispatchSectionSchema",
+    "EnvoySectionSchema",
+    "EnvoyFileSchema",
+  ],
+  "packages/envoy-client/src/host/records.ts": [
+    "text",
+    "time",
+    "ordinal",
+    "RecordPrefixReferenceSchema",
+    "LegacySourcePositionSchema",
+    "TakeoverCheckpointSchema",
+    "InitializationPayloadSchema",
+    "envelope",
+    "recordSchemas",
+    "optionalEnvelope",
+  ],
+  "packages/envoy-client/src/transport.ts": [
+    "SessionStateSchema",
+    "WireStateSchema",
+    "InterestWireSchema",
+    "GapKeyWireSchema",
+    "DeliveryAnswerWireSchema",
+    "StringListWireSchema",
+    "RoleSetWireSchema",
+    "RoleWireSchema",
+  ],
+  "packages/pi-envoy/src/transcript-sources.ts": ["HeaderSchema"],
+};
+
+/**
+ * The lazy schemas of the two records a resumed session saves for what its transcript held: the
+ * topics it followed and where its relay stood. A new session saves neither. The last is read only
+ * as the one before it is built, so a process that built that one earlier does not use it.
+ */
+const USED_BY_A_RESUMED_START = [
+  "RelayPositionRecordSchema",
+  "FollowChangeRecordSchema",
+  "FollowPayloadSchema",
+  "FollowListsSchema",
+];
+
 describe("envoy OMP extension", () => {
-  test("importing the entry builds no lazy schema", async () => {
-    const built = await builtByImporting(join(import.meta.dir, "envoy.ts"));
-    expect(built).toEqual([]);
+  test("importing the entry builds the schemas a start uses and no other", async () => {
+    expect(await importFaults(join(import.meta.dir, "envoy.ts"), USED_AT_START)).toEqual([]);
   });
 
   test(
-    "a session pod's start, from the factory to the end of its first turn, uses no lazy schema",
+    "a session pod's start, from the factory to the end of its first turn, uses no lazy schema but its saved records'",
     inRow(async () => {
       // A pod's session: Dispatch and Envoy configured, the pod's role named for this session, and
       // a transcript a restart resumes, whose ledger, replay state and consumer state the start
@@ -158,7 +213,7 @@ describe("envoy OMP extension", () => {
           await shutdown();
         }
       });
-      expect(used).toEqual([]);
+      expect(used.filter((name) => !USED_BY_A_RESUMED_START.includes(name))).toEqual([]);
     })
   );
 });
