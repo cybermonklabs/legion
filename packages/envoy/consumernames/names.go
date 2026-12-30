@@ -36,29 +36,28 @@ const (
 )
 
 type Config struct {
-	Store                Store
-	Server               Server
-	Prefix               func(logical string) string
-	Fixed                func(logical string) string
-	Metadata             func(logical string) map[string]string
-	Adopt                func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
-	Floor                func(*jetstream.ConsumerInfo) uint64
-	StreamID             func(ctx context.Context) (string, error)
-	RecordFloor          func(ctx context.Context, logical string, floor uint64) (uint64, error)
-	MissingRecord        func(ctx context.Context, logical string) error
-	Owner                string
-	Observe              func(Operation, Outcome)
-	Now                  func() time.Time
-	SettleAge            time.Duration
-	Poll                 time.Duration
-	CreateBound          time.Duration
-	CheckKey             func(logical string) error
-	NativeFirstCreate    bool
-	NativeMissingCurrent bool
-	NoDelete             bool
-	Reserved             func(ctx context.Context, logical string, op Op) error
-	Found                func(ctx context.Context, info *jetstream.ConsumerInfo)
-	FoundNone            func(ctx context.Context)
+	Store             Store
+	Server            Server
+	Prefix            func(logical string) string
+	Fixed             func(logical string) string
+	Metadata          func(logical string) map[string]string
+	Adopt             func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
+	Floor             func(*jetstream.ConsumerInfo) uint64
+	StreamID          func(ctx context.Context) (string, error)
+	RecordFloor       func(ctx context.Context, logical string, floor uint64) (uint64, error)
+	MissingRecord     func(ctx context.Context, logical string) error
+	Owner             string
+	Observe           func(Operation, Outcome)
+	Now               func() time.Time
+	SettleAge         time.Duration
+	Poll              time.Duration
+	CreateBound       time.Duration
+	CheckKey          func(logical string) error
+	NativeFirstCreate bool
+	NoDelete          bool
+	Reserved          func(ctx context.Context, logical string, op Op) error
+	Found             func(ctx context.Context, info *jetstream.ConsumerInfo)
+	FoundNone         func(ctx context.Context)
 }
 
 type StepError struct {
@@ -363,16 +362,12 @@ func (n *Names) foundNone(ctx context.Context) {
 }
 
 func (n *Names) missingStart(ctx context.Context, sel Selection, first func(context.Context) (Start, error), lower uint64) (Start, error) {
-	if first != nil && (n.cfg.NativeMissingCurrent || lower > 0) {
+	if first != nil && lower > 0 {
 		start, err := first(ctx)
 		switch {
 		case err != nil:
 			return start, err
-		case start.Native != "":
-			if n.cfg.NativeMissingCurrent {
-				return start, nil
-			}
-		case lower > 0:
+		case start.Native == "":
 			return start, nil
 		}
 	}

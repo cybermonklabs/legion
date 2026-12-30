@@ -65,7 +65,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID stri
 	result := roleReceiptRefused
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
-		err = deadLetterRefusal(sender, receipt)
+		err = noticeRefusal(sender, receipt)
 	}
 	if daemon && err == nil {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
