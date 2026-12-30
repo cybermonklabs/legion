@@ -954,7 +954,6 @@ function Check({
                 onClick={() => setEarlierShown(!earlierShown)}
                 onMouseDown={(event) => event.preventDefault()}
                 variant="link"
-                wrap
                 {...pageChrome}
               >
                 {check.earlier.length === 1
