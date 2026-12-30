@@ -9,7 +9,7 @@ use incremental::message::{Asked, Question, Why};
 use incremental::plugin::WithoutRun;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 /// What the status says of each unit, as `unit: Now`.
 fn now(scratch: &Scratch, plugin: &mut Closures) -> BTreeMap<String, Now> {
@@ -191,6 +191,35 @@ fn a_directory_that_can_not_be_put_back_fails_in_the_status_as_in_the_run() {
     assert_eq!(ends["tree"], End::Unplaced(unplaced.clone()), "the run fails as the status says");
     assert_eq!(scratch.read("out/tree/a.txt"), "edited", "nothing was written");
     assert_eq!(names(&parent), ["tree"], "nothing is left beside it");
+}
+
+/// The directory of an output is a link that leads to nothing. The run can not make a directory where the link is, so the
+/// status must not say that it puts the output back.
+#[test]
+fn an_output_below_a_link_to_nothing_fails_in_the_status_as_in_the_run() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}/made.txt"), name);
+        with_path(done(name, Vec::new()), "text", &format!("out/{name}/made.txt"))
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    for link in ["out/a", "out"] {
+        let link = scratch.path(link);
+        fs::remove_dir_all(&link).unwrap();
+        symlink(scratch.path("nowhere"), &link).unwrap();
+        let said = now(&scratch, &mut plugin);
+        let ends = scratch.drive(&mut plugin);
+        let Now::Unplaced(unplaced) = &said["a"] else { panic!("{said:?}") };
+        let at = (unplaced.output.as_str(), unplaced.path.as_str(), unplaced.errno);
+        assert_eq!(at, ("text", &*link.to_string_lossy(), Some(libc::EEXIST)), "{said:?}");
+        assert!(matches!(said["b"], Now::Waits(_)), "{said:?}");
+        assert_eq!(ends["a"], End::Unplaced(unplaced.clone()), "the run fails as the status says");
+        assert!(matches!(ends["b"], End::CannotRun(_)), "{ends:?}");
+        assert!(!scratch.path("nowhere").exists(), "nothing is made where the link leads");
+        fs::remove_file(&link).unwrap();
+        assert!(scratch.drive(&mut plugin).values().all(End::is_good), "it comes back once the link is gone");
+    }
 }
 
 #[test]
