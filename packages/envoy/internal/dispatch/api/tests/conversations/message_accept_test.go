@@ -428,13 +428,14 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 // row FOR NO KEY UPDATE, which that key share does not wait for: whichever of the two holds the
 // message row while the reply holds the attempt, all three land and none deadlocks. The outbox's
 // record of a sent message waits for the attempt row too, so the test waits for each call's own
-// statement and not for a number of sessions.
+// statement and not for a number of sessions. It names the head of a long statement, since
+// pg_stat_activity shows only its first 1,024 bytes.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
 	const replyWaitsForTheAttempt = "select message_id::text%from message_deliveries where message_id = $1 and attempt = $2 for update"
 	waitsForTheAttempt := map[string]string{
-		"accept": "%accepted_at is not null%for update%",
-		"claim":  "%message_id = $1 and state = 'pending'%for update%",
+		"accept": "%select session_id, delivery, state,%",
+		"claim":  "%select attempt, delivery, session_id, urgency,%",
 	}
 	waitsForTheMessage := map[string]string{
 		"accept": acceptWaitsForTheMessage,
