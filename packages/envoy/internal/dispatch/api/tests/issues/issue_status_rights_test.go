@@ -445,12 +445,12 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	})
 
 	t.Run("a cascade cannot use a root write to defer its children", func(t *testing.T) {
+		target := rig.Issue(t, []string{"legion"}, "", "in_progress")
+		rig.PublishRoles(t, target, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+		descendant := rig.Issue(t, nil, target, "todo")
+		before := childStatusSnapshotOf(t, rig, target, descendant)
 		for _, route := range cascadingStatusRoutes() {
 			for _, status := range []string{"backlog", "icebox", "triage", "done"} {
-				target := rig.Issue(t, []string{"legion"}, "", "in_progress")
-				rig.PublishRoles(t, target, testserver.ArchitectOf(apitest.ChildStatusArchitect))
-				descendant := rig.Issue(t, nil, target, "todo")
-				before := childStatusSnapshotOf(t, rig, target, descendant)
 				requireChildStatusRefusal(t, route.Write(t, rig, architect, target, status, false), "STATUS_WRITE_NOT_PERMITTED", status)
 				requireChildStatusUnchanged(t, rig, before, target, descendant)
 			}

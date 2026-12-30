@@ -112,10 +112,11 @@ func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStat
 type managementSend func(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder
 
 type managementWrite struct {
-	name  string
-	shape apitest.TreeShape
-	send  managementSend
-	after func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree)
+	name             string
+	shape            apitest.TreeShape
+	send             managementSend
+	after            func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree)
+	reuseRefusedTree bool
 }
 
 type rigCase struct {
@@ -132,10 +133,18 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 			t.Run(extra.name, func(t *testing.T) { extra.run(t, rig) })
 		}
 		each := writers(t, rig)
+		refusedTrees := make(map[apitest.TreeShape]apitest.ManagedTree)
 		for _, write := range writes {
 			for _, writer := range each {
-				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
-					tree := rig.ManagedTree(t, write.shape)
+				reuse := write.reuseRefusedTree && !writer.Allowed
+				if !t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
+					tree, found := refusedTrees[write.shape]
+					if !reuse || !found {
+						tree = rig.ManagedTree(t, write.shape)
+						if reuse {
+							refusedTrees[write.shape] = tree
+						}
+					}
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 					response := write.send(t, rig, writer.As, tree)
 					if !writer.Allowed {
@@ -145,7 +154,9 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 					}
 					apitest.RequireTaken(t, write.name+" by "+writer.Name, response, http.StatusOK)
 					write.after(t, testserver.RuleRig{Database: rig.Database}, tree)
-				})
+				}) && reuse {
+					delete(refusedTrees, write.shape)
+				}
 			}
 		}
 	})
@@ -282,6 +293,9 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 		writes = append(writes, statusManagementWrites(apitest.WorkingChild, "the working child", apitest.ManagedChild, model.IssueStatusTriage, moved(model.IssueStatusTriage))...)
 		writes = append(writes, statusManagementWrites(apitest.RootOnly, "the root", apitest.ManagedRoot, model.IssueStatusTriage, rootMoved(model.IssueStatusTriage))...)
 		writes = append(writes, statusManagementWrites(apitest.WorkingChild, "the root", apitest.ManagedRoot, "backlog", parked)...)
+		for i := range writes {
+			writes[i].reuseRefusedTree = true
+		}
 		requireManagementWrites(t, project, managementWriters, writes)
 	}
 }
