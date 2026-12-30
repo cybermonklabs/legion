@@ -1,0 +1,45 @@
+import { expect, type Page } from "@playwright/test";
+
+const ROUND_TRIP_READ = "/api/v1/me/state";
+
+const ROUND_TRIP_SOCKET = "/ws/round-trip";
+
+export async function requestRoundTrip(page: Page): Promise<void> {
+  await page.evaluate(async (path) => {
+    await (await fetch(path)).text();
+  }, ROUND_TRIP_READ);
+}
+
+export async function spendPageClock<T>(
+  page: Page,
+  ms: number,
+  settled: () => T | Promise<T>,
+  value: T,
+  message: string
+): Promise<void> {
+  await page.clock.runFor(ms);
+  await page.clock.setSystemTime(Date.now());
+  await requestRoundTrip(page);
+  await expect.poll(settled, { message }).toBe(value);
+}
+
+export async function routeSocketRoundTrips(page: Page): Promise<() => Promise<void>> {
+  await page.routeWebSocket(
+    (url) => url.pathname === ROUND_TRIP_SOCKET,
+    () => undefined
+  );
+  return async () => {
+    await page.evaluate((path) => {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const socket = new WebSocket(new URL(path, location.href).href.replace(/^http/, "ws"));
+      socket.addEventListener("open", () => {
+        resolve();
+        socket.close();
+      });
+      socket.addEventListener("close", () =>
+        reject(new Error(`${path} closed before it opened: no route took it`))
+      );
+      return promise;
+    }, ROUND_TRIP_SOCKET);
+  };
+}

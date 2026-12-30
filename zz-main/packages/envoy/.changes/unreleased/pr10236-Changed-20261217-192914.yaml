@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's role-holder routes (`GET /api/v1/issues/{key}/role-holders` and the `/api/v2`
+  role-holder-set and role-holder-session-set routes) describe a role after Legion's six as a role
+  the issue's plan defines, since Legion's settings define no roles of their own.
+time: 2026-12-17T19:29:14Z
+custom:
+  Issue: pr10236

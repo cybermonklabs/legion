@@ -1,0 +1,35 @@
+{
+  "type": "issue.claimed",
+  "payload": {
+    "key": "ACME-1",
+    "status": "in_progress",
+    "repo": null,
+    "resolved_repo": "example/widgets",
+    "claim": {
+      "actor": {
+        "kind": "session",
+        "id": "session-example",
+        "owner": "alice@example.com",
+        "proven": true,
+        "origin": {
+          "host": "devbox",
+          "machine": "example-machine",
+          "cwd": "/workspace/widgets",
+          "tmux": "work",
+          "pane": "1",
+          "session_title": "Review widgets"
+        }
+      },
+      "at": "2026-12-01T10:00:00Z"
+    },
+    "previous_claim": {
+      "actor": {
+        "kind": "session",
+        "id": "previous-session"
+      },
+      "at": "2026-12-01T09:00:00Z"
+    },
+    "reason": "takeover",
+    "ancestors": []
+  }
+}

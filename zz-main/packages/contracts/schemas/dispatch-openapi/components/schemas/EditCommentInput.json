@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/CarriedBlock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "body": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "body"
+  ],
+  "type": "object"
+}

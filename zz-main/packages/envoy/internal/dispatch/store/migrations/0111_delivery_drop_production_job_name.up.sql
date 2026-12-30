@@ -1,0 +1,7 @@
+-- replaces: 0111_delivery_drop_production_job_name.up.sql sha256:c75ff18eef92eaa14ffe34b8313124e64357d001d8b503f1adafdd2fc0830528
+-- replaces: 0111_delivery_drop_production_job_name.up.sql sha256:82e147964e2173addec460185b0789ce0331392907f799ec4f392784cf6a8dfa
+drop trigger delivery_settings_production_job_names on delivery_settings;
+
+drop function delivery_settings_production_job_names();
+
+alter table delivery_settings drop column production_job_name;

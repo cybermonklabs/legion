@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The test targets that run Git or jq declare them in their tools, so the tests run the pinned programs from runfiles instead of the runner's copies: `cipher_test` (Git and jq), `cipherd_test` (jq), `merge-bot-check_test` (Git and jq), `openapifiles_test` (Git) and `dispatch-modules_test` (Git).
+  The listener's `consumerDrained` helper moves into `server_change_test.go`, the one file that uses it, and `server_change_drain_test.go` is gone.
+time: 2026-12-28T01:25:00Z
+custom:
+  Issue: INFRA-8747
