@@ -224,7 +224,14 @@ describe("transcriptReader", () => {
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: words, id: "long", kind: "event", origin: "Codex environment" },
+      {
+        at,
+        content: words,
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex environment",
+      },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -239,7 +246,14 @@ describe("transcriptReader", () => {
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: words, id: "long", kind: "event", origin: "Codex context" },
+      {
+        at,
+        content: words,
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex context",
+      },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -267,7 +281,14 @@ describe("transcriptReader", () => {
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: words, id: "long", kind: "event", origin: "Codex context" },
+      {
+        at,
+        content: words,
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex context",
+      },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -326,7 +347,14 @@ describe("transcriptReader", () => {
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: words, id: "long", kind: "event", origin: "Codex instructions" },
+      {
+        at,
+        content: words,
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex instructions",
+      },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -337,7 +365,15 @@ describe("transcriptReader", () => {
     const line = contextLine("developer", words, ["permissions.instructions"])
 
     expect(transcriptEvents(line)).toEqual([
-      { at, content: words, id: "long", kind: "event", origin: "Codex instructions", paths: ["y"] },
+      {
+        at,
+        content: words,
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex instructions",
+        paths: ["y"],
+      },
     ])
   })
 
@@ -420,7 +456,9 @@ describe("transcriptReader", () => {
     "%s is read as Codex's own matchers read it",
     (_label, words, origin) => {
       expect(transcriptEvents(contextLine("user", words))).toEqual(
-        origin === undefined ? [] : [{ at, content: words, id: "long", kind: "event", origin }],
+        origin === undefined
+          ? []
+          : [{ at, content: words, eventKind: "notice", id: "long", kind: "event", origin }],
       )
     },
     150_000,
@@ -459,7 +497,14 @@ describe("transcriptReader", () => {
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: context, id: "long", kind: "event", origin: "Codex hook" },
+      {
+        at,
+        content: context,
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex hook",
+      },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -604,7 +649,14 @@ describe("the sender of a row this plugin delivered", () => {
       { at, dispatchMessageId: "real-id-1", id: "hook:0", kind: "user", text: words },
     ])
     expect(transcriptReader(inboxDeliveries(inboxes()))(hookLine(context))).toEqual([
-      { at, content: context, id: "hook", kind: "event", origin: "Codex hook" },
+      {
+        at,
+        content: context,
+        eventKind: "notice",
+        id: "hook",
+        kind: "event",
+        origin: "Codex hook",
+      },
     ])
   })
 

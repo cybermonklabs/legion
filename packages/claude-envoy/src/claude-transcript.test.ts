@@ -2355,6 +2355,55 @@ test("a pane's Envoy card in a history page after the ring evicts it is the fram
   expect(await live.earlierPage()).toEqual([card, person])
 })
 
+test("a context note says it is a notice and a compaction says it is one, with its summary or with none, after a restore and on an earlier page", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    native("dated", null, {
+      attachment: { type: "date" },
+      rendered: [{ content: "Today is March 24." }],
+      renderedRole: "system",
+      type: "attachment",
+    }),
+    native("cut", null, {
+      logicalParentUuid: "dated",
+      subtype: "compact_boundary",
+      type: "system",
+    }),
+    native("summary", "cut", {
+      isCompactSummary: true,
+      message: { content: "What came before.", role: "user" },
+      type: "user",
+    }),
+    native("bare", null, {
+      logicalParentUuid: "summary",
+      subtype: "compact_boundary",
+      type: "system",
+    }),
+    user("asked", "bare", "A person's words.", { origin: { kind: "user" } }),
+  ]
+  const turns = personTurns("asked", 10, AGENT_STREAM_LIMITS.historyMessages)
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n${turns.lines}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(
+    (await view.earlierPage()).map(({ eventKind, id, parts }) => [
+      id,
+      eventKind ?? null,
+      parts.map((part) => (part.type === "text" ? part.text : part.type)),
+    ]),
+  ).toEqual([
+    ["e:dated", "notice", ["Claude Code date context:", "Today is March 24."]],
+    ["e:cut", "compaction", ["Claude Code compaction:", "What came before."]],
+    ["e:bare", "compaction", ["Claude Code compaction:"]],
+    ["u:asked", null, ["A person's words."]],
+  ])
+})
+
 test("a command echo and an unread prompt this session claimed stay hidden from a restore and a history page once the claims are forgotten", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
