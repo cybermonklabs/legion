@@ -183,10 +183,10 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
 	core, graphql, _, _ := client.OwnCalls(7)
-	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
-		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
+	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[UNKNOWN:1]" {
+		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[UNKNOWN:1]", core, graphql)
 	}
-	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
+	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[UNKNOWN:1]" {
 		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
 	}
 }
