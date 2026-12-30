@@ -1,0 +1,431 @@
+//go:build testhooks
+
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/requiredmembers"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var requiredMembersServer = flag.String("server-bin", "", "Dispatch binary whose served document and request behavior are exercised")
+var requiredMembersShare = flag.String("share", "", "exercise the part <k>/<n> of the operations, for a run in n parts")
+var requiredMembersHistoryKit = flag.String("mismatch-history-kit", "", "kit commit above which mismatch-file additions are refused")
+var requiredMembersHistoryRoot = flag.String("mismatch-history-root", "", "checkout with the kit's actual git history")
+
+type memberHTTP struct {
+	binary     string
+	document   []byte
+	seed       string
+	prepared   map[string]*callerfixture.Prepared
+	samples    map[string]requiredmembers.Sample
+	configure  func(*testing.T) callerfixture.ProcessConfig
+	requests   atomic.Int64
+	processes  chan struct{}
+	presenting sync.Mutex
+}
+
+// memberRequests sends the requests of the operation that t is the test of.
+type memberRequests struct {
+	*memberHTTP
+	t *testing.T
+}
+
+func (fixture *memberHTTP) Document(context.Context) ([]byte, error) { return fixture.document, nil }
+
+func (fixture *memberHTTP) Prepare(_ context.Context, operation requiredmembers.Operation) (requiredmembers.Sample, error) {
+	name := operation.Method + " " + operation.Path
+	sample, held := fixture.samples[name]
+	if !held {
+		return sample, fmt.Errorf("no admitted fixture was prepared for %s", name)
+	}
+	return sample, nil
+}
+
+func (fixture *memberHTTP) processConfiguration(t *testing.T) callerfixture.ProcessConfig {
+	t.Helper()
+	config := fixture.configure(t)
+	config.Control = callerfixture.NewProcessControl(t)
+	return config
+}
+
+func (fixture memberRequests) SendRestored(_ context.Context, request requiredmembers.Request) (requiredmembers.Answer, error) {
+	name := request.Operation.Method + " " + request.Operation.Path
+	prepared := fixture.prepared[name]
+	if prepared == nil {
+		return requiredmembers.Answer{}, fmt.Errorf("the single seed holds no prepared request for %s", name)
+	}
+	fixture.processes <- struct{}{}
+	defer func() { <-fixture.processes }()
+	var answer requiredmembers.Answer
+	passed := fixture.t.Run(fmt.Sprintf("request-%04d", fixture.requests.Add(1)), func(t *testing.T) {
+		databaseURL := storetest.CopyOf(t, fixture.seed)
+		server := callerfixture.StartProcess(t, fixture.binary, databaseURL, fixture.processConfiguration(t))
+		fixture.presenting.Lock()
+		sent := prepared.Request(t, request.Operation.Method, request.Sample.Target, request.Sample.Type, request.Sample.Body, request.Sample.Header)
+		fixture.presenting.Unlock()
+		preserveMemberHeaderDeletion(sent, request)
+		answer.Status, answer.Header, answer.Body, answer.Started, answer.Finished = server.Do(t, sent)
+		answer.BootStarted, answer.BootFinished = server.BootStarted, server.BootFinished
+		answer.Reached = callerfixture.ProcessReached(answer.Status, answer.Body)
+		var err error
+		answer.QuestionMapState, err = server.QuestionMapState(t.Context(), answer.Header)
+		if err != nil {
+			t.Fatalf("%s (%s), caller %s: authenticate the question-map state: %v", name, request.Operation.MediaType, prepared.Caller.Id, err)
+		}
+		if !answer.Reached {
+			t.Fatalf("%s, caller %s: pre-handler refusal %d %s", name, prepared.Caller.Id, answer.Status, answer.Body)
+		}
+		if answer.Status >= http.StatusInternalServerError {
+			answer.Fault = fmt.Sprintf("%d %s", answer.Status, answer.Body)
+		}
+		t.Logf("%s: status=%d caller=%s request=%s boot=%s release=%s person-answers-implemented=%t receipt=%s", name, answer.Status,
+			prepared.Caller.Id, answer.Finished.Sub(answer.Started), answer.BootFinished.Sub(answer.BootStarted), server.ReleaseBuild,
+			server.PersonAnswersPass, server.PassReceipt.Format(time.RFC3339Nano))
+		server.Close(t)
+	})
+	if !passed {
+		return answer, fmt.Errorf("%s: restored request failed", name)
+	}
+	return answer, nil
+}
+
+func preserveMemberHeaderDeletion(sent *http.Request, sample requiredmembers.Request) {
+	for _, parameter := range sample.Operation.Parameters {
+		if parameter.Required && parameter.In == "header" && strings.EqualFold(parameter.Name, contracts.IdempotencyKeyHeader) &&
+			sample.Sample.Header.Get(parameter.Name) == "" {
+			sent.Header.Del(parameter.Name)
+		}
+	}
+}
+
+func compareMemberAnswers(_ context.Context, operation requiredmembers.Operation, baseline, changed requiredmembers.Answer) (string, error) {
+	comparison := sidebyside.NewComparisonContext()
+	comparison.SetBootWindow(sidebyside.ComparisonBase, sidebyside.ComparisonWindow{Started: baseline.BootStarted, Finished: baseline.BootFinished})
+	comparison.SetBootWindow(sidebyside.ComparisonHead, sidebyside.ComparisonWindow{Started: changed.BootStarted, Finished: changed.BootFinished})
+	convert := func(answer requiredmembers.Answer) sidebyside.ComparisonAnswer {
+		return sidebyside.ComparisonAnswer{Status: answer.Status, Header: answer.Header, Body: answer.Body,
+			Started: answer.Started, Finished: answer.Finished, QuestionMapState: json.RawMessage(answer.QuestionMapState)}
+	}
+	differences, err := comparison.Answers(operation.Method+" "+operation.Path, convert(baseline), convert(changed))
+	if err != nil {
+		return "", err
+	}
+	var rows []string
+	for _, difference := range differences {
+		rows = append(rows, fmt.Sprintf("%s: %s != %s", difference.Where, difference.Base, difference.Head))
+	}
+	return strings.Join(rows, "\n"), nil
+}
+
+func TestTheServerEnforcesTheDocumentsRequiredMembers(t *testing.T) {
+	if (*requiredMembersHistoryKit == "") != (*requiredMembersHistoryRoot == "") {
+		t.Fatal("mismatch history requires both -mismatch-history-kit and -mismatch-history-root")
+	}
+	if *requiredMembersHistoryKit != "" {
+		if err := requiredmembers.History(t.Context(), *requiredMembersHistoryRoot, *requiredMembersHistoryKit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if *updateFixtures && *requiredMembersShare != "" {
+		t.Fatal("-update writes the mismatches of every operation, so it takes no -share")
+	}
+	binary := *requiredMembersServer
+	if *updateFixtures && binary == "" {
+		t.Fatal("-update requires -server-bin naming the actual base program")
+	}
+	if binary == "" {
+		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: "../../../cmd/dispatch", Flags: []string{"-tags", "testhooks"}})
+	}
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	world := callerfixture.NewCallerMembers(t, callerfixture.CallerServer{Hooks: true}, service, iap, callerfixture.WithAdministrator(apitest.AccessAdmin))
+	fixture := &memberHTTP{
+		binary: binary, processes: make(chan struct{}, processesAtOnce), prepared: map[string]*callerfixture.Prepared{}, samples: map[string]requiredmembers.Sample{},
+		configure: world.ProcessConfigurations(t),
+	}
+	started := time.Now()
+	world.Settle(t)
+	clients := storetest.RequireClients(t, world.Database)
+	documentSeed := clients.Restore(t, clients.Dump(t, world.Database))
+	if !t.Run("document", func(t *testing.T) {
+		server := callerfixture.StartProcess(t, binary, storetest.CopyOf(t, documentSeed), fixture.processConfiguration(t))
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v2/openapi", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, _, body, _, _ := server.Do(t, request)
+		if status != http.StatusOK {
+			t.Fatalf("GET /api/v2/openapi: %d %s", status, body)
+		}
+		fixture.document = body
+		server.Close(t)
+	}) {
+		return
+	}
+	operations, err := requiredmembers.Read(fixture.document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(operations) == 0 {
+		t.Fatal("the actual server's document holds no request-body or required-parameter operation")
+	}
+	mounts := callerfixture.CallerMounts(t)
+	requests := callerfixture.CallerRequests(t, mounts)
+	byName := map[string]callerfixture.CallerMount{}
+	for _, mount := range mounts {
+		byName[mount.Name()] = mount
+	}
+	t.Logf("served document census before fixture preparation: operation/media pairs=%d", len(operations))
+	var uncovered []string
+	formsCount, mutationsCount, requestsOf := 0, 0, map[string]int{}
+	for _, operation := range operations {
+		name := operation.Method + " " + operation.Path
+		if fixture.prepared[name] == nil {
+			mount, held := byName[name]
+			if !held || requests[name] == nil {
+				uncovered = append(uncovered, name+": no caller fixture")
+				continue
+			}
+			prepared, err := world.Prepare(t, mount, requests[name])
+			if err != nil {
+				uncovered = append(uncovered, name+": "+err.Error())
+				continue
+			}
+			target, contentType, body, header := prepared.Sample(t)
+			fixture.prepared[name] = prepared
+			fixture.samples[name] = requiredmembers.Sample{Target: target, Type: contentType, Body: body, Header: header}
+		}
+		forms, err := operation.Forms(fixture.samples[name])
+		if err != nil {
+			uncovered = append(uncovered, name+" ("+operation.MediaType+"): "+err.Error())
+			continue
+		}
+		formsCount += len(forms)
+		for _, form := range forms {
+			mutationsCount += len(form.Mutations)
+			requestsOf[operation.ID] += 1 + len(form.Mutations)
+		}
+	}
+	t.Logf("required-members census: operation/media pairs=%d unique routes=%d forms=%d mutations=%d uncovered=%d", len(operations), len(fixture.prepared), formsCount, mutationsCount, len(uncovered))
+	for _, reason := range uncovered {
+		t.Error(reason)
+	}
+	if len(uncovered) > 0 {
+		return
+	}
+	world.Settle(t)
+	fixture.configure = world.ProcessConfigurations(t)
+	fixture.seed = clients.Restore(t, clients.Dump(t, world.Database))
+	var mismatches []requiredmembers.Mismatch
+	var identifiers []string
+	grouped := map[string][]requiredmembers.Operation{}
+	for _, operation := range operations {
+		if grouped[operation.ID] == nil {
+			identifiers = append(identifiers, operation.ID)
+		}
+		grouped[operation.ID] = append(grouped[operation.ID], operation)
+	}
+	slices.Sort(identifiers)
+	if *requiredMembersShare != "" {
+		if identifiers, err = shareOf(*requiredMembersShare, identifiers, requestsOf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var running sync.WaitGroup
+	var collecting sync.Mutex
+	for _, id := range identifiers {
+		running.Go(func() {
+			t.Run(id, func(t *testing.T) {
+				observed, err := requiredmembers.ExerciseOperations(t.Context(), grouped[id], memberRequests{fixture, t}, compareMemberAnswers)
+				collecting.Lock()
+				mismatches = append(mismatches, observed...)
+				collecting.Unlock()
+				for _, mismatch := range observed {
+					t.Log(mismatch.String())
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+	running.Wait()
+	t.Logf("required-members: %d operation/media pairs, %d forms, %d mutations, %d restored HTTP requests, elapsed=%s", len(operations), formsCount, mutationsCount, fixture.requests.Load(), time.Since(started))
+	if t.Failed() {
+		return
+	}
+	if *updateFixtures {
+		directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+		if directory == "" {
+			t.Fatal("-update needs TEST_UNDECLARED_OUTPUTS_DIR; the source mismatch file is never rewritten")
+		}
+		path := filepath.Join(directory, "required-members-mismatches.txt")
+		if err := os.WriteFile(path, requiredmembers.Capture(mismatches), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("wrote the observed base mismatches to %s", path)
+	} else {
+		data, err := os.ReadFile("testdata/required-members-mismatches.txt")
+		if err != nil {
+			t.Fatalf("read the actual base capture: %v", err)
+		}
+		allowed, err := requiredmembers.Allowed(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mismatch := range requiredmembers.Unlisted(mismatches, allowed) {
+			t.Error(mismatch.String())
+		}
+	}
+	t.Run("scratch", exerciseScratchRequiredMembers)
+}
+
+// shareOf is part k of n of the operations, for a share written k/n, with about as many requests in each part.
+func shareOf(share string, operations []string, requests map[string]int) ([]string, error) {
+	var part, parts int
+	if _, err := fmt.Sscanf(share, "%d/%d", &part, &parts); err != nil || part < 1 || part > parts {
+		return nil, fmt.Errorf("-share is %q, want <k>/<n> with k from 1 to n", share)
+	}
+	largest := slices.Clone(operations)
+	slices.SortStableFunc(largest, func(a, b string) int { return requests[b] - requests[a] })
+	loads := make([]int, parts)
+	var held []string
+	for _, operation := range largest {
+		least := slices.Index(loads, slices.Min(loads))
+		loads[least] += requests[operation]
+		if least == part-1 {
+			held = append(held, operation)
+		}
+	}
+	slices.Sort(held)
+	return held, nil
+}
+
+func TestEachOperationIsInOneShare(t *testing.T) {
+	t.Parallel()
+	operations, requests := []string{"a", "b", "c", "d", "e", "f", "g"}, map[string]int{"a": 9, "b": 1, "c": 1, "d": 4, "e": 4, "f": 1, "g": 1}
+	var held []string
+	for _, share := range []string{"1/3", "2/3", "3/3"} {
+		part, err := shareOf(share, operations, requests)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(part) == 0 {
+			t.Errorf("the share %s holds no operation", share)
+		}
+		held = append(held, part...)
+	}
+	if slices.Sort(held); !slices.Equal(held, operations) {
+		t.Errorf("the shares hold %v, want each of %v once", held, operations)
+	}
+	for _, share := range []string{"0/3", "4/3", "3", "a/b"} {
+		if part, err := shareOf(share, operations, requests); err == nil {
+			t.Errorf("the share %q is taken as %v, want it refused", share, part)
+		}
+	}
+}
+
+func TestTheCombinedWindowNamesCommitsTheConflictWorkerReads(t *testing.T) {
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	world := callerfixture.NewCallerMembers(t, callerfixture.CallerServer{Hooks: true}, service, iap, callerfixture.WithAdministrator(apitest.AccessAdmin))
+	var base string
+	if err := world.Database.Pool.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`, apitest.DriveWindowRepo).Scan(&base); err != nil {
+		t.Fatalf("read the seeded merge-window base: %v", err)
+	}
+	var rawEntries []byte
+	if err := world.Database.Pool.QueryRow(t.Context(), `select entries from merge_window_queues where repo = $1`, apitest.DriveWindowRepo).Scan(&rawEntries); err != nil {
+		t.Fatalf("read the seeded merge-window queue: %v", err)
+	}
+	var entries []struct {
+		Number int    `json:"number"`
+		Head   string `json:"head"`
+		Group  string `json:"group"`
+	}
+	if err := json.Unmarshal(rawEntries, &entries); err != nil {
+		t.Fatalf("decode the seeded merge-window queue: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("seeded merge-window queue has %d entries, want 3", len(entries))
+	}
+	const name = "GET /api/v2/repositories/{owner}/{repo}/forward-merge"
+	mounts := callerfixture.CallerMounts(t)
+	requests := callerfixture.CallerRequests(t, mounts)
+	var mount callerfixture.CallerMount
+	found := false
+	for _, candidate := range mounts {
+		if candidate.Name() == name {
+			mount, found = candidate, true
+			break
+		}
+	}
+	if !found || requests[name] == nil {
+		t.Fatalf("missing caller fixture for %s", name)
+	}
+	prepared, err := world.Prepare(t, mount, requests[name])
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	selected, _ := prepared.World.ForCaller(t, mount, prepared.Caller)
+	ask := func(label, target string) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		selected.Handler.ServeHTTP(recorder, prepared.Request(t, http.MethodGet, target, "", nil, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s (%s): status %d, body %s", label, target, recorder.Code, recorder.Body.String())
+		}
+		var got struct {
+			Read             bool     `json:"read"`
+			Base             string   `json:"base"`
+			ForwardMergeOnly bool     `json:"forward_merge_only"`
+			BaseMergesOnly   bool     `json:"base_merges_only"`
+			ConflictMerges   []string `json:"conflict_merges"`
+			Reason           string   `json:"reason"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: decode forward-merge response: %v (%s)", label, err, recorder.Body.String())
+		}
+		if !got.Read {
+			t.Fatalf("%s: read=false reason=%q body=%s", label, got.Reason, recorder.Body.String())
+		}
+		if got.Base != base {
+			t.Fatalf("%s: base=%q, want seeded window base %q", label, got.Base, base)
+		}
+		if !got.ForwardMergeOnly || !got.BaseMergesOnly {
+			t.Fatalf("%s: forward_merge_only=%t base_merges_only=%t, want both true (%s)", label, got.ForwardMergeOnly, got.BaseMergesOnly, recorder.Body.String())
+		}
+		if got.ConflictMerges == nil || len(got.ConflictMerges) != 0 {
+			t.Fatalf("%s: conflict_merges=%#v, want empty non-nil slice", label, got.ConflictMerges)
+		}
+	}
+	ask("prepared forward-merge uncached", prepared.Built.Send.Target)
+	ask("prepared forward-merge cached", prepared.Built.Send.Target)
+	for _, entry := range entries {
+		to := entry.Group
+		if to == "" {
+			to = entry.Head
+		}
+		query := url.Values{"base": {"main"}, "from": {entry.Head}, "to": {to}}
+		target := "/api/v2/repositories/" + apitest.DriveWindowRepo + "/forward-merge?" + query.Encode()
+		ask(fmt.Sprintf("window entry %d", entry.Number), target)
+	}
+}
