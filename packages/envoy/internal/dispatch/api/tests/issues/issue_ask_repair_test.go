@@ -285,6 +285,53 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	}
 }
 
+func TestARepairOfAnIssuesAsksWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		repair func(ctx context.Context, f testserver.RepairFixture, issue string) (core.IssueAskRepair, error)
+	}{
+		{"in the loop", func(ctx context.Context, f testserver.RepairFixture, _ string) (core.IssueAskRepair, error) {
+			return testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		}},
+		{"on request", func(ctx context.Context, f testserver.RepairFixture, issue string) (core.IssueAskRepair, error) {
+			return api.ServerRepairIssueAsksOfForTest(f.Served, poolguard.WithTransactionTracking(ctx), issue, new([]string))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRepairFixture(t)
+			issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Repaired while it is busy", "A spec.\n")
+			ask := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+			testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+			closer := apitest.RepairActor("session-closer")
+			closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+			published, unsubscribe := f.Deps.Events.Subscribe()
+			defer unsubscribe()
+			storetest.RequireWaitWithoutConnection(t, f.Database, store.IssueOwner(issue.Key), "the repair", func(ctx context.Context) error {
+				repair, err := row.repair(ctx, f, issue.Key)
+				if err == nil && repair.Withdrawn != 1 {
+					err = fmt.Errorf("the repair answered %+v, want one ask withdrawn", repair)
+				}
+				return err
+			})
+			testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
+			if count := apitest.AskEventCount(t, f.Database, ask, "ask.resolved"); count != 1 {
+				t.Errorf("the ask has %d ask.resolved events, want 1", count)
+			}
+			resolved := 0
+			for len(published) > 0 {
+				if event := <-published; event.Type == "ask.resolved" {
+					resolved++
+				}
+			}
+			if resolved != 1 {
+				t.Errorf("the broker's subscriber got %d ask.resolved events, want 1", resolved)
+			}
+		})
+	}
+}
+
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
