@@ -205,6 +205,7 @@ def load_begins(
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)
+    _hooks.put_back()
     load_is_over()
     _load = load = _Load(root, until, own)
     _missed.clear()
