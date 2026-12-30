@@ -12,7 +12,12 @@ import {
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { judgeDirectory, loadActiveJudgeConfig, loadJudgeJob } from "./judge-runtime.ts";
-import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
+import {
+  type JudgeVerdict,
+  judgeInStages,
+  LateStageUnavailable,
+  REVISION_PROMPT,
+} from "./judge-stages.ts";
 import { readFirstJudgement } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
@@ -133,9 +138,13 @@ async function runJudge(session: string) {
       readArgument: async () => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before reading the argument");
-        if (!activeModel || timeout() <= 0) return "";
-        const late = await readJudgeArgument(job).catch(() => null);
-        if (!late) return "";
+        if (timeout() <= 0)
+          throw new LateStageUnavailable(
+            "The late argument packet could not be read before the judgement deadline"
+          );
+        const late = await readJudgeArgument(job).catch(() => {
+          throw new LateStageUnavailable("The late argument packet could not be read");
+        });
         await appendFile(
           logPath,
           `${JSON.stringify({ name: "owner_proxy_argument", at: new Date().toISOString(), value: late })}\n`,
@@ -144,14 +153,14 @@ async function runJudge(session: string) {
         return late.argument;
       },
       final: async (argument, before) => {
-        if (!activeModel || inputs?.facts.cannotRead || before.verdict === "hold")
-          return { verdict: before };
+        if (!activeModel || timeout() <= 0)
+          throw new LateStageUnavailable("The late judgement response did not complete");
+        if (inputs?.facts.cannotRead) throw new LateStageUnavailable(inputs.facts.cannotRead);
         return readRevisionJudgement(
           () =>
             activeModel.prompt(
               `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
-          before,
           config.always_ask,
           { argument, item: work.item }
         );

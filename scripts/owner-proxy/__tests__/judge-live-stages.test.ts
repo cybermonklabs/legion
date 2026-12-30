@@ -24,7 +24,15 @@ const hold = {
   evidence: [{ link: item, quote: sensitive }],
 };
 
-test.each([
+const fixtures: {
+  name: string;
+  currentTitle: string;
+  label: string;
+  lateHold: boolean;
+  holdQuote?: string;
+  holdReason?: string;
+  lateFailureReason?: string;
+}[] = [
   {
     name: "ordinary question",
     currentTitle: title,
@@ -53,7 +61,32 @@ test.each([
     lateHold: true,
     holdQuote: "This sentence never appeared in the argument.",
   },
-])(
+  {
+    name: "mandatory hold with an unmatched category",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: true,
+    holdReason: "outside account",
+  },
+  ...[
+    ["refused late response", "The late judgement response did not complete"],
+    ["malformed late response", "The late judgement response was unreadable or incomplete"],
+    ["incomplete late verdict", "The late judgement response was unreadable or incomplete"],
+    ["unreadable late packet", "The late argument packet could not be read"],
+    [
+      "empty packet without a completed late response",
+      "The late judgement response did not complete",
+    ],
+  ].map(([name, lateFailureReason]) => ({
+    name,
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: false,
+    lateFailureReason,
+  })),
+];
+
+test.each(fixtures)(
   "a real judge saves a sealed verdict before handling $name",
   async (fixture) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-live-stage-"));
@@ -119,6 +152,7 @@ const { default: activate } = await import(flags[flags.indexOf("--extension") + 
 const tools = new Map();
 activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
 let turn = 0;
+const scenario = ${JSON.stringify(fixture.name)};
 for await (const line of console) {
   const request = JSON.parse(line);
   let reply;
@@ -129,18 +163,33 @@ for await (const line of console) {
   } else if (++turn === 1) {
     for (const name of ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"])
       await tools.get(name).execute();
+    if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
+    if (scenario === "empty packet without a completed late response")
+      await Bun.write("packet/argument.json", JSON.stringify({argument:"",entries:[]}));
     reply = ${JSON.stringify(answer)};
   } else {
+    if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
+      console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
+      continue;
+    }
     if (!request.message.includes(${JSON.stringify(sensitive)})) throw new Error("Missing late argument");
+    if (scenario === "malformed late response") {
+      console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}}));
+      console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
+      continue;
+    }
     reply = ${JSON.stringify(
-      fixture.lateHold
-        ? {
-            ...hold,
-            evidence: [{ link: item, quote: fixture.holdQuote ?? sensitive }],
-            new_fact: "The proposed step creates an external account.",
-            new_fact_span: sensitive,
-          }
-        : answer
+      fixture.name === "incomplete late verdict"
+        ? { verdict: "act", action: "answer" }
+        : fixture.lateHold
+          ? {
+              ...hold,
+              hold_reason: fixture.holdReason ?? hold.hold_reason,
+              evidence: [{ link: item, quote: fixture.holdQuote ?? sensitive }],
+              new_fact: "The proposed step creates an external account.",
+              new_fact_span: sensitive,
+            }
+          : answer
     )};
   }
   console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));
@@ -202,9 +251,19 @@ try {
       ).value;
       expect(instructions.principles.text).toBe(currentPrinciple);
       const late = reads.find((read: { name: string }) => read.name === "owner_proxy_argument");
-      expect(late.at >= before.verdict_before_at).toBe(true);
       expect(JSON.stringify(firstPacket)).not.toContain(sensitive);
       expect(JSON.stringify(firstPacket)).toContain(title);
+      if (fixture.lateFailureReason) {
+        expect(final).toMatchObject({
+          verdict: "cannot_judge",
+          cannot_judge_reason: fixture.lateFailureReason,
+        });
+        expect(await Bun.file(marker).exists()).toBe(false);
+        if (fixture.name === "unreadable late packet") expect(late).toBeUndefined();
+        else expect(late.at >= before.verdict_before_at).toBe(true);
+        return;
+      }
+      expect(late.at >= before.verdict_before_at).toBe(true);
       expect(late.value.argument).toContain(sensitive);
       if (fixture.lateHold) {
         expect({
@@ -216,7 +275,7 @@ try {
         });
         expect(final).toMatchObject(
           fixture.holdQuote === undefined
-            ? hold
+            ? { ...hold, hold_reason: fixture.holdReason ?? hold.hold_reason }
             : {
                 verdict: "hold",
                 hold_reason: hold.hold_reason,

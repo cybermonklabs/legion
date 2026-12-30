@@ -295,6 +295,43 @@ test.each([
   });
 });
 
+test.each([
+  {
+    verdict: "act",
+    action: "request_changes",
+    act_text: "Revise the patch",
+    evidence: [
+      { link: "https://github.com/example/repo/pull/42", quote: "The patch changes the queue." },
+    ],
+  },
+  { verdict: "cannot_judge", cannot_judge_reason: "The preview was unreadable", evidence: [] },
+])("a worker finalizes $verdict safely when the late stage has expired", async (verdict) => {
+  await withSavedJudge(async (fixture) => {
+    const before = newEntry({
+      ...fixture.claim,
+      type: "verdict_before",
+      verdict_before: verdict,
+      verdict_before_hash: hashVerdict(verdict),
+      verdict_before_at: fixture.claim.at,
+    });
+    await writeFile(
+      fixture.activeLedger,
+      insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+    );
+    const result = await fixture.runResume(fixture.activeConfig);
+    expect(result.status, result.stderr).toBe(0);
+    const rows = await openLedger(fixture.activeLedger).readDays();
+    expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+    expect(rows.at(-1)).toMatchObject({
+      verdict: "cannot_judge",
+      cannot_judge_reason:
+        verdict.cannot_judge_reason ??
+        "The late argument packet could not be read before the judgement deadline",
+      verdict_before: verdict,
+    });
+  });
+});
+
 test.each([false, true])(
   "an expired saved question retries only if its facts were unsealed (%s)",
   async (sealed) => {

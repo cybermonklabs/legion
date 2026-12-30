@@ -103,6 +103,10 @@ export function parseLateVerdict(
     const quote = stringField(point, "quote");
     return quote.trim() && late.argument.includes(quote) ? [{ link: late.item, quote }] : [];
   });
+  if (evidence.length > 0) {
+    const hold_reason = stringField(raw, "hold_reason").trim() || "Unspecified late hold category";
+    return { verdict: "hold", hold_reason, evidence };
+  }
   return parseVerdict({ ...raw, evidence }, alwaysAsk);
 }
 
