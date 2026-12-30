@@ -84,7 +84,7 @@ Two settings drive it, each read once at boot:
 
 - `DISPATCH_VERSION_PASS=off` starts no pass, and a process with the `worker` role logs `dispatch: version pass deferred` once; unset or `on` starts it.
 
-- `DISPATCH_TEST_VERSION_PASS_INTERVAL`, a positive Go duration taken only with `DISPATCH_TEST_HOOKS=1`, replaces all three waits, the first call's included.
+- `DISPATCH_TEST_VERSION_PASS_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces all three waits, the first call's included.
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
