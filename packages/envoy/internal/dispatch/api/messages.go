@@ -364,6 +364,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return read, true
 }
