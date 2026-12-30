@@ -204,9 +204,66 @@ const SHAPES = [
 ] as const;
 
 // SLOW(>=2s): one page load; three answers sent, one of each shape, while every frame is measured.
-test("tree-answer-still: an open question draws its answer field at load, so pressing an option moves nothing, and its answer row takes the field's place at the same height, for an option only, words only, and both", async ({
+for (const copy of [1, 2, 3, 4, 5, 6]) test(`tree-answer-still #${copy}: an open question draws its answer field at load, so pressing an option moves nothing, and its answer row takes the field's place at the same height, for an option only, words only, and both`, async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    const log: string[] = [];
+    const w = window as unknown as Record<string, unknown>;
+    w.timeline = log;
+    const now = () => Math.round(performance.now());
+    const plain = (url: string) => url.replace(location.origin, "").slice(0, 90);
+    const fetched = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = plain(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      log.push(`${now()} FETCH> ${method} ${url}`);
+      try {
+        const response = await fetched(input, init);
+        log.push(`${now()} FETCH< ${response.status} ${method} ${url}`);
+        return response;
+      } catch (error) {
+        log.push(`${now()} FETCH! ${method} ${url} ${String(error).slice(0, 60)}`);
+        throw error;
+      }
+    };
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", (event) => {
+          let kind = "";
+          try {
+            const data = JSON.parse(String(event.data));
+            const one = (item: Record<string, unknown>) => String(item.type ?? item.kind ?? Object.keys(item).join(","));
+            kind = Array.isArray(data) ? data.map(one).join("|") : one(data);
+            if (data?.payload?.id) kind += ` id=${String(data.payload.id).slice(0, 8)}`;
+          } catch {
+            kind = String(event.data).slice(0, 80);
+          }
+          log.push(`${now()} WS ${kind.slice(0, 160)}`);
+        });
+      }
+    } as typeof WebSocket;
+    addEventListener("scroll", () => log.push(`${now()} SCROLL sy=${scrollY} sh=${document.documentElement.scrollHeight}`), true);
+    const docTop = (selector: string) => {
+      const element = document.querySelector(selector);
+      return element === null ? "-" : Math.round(element.getBoundingClientRect().top + scrollY);
+    };
+    let last = "";
+    const frame = () => {
+      const qs = w.watchSel as string | undefined;
+      const q = qs === undefined ? null : document.querySelector(qs);
+      const answer = qs === undefined ? null : document.querySelector(qs.replace('"]', '/answer"]'));
+      const held = q?.querySelector("div[aria-hidden].flow-root");
+      const below = w.belowSel === undefined ? null : document.querySelector(w.belowSel as string);
+      const line = `top=${below === null ? "-" : Math.round(below.getBoundingClientRect().top)} sy=${scrollY} sh=${document.documentElement.scrollHeight} tabs=${docTop('[role="tablist"]')} tree=${docTop('[role="tree"]')} form=${q?.querySelector("[data-ask-answer]") != null} held=${held ? Math.round(held.getBoundingClientRect().height) : "-"} qh=${q === null ? "-" : Math.round(q.getBoundingClientRect().height)} ans=${answer === null ? "-" : Math.round(answer.getBoundingClientRect().height)}`;
+      if (line !== last) log.push(`${now()} FRAME ${line}`);
+      last = line;
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
   await page.setViewportSize({ height: 900, width: 800 });
   await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
   const key = await newIssue("An answer that keeps its place");
@@ -229,6 +286,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const below = rowOf(page, `comment/${after}`);
   await expect(below).toBeVisible();
+  await page.evaluate((selector) => Object.assign(window, { belowSel: selector }), `[data-tree-row="comment/${after}"]`);
   for (const id of ids) {
     const field = rowOf(page, `ask/${id}`).locator("[data-ask-answer]");
     await expect(field, "the field is drawn before any press").toBeVisible();
@@ -278,6 +336,8 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
       Math.abs((await topOf(below)) - before),
       `starting the answer moved nothing (${shape})`
     ).toBeLessThan(1);
+    await page.evaluate((selector) => Object.assign(window, { watchSel: selector }), `[data-tree-row="ask/${id}"]`);
+    const from = await page.evaluate(() => performance.now() - 400);
     if (words !== "") await field.fill(words);
     await field.press("Control+Enter");
     const answer = rowOf(page, `ask/${id}/answer`);
@@ -293,6 +353,11 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
       return seen.splice(0, seen.length);
     });
     const moved = tops.filter((top) => Math.abs(top - before) >= 1).map((top) => top - before);
+    console.log(`PROBE #${copy} ${shape}: ${moved.length} moved frames, before=${before}`);
+    if (moved.length > 0 || process.env.PROBE_ALL) {
+      const lines = await page.evaluate((start) => (window as unknown as { timeline: string[] }).timeline.filter((line) => Number(line.split(" ")[0]) >= start), from);
+      console.log(lines.map((line) => `PROBE #${copy} | ${line}`).join(String.fromCharCode(10)));
+    }
     expect(moved, `no painted frame drew the row below anywhere else (${shape})`).toEqual([]);
   }
 });
