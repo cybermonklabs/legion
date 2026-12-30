@@ -26,15 +26,17 @@ const (
 	secretAgent = apitest.SightHiddenSession
 	seenAgent   = "session-of-SEEN-0001"
 	noAgent     = "session-of-NOBODY-0001"
+	unplaced    = "session-of-NOWHERE-0001"
 	secretTitle = "harbour rebuild"
 	seenTitle   = "lighthouse repair"
+	strayTitle  = "quarry survey"
 	secretRole  = "legion-hidden-tester"
 	openRole    = "reviewer"
 	noSuchRole  = "legion-nosuch-tester"
 	emptyRole   = "unheld-role"
 )
 
-var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle}
+var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle}
 
 type agentListener struct {
 	mu        sync.Mutex

@@ -19,7 +19,9 @@ import (
 // every agent, and each value hides an agent that it was not asked about.
 type AgentSight struct {
 	everyone bool
+	viewer   model.Viewer
 	reads    map[string]bool
+	unplaced map[string]bool
 }
 
 // Hides reports whether the caller may not be told of session at all.
@@ -34,6 +36,20 @@ func (sight AgentSight) HidesConversation(session string) bool {
 	return !sight.everyone && !sight.reads[session]
 }
 
+// HidesActor reports whether the caller may not be told of actor, whose own project and owner count
+// beside what is stored of its session.
+func (sight AgentSight) HidesActor(actor model.Actor) bool {
+	if sight.everyone || actor.Kind != "session" {
+		return false
+	}
+	if hidesDispatchActor(actor, "", sight.viewer.Reads) {
+		return true
+	}
+	owner := Deref(actor.Owner)
+	actsForViewer := owner != "" && model.CanonicalLogin(owner) == sight.viewer.Person
+	return sight.Hides(actor.ID) && !(actsForViewer && sight.unplaced[actor.ID])
+}
+
 func (sight AgentSight) digest() string {
 	hash := sha256.New()
 	for _, session := range slices.Sorted(maps.Keys(sight.reads)) {
@@ -42,8 +58,11 @@ func (sight AgentSight) digest() string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-var agentSightQuery = `select seen.id, coalesce(` + access.SessionContentClause("seen.id", "$2") + `, false)
-	from (` + access.RosterSessionsSQL + `) seen`
+var agentSightQuery = `select asked.id, seen.id is not null,
+		seen.id is not null and coalesce(` + access.SessionContentClause("seen.id", "$2") + `, false),
+		not exists (select from public.session_projects placed where placed.session_id = asked.id)
+			and coalesce((select projects -> asked.id from public.route_roster_session_projects where id), '[]') = '[]'
+	from unnest($1::text[]) asked(id) left join (` + access.RosterSessionsSQL + `) seen on seen.id = asked.id`
 
 // ReadAgentSight reads what viewer may be told of each agent of sessions, with one statement for all
 // of them and with none for a viewer who sees every row.
@@ -58,11 +77,14 @@ func ReadAgentSight(ctx context.Context, q Queryer, viewer model.Viewer, session
 	if err != nil {
 		return AgentSight{}, fmt.Errorf("read what the caller may be told of agents: %w", err)
 	}
-	sight := AgentSight{reads: make(map[string]bool, len(sessions))}
+	sight := AgentSight{viewer: viewer, reads: make(map[string]bool, len(sessions)), unplaced: map[string]bool{}}
 	var session string
-	var reads bool
-	if _, err := pgx.ForEachRow(rows, []any{&session, &reads}, func() error {
-		sight.reads[session] = reads
+	var seen, reads, unplaced bool
+	if _, err := pgx.ForEachRow(rows, []any{&session, &seen, &reads, &unplaced}, func() error {
+		if seen {
+			sight.reads[session] = reads
+		}
+		sight.unplaced[session] = unplaced
 		return nil
 	}); err != nil {
 		return AgentSight{}, fmt.Errorf("read what the caller may be told of agents: %w", err)

@@ -1114,6 +1114,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Stored events do not follow this rule yet.
   An agent of a project that the caller may not see reads as an id that names no session, and a role that it holds as a role that nobody holds.
   An agent that the caller sees but whose conversation it may not read keeps its id, and loses its title and the place where it runs.
+  Where an answer has the whole actor of an agent, which is the holder of a claim (`issues.claimed_by`), the project and the owner on it count too (`AgentSight.HidesActor`): a holder whose own project the caller may not see is hidden whatever is stored of its session, and one of which nothing is stored is shown to the person it acts for.
   One statement asks this for all agents of an answer, and a caller who sees every row costs none.
   `ReadAgentSight` holds an agent that it was not asked about, or whose question failed, for a hidden one, so a fault withholds a name and never tells one.
   `ShowAgentsByCaller` judges the answer outside the layer of the request keys, so the key store keeps the answer as the write made it and each repeat is judged for the caller of that moment.

@@ -109,11 +109,16 @@ func (s *Server) claimRefusalShown(r *http.Request, encoded []byte) []byte {
 	if len(named) == 0 && !unread {
 		return encoded
 	}
-	sight := s.requestAgentSight(r, named)
-	claim, _ := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool { return sight.Hides(agent.ID) })
-	holder := refusal.Claim.Actor
+	sight, holder := s.requestAgentSight(r, named), refusal.Claim.Actor
+	holderHidden := sight.HidesActor(holder)
+	claim, _ := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
+		if agent.Alone {
+			return sight.Hides(agent.ID)
+		}
+		return holderHidden
+	})
 	switch {
-	case holder.Kind == "session" && sight.Hides(holder.ID):
+	case holderHidden:
 		return tells(claim, hiddenHolder+claimWithoutLiveness(claimSaid(refusal.Error)))
 	case holder.Kind == "session" && sight.HidesConversation(holder.ID):
 		return tells(claimWithoutOrigin(claim), "session "+holder.ID+claimSaid(refusal.Error))
@@ -181,7 +186,7 @@ func holderUnread(ctx context.Context, q Queryer, viewer model.Viewer, holder mo
 	if err != nil {
 		slog.Warn("dispatch: a claim's refusal names no holder", "error", err)
 	}
-	if sight.Hides(holder.ID) {
+	if sight.HidesActor(holder) {
 		return Errorf(apicode.EnvoyUnavailable,
 			"Dispatch could not reach the Envoy listener, so it cannot tell whether %s is still working", hiddenHolder)
 	}

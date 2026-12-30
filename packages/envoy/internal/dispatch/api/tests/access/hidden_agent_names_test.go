@@ -178,6 +178,53 @@ func TestAnUnreadHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 	}
 }
 
+func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	for _, row := range []struct {
+		name, session, project, owner, reader string
+		named                                 bool
+	}{
+		{"no stored row and a hidden project", unplaced, apitest.SightHidden, "", apitest.SightOutsider, false},
+		{"a stored row in a seen project and a hidden project", seenAgent, apitest.SightHidden, "", apitest.SightOutsider, false},
+		{"a stored row in a seen project and that project", seenAgent, apitest.SightSeen, "", apitest.SightOutsider, true},
+		{"no stored row, for the limited reader", unplaced, "", apitest.SightRestricted, apitest.SightRestricted, true},
+		{"no stored row, for another person", unplaced, "", apitest.SightControl, apitest.SightRestricted, false},
+		{"no stored row and a hidden project, for the limited reader", unplaced, apitest.SightHidden, apitest.SightRestricted, apitest.SightRestricted, false},
+		{"a stored row in a hidden project, for the limited reader", secretAgent, "", apitest.SightRestricted, apitest.SightRestricted, false},
+	} {
+		title := agentTitles[row.session]
+		holder := map[string]any{"kind": "session", "id": row.session, "origin": agentOrigin(title)}
+		for member, value := range map[string]string{"project": row.project, "owner": row.owner} {
+			if value != "" {
+				holder[member] = value
+			}
+		}
+		claimedBy, _ := json.Marshal(holder)
+		apitest.SeedExec(t, w.Rig.Database, "the claim of "+row.name, `update issues set claimed_at = now(), claimed_by = $2::text::jsonb where key = $1`, w.Seen.Issue, string(claimedBy))
+		for _, down := range []bool{false, true} {
+			w.listener.set(func(l *agentListener) { l.down = down })
+			for _, write := range w.claimWrites(t) {
+				response := write.send(w.Seen.Issue, row.reader)
+				body, what := response.Body.String(), fmt.Sprintf("%s of %s, listener down %t", write.name, row.name, down)
+				if down {
+					if response.Code != http.StatusServiceUnavailable {
+						t.Errorf("%s: %d %s, want 503", what, response.Code, body)
+					}
+				} else if refusal := claimRefusalOf(t, what, response, "ISSUE_CLAIMED"); !row.named && refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) {
+					t.Errorf("%s: %s, want a holder that is not named", what, body)
+				}
+				if strings.Contains(body, row.session) != row.named {
+					t.Errorf("%s: %s, want the holder named: %t", what, body, row.named)
+				}
+				if strings.Contains(body, strings.Fields(title)[0]) || strings.Contains(body, apitest.SightHidden) {
+					t.Errorf("%s: %s, want no title, no place and no hidden project", what, body)
+				}
+			}
+		}
+	}
+}
+
 type attemptRead struct {
 	Target     string  `json:"target"`
 	SessionID  *string `json:"session_id"`
