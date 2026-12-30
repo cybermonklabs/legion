@@ -394,6 +394,7 @@ test_parts(
         "cut_bounds_test",
         "issues_slice_2_test",
         "issues_slice_3_test",
+        "issues_slice_4_test",
     ],
     long_parts = [
         "alone_test",
@@ -403,6 +404,7 @@ test_parts(
         "issues_slice_1_test",
         "issues_slice_2_test",
         "issues_slice_3_test",
+        "issues_slice_4_test",
         "norace_test",
     ],
 )

@@ -74,7 +74,6 @@
 ["TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut"]	300
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
-["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
 ["TestAPriorityPageRefusesAnAfterItCannotAnswer"]	300
 ["TestAProjectControllerCanReopenAClosedChildAndItsParent"]	300
 ["TestAProjectCreateCarriesItsVisibilityOnItsEvent"]	300
@@ -87,7 +86,6 @@
 ["TestAProjectScopedTokenWritesAnotherProjectsObjects"]	300
 ["TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft"]	300
 ["TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep"]	300
-["TestAProjectionRowCommitsOnlyWithItsNode"]	300
 ["TestAProjectsDefaultRepositoryIsSetAndCleared"]	300
 ["TestAReadAtACutCountsAgainACountStampedByAnotherRule"]	300
 ["TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly"]	300
@@ -165,7 +163,6 @@
 ["TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus"]	300
 ["TestAnAcceptanceWriteTakesTheDependencyLock"]	300
 ["TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject"]	300
-["TestAnAgentsReopenOfAClosedChildIsRefused"]	300
 ["TestAnAnswersTTLCountsFromWhenItsCallWasSent"]	300
 ["TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes"]	300
 ["TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog"]	300
@@ -291,7 +288,6 @@
 ["TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose"]	300
 ["TestEveryRouteAnsweringAnIssueCarriesItsDueDate"]	300
 ["TestEveryRouteRefusesABadProjectKeyInOneWording"]	300
-["TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader"]	300
 ["TestEveryWriteOfAStatusOrAParentKeepsTheRule"]	300
 ["TestGatedStepsOnTheProjectRow"]	300
 ["TestInboxOrdersOpenAsksByIssuePriority"]	300
@@ -421,7 +417,6 @@
 ["TestNewChildPlaceSkipsDoneIssues"]	300
 ["TestNewChildRanksBelowItsParent"]	300
 ["TestNoLinkNamesAMissingIssue"]	300
-["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
 ["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300
 ["TestOnlyTheDaemonsSessionPublishesRoleHolders"]	300

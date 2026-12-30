@@ -1,0 +1,5 @@
+["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
+["TestAProjectionRowCommitsOnlyWithItsNode"]	300
+["TestAnAgentsReopenOfAClosedChildIsRefused"]	300
+["TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader"]	300
+["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
