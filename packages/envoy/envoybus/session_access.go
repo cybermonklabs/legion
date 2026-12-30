@@ -64,11 +64,12 @@ type SessionAccessRequest struct {
 // SessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use can still
 // place the session. Payload and PayloadSummary replace those of an allowed item for its receiver,
 // and each is empty where the item keeps its own. OmitInReplyTo is true where the item's InReplyTo
-// names what its receiver may not read.
+// names what its receiver may not read. SeesAll is true where the receiver may read every row: the
+// listener then keeps the item's envelope, which Dispatch does not judge. No edge listener gets it.
 type SessionAccessAnswer struct {
 	Allowed, Settled        bool
 	Payload, PayloadSummary string
-	OmitInReplyTo           bool
+	OmitInReplyTo, SeesAll  bool
 }
 
 func ConnectSessionAccess(name string, urls []string, environment func(string) (string, bool)) (*SessionAccess, error) {
@@ -90,7 +91,7 @@ func (s *SessionAccess) Serve(ctx context.Context, handle func(context.Context, 
 		answer, err := handle(ctx, asked)
 		return bus.DispatchSessionAccessAnswer{
 			Allowed: answer.Allowed, Settled: answer.Settled,
-			Payload: answer.Payload, PayloadSummary: answer.PayloadSummary, OmitInReplyTo: answer.OmitInReplyTo,
+			Payload: answer.Payload, PayloadSummary: answer.PayloadSummary, OmitInReplyTo: answer.OmitInReplyTo, SeesAll: answer.SeesAll,
 		}, err
 	})
 }

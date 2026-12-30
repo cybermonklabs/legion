@@ -36,7 +36,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
 		"SessionAccess", "SessionAccess.Close", "SessionAccess.Serve",
 		"SessionAccessAnswer", "SessionAccessAnswer.Allowed", "SessionAccessAnswer.OmitInReplyTo", "SessionAccessAnswer.Payload",
-		"SessionAccessAnswer.PayloadSummary", "SessionAccessAnswer.Settled",
+		"SessionAccessAnswer.PayloadSummary", "SessionAccessAnswer.SeesAll", "SessionAccessAnswer.Settled",
 		"SessionAccessRequest", "SessionAccessRequest.AtEdge", "SessionAccessRequest.Credential", "SessionAccessRequest.Item", "SessionAccessRequest.Session",
 		"SessionAccessRegistration", "SessionAccessRegistration.Credential", "SessionAccessRegistration.RegisteredAt",
 		"SessionAccessRegistration.Registration", "SessionAccessRegistration.SessionID", "SessionAccessRegistration.TranscriptSources", "SessionAccessRegistration.TranscriptSourcesAt",
