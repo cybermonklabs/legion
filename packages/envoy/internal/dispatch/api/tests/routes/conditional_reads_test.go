@@ -144,7 +144,7 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 }
 
 // TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
-// name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
+// name no NoETag as the "contract" pass of TestV2RouteTour reads every route it walks: the tour leaves
 // those rows out, and the other GET row marked OfINFRA979 names NoETag
 // (TestTheLegionBoardReadCarriesNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {

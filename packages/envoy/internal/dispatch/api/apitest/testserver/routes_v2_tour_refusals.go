@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,9 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func (contract *tourContract) HoldRefusal(t *testing.T, route core.ApiRouteForTest, tour *RouteTour, request TourRequest, want apicode.Code) {
+// HoldRefusal holds the response to the refusal want, and to the committed /api/v2 document: the
+// operation lists the code at the status, and declares a response whose schema the body holds to.
+func (contract *TourContract) HoldRefusal(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
-	response := tour.Send(t, route, request, "")
 	code, words := RefusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())

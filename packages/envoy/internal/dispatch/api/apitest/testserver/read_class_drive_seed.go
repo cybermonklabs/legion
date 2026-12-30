@@ -207,22 +207,6 @@ func (w *DriveWorld) checkMachineTokens(t *testing.T) {
 	}
 }
 
-func (w *DriveWorld) startPersonalPair(t *testing.T) {
-	t.Helper()
-	for _, statement := range []struct {
-		text string
-		args []any
-	}{
-		{`update agent_read_tokens set last_used_at = null where owner = $1`, []any{apitest.DrivePerson}},
-		{`update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, []any{apitest.DrivePerson, apitest.RunLeft(t).Seconds()}},
-	} {
-		if _, err := w.Raw.Pool.Exec(context.Background(), statement.text, statement.args...); err != nil {
-			t.Fatalf("set the last use of %s's personal tokens (%s): %v", apitest.DrivePerson, statement.text, err)
-		}
-	}
-	w.Entries.Advance(identity.IdentityCacheTTL)
-}
-
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()

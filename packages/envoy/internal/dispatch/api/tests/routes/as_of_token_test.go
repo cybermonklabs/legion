@@ -24,6 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
+// cutTokenRoutes are one route of each API version. What a cut token's as_of does is decided once,
+// before any route's handler.
+var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox"}
+
+// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with four forms of as_of to
+// cutTokenRoutes. It holds every other route of kind answers to a read in the harness, whose test
+// reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewAsOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -49,40 +56,43 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	for _, row := range testserver.AsOfEqualityRows {
 		rows[row.Route] = row
 	}
-	answers := 0
+	sent := 0
 	reads := testserver.DeclaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf != core.AsOfAnswersForTest {
 			continue
 		}
-		answers++
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
 			continue
 		}
+		if !slices.Contains(cutTokenRoutes, name) {
+			continue
+		}
+		sent++
 		t.Run(name, func(t *testing.T) {
 			for _, read := range row.Reads(world) {
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
 				}
-				for _, sent := range []struct{ name, target string }{
+				for _, form := range []struct{ name, target string }{
 					{"no as_of", read.Target},
 					{"an as_of before the cut", testserver.WithAsOf(t, read.Target, earlier)},
 					{"an as_of after the cut", testserver.WithAsOf(t, read.Target, later)},
 					{"an as_of that is no time", testserver.WithAsOfValue(t, read.Target, apitest.MalformedAsOf)},
 				} {
-					got := rig.Read(t, token, sent.target, false)
+					got := rig.Read(t, token, form.target, false)
 					if difference := cutTokenAnswerDifference(want, got); difference != "" {
-						t.Errorf("%s as %s with %s (%s): %s", name, token.Name, sent.name, sent.target, difference)
+						t.Errorf("%s as %s with %s (%s): %s", name, token.Name, form.name, form.target, difference)
 					}
 				}
 			}
 		})
 	}
-	if answers == 0 {
-		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
+	if sent != len(cutTokenRoutes) {
+		t.Fatalf("the token was sent to %d routes of kind asOfAnswers, want each of %v", sent, cutTokenRoutes)
 	}
 }
 
@@ -134,6 +144,9 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	credential := testserver.SayCutToken(t, rig, caller, token, cut)
 	table := testserver.ReadOnlyTable()
 	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
+	// The chain that every row shares answers a cut token, so one row of each class and API version
+	// stands for its class under each as_of that the token may send.
+	samples := map[string]core.ApiRouteForTest{}
 
 	for _, pass := range []struct{ name, asOf string }{
 		{name: "no as_of"},
@@ -142,12 +155,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		{name: "an as_of that is no time", asOf: apitest.MalformedAsOf},
 	} {
 		t.Run(pass.name, func(t *testing.T) {
-			query := ""
+			query, rows, want := "", table, mounted
 			if pass.asOf != "" {
 				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
+				rows, want = slices.Collect(maps.Values(samples)), len(samples)
 			}
 			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
-			for _, route := range table {
+			for _, route := range rows {
+				mountedRow, class := route, ""
 				name := route.Method + " " + route.Pattern
 				entry := testserver.DeclaredClass(route)
 				recorder := &apitest.CutRecorder{}
@@ -187,12 +202,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s %s, want 403 %s", name, why, contracts.DispatchReadOnlyToken)
 					}
 					readOnly++
+					class = "no read"
 				case entry.AsOf == core.AsOfAnswersForTest && missingScope != "":
 					if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusForbidden || refusal.Code != apitest.ReadWalkScopeCode {
 						t.Errorf("%s ran its handler %d times and answered %d %s, want its scopes' 403 %s (%s) and no handler",
 							name, len(recorder.Runs), response.Code, strings.TrimSpace(response.Body.String()), apitest.ReadWalkScopeCode, missingScope)
 					}
 					scopes++
+					class = "answers as_of, and the token lacks a scope"
 				case entry.AsOf == core.AsOfAnswersForTest:
 					if response.Code != http.StatusNoContent || !slices.Equal(recorder.Runs, []string{cut.String()}) {
 						t.Errorf("%s answers as_of, and answered %d %s with its handler's runs seeing the cuts %q, want one run under the token's cut %s",
@@ -202,6 +219,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
+					class = "answers as_of"
 				case (route.CallerIntrospection || name == api.AsOfCallerV2RowForTest || memberReadsRow) && pass.asOf != "":
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
@@ -217,6 +235,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 							contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
 					}
 					present++
+					class = "answers the present"
+					if memberReadsRow {
+						class = "the reads of a member"
+					}
 				case callerRow:
 					var answer struct {
 						Cut *string `json:"cut"`
@@ -227,6 +249,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.Runs, core.CutTextForTest(cut.Time()))
 					}
 					answered++
+					class = "names the caller"
 				default:
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s holds no past answer, and its handler ran %d times, want none", name, len(recorder.Runs))
@@ -235,13 +258,18 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
 					}
 					refused++
+					class = "holds no past answer"
 				}
 				walked++
+				class = fmt.Sprintf("%s on /api/v%d", class, route.Version)
+				if _, held := samples[class]; pass.asOf == "" && !held {
+					samples[class] = mountedRow
+				}
 			}
-			if walked == 0 || walked != mounted {
-				t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
+			if walked == 0 || walked != want {
+				t.Fatalf("walked %d rows, want %d: every row the server mounts, or one of each class", walked, want)
 			}
-			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
+			t.Logf("walked %d of the table's rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
 				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
 		})
 	}

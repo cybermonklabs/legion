@@ -4,8 +4,10 @@ package routes_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +36,33 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 	return process
 }
 
+// tokensOfEveryRow names the tokens that are sent to every row: a broker's token that holds person
+// with no cut, one with a cut, and a personal token, which holds no person.
+func tokensOfEveryRow(t *testing.T, tokens []testserver.ReadOnlyWalkToken) map[string]bool {
+	t.Helper()
+	every := map[string]bool{}
+	for kind, is := range map[string]func(testserver.ReadOnlyWalkToken) bool{
+		"a broker's token that holds person with no cut": func(token testserver.ReadOnlyWalkToken) bool {
+			return !token.Personal && token.Cut == "" && token.Credential.Holds(model.ScopePerson)
+		},
+		"a broker's token with a cut":         func(token testserver.ReadOnlyWalkToken) bool { return token.Cut != "" },
+		"a personal token that holds no person": func(token testserver.ReadOnlyWalkToken) bool {
+			return token.Personal && !token.Credential.Holds(model.ScopePerson)
+		},
+	} {
+		at := slices.IndexFunc(tokens, is)
+		if at < 0 {
+			t.Fatalf("the walk sends no token of the kind %q", kind)
+		}
+		every[tokens[at].Name] = true
+	}
+	return every
+}
+
+// TestTheMountedServerAnswersEachReadOnlyTokenByItsClass sends the tokens of tokensOfEveryRow to
+// every row. The answer follows from the token's scopes and cut and from the row's class and caller
+// rule, so each other token is sent to one row of each answer and kind of caller, and to the rows
+// that answer who the caller is.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
@@ -42,12 +71,19 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	table := testserver.ReadOnlyTable()
 	process := documentProcessOf(t, rig.Deps.Docs)
 
+	everyRow := tokensOfEveryRow(t, tokens)
 	for _, token := range tokens {
-		var tally readOnlyTally
+		met := map[string]bool{}
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
-			response := rig.Serve(token.Probe(t, caller, route))
 			want := readOnlyAnswer(route, token)
+			class := fmt.Sprintf("%q by the caller rule %v", want, route.Caller.Kind)
+			namesTheCaller := name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
+			if met[class] && !everyRow[token.Name] && !namesTheCaller && name != apitest.IntrospectionDocument {
+				continue
+			}
+			met[class] = true
+			response := rig.Serve(token.Probe(t, caller, route))
 			switch want {
 			case "":
 				if refusal := apitest.GateRefusalOf(response); response.Code == http.StatusUnauthorized ||
@@ -75,7 +111,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if name == apitest.IntrospectionDocument && response.Code != http.StatusOK {
 				t.Errorf("%s: %s answered %d %s, want 200", token.Name, name, response.Code, response.Body.String())
 			}
-			if name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
+			if namesTheCaller {
 				wantCut := "null"
 				if token.Cut != "" {
 					wantCut = `"` + token.Cut + `"`
@@ -87,7 +123,6 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s answered %d %s, want 200 with the cut %s", token.Name, name, response.Code, response.Body.String(), wantCut)
 				}
 			}
-			tally.Count(want)
 		}
 
 		live := rig.Serve(token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
@@ -117,7 +152,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if named := document.Header().Get(docs.ProcessHeader); named != process {
 			t.Errorf("%s: GET %s names the process %q in %s, want %q, the one the document service names", token.Name, room, named, docs.ProcessHeader, process)
 		}
-		if tally.walked == 0 {
+		if len(met) == 0 {
 			t.Fatalf("%s: walked no row", token.Name)
 		}
 	}

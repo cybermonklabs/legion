@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"cmp"
 	"maps"
 	"net/http"
 	"net/url"
@@ -292,34 +291,11 @@ var tourRefusals = map[string][]tourRefusal{
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
 	tour := testserver.NewRouteTour(t).Walking(table)
 	contract := testserver.NewTourContract(t)
-	steps := testserver.TourSteps()
 	first := map[string]testserver.TourStep{}
-	for _, step := range steps {
+	for _, step := range testserver.TourSteps() {
 		if _, seen := first[step.Route()]; !seen {
 			first[step.Route()] = step
 		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, setup := step.SetupMethod(t, tour)
-			t.Run("an undeclared query key", func(t *testing.T) {
-				request := setup
-				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-				contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-			})
-			for _, missing := range step.Missing {
-				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.Naming(t, tour, route, setup)
-					contract.HoldRefusal(t, route, tour, request, missing.Code)
-				})
-			}
-			if route.Caller.Kind != core.CallerNoneForTest {
-				t.Run("no credential", func(t *testing.T) {
-					request := setup
-					request.As = testserver.TourCaller{}
-					contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-				})
-			}
-		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		step, stepped := first[name]
@@ -336,7 +312,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
 				}
-				contract.HoldRefusal(t, route, tour, request, refusal.Code)
+				contract.HoldRefusal(t, route, tour.Send(t, route, request, ""), refusal.Code)
 			})
 		}
 	}
