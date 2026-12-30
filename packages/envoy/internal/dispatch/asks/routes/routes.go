@@ -50,12 +50,8 @@ type Kit interface {
 	ChargeActing(r *http.Request, session string) error
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
-	// HidesRows says whether something is hidden from the caller.
 	HidesRows(ctx context.Context) bool
-	// SeesFollower says whether the caller may name session as a follower, or as one no longer. itself
-	// is that the request acts as that session.
 	SeesFollower(ctx context.Context, caller Caller, session string, itself, follows bool) (bool, error)
-	// RefuseEnvoy refuses a request that needed an answer of the message server.
 	RefuseEnvoy(w http.ResponseWriter, r *http.Request, err error)
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)

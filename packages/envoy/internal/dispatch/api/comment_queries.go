@@ -99,7 +99,6 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 		return "", nil
 	}
 	shown := &comment.Deliveries[at]
-	// The answer can leave out a holder whom the caller may not see, and the listener is asked about that one too.
 	delivery, err := loadCommentDelivery(r.Context(), s.Deps.Store.Pool, comment.ID, target, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -134,8 +133,6 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	return replacedHolder(shown), nil
 }
 
-// replacedHolder names the session that an attempt went to for the one that took its role over. The new holder's
-// plugin answers the attempt where both name the same, so a holder left out of the attempt gets one word in both.
 func replacedHolder(shown *model.CommentDelivery) string {
 	if shown.SessionID == nil {
 		shown.SessionID = new(contracts.DispatchHiddenWorkflowActorID)

@@ -148,7 +148,6 @@ func (s *server) missingSeenIssueAnswer(route core.ApiRoute) http.HandlerFunc {
 }
 
 func (s *server) missingSeenTargetAnswer(route core.ApiRoute, handler, missing http.HandlerFunc) http.HandlerFunc {
-	// A late caller rule judges the decoded body, and answers before the handler looks for the row.
 	if route.Method == http.MethodGet || core.CallerKindFactsOf(route.Caller.Kind).LateGate != nil {
 		return markedByID(handler, missing)
 	}
