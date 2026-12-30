@@ -232,7 +232,7 @@ _TEST_MEMBERSHIP = {
 }
 
 # The "contracts" cases read fixtures or sources of //packages/contracts, or run Bun. They run in
-# api_contracts_test, which has that data and those tools, so the 46 api_test shards rerun only
+# api_contracts_test, which has that data and those tools, so the 43 api_test shards rerun only
 # when code they use changes. The OpenAPI documents stay with the shards: every change to them
 # changes this package too.
 _API_CONTRACTS_DATA = [
@@ -724,9 +724,11 @@ go_test_part(
 # read-only token walks of the mounted server run beside each other. Beside a shard's other cases
 # each shared the runner's CPU with them: the stored-text walk read 31-55 s in shard 34, the token
 # walks 32-36 s in shard 29. Alone they read 9-14 s and 13.5 s (INFRA-9347). The part keeps the
-# shards' size and takes api_test_shard_47's row in bazel/test-size-exceptions.tsv and its limit in
-# bazel/slow-tests.tsv, with a shorter deadline. Alone, the part and its Postgres use 3.74 cores at
-# the 90th percentile of once-a-second readings (run 52395437893), so it reserves the runner's four.
+# shards' size and timeout and takes over the limit of api_test_shard_44, which api_test's change
+# from 44 to 43 shards removes: the move rows of bazel/test-size-exceptions.tsv and
+# bazel/slow-tests.tsv name that shard. Its deadline is 60 s, not the shard's 300 s. Alone, the part
+# and its Postgres use 3.74 cores at the 90th percentile of once-a-second readings (run
+# 52395437893), so it reserves four CPUs (cpu:4), all of a four-CPU runner's.
 # keep
 go_test_part(
     name = "api_stored_text_routes_test",
