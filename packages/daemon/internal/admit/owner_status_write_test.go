@@ -347,11 +347,11 @@ func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSo
 }
 
 // issueWorkerCustody is the issue worker's custody write ahead of the workflow (daemon
-// applyTaskLifecycle): an authorized move of a stopped issue back to todo that the record has not
-// passed clears the stop (workflow.TodoMoveClearsStop, record ResumeStopped) when the todo is later
-// than the event that holds the issue (record.Issue.TodoClearsHold). Where the record names no such
-// event (StopSeq 0), the worker first proves it from the issue's own log and records it
-// (existingHold); a hold it cannot prove stays.
+// applyTaskLifecycle): an authorized move of a stopped issue back to todo clears the stop
+// (workflow.TodoMoveClearsStop, record ResumeStopped) when the todo is later than the event that
+// holds the issue (record.Issue.TodoClearsHold). Where the record names no such event (StopSeq 0),
+// the worker first proves it from the issue's own log and records it (existingHold); a hold it
+// cannot prove stays.
 type issueWorkerCustody struct{ log map[string]*issueLog }
 
 func (c issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -361,7 +361,7 @@ func (c issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 	}
 	records := record.NewStore()
 	stored, err := records.Issue(ctx, tx, move.Key)
-	if err != nil || stored == nil || stored.StoppedBy == "" || !stored.Behind(move.Seq) || !workflow.TodoMoveClearsStop(*stored, move) {
+	if err != nil || stored == nil || stored.StoppedBy == "" || !workflow.TodoMoveClearsStop(*stored, move) {
 		return intake.Result{}, err
 	}
 	if hold := c.existingHold(*stored); stored.StopSeq == 0 && hold > 0 && hold < move.Seq {
