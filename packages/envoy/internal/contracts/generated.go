@@ -66,6 +66,8 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
+const DispatchServerStartedSubject = "notifications.dispatch.server.started"
+
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
 // from NO_PROJECT in packages/contracts.
@@ -1183,6 +1185,16 @@ func DispatchIssueSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.issue." + project + "." + issueKey + "." + typ
 }
 
+// DispatchDocumentSubject names a document event under its project and slug.
+func DispatchDocumentSubject(project, slug, typ string) string {
+	return "notifications.dispatch.document." + project + "." + slug + "." + typ
+}
+
+// DispatchProjectSubject names an event of a project.
+func DispatchProjectSubject(project, typ string) string {
+	return "notifications.dispatch.project." + project + "." + typ
+}
+
 func AgentSubject(project, session string) string {
 	return "notifications.agent." + project + "." + session
 }
@@ -1211,19 +1223,16 @@ func RoleSubject(project, role string) string {
 	return "notifications.role." + project + "." + role
 }
 
+// RoleTopic names the legacy role lane from its unchanged claim token.
+func RoleTopic(token string) string {
+	return "notifications.role." + token
+}
+
 func LegionWakeSubject(token string) string {
 	return "notifications.legion." + token + ".wake"
 }
 
-// LegionStateSuffix ends the state lane of every Legion deployment, so that a reader of every
-// deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
-// LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
-// Legion deployment whose project token is token: the daemon publishes its state events there,
-// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
-// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
-// one lane.
-const LegionStateSuffix = ".state"
-
+// LegionStateSubject names one deployment's lane, or every deployment's lane for token "*".
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
 }
@@ -1242,6 +1251,11 @@ func LegionWorkerSubject(token string) string {
 // the runner's publish and the bot's filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return "notifications.legion." + token + ".mergebot.run." + event
+}
+
+// GithubFilter names a GitHub subject filter without sanitizing its wildcards.
+func GithubFilter(pattern string) string {
+	return "notifications.github." + pattern
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
