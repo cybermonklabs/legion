@@ -12,7 +12,6 @@ import (
 func (w *coreCase) hostGives() {
 	w.t.Helper()
 	w.disk.changes = []followChange{{topic: topicA, number: 30, id: "host-a", since: w.now}}
-	w.disk.list.wasAsked = true
 	w.c.list.hostList(slices.Clone(w.disk.changes), true, w.now)
 	w.pump()
 }
@@ -21,12 +20,13 @@ func (w *coreCase) recovers() {
 	w.t.Helper()
 	isRemembered := w.list.Base != nil
 	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
-	if isRemembered {
-		if w.save == nil || !w.save.listWasAsked || w.list != nil {
+	if !w.disk.list.wasAsked {
+		if w.save == nil || !w.save.listWasAsked || w.list != nil || w.c.list.asksHost {
 			w.t.Fatalf("the host is to save %+v and %+v goes, want the mark first", w.save, w.list)
 		}
 		w.persist()
-	} else {
+	}
+	if !isRemembered {
 		w.hostGives()
 	}
 	if w.list == nil || !w.list.Start || !w.list.Whole || !slices.Equal(w.list.Add, []string{topicA}) {
@@ -41,8 +41,19 @@ func (w *coreCase) gapIsSaved(want native.SessionMailPageGap) {
 	}
 }
 
+func (w *coreCase) isReadToTheEnd() {
+	w.t.Helper()
+	if w.save == nil || !w.save.listAskIsOver || w.save.list != nil || w.save.gap != nil || !w.disk.list.wasAsked {
+		w.t.Fatalf("the host is to save %+v, want the end of the mark alone", w.save)
+	}
+	w.persist()
+}
+
 func (w *coreCase) laterGapNamesNoTopics() {
 	w.t.Helper()
+	if w.save != nil || w.disk.list.wasAsked {
+		w.t.Fatalf("the host is to save %+v and has the mark %t, want neither", w.save, w.disk.list.wasAsked)
+	}
 	later, given := caseGap(9), len(w.given)
 	w.hears(w.c.box.number.Seq + 1)
 	w.page(coreGapPage(w.c.box.number.Seq, later))
@@ -71,8 +82,12 @@ func TestMailCore_FO5_APageGapHasTheMarkAfterACrash(t *testing.T) {
 			if !w.given[0].slept || *w.given[0].gap != gap {
 				t.Fatalf("the host has got %+v, want the gap as it came, with the topics", w.given[0])
 			}
+			if w.save != nil {
+				t.Fatalf("the host is to save %+v before it has saved the gap", w.save)
+			}
 			w.handles(gapKey(gap.GapID))
 			w.confirmReceipt()
+			w.isReadToTheEnd()
 			w.laterGapNamesNoTopics()
 		})
 	}
@@ -87,12 +102,18 @@ func TestMailCore_FO5_APageWithoutAGapEndsTheMark(t *testing.T) {
 			w.answer(coreList(native.SessionListStatusStored, 100))
 			w.persist()
 			w.page(pageOf(0))
-			if w.save == nil || !w.save.listAskIsOver || w.save.list != nil {
-				t.Fatalf("the host is to save %+v, want the end of the mark alone", w.save)
-			}
 			if fails {
 				w.cannotSave()
+				gap := caseGap(8)
+				w.hears(1)
+				w.page(coreGapPage(1, gap))
+				w.passes(5 * time.Second)
+				if w.save != nil || len(w.given) != 1 || !w.given[0].slept {
+					t.Fatalf("the host has got %+v and is to save %+v, want the gap with the topics before the end of the mark", w.given, w.save)
+				}
+				w.handles(gapKey(gap.GapID))
 			}
+			w.isReadToTheEnd()
 			w.laterGapNamesNoTopics()
 		})
 	}
@@ -119,7 +140,7 @@ func TestMailCore_FO5_AGapDroppedFromAFullRowLetsALaterPageEndTheMark(t *testing
 	w.laterGapNamesNoTopics()
 }
 
-func TestMailCore_FO5_ASecondRecoverySavesItsMarkAgain(t *testing.T) {
+func TestMailCore_FO5_AnEarlierGapsSaveEndsNoLaterRecovery(t *testing.T) {
 	t.Parallel()
 	saved := coreSaved(90)
 	saved.wasAsked = true
@@ -131,10 +152,9 @@ func TestMailCore_FO5_ASecondRecoverySavesItsMarkAgain(t *testing.T) {
 	w.follows(topicB)
 	w.recovers()
 	w.handles(gapKey(old.GapID))
-	if w.disk.list.wasAsked || w.save == nil || !w.save.listWasAsked {
-		t.Fatalf("the host is to save %+v, want the mark of the second recovery again", w.save)
+	if !w.disk.list.wasAsked || w.save != nil {
+		t.Fatalf("the host is to save %+v and has the mark %t, want the mark alone", w.save, w.disk.list.wasAsked)
 	}
-	w.persist()
 	w.starts()
 	r := coreList(native.SessionListStatusChanged, 120)
 	r.Gap = &gap
@@ -166,6 +186,7 @@ func TestMailCore_FO29_APageFromBeforeTheSignInCountsForNothing(t *testing.T) {
 				arrives()
 				w.persist()
 			case "while the host gives its list":
+				w.persist()
 				arrives()
 				w.hostGives()
 			default:
@@ -318,6 +339,9 @@ func TestMailCore_FO31_AnAnswerWarnsOnceAlthoughAPageHadTheGap(t *testing.T) {
 				t.Fatalf("after the save the receipts are %+v, want one more with the gap", w.receipts[receipts:])
 			}
 			w.confirmReceipt()
+			if status == native.SessionListStatusChanged {
+				w.persist()
+			}
 			w.laterGapNamesNoTopics()
 		})
 	}

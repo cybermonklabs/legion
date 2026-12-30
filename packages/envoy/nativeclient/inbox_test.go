@@ -35,6 +35,7 @@ type airCall struct {
 	conn    int
 	sign    uint64
 	handled *native.SessionHandled
+	made    *native.SessionMailPage
 }
 
 type mailWorld struct {
@@ -371,6 +372,13 @@ func (w *mailWorld) page() native.SessionMailPage {
 	return p
 }
 
+func (w *mailWorld) answersPage() native.SessionMailPage {
+	if p := w.mail.made; p != nil && p.MailboxID == w.store && p.LogID == w.log {
+		return *p
+	}
+	return w.page()
+}
+
 var searchEvents = []string{
 	"a copy is stored", "a hidden copy is stored", "the live copy arrives", "the live copy is lost", "the page comes",
 	"the read is told to wait", "the read's answer is lost", "an earlier read is answered", "the page ends before a copy that cannot be judged", "the host handles the oldest", "the host handles the newest", "the host puts off the oldest",
@@ -381,7 +389,7 @@ var searchEvents = []string{
 	"the receipt is told to wait", "the refusal is told to wait", "the refusal's answer is lost", "an earlier receipt is answered",
 	"the list gate shuts", "the list gate opens", "a list answer brings a gap", "the answer gap is saved",
 	"the records are restored", "a receipt answers with a lower place", "a read is answered twice", "a heartbeat is answered twice",
-	"an unknown heartbeat is answered", "a full-record page comes",
+	"an unknown heartbeat is answered", "a full-record page comes", "the service makes the page",
 }
 
 func (w *mailWorld) happens(event string) (happened bool) {
@@ -601,12 +609,17 @@ func (w *mailWorld) happens(event string) (happened bool) {
 			w.box.live(c, whole, w.now)
 			w.pump()
 		}
+	case "the service makes the page":
+		if w.mail == nil || w.mail.lost || w.mail.made != nil {
+			return false
+		}
+		p := w.page()
+		w.mail.made = &p
 	case "the page comes":
 		if w.mail == nil || w.mail.lost {
 			return false
 		}
-		p := w.page()
-		w.takesPage(p)
+		w.takesPage(w.answersPage())
 	case "the read's answer is lost":
 		if w.mail == nil || w.mail.lost {
 			return false
@@ -618,7 +631,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		}
 		latest := w.mail
 		w.mail = w.earlier
-		p, number := w.page(), w.earlier.number
+		p, number := w.answersPage(), w.earlier.number
 		w.mail, w.earlier = latest, nil
 		if _, _, err := w.box.paged(number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now); err != nil {
 			w.fails("the page of an earlier read is not read: %v", err)
@@ -776,9 +789,13 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		toldWithoutTheMark := b.slept && slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.key == key && !i.slept })
 		hasNews = hasNews || !w.saved[key] && !b.knows(g.GapID) && !toldWithoutTheMark
 	}
+	number, store := b.number.Seq, b.store
 	first, hasNewGap, err := b.paged(asked.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now)
 	if err != nil {
 		w.fails("the page is not read: %v", err)
+	}
+	if asked.after != nil && b.store == store && b.number.Seq < number {
+		w.fails("a page after copy %d takes the number from %d back to %d", *asked.after, number, b.number.Seq)
 	}
 	for _, i := range b.items[min(items, len(b.items)):] {
 		if i.gap != nil && (i.slept != (b.slept && !p.GapsFull) || b.knows(i.gap.GapID)) {
@@ -993,6 +1010,12 @@ func (w *mailWorld) key() string {
 		fmt.Fprint(&s, c.sign == w.sign, c.handled)
 		if c.after != nil {
 			fmt.Fprint(&s, "after", *c.after)
+		}
+		if p := c.made; p != nil {
+			fmt.Fprint(&s, "made", p.MailboxID == w.store && p.LogID == w.log, p.Through[me].Seq, p.More, len(p.Gaps))
+			for _, copy := range p.Copies {
+				fmt.Fprint(&s, copy.MessageID, copy.Seq)
+			}
 		}
 	}
 	if w.beat != nil {

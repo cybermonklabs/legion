@@ -88,11 +88,9 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 					f := startsWith(t, saved, disk...)
 					if isWhole {
 						d := f.hearsAt(boxStart, native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: answer.CameBy})
-						if d.asksHost {
+						if d = f.hasSaved(t, d); d.asksHost {
 							f.hostList([]followChange{c}, true, boxStart)
 							d = f.next(boxStart)
-						} else {
-							d = f.hasSaved(t, d)
 						}
 						if d.list == nil || !d.list.Whole {
 							t.Fatalf("after no_list %+v goes, want the whole list", d.list)

@@ -91,7 +91,7 @@ type inbox struct {
 	reads     bool
 	sign      uint64
 	first     listNumber
-	pagedIn   uint64
+	isRead    bool
 	items     []*boxItem
 	run       uint64
 	handing   *boxItem
@@ -432,10 +432,10 @@ func (b *inbox) gave(key string, given uint64, failed bool, now time.Time) {
 
 func (b *inbox) atHost() uint64 { return b.hostNumber }
 
-func (b *inbox) said(key string, given uint64, word boxWord, reason native.SessionRefuseReason, now time.Time) (sleptIsSaved bool) {
+func (b *inbox) said(key string, given uint64, word boxWord, reason native.SessionRefuseReason, now time.Time) {
 	at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.key == key })
 	if at < 0 || b.items[at].state != open || b.items[at].given != given {
-		return false
+		return
 	}
 	i := b.items[at]
 	if word == boxNever && (i.gap != nil || i.reason != nil) {
@@ -443,7 +443,7 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 	}
 	if word == boxNotNow && !i.saved {
 		b.putsOff(i, now)
-		return false
+		return
 	}
 	b.items = slices.Delete(b.items, at, at+1)
 	switch {
@@ -451,7 +451,6 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 		if !i.saved {
 			b.savesGap(native.SessionGapID{Session: i.gap.Session, GapID: i.gap.GapID})
 		}
-		return i.slept && word == boxHandled
 	case i.reason != nil:
 		b.refuse(i, *i.reason, now)
 	case word == boxNever:
@@ -459,7 +458,6 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 	default:
 		b.finished(i.key, true)
 	}
-	return false
 }
 
 func (b *inbox) savesGap(id native.SessionGapID) {
@@ -486,12 +484,13 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 }
 
 func (b *inbox) dropWaiting() {
+	b.isRead = false
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open })
 }
 
-func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) (first, hasNewGap bool, told error) {
+func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) error {
 	if a == nil || !b.read.ends(number) {
-		return false, false, nil
+		return nil
 	}
 	stale := b.read.stale
 	switch r := a.Refusal; {
@@ -499,28 +498,28 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		if !b.moves(r.MailboxID, now) && stale {
 			b.read.at = now
 		}
-		return false, false, nil
+		return nil
 	case r != nil:
 		b.read.refused(*r, now, b.limits.spread)
-		return false, false, nil
+		return nil
 	case a.Result.GapsFull:
 		b.read.refused(native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: a.Result.RetryAfterMs}, now, b.limits.spread)
 		if !stale {
-			b.takesGaps(a.Result.Gaps, false)
+			b.takesGaps(a.Result.Gaps, b.slept)
 		}
-		return false, false, nil
+		return nil
 	case stale:
 		b.read = boxCall{at: now}
 		if b.store == "" || b.store == a.Result.MailboxID {
 			b.until = b.waitUntil(a.Result.RetryAfterMs, now)
 		}
-		return false, false, nil
+		return nil
 	}
 	reach, other := b.reach, b.otherStore
 	store := b.store
 	fresh, err := b.page(*a.Result, b.readAfter, b.waitUntil(a.Result.RetryAfterMs, now), b.holds)
 	if err != nil {
-		return false, false, err
+		return err
 	}
 	b.readWanted = false
 	if reach > b.readReach && store == b.store {
@@ -546,18 +545,19 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		slices.ContainsFunc(a.Result.Gaps, func(g native.SessionMailPageGap) bool { return gapKey(g.GapID) == i.key })) {
 		b.handingIn = b.run
 	}
-	first = b.isFirst()
-	b.pagedIn = b.sign
-	hasNewGap = b.takesGaps(a.Result.Gaps, b.slept)
+	p, named := a.Result.Through[b.session]
+	b.isRead = b.isRead || named && (!a.Result.More && a.Result.RetryAfterMs == 0 || b.readAfter != nil && p.Seq > *b.readAfter ||
+		slices.ContainsFunc(a.Result.Copies, func(c native.SessionMailCopy) bool { return c.Session == b.session }))
+	b.takesGaps(a.Result.Gaps, b.slept)
 	for _, c := range fresh {
 		b.put(c, true, now)
 	}
 	b.forget(false)
-	return first, hasNewGap, nil
+	return nil
 }
 
-func (b *inbox) isFirst() bool {
-	return b.pagedIn != b.sign || b.slept && !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.slept })
+func (b *inbox) isReadToTheEnd() bool {
+	return b.isRead && !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.gap != nil && !i.saved })
 }
 
 func (b *inbox) takesGaps(gaps []native.SessionMailPageGap, slept bool) (hasUnsaved bool) {
@@ -571,7 +571,7 @@ func (b *inbox) takesGaps(gaps []native.SessionMailPageGap, slept bool) (hasUnsa
 			hasUnsaved = hasUnsaved || !slept || b.items[at].slept
 		} else {
 			hasUnsaved = true
-			b.items = append(b.items, &boxItem{key: gapKey(g.GapID), gap: &g, page: true, slept: slept})
+			b.items = append(b.items, &boxItem{key: gapKey(g.GapID), gap: &g, page: true, slept: slept && g.Kind == native.SessionMailGapKindLost && g.Session == b.session})
 		}
 	}
 	return hasUnsaved
