@@ -274,7 +274,7 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{
 		return
 	}
 	key, _ := json.Marshal(viewer)
-	spec.key += "\x00" + string(key) + access.CallerKey(reader)
+	spec.key += "\x00" + string(key)
 	spec.reader, spec.readerEpoch = &reader, epoch
 }
 
