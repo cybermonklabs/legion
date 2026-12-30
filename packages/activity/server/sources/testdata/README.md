@@ -67,3 +67,13 @@ The session fixtures also force replacement and partial merges with `OPTIMIZE TA
 It checks each claim about cost as a difference between two fixtures that differ only in rows the read must skip or must read once.
 `ACTIVITY_CLICKHOUSE=<path of a clickhouse binary> ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test --timeout 120000 server/sources/queries.test.ts` runs the same SQL on `clickhouse local` and replaces the recordings after all assertions pass; without `ACTIVITY_RECORD_SYNTHETIC_SQL=1` it runs on ClickHouse and writes nothing.
 It reads no store.
+
+# Envoy calls in eval cells
+
+`eval-envoy-corpus.json` is the table of omp `eval` cells that `eval-envoy.test.ts` reads: one row per cell, with its declared answer under the grammar of `eval-envoy.ts` (a call, no call, or the rule that refuses it), and what CPython 3.11, 3.12, 3.13 and 3.14 did with it.
+The test checks the reader's answer against the declared one, checks that every call the reader reads is the call CPython ran, and checks the reader's strings and comments against CPython's tokens.
+
+`eval-envoy-oracle.py` writes and checks the file. From `packages/activity`, run `uv run --no-project --python 3.1x python -I server/sources/testdata/eval-envoy-oracle.py write` once under each of 3.11 to 3.14, then `check` under each.
+`write` regenerates the rows from the oracle's declared tables and records, for the running version, each Python cell's run in a fresh child (the Envoy call it made, the tools it called, and the exception it raised) and CPython's string and comment tokens; it refuses to write when a declared answer is false against a run.
+`check` first compares the file's rows with the declared rows, and exits 1 before any cell runs when they differ; it then runs a control cell and a planted fault, recomputes the running version's fields from the declared cells, compares them with the file, and prints its counters; it exits 1 on a difference, 2 when the control or the fault fails, and 3 when a counter is 0.
+The answers come from the declared tables and the runs from CPython, never from the reader. To add a counterexample, add a row to a declared table, run `write` under each version, and run `bun test server/sources/eval-envoy.test.ts`.
