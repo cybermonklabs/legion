@@ -418,6 +418,33 @@ func requireUsualIdleBound(t *testing.T, database *store.Store) {
 	}
 }
 
+func awaitIdleWait(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Until(t, "a transaction to sit idle under a longer bound of its own", func() (int, bool) {
+		var idle int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+			where datname = current_database() and state = 'idle in transaction' and query like '%set_config(''`+idleBoundSetting+`''%'`).Scan(&idle); err != nil {
+			t.Fatalf("read which transactions sit idle: %v", err)
+		}
+		return idle, idle == 1
+	})
+}
+
+func storedAfterNextEdit(t *testing.T, handler http.Handler, documents *docs.Service, artifactID string, edit func(added string) *httptest.ResponseRecorder) string {
+	t.Helper()
+	if next := edit("Delta paragraph."); next.Code != http.StatusOK {
+		t.Fatalf("the next edit, which stands behind any late write of the first: status=%d body=%s", next.Code, next.Body.String())
+	}
+	if err := documents.Evict(context.Background(), artifactID); err != nil {
+		t.Fatalf("close the document's room, so that the next read is of the stored document: %v", err)
+	}
+	text := testserver.DocumentMarkdown(t, handler, artifactID)
+	if !strings.Contains(text, "Delta paragraph.") {
+		t.Errorf("the next edit is not stored: %q", text)
+	}
+	return text
+}
+
 func TestACommentOutwaitsItsDocument(t *testing.T) {
 	t.Parallel()
 	const text = "Alpha paragraph.\n\nBravo paragraph.\n"
@@ -478,6 +505,9 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- send() }()
+			if wait.edits {
+				awaitIdleWait(t, database)
+			}
 			testwait.Quiet(t, "the write's answer", answered, 2*shortIdleBound, "the wait is what the write's transaction sits idle for")
 			if inMemory := database.Pool.WritersInMemoryForTest(); inMemory != wait.inMemory {
 				t.Errorf("%d writes wait without a connection, want %d", inMemory, wait.inMemory)
@@ -502,16 +532,7 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 				t.Errorf("the write is stored %d times, want %d", stored, want)
 			}
 			if wait.edits {
-				if next := edit("Delta paragraph."); next.Code != http.StatusOK {
-					t.Fatalf("the next edit, which stands behind any late write of the first: status=%d body=%s", next.Code, next.Body.String())
-				}
-				if err := deps.Docs.(*docs.Service).Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
-					t.Fatalf("close the document's room, so that the next read is of the stored document: %v", err)
-				}
-				text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
-				if !strings.Contains(text, "Delta paragraph.") {
-					t.Errorf("the next edit is not stored: %q", text)
-				}
+				text := storedAfterNextEdit(t, handler, deps.Docs.(*docs.Service), issue.PrimaryArtifactID, edit)
 				if stored, want := strings.Contains(text, "Charlie paragraph."), wait.want == http.StatusOK; stored != want {
 					t.Errorf("the edit was answered %d, and it is stored: %t, want %t", answer.Code, stored, want)
 				}

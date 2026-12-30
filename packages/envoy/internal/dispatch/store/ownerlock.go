@@ -145,9 +145,6 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	if turn := openingTurn(q); turn != nil && !level.skips && len(owners) > 0 {
 		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
 	}
-	if !level.skips {
-		watchLocks(q, owners)
-	}
 	keys := lockKeys(owners)
 	if level.skips {
 		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
@@ -160,6 +157,7 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		}
 		return held, nil
 	}
+	watchLocks(q, owners)
 	batch := &pgx.Batch{}
 	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
 	if read != nil {

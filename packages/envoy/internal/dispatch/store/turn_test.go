@@ -439,6 +439,15 @@ func TestWritersOfSeveralLocksNeverStopEachOther(t *testing.T) {
 const cancelTurnWait = `select xact_start, pg_cancel_backend(pid) from pg_stat_activity
 	where datname = current_database() and application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory' and xact_start > $2`
 
+func (p *turnProcess) cancelWait(database *Store, after time.Time) (began time.Time, cancelled bool) {
+	p.t.Helper()
+	err := database.Pool.QueryRow(context.Background(), cancelTurnWait, p.name, after).Scan(&began, &cancelled)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		p.t.Fatalf("cancel the statement of the waiting writer: %v", err)
+	}
+	return began, cancelled
+}
+
 func (p *turnProcess) cancelWaitAfter(database *Store, writer <-chan turnWriteResult, before time.Time) (began time.Time) {
 	p.t.Helper()
 	return testwait.Until(p.t, "the writer to stand in PostgreSQL's line in a new transaction", func() (time.Time, bool) {
@@ -447,12 +456,7 @@ func (p *turnProcess) cancelWaitAfter(database *Store, writer <-chan turnWriteRe
 			p.t.Fatalf("the writer ended while another process held its lock: %v", got.err)
 		default:
 		}
-		var cancelled bool
-		err := database.Pool.QueryRow(context.Background(), cancelTurnWait, p.name, before).Scan(&began, &cancelled)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			p.t.Fatalf("cancel the statement of the waiting writer: %v", err)
-		}
-		return began, cancelled
+		return p.cancelWait(database, before)
 	})
 }
 
@@ -487,17 +491,16 @@ func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	limits := refusingTurnLimits
-	limits.Wait = time.Second
+	limits.Wait = 5 * time.Second
 	process := newTurnProcess(t, database, "turn-cancelled-often", limits)
 	holdOutside(t, database, issues...)
-	began, cancels := time.Now(), int64(0)
+	began, stood, last := time.Now(), 0, time.Time{}
 	writer := process.start(turnRequestContext(t), "the writer", lockEach(issues...))
 	got := testwait.Until(t, "the writer to be refused at its limit", func() (turnWriteResult, bool) {
-		sent, err := database.Pool.Exec(context.Background(), cancelTurnWait, process.name, time.Time{})
-		if err != nil {
-			t.Fatalf("cancel the statement of the waiting writer: %v", err)
+		if at, cancelled := process.cancelWait(database, last); cancelled {
+			last = at
+			stood++
 		}
-		cancels += sent.RowsAffected()
 		select {
 		case got := <-writer:
 			return got, true
@@ -512,8 +515,8 @@ func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
 	if took := time.Since(began); took < limits.Wait {
 		t.Errorf("the writer was refused after %s, want it to have waited %s", took, limits.Wait)
 	}
-	if cancels < 2 {
-		t.Errorf("the writer's wait was cancelled %d times, want it to have stood in line again", cancels)
+	if stood < 2 {
+		t.Errorf("the writer stood in line in %d transactions, want it to have stood again after a cancel", stood)
 	}
 	process.requireNobodyLeft()
 }

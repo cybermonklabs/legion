@@ -362,7 +362,7 @@ func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsDocument(t *testin
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAnAcceptedSuggestionWhoseRoomIsBeingReadHoldsUpNoLaterWriter(t *testing.T) {
+func TestALaterWriterWaitsForAnAcceptedSuggestionsCheckNoLongerThanItsLimit(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{DocumentClock: clock})

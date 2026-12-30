@@ -64,6 +64,7 @@ func ownerTurnLocks(owners []Owner) []turnLock {
 
 var (
 	errTurnBusy    = errors.New("store: a lock of this write is busy, and the write waits for its turn")
+	errLineUnnamed = fmt.Errorf("%w; the line does not say which of its locks", errTurnBusy)
 	errTurnExpired = errors.New("store: the write waited for its turn as long as it may")
 )
 
@@ -276,6 +277,9 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	inLine := false
 	for {
 		tx, elsewhere, err := w.try(ctx, inLine)
+		if errors.Is(err, errLineUnnamed) {
+			tx, elsewhere, err = w.try(ctx, false)
+		}
 		if err == nil {
 			granted = true
 			return tx, nil
@@ -375,6 +379,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		return nil, turnLock{}, err
 	}
 	tx = &turnTx{Tx: opened, writer: w, opening: true}
+	watchOpening(opened, true)
 	within, release, err := startTurnTransaction(ctx, tx.Tx)
 	if err != nil {
 		return nil, turnLock{}, err
@@ -394,6 +399,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		return nil, turnLock{}, errors.New("store: the opening of a write rolled its transaction back and returned no error")
 	}
 	tx.opening = false
+	watchOpening(opened, false)
 	w.queue.grant(w.turn)
 	granted = true
 	return tx, turnLock{}, nil
@@ -411,6 +417,9 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 		}
 		if err := take(ctx, tx.Tx, known[start:end]); err != nil {
 			if inLine && errors.Is(err, errTurnBusy) {
+				if end-start > 1 {
+					return errLineUnnamed
+				}
 				tx.elsewhere = known[start].lock
 			}
 			return err
@@ -431,7 +440,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	left, limited := w.left()
 	if limited {
 		if left <= 0 {
-			return w.expired(locks[0])
+			return errLineUnnamed
 		}
 		restore := QueueStatementTimeout(batch, left)
 		batch.Queue(statement, args...)
