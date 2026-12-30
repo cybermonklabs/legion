@@ -10,7 +10,10 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
@@ -378,3 +381,21 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+var CollectMyAnswersForTest = (*server).collectMyAnswers
+
+var GateReaderConfirmJoinedApprovalForTest = (*GateReader).confirmJoinedApproval
+
+var GateReaderRecordLandedTaskCarryForTest = (*GateReader).recordLandedTaskCarry
+
+var GateReaderSettleMergedJoinedInputsForTest = (*GateReader).settleMergedJoinedInputs
+
+var GateReaderTaskMergeEvidenceForTest = (*GateReader).taskMergeEvidence
+
+func TaskGateResultJoinedProofForTest(v *taskGateResult) *workflowstore.JoinedMergeProof {
+	return v.joinedProof
+}
+
+func TaskGateResultVerificationBasisForTest(v *taskGateResult) *checkapply.VerificationBasis {
+	return &v.verificationBasis
+}

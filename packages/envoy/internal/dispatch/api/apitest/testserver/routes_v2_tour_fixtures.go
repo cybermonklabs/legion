@@ -97,6 +97,10 @@ func NewRouteTour(t *testing.T) *RouteTour {
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
+	return NewRouteTourOn(t, queryTracer, nil)
+}
+
+func NewRouteTourOn(t *testing.T, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	listenerURL := TourDeliveryListener(t, fakeURL)
@@ -127,6 +131,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+		Store:                    database,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
