@@ -16,6 +16,12 @@ import (
 
 const protectedRetentionCeiling = 32
 
+const (
+	catchupRequestsStream     = "ENVOY_CATCHUP_REQUESTS"
+	catchupRequestsDurable    = "envoy-catchup"
+	catchupRetirementsDurable = "catchup-retirements"
+)
+
 type consumerFamily uint8
 
 const (
@@ -223,8 +229,8 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
-	pc.add(topology.CatchupRetirementsDurable, consumerCatchup, "", 0)
-	pc.addOn(topology.CatchupRequestsStream, topology.CatchupRequestsDurable, consumerCatchup, "", 0)
+	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
+	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
 		pc.add(name, consumerRetention, "", generation)
