@@ -162,9 +162,6 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			} else if err := run.server.Clock().Sleep(ctx, min(issueStateSettleRetryPause, preparation.deadline[preparation.issue].Sub(run.server.Clock().Now()))); err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
-			if err := run.server.Deps.Docs.AwaitRoomCleared(ctx, document); err != nil {
-				return core.StatusChangeAnswer{}, err
-			}
 			continue
 		case errors.Is(err, core.ErrIssueStatePlanMoved):
 			contentions++
