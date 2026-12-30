@@ -35,6 +35,8 @@ type item struct {
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
+	// lost is set until the runner knows which of the jobs that a death took it must name.
+	lost bool
 	// told is set when the model has the text of the item.
 	told bool
 	// asked is the last turn after which the runner asked untold again.
@@ -68,7 +70,7 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, r.lostItem(lost)...)
+	return append(items, lostItem(lost)...)
 }
 
 // cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
@@ -83,20 +85,27 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 
 // lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
 // started it.
-func (r *runner) lostItem(jobs []journal.Held) []*item {
+func lostItem(jobs []journal.Held) []*item {
 	if len(jobs) == 0 {
 		return nil
 	}
-	text := "Your program stopped and started again. The notes above say which of your commands and subagents had not finished. Go on with your work."
-	if !r.program.NotesLost() {
-		text = lostText(jobs)
-	}
-	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, lost: true}}
 }
 
-func lostText(jobs []journal.Held) string {
+func (r *runner) sayLost(it *item, conversation string) {
+	text := lostText(it.jobs, r.program.Unnoted(r.life, conversation, it.jobs))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	it.blocks, it.lost = []acp.ContentBlock{acp.TextBlock(text)}, false
+}
+
+func lostText(jobs, unnoted []journal.Held) string {
+	const noted = "Your program stopped and started again. The notes above say which of your commands and subagents had not finished."
+	if len(unnoted) == 0 {
+		return noted + " Go on with your work."
+	}
 	var ran, ended string
-	for _, job := range jobs {
+	for _, job := range unnoted {
 		if job.State == journal.HeldCut {
 			ran += "\n- " + job.Name
 		} else {
@@ -104,6 +113,9 @@ func lostText(jobs []journal.Held) string {
 		}
 	}
 	text := "The program that runs you ended, and was started again."
+	if len(unnoted) < len(jobs) {
+		text = noted + " They do not name every one."
+	}
 	if ran != "" {
 		text += "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n" + ran
 	}
@@ -182,7 +194,7 @@ func (r *runner) lose(items []*item) {
 		lost = append(lost, it.jobs...)
 		r.forget(it)
 	}
-	r.items = append(r.items, r.lostItem(lost)...)
+	r.items = append(r.items, lostItem(lost)...)
 }
 
 // personStopped says whether a person stopped the turn that runs, or else the last one.
@@ -257,6 +269,9 @@ func (r *runner) nextItem() func() {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}
+		case it.lost:
+			conversation := r.conversation
+			return func() { r.sayLost(it, conversation) }
 		case it.sought, t != nil && t.message == it.id:
 		case message.Window != it.absent:
 			r.seek(it, func() bool { return r.settled(it) })

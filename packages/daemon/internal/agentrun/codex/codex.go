@@ -172,8 +172,8 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 // Background gives the commands and subagents that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
-// NotesLost is false: Codex tells the agent nothing of the jobs that it lost.
-func (c *Codex) NotesLost() bool { return false }
+// Unnoted gives all of them: Codex tells the agent nothing of the jobs that it lost.
+func (c *Codex) Unnoted(_ context.Context, _ string, lost []journal.Held) []journal.Held { return lost }
 
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }

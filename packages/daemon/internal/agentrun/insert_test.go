@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -34,7 +35,7 @@ type jobs struct {
 // Codex does. When a prompt fails, the jobs in took run instead of those that an update showed, as when Codex
 // dies in the turn.
 type script struct {
-	notes  bool
+	noted  []string
 	took   []agentrun.Job
 	failed atomic.Bool
 	untold atomic.Value
@@ -43,7 +44,9 @@ type script struct {
 	silent bool
 }
 
-func (p jobs) NotesLost() bool { return p.notes }
+func (p jobs) Unnoted(_ context.Context, _ string, lost []journal.Held) []journal.Held {
+	return slices.DeleteFunc(slices.Clone(lost), func(job journal.Held) bool { return slices.Contains(p.noted, job.ID) })
+}
 
 func (p jobs) Background() []agentrun.Job {
 	if p.failed.Load() {

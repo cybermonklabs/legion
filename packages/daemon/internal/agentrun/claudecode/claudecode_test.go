@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -187,6 +188,21 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 	if got := list(""); len(got) != 0 {
 		t.Errorf("after the end of the last job, the jobs are %+v", got)
 	}
+}
+
+func TestTheLostJobsWithoutANote(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		claude, settings := prepare(t)
+		keep(t, settings,
+			`{"type":"user","uuid":"r1","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n<task-id>b1</task-id>\n<status>stopped</status>\n</task-notification>"}}`,
+			`{"type":"attachment","uuid":"r2","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>b2</task-id>\n<status>stopped</status>\n</task-notification>"}}`,
+			`{"type":"user","uuid":"r3","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n<task-id>a3</task-id>\n<status>completed</status>\n</task-notification>"}}`)
+		lost := []journal.Held{{ID: "job:b1"}, {ID: "job:b2"}, {ID: "job:a3"}, {ID: "job:a4"}}
+		if got := claude.Unnoted(t.Context(), conversation, lost); !reflect.DeepEqual(got, lost[2:]) {
+			t.Errorf("the jobs without a note are %+v, want %+v", got, lost[2:])
+		}
+	})
 }
 
 func TestMessagesOfClaudeCode(t *testing.T) {

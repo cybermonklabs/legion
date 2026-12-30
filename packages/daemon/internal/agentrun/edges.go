@@ -191,8 +191,8 @@ type Daemon interface {
 // program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
 // be missing until that turn ends.
 //
-// NotesLost says that the program itself writes into the conversation, when it opens it again, which of these
-// jobs did not finish. The runner then only gives the agent a turn.
+// Unnoted gives those of these jobs, which a death took, for which the program itself wrote no note into the
+// conversation when it opened it again. The runner names only these to the agent. It can take some seconds.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
@@ -207,7 +207,7 @@ type Program interface {
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job
-	NotesLost() bool
+	Unnoted(ctx context.Context, conversation string, lost []journal.Held) []journal.Held
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) (bool, error)

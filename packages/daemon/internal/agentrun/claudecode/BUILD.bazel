@@ -13,6 +13,7 @@ go_library(
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/agentrun/rows",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/envoy/acpclient",

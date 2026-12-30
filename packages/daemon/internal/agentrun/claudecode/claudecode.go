@@ -89,10 +89,6 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
 }
 
-// NotesLost is true: when Claude Code opens the conversation again, it writes a note for each job that did not
-// finish. It starts no turn for that.
-func (c *Claude) NotesLost() bool { return true }
-
 // Background gives the jobs of Claude Code's own list.
 func (c *Claude) Background() []agentrun.Job {
 	c.mu.Lock()
