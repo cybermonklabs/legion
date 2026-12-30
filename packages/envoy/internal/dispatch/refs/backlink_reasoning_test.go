@@ -13,13 +13,15 @@ const (
 	backlinkBlockLens    = "11111111-1111-4111-8111-111111111114"
 	backlinkGoneLens     = "11111111-1111-4111-8111-111111111115"
 	backlinkResultLens   = "11111111-1111-4111-8111-111111111116"
+	backlinkPostLens     = "11111111-1111-4111-8111-111111111117"
+	backlinkPartLens     = "11111111-1111-4111-8111-111111111118"
 	backlinkFinding      = "lens/" + backlinkLens + "#f1"
 	backlinkRisk         = "33333333-3333-4333-8333-333333333331"
 	backlinkConstraint   = "44444444-4444-4444-8444-444444444441"
 	backlinkResult       = "55555555-5555-4555-8555-555555555551"
 )
 
-func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlock string) {
+func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlock, message, messageBlock string) {
 	t.Helper()
 	for _, node := range []struct{ kind, id, supertag, state string }{
 		{"lens", backlinkDocumentLens, "lens", "live"},
@@ -27,6 +29,8 @@ func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlo
 		{"lens", backlinkBlockLens, "lens", "live"},
 		{"lens", backlinkGoneLens, "lens", "gone"},
 		{"lens", backlinkResultLens, "lens", "live"},
+		{"lens", backlinkPostLens, "lens", "live"},
+		{"lens", backlinkPartLens, "lens", "live"},
 		{"block", backlinkFinding, "block", "live"},
 		{"risk", backlinkRisk, "risk", "live"},
 		{"constraint", backlinkConstraint, "constraint", "live"},
@@ -49,6 +53,8 @@ func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlo
 		{"lens", backlinkDocumentLens, "triggered_by", "lens", backlinkLens, true},
 		{"lens", backlinkFindingLens, "part_of", "lens_block", backlinkFinding, true},
 		{"lens", backlinkBlockLens, "part_of", "comment_block", commentBlock, true},
+		{"lens", backlinkPostLens, "part_of", "message", message, true},
+		{"lens", backlinkPartLens, "part_of", "message_block", messageBlock, true},
 		{"constraint", backlinkConstraint, "part_of", "issue", "CORE-1", true},
 		{"lens", backlinkResultLens, "part_of", ResultNodeKind, backlinkResult, true},
 		{"lens", backlinkGoneLens, "part_of", "issue", "CORE-1", true},

@@ -16,7 +16,7 @@ Usage: OMP_BIN=/path/to/omp DISPATCH_URL=http://127.0.0.1:8773 \
 E4 asks "Ship it?", answers it as X-Dispatch-User: sjawhar, and requires the
 answer steer in the OMP transcript within five seconds.
 E5 sets ISSUE_KEY's route to role:acceptance-r, claims that role from OMP,
-posts a human message, and requires that delivery in the transcript within
+posts a human comment, and requires that delivery in the transcript within
 five seconds.
 
 This is a real-stack acceptance check, not the fake-Envoy browser harness:
@@ -218,13 +218,13 @@ else
   session_id="${session_id%.jsonl}"
   readonly session_id
   await_role_claim "$session_id"
-  readonly message="I1 E5 routed human message $tmux_session"
+  readonly message="I1 E5 routed human comment $tmux_session"
   curl --fail-with-body --silent --show-error \
     -X POST \
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
     --data "{\"body\":\"$message\"}" \
-    "$DISPATCH_URL/api/v1/issues/$ISSUE_KEY/messages" >/dev/null
+    "$DISPATCH_URL/api/v2/issues/$ISSUE_KEY/comments" >/dev/null
   await_steer "$message"
-  printf 'E5 passed: role %s received message; transcript %s\n' "$role" "$transcript"
+  printf 'E5 passed: role %s received the comment; transcript %s\n' "$role" "$transcript"
 fi

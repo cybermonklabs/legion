@@ -391,7 +391,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('lens', $1, 'has_kind', 'lens_kind', 'pre-mortem', now(), '{"kind":"user","id":"alice"}', 0)
 	`, backlinkLens)
-	writeBacklinkReasoning(t, tx, specRef, specBlock, commentBlock)
+	writeBacklinkReasoning(t, tx, specRef, specBlock, commentBlock, rootMessage, messageBlock)
 	for _, changed := range []struct{ fromKind, fromID string }{
 		{"lens", backlinkLens}, {"block", backlinkFinding}, {"risk", backlinkRisk}, {"lens", backlinkGoneLens},
 	} {

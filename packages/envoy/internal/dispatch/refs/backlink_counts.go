@@ -218,16 +218,29 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 		}
 		arms = append(arms, atBlocks...)
 	}
-	switch toKind {
-	case string(ItemComment):
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds)...)
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{
-			kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one,
-		}, excludeKinds)...)
-	case ItemComment.BlockKind():
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}, excludeKinds)...)
+	for _, moved := range movedPostTargets(toKind, one) {
+		atMessage, ok := backlinkTargetArms(moved, excludeKinds)
+		if !ok {
+			return "", false
+		}
+		arms = append(arms, atMessage...)
 	}
 	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
+}
+
+// movedPostTargets are the message's nodes whose edges a count of toKind reads as its own: the
+// message a comment was and that message's blocks, or the message's block of a comment's block.
+func movedPostTargets(toKind string, one bool) []backlinkTarget {
+	switch toKind {
+	case string(ItemComment):
+		return []backlinkTarget{
+			{kind: string(ItemMessage), one: one},
+			{kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one},
+		}
+	case ItemComment.BlockKind():
+		return []backlinkTarget{{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}}
+	}
+	return nil
 }
 
 // backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
@@ -764,7 +777,9 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
 	},
-	"message": {},
+	// A lens an older build placed on a message, or on a block of one, still stands on the comment
+	// the message became.
+	"message": {lensStandsOn},
 	"component": {
 		// components_parent_node, on the same expression the arm selects.
 		{kind: "part_of", from: `components c`, where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
@@ -844,5 +859,5 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
-	"message_block": {},
+	"message_block": {lensStandsOn},
 }
