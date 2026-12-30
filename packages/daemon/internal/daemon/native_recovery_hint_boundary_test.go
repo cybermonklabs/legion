@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -218,6 +219,94 @@ func TestNativeRecoveryResumesOnTheAuthorizedTodoAcrossTheHintBoundary(t *testin
 			if got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != 4 {
 				t.Fatalf("%s after the person's todo at 4, which follows the notice of %s at 2, and the owed admission read stands at %s/%s, generation %d, re-admitted at %d, stopped by %q; want it re-admitted at generation 2 on its move at 4, unheld",
 					nativeParkChild, source, got.Phase, got.Status, got.Generation, got.ReadmittedSeq, got.StoppedBy)
+			}
+		})
+	}
+}
+
+type restoredChildEventBoard struct {
+	*nativeStopBoard
+	event       intake.IssueHint
+	reads       int
+	secondError error
+}
+
+func (b *restoredChildEventBoard) IssueEvent(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	if issue == b.event.Issue && id == b.event.Event {
+		b.reads++
+		if b.reads == 2 && b.secondError != nil {
+			return nil, false, b.secondError
+		}
+	}
+	return b.nativeStopBoard.IssueEvent(ctx, issue, id)
+}
+
+func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
+	t.Parallel()
+	const queued = "LEGION-214"
+	const restore = 3
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	away := issueEvent(nativeParkChild, 2, "issue.closed", person, map[string]any{
+		"key": nativeParkChild, "parent": nativeParkSibling, "status": record.DoneStatus,
+		"changed": []string{"parent", "status", "closed_at"},
+	})
+	todo := nativeStatusMove(nativeParkChild, restore, person, "todo", map[string]any{
+		"parent": nativeParkRoot, "rank": "V", "labels": []string{}, "closed_at": nil, "priority": 1, "resolved_priority": 1,
+		"changed": []string{"parent", "status", "closed_at", "priority", "resolved_priority"},
+	})
+	var stored struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal(todo, &stored); err != nil {
+		t.Fatal(err)
+	}
+	hint := nativeLifecycleHint(nativeParkChild, restore)
+	hint.ParentChanged, hint.Priority = true, true
+
+	for _, tc := range []struct {
+		name        string
+		secondError error
+	}{
+		{name: "read the restoring edit once"},
+		{name: "a failed second fetch cannot interrupt the pass", secondError: errors.New("the second read of the restoring edit failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			seedNativeParkTree(t, pool, records)
+			putOutboxIssue(t, pool, records, record.Issue{Key: queued, Tree: queued, Project: "LEGION", Title: queued,
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Admitted, Status: "todo",
+				Generation: 1, Rank: "AA", LastDispatchSeq: 1, HandedOver: true, Parent: record.ParentOf(nativeParkChild),
+				Ancestry: []string{nativeParkChild, nativeParkRoot}})
+
+			board := &restoredChildEventBoard{nativeStopBoard: nativeParkBoard(map[int64]json.RawMessage{1002: away, hint.Event: todo}),
+				event: hint, secondError: tc.secondError}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+				quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+			queue.work.engine, queue.work.admission = engine, admission
+			snapshot := nativeParkSnapshot("todo", restore)
+			snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "todo", IssueRevision: restore,
+				Changed: &dispatch.WorkflowPeopleSource{EventID: hint.Event, Sequence: restore, At: stored.CreatedAt, Actor: person}}}
+			queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+
+			err := queue.reconcile(ctx, hint)
+			if board.reads != 1 {
+				t.Errorf("lookups by ID of the restoring edit = %d, want 1", board.reads)
+			}
+			if err != nil {
+				t.Fatalf("reconcile the restoring edit: %v", err)
+			}
+			if got := readIssue(t, pool, nativeParkChild); got == nil || got.Priority != record.P1 || got.Resolved != record.P1 {
+				t.Fatalf("child after reconciling the restoring edit = %+v, want own and resolved priority P1", got)
+			}
+			queue.mu.Lock()
+			wake := queue.issues[queued]
+			queue.mu.Unlock()
+			if wake == nil {
+				t.Fatalf("the restoring edit did not queue a reread of root %s beneath %s", queued, nativeParkChild)
 			}
 		})
 	}
