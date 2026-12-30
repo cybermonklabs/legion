@@ -503,6 +503,7 @@ func (statementHooks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEn
 const (
 	closeFactsStatement  = "close_candidates as ("
 	containingStatement  = "select coalesce(parent_key, '') from issues where key = $1"
+	ownMergesStatement   = "where h.issue_key = $1 and h.state = 'merged' and h.read_via is null"
 	containedJoinerPull  = 73
 	containedJoinerMerge = "7373737373737373737373737373737373737373"
 	containedOwnMerge    = "7575757575757575757575757575757575757575"
@@ -635,10 +636,12 @@ func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 	for _, moves := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a joiner merges after the close's one statement %t", moves), func(t *testing.T) {
 			t.Parallel()
-			run, statement := &statementHook{text: closeFactsStatement}, &statementHook{text: containingStatement}
-			child := newPassingContainedClose(t, apitest.MergeCommit, run, statement)
+			own, run, statement := &statementHook{text: ownMergesStatement}, &statementHook{text: closeFactsStatement}, &statementHook{text: containingStatement}
+			child := newPassingContainedClose(t, apitest.MergeCommit, own, run, statement)
 			const ownPull = 71
-			apitest.WriteKnownMergeOnBase(t, child.Database, apitest.CloseRepo, ownPull, apitest.NewHeadCommit, child.Issue, "main", containedOwnMerge)
+			own.then = func() {
+				apitest.WriteKnownMergeOnBase(t, child.Database, apitest.CloseRepo, ownPull, apitest.NewHeadCommit, child.Issue, "main", containedOwnMerge)
+			}
 			run.then = func() {
 				apitest.SeedExec(t, child.Database, "the child's own merge leaves storage after the live read",
 					`delete from pull_request_heads where repo = $1 and number = $2`, apitest.CloseRepo, ownPull)
@@ -653,10 +656,12 @@ func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 				}
 				return nil
 			})
+			revision := child.Revision(t)
+			own.until.Store(1)
 			run.until.Store(2)
-			testserver.WantClosed(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), core.CloseOutcomeClosedForTest)
-			if !run.fired.Load() || landed.Load() != moves {
-				t.Fatalf("the own merge left %t and the joiner merged %t, want true and %t", run.fired.Load(), landed.Load(), moves)
+			testserver.WantClosed(t, child.Close(t, child.Daemon, uuid.NewString(), revision), core.CloseOutcomeClosedForTest)
+			if !own.fired.Load() || !run.fired.Load() || landed.Load() != moves {
+				t.Fatalf("the own merge came %t and left %t, and the joiner merged %t, want true, true and %t", own.fired.Load(), run.fired.Load(), landed.Load(), moves)
 			}
 			want := int64(1)
 			if moves {
