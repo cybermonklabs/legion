@@ -50,8 +50,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 		rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
-		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-			Title: "root", Rank: "U"})
+		rig.apply("root-closed", rootMove(rig, "issue.closed", "done"))
 		root := readIssue(t, rig.pool, doorRoot)
 		if root == nil || !root.Lingers() {
 			t.Fatalf("the parked root = %+v, want its tree lingering", root)
@@ -94,8 +93,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		holdSlot(t, rig.pool, others...)
 
 		called := len(rig.rt.Calls())
-		rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
-			Title: "root", Rank: "U"})
+		rig.apply("root-todo", rootMove(rig, "issue.updated", "todo"))
 		if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || root.Status != "todo" || root.Phase != phase.Admitted {
 			t.Fatalf("the root after its todo under a full cap = %s at %s lingering until %v, want it re-admitted and waiting in the line at admitted in todo",
 				root.Status, root.Phase, root.LingerUntil)
@@ -113,7 +111,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		}
 
 		rig.apply("other-parked", intake.DispatchIssue{Key: others[0], ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", HandedOver: true,
-			Title: others[0], Rank: "W"})
+			Title: others[0], Rank: "W", PersonActor: "a-person", StatusChanged: true})
 		if root := readIssue(t, rig.pool, doorRoot); root.Status != "in_progress" {
 			t.Fatalf("the root after a slot came free stands %s at %s, want it promoted in_progress", root.Status, root.Phase)
 		}
@@ -177,10 +175,21 @@ func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	parkTheRoot(rig)
 }
 
+// rootMove is a person's move of the root, which Dispatch numbers after every event on the root's log.
+func rootMove(rig *childArchitectRig, kind, status string) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorRoot) + 1, Type: kind, Status: status,
+		HandedOver: true, Title: "root", Rank: "U", PersonActor: "a-person", StatusChanged: true}
+}
+
 func parkTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
+	rig.apply("root-closed", rootMove(rig, "issue.closed", "done"))
+	if root := readIssue(rig.t, rig.pool, doorRoot); root == nil || !root.Lingers() {
+		rig.t.Fatalf("the closed root = %+v, want its tree lingering", root)
+	}
+	if child := readIssue(rig.t, rig.pool, doorChild); child.StoppedBy != "" {
+		rig.t.Fatalf("the child after its root's close is stopped by %q, want no stop", child.StoppedBy)
+	}
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(rig.t, doorChild, claim.RoleArchitect)); found {
 		rig.t.Fatal("the lingering tree's child got an architect claim, want its start waiting with no claim created")
@@ -192,10 +201,10 @@ func parkTheRoot(rig *childArchitectRig) {
 
 func reopenTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
-		Title: "root", Rank: "U"})
-	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
-		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
+	rig.apply("root-todo", rootMove(rig, "issue.updated", "todo"))
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Tree != doorRoot || got.StoppedBy != "" {
+		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s stopped by %q, want admitted in the tree of %s with no stop",
+			got.Phase, got.Tree, got.StoppedBy, doorRoot)
 	}
 }
 

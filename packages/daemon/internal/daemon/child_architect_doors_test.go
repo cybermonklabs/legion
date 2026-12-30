@@ -220,7 +220,7 @@ var boardMoveTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 // event ID. Any other event at that revision fails the test.
 func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHint {
 	b.rig.t.Helper()
-	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: true}
+	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: move.Type == "issue.updated"}
 	actor := boardActor(move)
 	for _, stored := range b.decoded(move.Key) {
 		if stored.Seq != move.Seq {
@@ -747,12 +747,14 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 		Parent: &parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: rank, LastDispatchSeq: 1}
 }
 
-// apply delivers fact as the daemon delivers it. A status move Dispatch commits with its actor (a
-// person or a session) reaches the workflow through the task issue queue, as consume's handoffIssue
-// offers every issue event of the project; every other fact applies through the rig's handlers.
+// apply delivers fact as the daemon delivers it. A status move or close Dispatch commits with its
+// actor (a person or a session) reaches the workflow through the task issue queue, as consume's
+// handoffIssue offers every issue event of the project; every other fact applies through the rig's
+// handlers.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	if move, ok := fact.(intake.DispatchIssue); ok && move.Type == "issue.updated" && move.StatusChanged && (move.PersonActor != "" || move.ActorSession != "") {
+	if move, ok := fact.(intake.DispatchIssue); ok && (move.Type == "issue.updated" || move.Type == "issue.closed") && move.StatusChanged &&
+		(move.PersonActor != "" || move.ActorSession != "") {
 		r.lifecycle(move)
 		r.settle()
 		return
