@@ -264,11 +264,15 @@ nats consumer info ENVOY_NOTIFICATIONS "$d" --json > old.json
 Set `start` from `old.json` as the next section says, and then:
 
 ```bash
-jq -e --argjson start "$start" '.config | del(.idle_heartbeat, .flow_control, .opt_start_seq, .opt_start_time) + $start | .ack_policy = "explicit"' old.json > new.json &&
+jq -e --argjson start "$start" '.config | del(.idle_heartbeat, .flow_control, .opt_start_seq, .opt_start_time, .filter_subject, .filter_subjects) + $start | .ack_policy = "explicit"' old.json > new.json &&
   nats consumer add ENVOY_NOTIFICATIONS --config new.json --validate &&
   nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
   nats consumer add ENVOY_NOTIFICATIONS --config new.json
 ```
+
+The new config leaves out the old filters, and the listener sets its own when it starts. With several
+filters, NATS moves a start by time forward to the first stored message of another one, and so skips
+messages.
 
 If the `rm` worked and the last line did not, keep `old.json` and `new.json`, and run that last
 line alone again before any listener of the machine starts. A listener that has started has made the
@@ -364,7 +368,7 @@ For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes,
 ```bash
 old='listener-<machine id>~<22 characters>'
 d="${old%~*}"
-inbox="_INBOX.$(openssl rand -hex 11)"
+inbox="_INBOX.$RANDOM$RANDOM$RANDOM"
 nats consumer info ENVOY_NOTIFICATIONS "$old" --json > old.json
 ```
 
