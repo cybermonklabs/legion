@@ -26,7 +26,7 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest, "The artifact is not of the kind the request needs: for example an upload is of another kind than the artifact its name names, or a restore, a rename or the delete-mark test hook names an artifact that is not a document of an issue or a project.")
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest, "The artifact belongs to an issue; reach it through that issue's paths.")
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict, "Another document of this owner already has that name; give it another name.")
-	ArtifactNotDeletable = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict, "The document_delete flag allows marked deletion in the document's project, but the document is the issue's spec, plays a role, or waits for the decisions step to move it into the spec, so it is not marked deleted and nothing is written. The answer names the reason.")
+	ArtifactNotDeletable = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict, "The document_delete flag allows marked deletion in the document's project, but the document is the issue's spec, plays a role, or waits for the decisions step to move it into the spec, so a fresh delete is refused and leaves the document, its mark and its asks unchanged. The answer names the reason. A retry with the same request key can return the earlier answer after the flag changes.")
 
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound, "The document the request names was not found, or the caller cannot see its project.")
 
@@ -157,11 +157,12 @@ var (
 )
 
 var (
-	// RestoreNotAvailable refuses the restore of a document, of a deleted one and of a live one
-	// alike, with nothing written, where the document_delete flag in the file that
-	// DISPATCH_DOCUMENT_DELETE_FILE names does not allow delete and restore for the document's
-	// project (restoreArtifact).
-	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict, "The document_delete flag, which Dispatch reads from the file DISPATCH_DOCUMENT_DELETE_FILE names, does not allow delete and restore in the document's project, so the restore of the document, deleted or live, is refused and nothing is written. The answer names the flag and the project.")
+	// RestoreNotAvailable refuses a fresh restore of a document, of a deleted one and of a live one
+	// alike, where the document_delete flag in the file that DISPATCH_DOCUMENT_DELETE_FILE names
+	// does not allow delete and restore for the document's project (restoreArtifact). The refusal
+	// leaves the document, its mark and its asks unchanged. A retry with the same request key can
+	// return the earlier answer after the flag changes (storedAnswer, replayAnswer).
+	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict, "The document_delete flag, which Dispatch reads from the file DISPATCH_DOCUMENT_DELETE_FILE names, does not allow delete and restore in the document's project, so a fresh restore of the document, deleted or live, is refused and leaves the document, its mark and its asks unchanged. The answer names the flag and the project. A retry with the same request key can return the earlier answer after the flag changes.")
 )
 
 var (
