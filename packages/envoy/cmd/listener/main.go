@@ -1503,11 +1503,11 @@ func main() {
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 	switch {
 	case waiting.stores():
-		if _, err := bus.ServeEdgeWaiting(wakesCtx, client, deliveryConfig.keepForEdge); err != nil {
+		if _, err := bus.ServeEdgeWaiting(passesCtx, client, deliveryConfig.keepForEdge); err != nil {
 			logger.Error("listener takes no item from an edge listener that waits for a missing answer", slog.String("error", err.Error()))
 		}
 	case cfg.HostListener:
-		kvLoopsDone = append(kvLoopsDone, warnThatItemsEnd(wakesCtx, clock.Real(), privacy, logger))
+		kvLoopsDone = append(kvLoopsDone, warnThatItemsEnd(passesCtx, clock.Real(), privacy, logger))
 	}
 	if mergeStateReady != nil {
 		go mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
