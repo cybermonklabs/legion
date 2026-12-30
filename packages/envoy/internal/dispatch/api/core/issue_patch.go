@@ -520,19 +520,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
-		}
-	}
-
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -614,6 +601,21 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	// An outage end takes its project's owner lock here, after the issues' owner locks, in the one
+	// order of every issue write: a status change of the same issue holds the issue's lock while it
+	// waits for the project's, so taking the project first would close a cycle with it (40P01).
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return IssueWriteResult{}, err
+			}
+			return IssueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
