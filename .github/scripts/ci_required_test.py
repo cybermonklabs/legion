@@ -1689,7 +1689,6 @@ sh_test rule //pkg/new:moved
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
-        # The selection step runs the tested checkout's ci-larger-parts.py, as the merge of a pull request holds it.
         self.write('.github/scripts/ci-larger-parts.py', SCRIPT.with_name('ci-larger-parts.py').read_text())
         self.write('zeta/change')
         head = self.commit()

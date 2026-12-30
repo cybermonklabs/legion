@@ -20,11 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// AbortedStatementBound is how long the server waits, once a request's client has ended the request
-// while one of its statements runs, for the database to take the server's cancel and to end that
-// statement before it closes the statement's connection; cmd/dispatch/README.md states it as the
-// abort bound. It is above the 2.8 s that a cancel took at its slowest through the deployment's
-// database proxy, so a cancel the database answers keeps its connection.
+// AbortedStatementBound is how long the server waits, once a client has ended its request or its
+// socket while a statement of it runs (accesslog.ClientEnded), for the database to take the server's
+// cancel and to end that statement before it closes the statement's connection;
+// cmd/dispatch/README.md states it as the abort bound. It is above the 2.8 s that a cancel took at
+// its slowest through the deployment's database proxy, so a cancel the database answers keeps its
+// connection.
 //
 // The request's line reads closed by its client from the moment the cancel starts
 // (accesslog.MarkClientEnded), whether the statement then ends on the cancel, on its own bound or
@@ -144,9 +145,6 @@ type requestAbort struct {
 	counts *cancelCounts
 	mu     sync.Mutex
 	cancel *sentCancel
-
-	statements int
-	cached     int
 }
 
 type sentCancel struct {
@@ -204,7 +202,7 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	outcome := a.outcomeOf(cancel)
 	a.counts.dropped[outcome].Add(1)
 	switch {
-	case outcome == DroppedKept:
+	case outcome == droppedKept:
 		a.keep()
 	case a.pgConn.IsClosed(), a.socket.metDeadline.Load():
 	default:
@@ -216,15 +214,15 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 func (a *requestAbort) outcomeOf(cancel *sentCancel) DroppedStatementOutcome {
 	switch {
 	case cancel.refused:
-		return DroppedCancelRefused
+		return droppedCancelRefused
 	case a.socket.metDeadline.Load():
-		return DroppedPastBound
+		return droppedPastBound
 	case a.pgConn.IsClosed():
-		return DroppedConnectionLost
+		return droppedConnectionLost
 	case !cancel.sent, !cancel.delivered:
-		return DroppedCancelUndelivered
+		return droppedCancelUndelivered
 	default:
-		return DroppedKept
+		return droppedKept
 	}
 }
 
@@ -356,6 +354,13 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 //
 // It first clears what the transaction's statements left on the connection (ClearArguments), since
 // pgx would do that just before the COMMIT, and where that fails it sends no COMMIT.
+//
+// Once PostgreSQL has answered COMMIT, Commit answers nil whatever error follows, since the
+// transaction is stored: PostgreSQL raises a cancel that came during the commit after that answer,
+// where it logs the statement's duration, and the session or the connection can end there too. pgx
+// gives the error alone, so the answer is read where the connection's tracer sees it
+// (argumentReleaser), which open sets on the server's pools. A pool whose tracer a test replaced
+// answers the error.
 func Commit(ctx context.Context, tx pgx.Tx) error {
 	err := clearConnection(ctx, tx.Conn(), 'T')
 	if ctx.Err() == context.Canceled {
@@ -365,7 +370,26 @@ func Commit(ctx context.Context, tx pgx.Tx) error {
 		_ = Rollback(ctx, tx)
 		return &CommitNotSentError{Err: err}
 	}
-	return tx.Commit(ctx)
+	var stored bool
+	if err := tx.Commit(context.WithValue(ctx, commitStoredKey{}, &stored)); err != nil && !stored {
+		return err
+	}
+	return nil
+}
+
+type commitStoredKey struct{}
+
+// AnsweredCommit reports whether tag is PostgreSQL's answer to a COMMIT that stored its transaction,
+// which an error can still follow (Commit).
+func AnsweredCommit(tag pgconn.CommandTag) bool { return tag.String() == "COMMIT" }
+
+func noteCommitStored(ctx context.Context, data pgx.TraceQueryEndData) {
+	if data.Err == nil || !AnsweredCommit(data.CommandTag) {
+		return
+	}
+	if stored, ok := ctx.Value(commitStoredKey{}).(*bool); ok {
+		*stored = true
+	}
 }
 
 // Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with
