@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -68,17 +66,8 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 		item.Role = role
 		return marshalListenerEnvelope(t, item)
 	}
-	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
-	statusEvent := issueEvent("ALPHA", "comment.created", map[string]any{
-		"id": commentID, "author": author, "body": "Dispatch reopened this issue because PRIV-2 is open.",
-	})
-	statusEvent.Actor = author
-	status, _, err := outbox.Envelope(statusEvent, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusSubject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", statusEvent.Type)
-	status.Topic = statusSubject
+	statusSubject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	status := withTopic(t, dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming PRIV-2 in its summary"), statusSubject)
 	origin := func(subject string) natsgo.Header { return natsgo.Header{native.HeaderOriginSubject: {subject}} }
 	for _, row := range []struct {
 		name           string
@@ -88,7 +77,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 		privatePasses  bool
 	}{
 		{"Dispatch's form", func(reader string) (string, natsgo.Header, []byte) {
-			return formSubject(t, "PRIV", reader), nil, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", reader), "")
+			return formSubject(t, "PRIV", reader), nil, dispatchComment(t, "PRIV", "private", contracts.AgentSubject("PRIV", reader), "")
 		}, false, false, false},
 		{"the merge-state form", func(reader string) (string, natsgo.Header, []byte) {
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(reader), "scope-judge-merge-state")
@@ -157,7 +146,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 			return stored, origin(native.NoticePrefix + "INFRA." + previous), envelope(stored, "agent")
 		}, false, false, true},
 		{"a Dispatch status comment that names a private project", func(string) (string, natsgo.Header, []byte) {
-			return statusSubject, nil, marshalListenerEnvelope(t, status)
+			return statusSubject, nil, status
 		}, true, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

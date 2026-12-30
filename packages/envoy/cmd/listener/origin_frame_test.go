@@ -40,8 +40,7 @@ func handOverOneFrom(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bu
 
 func personsLongMessage(t *testing.T, target, text string) contracts.Envelope {
 	t.Helper()
-	return formsEnvelope(t, edgeDispatchPayloadTo(t, target, apiEvent("", "message.created", message("", text, "session:"+target)),
-		map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""))
+	return formsEnvelope(t, personsSend(t, target, target, "", text, "", id.New()+":steer"))
 }
 
 func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDecides(t *testing.T) {
@@ -141,8 +140,7 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 		}},
 		{"a private project's copy handed over", formSubject(t, relaySocketProject, previous), func(t *testing.T, rig *relayScopeRig, scope, text string) {
 			const issue = relaySocketProject + "-1"
-			item := formsEnvelope(t, edgeDispatchPayloadTo(t, previous, apiEvent(issue, "message.created", message(issue, text, "session:"+previous)),
-				map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""))
+			item := formsEnvelope(t, personsSend(t, previous, previous, issue, text, "", id.New()+":steer"))
 			item.Topic = contracts.AgentSubject(relaySocketProject, previous)
 			stored := rig.store(t, scope, item, nil)
 			frame := checkedStoredFrame(t, stored.Subject, stored.Data)

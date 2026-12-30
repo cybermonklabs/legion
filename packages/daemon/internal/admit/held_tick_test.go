@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -40,30 +39,22 @@ func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	}
 }
 
-func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.ControllerNotice, string) {
+func tickReadingOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) tickReading {
 	t.Helper()
-	var row record.OutboxRow
-	err := pool.QueryRow(context.Background(),
-		`select id, kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
-		string(record.OutboxKindControllerNotice), project).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload)
-	if err != nil {
-		t.Fatalf("read the controller notice of %s: %v", project, err)
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("the controller notice of %s does not pass the validator: %v", project, err)
-	}
-	notice, ok := payload.(record.ControllerNotice)
-	if !ok {
-		t.Fatalf("the controller notice of %s decoded to %T, want a controller notice", project, payload)
-	}
-	if notice.Kind != record.TickNotice {
-		t.Fatalf("the controller notice of %s is a %s, want the tick", project, notice.Kind)
-	}
-	return notice, string(row.Payload)
+	var reading tickReading
+	inTx(t, pool, func(tx pgx.Tx) {
+		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+		})
+		if err != nil {
+			t.Fatalf("read the tick's rows: %v", err)
+		}
+		reading = read
+	})
+	return reading
 }
 
-func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
+func TestTheTickReadsEachHeldIssueAsTheStateDoes(t *testing.T) {
 	t.Parallel()
 	const parked, parkedMember = "LEGION-PARKED", "LEGION-PARKED-MEMBER"
 	const gated, gatedChild = "LEGION-GATED", "LEGION-GATED-CHILD"
@@ -74,7 +65,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	admission := newAdmission(t, 2, log)
-	admission.ReportCapabilities(func() []string { return []string{"secrets"} })
 	registerController(t, pool)
 
 	member := func(key, tree string, at phase.Phase, status string) record.Issue {
@@ -102,21 +92,18 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	seedMirror(t, pool, blocker, "in_progress")
 
 	tick(t, pool, admission, "tick-held")
+	assertControllerNotices(t, pool, nil)
 
-	notice, _ := tickNoticeOf(t, pool, testProject)
-	notice.Slots = nil
-	want := record.ControllerNotice{
-		Kind:             record.TickNotice,
-		OpenCapabilities: []string{"secrets"},
-		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
-		Held: []record.HeldIssue{
-			{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
-			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
-			{Issue: triagedMember, Reason: record.HeldUnclassified},
-		},
+	reading := tickReadingOf(t, pool, admission)
+	wantBlocked := []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}}
+	wantHeld := []record.HeldIssue{
+		{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
+		{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
+		{Issue: triagedMember, Reason: record.HeldUnclassified},
 	}
-	if !reflect.DeepEqual(notice, want) {
-		t.Fatalf("the tick notice = %#v, want %#v: one held row for each issue nothing starts, beside the open capabilities and the blocked rows", notice, want)
+	if !reflect.DeepEqual(reading.blocked, wantBlocked) || !reflect.DeepEqual(reading.held, wantHeld) {
+		t.Fatalf("the tick read the blocked rows %#v and the held rows %#v, want %#v and %#v: one held row for each issue nothing starts",
+			reading.blocked, reading.held, wantBlocked, wantHeld)
 	}
 
 	var held map[string]record.HeldReason
@@ -133,7 +120,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 			held[row.Issue] = row.Reason
 		}
 	})
-	for _, row := range notice.Held {
+	for _, row := range reading.held {
 		if got := held[row.Issue]; got != row.Reason {
 			t.Fatalf("the state holds %s for %q and the tick for %q: one issue reads one word wherever it is read", row.Issue, got, row.Reason)
 		}
@@ -144,14 +131,9 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	seedSlottedForProject(t, pool, otherProject, otherRoot, "A")
 
 	tick(t, pool, other, "tick-other")
+	assertControllerNotices(t, pool, nil)
 
-	otherNotice, otherPayload := tickNoticeOf(t, pool, otherProject)
-	if len(otherNotice.Held) != 0 || len(otherNotice.Blocked) != 0 {
-		t.Fatalf("the tick of a project holding nothing = %#v, want neither held nor blocked rows", otherNotice)
-	}
-	for _, field := range []string{`"held"`, `"blocked"`} {
-		if strings.Contains(otherPayload, field) {
-			t.Fatalf("the tick of a project holding nothing carries %s: %s", field, otherPayload)
-		}
+	if otherReading := tickReadingOf(t, pool, other); len(otherReading.held) != 0 || len(otherReading.blocked) != 0 {
+		t.Fatalf("the tick of a project holding nothing read the held rows %#v and the blocked rows %#v, want none", otherReading.held, otherReading.blocked)
 	}
 }

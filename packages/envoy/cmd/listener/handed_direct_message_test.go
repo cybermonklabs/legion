@@ -116,12 +116,7 @@ func (r handedRoute) handOver(t *testing.T, previous, successor string, message 
 
 func personsMessage(t *testing.T, target, thread, topic string) contracts.Envelope {
 	t.Helper()
-	payload := message("", "Look at the build.", "session:"+target)
-	if thread != "" {
-		payload.ThreadTarget = "session:" + thread
-	}
-	return formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, target, apiEvent("", "message.created", payload),
-		map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""), topic))
+	return formsEnvelope(t, withTopic(t, personsSend(t, target, target, "", "Look at the build.", thread, id.New()+":steer"), topic))
 }
 
 func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.T) {
