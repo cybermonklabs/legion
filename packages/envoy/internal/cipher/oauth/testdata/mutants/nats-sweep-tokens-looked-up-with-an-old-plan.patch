@@ -1,0 +1,15 @@
+# nats-sweep-tokens-looked-up-with-an-old-plan: the lookup of many tokens reads the whole table for each of them by a plan that was kept while the table was small.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAReadByKeyFindsItsRowAfterTheTableFilled/0
+# must fail: TestAReadByKeyFindsItsRowAfterTheTableFilled/1
+# must fail: TestAReadByKeyFindsItsRowAfterTheTableFilled/300
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -744,7 +744,6 @@
+ 		return read, nil
+ 	}
+ 	var both pgx.Batch
+-	both.Queue(findByKeys)
+ 	both.Queue(`select t.position, state.request, state.active
+ 		from unnest($1::text[]) with ordinality as t(signature, position)
+ 		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures).Query(func(rows pgx.Rows) error {
