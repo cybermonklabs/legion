@@ -57,6 +57,9 @@ func prepareReplicas(t *testing.T, target *store.Store, multiple int, tables ...
 	if err := mp.maps(ctx, order); err != nil {
 		t.Fatalf("map the replicas' keys: %v", err)
 	}
+	if err := mp.reserveNumbers(ctx, order); err != nil {
+		t.Fatalf("span the replicas' numbers: %v", err)
+	}
 	if err := mp.writeTexts(ctx, newLogger("copy"), copyOptions{}, order); err != nil {
 		t.Fatalf("write the replicas' texts: %v", err)
 	}

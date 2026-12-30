@@ -125,14 +125,13 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 			return err
 		}
 		if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+build.name, "", 0, func(tx pgx.Tx) error {
-			var memory, workers string
-			if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true)`,
-				fmt.Sprintf("%dGB", build.set.memoryGiB), strconv.Itoa(build.set.workers)).Scan(&memory, &workers); err != nil {
-				return fmt.Errorf("set the session's memory and workers: %w", err)
+			memory, workers, err := build.set.useLimits(ctx, tx)
+			if err != nil {
+				return err
 			}
 			logger.Printf("building the index %s of %s from %s with maintenance_work_mem %s and max_parallel_maintenance_workers %s; %d index builds left after it",
 				build.name, build.set.table, began.UTC().Format(time.RFC3339), memory, workers, len(builds)-i-1)
-			_, err := tx.Exec(ctx, build.definition)
+			_, err = tx.Exec(ctx, build.definition)
 			return err
 		}); err != nil {
 			return fmt.Errorf("build the index %s of %s: %w", build.name, build.set.table, err)
@@ -141,6 +140,50 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 		logger.Printf("built the index %s of %s in %s, from %s", build.name, build.set.table, took[i].Round(time.Millisecond), began.UTC().Format(time.RFC3339))
 		if err := mp.stopper.step(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (s copyIndexSet) useLimits(ctx context.Context, tx pgx.Tx) (memory, workers string, err error) {
+	if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true)`,
+		fmt.Sprintf("%dGB", s.memoryGiB), strconv.Itoa(s.workers)).Scan(&memory, &workers); err != nil {
+		return "", "", fmt.Errorf("set the session's memory and workers: %w", err)
+	}
+	return memory, workers, nil
+}
+
+func (mp *copyMultiplier) rebuildNumberKeys(ctx context.Context, logger *log.Logger, limits copyIndexSet) error {
+	if mp.rec.Multiple < 2 {
+		return nil
+	}
+	rows, err := mp.db.Pool.Query(ctx, `select i.relname::text
+		from loadtest_copy.number_spans n
+		join pg_attribute a on a.attrelid = ('public.' || quote_ident(n.table_name))::regclass and a.attname = n.column_name
+		join pg_index x on x.indrelid = a.attrelid and x.indisunique and x.indnkeyatts = 1 and x.indkey[0] = a.attnum
+		join pg_class i on i.oid = x.indexrelid
+		order by pg_relation_size(i.oid) desc, i.relname`)
+	if err != nil {
+		return fmt.Errorf("read the keys that hold a row's number: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the keys that hold a row's number: %w", err)
+	}
+	for _, key := range keys {
+		began := time.Now()
+		rebuilt, err := mp.runStep(ctx, copyStepBuildIndex+" "+key, "", 0, func(tx pgx.Tx) error {
+			if _, _, err := limits.useLimits(ctx, tx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `reindex index public.`+quoteIdent(key))
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("rebuild the key %s: %w", key, err)
+		}
+		if rebuilt {
+			logger.Printf("rebuilt the key %s in %s", key, time.Since(began).Round(time.Millisecond))
 		}
 	}
 	return nil
