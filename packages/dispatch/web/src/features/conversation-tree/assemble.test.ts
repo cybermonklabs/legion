@@ -678,3 +678,38 @@ test("the map and a row's first line read a link to another row of the tree as t
     firstLineIn(tree, "See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.")
   ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
 });
+
+test("times that differ below a millisecond keep their order: a post made just before the answer stands above it", () => {
+  const ask = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }), {
+    at: "2026-12-20T11:00:00.123789Z",
+  });
+  const post = (id: string, made_at: string) =>
+    treeNode({ author: [READER], id, kind: "comment", made_at, text: "A note." }, ask);
+  const tree = assembleTree([
+    ask,
+    post(IDS.reply1, "2026-12-20T11:00:00.123456Z"),
+    post(IDS.reply2, "2026-12-20T11:00:00.1238Z"),
+  ]);
+  expect(tree.rows.get(Q1)?.children).toEqual([rowIdOf("comment", IDS.reply1), ANSWER]);
+  expect(tree.rows.get(ANSWER)?.children).toEqual([rowIdOf("comment", IDS.reply2)]);
+});
+
+test("you are here reads times below a millisecond, whatever number of digits each has", () => {
+  const post = (id: string, made_at: string, author = AGENT) =>
+    treeNode({ author: [author], id, kind: "comment", made_at, text: "A note." });
+  const ask = (id: string, made_at: string) =>
+    treeNode({ id, kind: "ask", made_at, text: "A question?" });
+  const later = "2026-12-20T11:00:00.123789Z";
+  const earlier = "2026-12-20T11:00:00.123Z";
+  const newest = assembleTree([post(IDS.reply1, later), post(IDS.reply2, earlier)]);
+  expect(hereOf(newest, READER.id, true)).toBe(rowIdOf("comment", IDS.reply1));
+  const waiting = assembleTree([ask(IDS.q1, later), ask(IDS.q2, earlier)]);
+  expect(hereOf(waiting, READER.id, true)).toBe(Q1);
+  const mine = assembleTree([
+    post(IDS.reply1, later, READER),
+    treeNode({ id: IDS.q1, kind: "ask", text: "Under the later." }, post(IDS.reply1, later)),
+    post(IDS.reply2, earlier, READER),
+    treeNode({ id: IDS.q2, kind: "ask", text: "Under the earlier." }, post(IDS.reply2, earlier)),
+  ]);
+  expect(hereOf(mine, READER.id, true)).toBe(Q1);
+});

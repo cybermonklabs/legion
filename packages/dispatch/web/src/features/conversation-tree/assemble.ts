@@ -1,4 +1,5 @@
 import type { Actor, DisplayTree } from "../../api/types";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import {
   type ConversationNode,
   type NodeResolution,
@@ -133,10 +134,9 @@ function finish(draft: Draft, depth: number): TreeRow {
 }
 
 function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
-  const made = draft.node.made_at === null ? Number.NaN : Date.parse(draft.node.made_at);
-  const answered = Date.parse(answeredAt);
-  if (Number.isNaN(made) || Number.isNaN(answered)) return draft.kind !== "post";
-  return made >= answered;
+  const made = draft.node.made_at;
+  if (made === null || !isTimestamp(made) || !isTimestamp(answeredAt)) return draft.kind !== "post";
+  return compareTimestamps(made, answeredAt) >= 0;
 }
 
 export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree {
@@ -378,25 +378,32 @@ export function wroteBy(row: TreeRow, reader: string | undefined): boolean {
   return reader !== undefined && row.by?.kind === "user" && row.by.id === reader;
 }
 
+/** Whether a row made at this time is as new as the other or newer; a row with no time is older
+ *  than each row that has one. */
+function asNewAs(at: string | null, other: string | null): boolean {
+  if (other === null) return true;
+  return at !== null && compareTimestamps(at, other) >= 0;
+}
+
 export function hereOf(
   tree: AssembledTree,
   reader: string | undefined,
   maySettle: boolean
 ): string | undefined {
   let last = -1;
-  let lastAt = "";
+  let lastAt: string | null = null;
   let newest: string | undefined;
-  let newestAt = "";
-  const waiting: { readonly id: string; readonly index: number; readonly at: string }[] = [];
+  let newestAt: string | null = null;
+  const waiting: { readonly id: string; readonly index: number; readonly at: string | null }[] = [];
   tree.order.forEach((id, index) => {
     const row = tree.rows.get(id);
     if (row === undefined) return;
-    const at = row.at ?? "";
-    if (wroteBy(row, reader) && at >= lastAt) {
+    const at = row.at !== null && isTimestamp(row.at) ? row.at : null;
+    if (wroteBy(row, reader) && asNewAs(at, lastAt)) {
       last = index;
       lastAt = at;
     }
-    if (at >= newestAt) {
+    if (asNewAs(at, newestAt)) {
       newest = id;
       newestAt = at;
     }
@@ -411,7 +418,7 @@ export function hereOf(
     if (near !== undefined) return near.id;
   }
   const latest = waiting.reduce<(typeof waiting)[number] | undefined>(
-    (best, each) => (best === undefined || each.at >= best.at ? each : best),
+    (best, each) => (best === undefined || asNewAs(each.at, best.at) ? each : best),
     undefined
   );
   return latest?.id ?? newest;
