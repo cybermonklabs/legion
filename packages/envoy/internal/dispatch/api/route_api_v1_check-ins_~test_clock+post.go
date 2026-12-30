@@ -1,0 +1,23 @@
+//go:build testhooks
+
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRoute(core.RouteDecl{
+	Method:      http.MethodPost,
+	Pattern:     "/api/v1/check-ins/_test/clock",
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightDeploymentForAPI,
+	Description: "Test hook: set Dispatch's check-in clock to the server's clock plus offset_seconds, so a due time comes without a wait.",
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).setCheckInClock(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeDeploymentForAPI,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.TestHookOK{}},
+})

@@ -12,6 +12,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
+// tourRecipientCaller is a broker credential that proves the session apitest.TourRecipient, which
+// the tour's check-ins name.
+func tourRecipientCaller(t *testing.T, tour *RouteTour, name string) TourCaller {
+	t.Helper()
+	caller := NewBrokerCaller(t)
+	token := "check-in-tour-" + name + "-" + uuid.NewString()
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session = apitest.TourRecipient
+	tour.BrokerSays(token, answer)
+	return TourCaller{Token: token, Broker: caller}
+}
+
+// TourDueCheckInOf is the id of a check-in that names session on a new thread of a new issue, due a
+// day ago by the tour's check-in clock. It is written as a row, since a check-in turned on through
+// the route must name a session Dispatch knows.
+func TourDueCheckInOf(t *testing.T, tour *RouteTour, session string) string {
+	t.Helper()
+	issue := tour.Issue(t)
+	comment := tour.Comment(t, issue)
+	var id string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `insert into check_ins
+		(issue_key, thread_id, owner_login, session_id, state, anchor_at, created_at, updated_at)
+		values ($1, $2, 'alice', $3, 'active', now() - interval '1 day', now(), now()) returning id::text`,
+		issue.Key, comment, session).Scan(&id); err != nil {
+		t.Fatalf("write a due check-in of %s for %s: %v", comment, session, err)
+	}
+	return id
+}
+
+// tourDueCheckIn is the id of a check-in whose next due time has passed by the tour's check-in
+// clock.
+func tourDueCheckIn(t *testing.T, tour *RouteTour) string {
+	t.Helper()
+	_, comment := tourCheckedIn(t, tour)
+	var id string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `update check_ins set anchor_at = anchor_at - interval '1 day'
+		where thread_id = $1 and state <> 'removed' returning id::text`, comment).Scan(&id); err != nil {
+		t.Fatalf("bring the check-in of comment %s due: %v", comment, err)
+	}
+	return id
+}
+
 func init() { addTourSteps("check-ins", checkInsTourSteps) }
 
 // tourKnownRecipient makes apitest.TourRecipient a session Dispatch knows, which a check-in must
@@ -93,6 +135,20 @@ func checkInsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/check-ins", Status: http.StatusOK,
 			Setup: on("key", checkedInIssue, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tourCheckedIn(t, tour)
+				return TourRequest{Path: map[string]string{"session_id": apitest.TourRecipient}, As: tourRecipientCaller(t, tour, "list")}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/check-ins/{id}/reminders", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tourDueCheckIn(t, tour)}, As: tourRecipientCaller(t, tour, "record")}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.CheckInNotFound}},
 		},
 	}
 }

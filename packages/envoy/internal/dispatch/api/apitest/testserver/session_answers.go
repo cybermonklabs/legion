@@ -44,13 +44,19 @@ func NewAnswersFixtureThrough(t *testing.T, publisher outbox.Publisher) *Answers
 
 func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
 	t.Helper()
+	return NewAnswersFixtureServing(t, TestServerOptions{Clock: c, OutboxPublisher: publisher}, intercepts...)
+}
+
+// NewAnswersFixtureServing is NewAnswersFixtureWith on a server of serving, to which it adds the
+// stand-in listener and the relay.
+func NewAnswersFixtureServing(t *testing.T, serving TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
+	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, `[
 		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+apitest.AnswersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		EnvoyURL: listener.URL, Clock: c, OutboxPublisher: publisher, Relay: true,
-	})
+	serving.EnvoyURL, serving.Relay = listener.URL, true
+	handler, database, deps, served := NewRegisteredTestServer(t, serving)
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
 	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, title: title}

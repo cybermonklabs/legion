@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "due_at": {
+      "description": "The due time the reminder answers: one interval after the start of the interval it ends.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "description": "Dispatch's check-in clock at the record; the next interval starts here.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "text": {
+      "description": "The issue's prompt at the record.",
+      "type": "string"
+    },
+    "thread_id": {
+      "type": "string"
+    },
+    "thread_url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "due_at",
+    "recorded_at",
+    "text",
+    "thread_url",
+    "issue_key",
+    "thread_id"
+  ],
+  "type": "object"
+}

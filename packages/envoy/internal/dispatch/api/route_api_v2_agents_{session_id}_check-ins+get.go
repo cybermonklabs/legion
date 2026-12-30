@@ -1,0 +1,30 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI, Read: core.ReadNoHistory,
+		Description: "The check-ins that name the session the path names and are not removed, the oldest first: each one's " +
+			"issue_key, thread_id and thread_url (dispatch://<issue_key>/comment/<thread_id>), state (active or paused), " +
+			"issue_open, interval_hours, the issue's prompt and next_due_at, which is null while the check-in is paused or " +
+			"its issue is closed. now is Dispatch's check-in clock at the read: the session's plugin waits next_due_at - now " +
+			"and then records the reminder with POST /api/v2/check-ins/{id}/reminders. A session reads its own check-ins of " +
+			"every project. Under a bearer credential, for the session itself alone: a credential that proves another " +
+			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session " +
+			"the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential proves the " +
+			"session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. A session_id that is no session id " +
+			"is 400 INVALID_SESSION_ID.",
+		Handler:  (&server{Server: s}).listSessionCheckIns,
+		Resource: "check-ins", Kind: core.KindReportForAPI,
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: sessionCheckInsView{}},
+		NoCommand: "program-only:check-ins",
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, sessionIDMalformedRefusal, checkInsOfAnotherSession, core.ActingSessionMismatchRefusal},
+	}
+})

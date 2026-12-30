@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -88,6 +89,7 @@ type claimApplied struct {
 	issue               model.Issue
 	legionManagedStatus *bool
 	event               model.Event
+	checkInEvents       []model.Event
 }
 
 const claimWalkTimeout = 500 * time.Millisecond
@@ -172,7 +174,11 @@ func (s *server) claimWrite(
 		}); err != nil {
 			return claimApplied{}, err
 		}
-		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
+		moved, err := s.moveCheckInsOnTakeover(ctx, tx, key, actor, change)
+		if err != nil {
+			return claimApplied{}, err
+		}
+		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended, checkInEvents: moved}
 	}
 	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
 		return claimApplied{}, err
@@ -181,6 +187,24 @@ func (s *server) claimWrite(
 		return claimApplied{}, err
 	}
 	return applied, nil
+}
+
+// moveCheckInsOnTakeover moves the issue's check-ins from the session that held the claim to the
+// session that takes it over, so the prompt reaches the agent that does the work now. A claim that
+// a person holds, or that passes to a person, names no session to move from or to.
+func (s *server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key string, actor model.Actor, change claimChange) ([]model.Event, error) {
+	if change.reason != "takeover" && change.reason != "forced" || change.holder == nil {
+		return nil, nil
+	}
+	previous, next := issueClaimSession(change.previous), issueClaimSession(&model.IssueClaim{Actor: *change.holder})
+	if previous == "" || next == "" || previous == next {
+		return nil, nil
+	}
+	changes, err := checkins.Reassign(ctx, tx, key, previous, next, s.CheckInClock().Now())
+	if err != nil {
+		return nil, err
+	}
+	return s.appendCheckInChanges(ctx, tx, actor, key, changes...)
 }
 
 var errClaimContended = errors.New("the issue's claim changed under every attempt")
@@ -213,7 +237,7 @@ func (s *server) claimCycle(
 		return
 	}
 	if applied.event.ID != 0 {
-		s.Publish(r.Context(), applied.event)
+		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
 	}
 	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
 	core.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})

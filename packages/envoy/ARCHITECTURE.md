@@ -982,6 +982,15 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; the fields it takes are listed in `packages/contracts/scripts/gen-go-daemon-state.ts`, and observations retain their own conversions.
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
+- A check-in (`internal/dispatch/checkins`) gives the issue's prompt to one agent session in one comment thread, on the issue's schedule, after a person turns it on for that thread; nothing turns one on by itself.
+  The session's plugin reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each reminder (`POST /api/v2/check-ins/{id}/reminders`), and the record starts the next interval.
+  The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
+  A reminder writes no comment and no `user_threads` row: the owner's thread stays read until the agent posts, and `check_in.reminded` reaches no subscriber.
+  A takeover of the issue's claim from one session to another moves its check-ins to the new session (`checkins.Reassign`), and a reopen starts a new interval for each active one (`checkins.RestartOnReopen`).
+  Two clocks judge a check-in.
+  The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).
+  The database's clock orders a reminder against the posts of the thread: a reminder's `inserted_at` and a comment's `created_at` both come from `clock_timestamp()`, so a silence never depends on the check-in clock.
+
 ### The NATS account layout
 
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.

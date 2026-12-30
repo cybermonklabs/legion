@@ -126,3 +126,48 @@ func LoadForUpdate(ctx context.Context, tx pgx.Tx, id string) (Row, error) {
 	}
 	return r, nil
 }
+
+// Reassign moves each check-in of issueKey that names the session previous and is not removed to
+// the session next, at a takeover of the issue's claim. It keeps each anchor, so the next due time
+// stays, and the silence of previous ends because a mark counts only the current session's
+// reminders. It answers one claim_takeover change for each check-in it moved.
+func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
+	changes, err := changedRows(ctx, tx, `with moved as (
+			update public.check_ins set session_id = $3, updated_at = $4
+			where issue_key = $1 and session_id = $2 and state <> 'removed'
+			returning id, thread_id, session_id, state)
+		select id::text, thread_id::text, session_id, state from moved order by id`,
+		model.CheckInChangeClaimTakeover, previous, issueKey, previous, next, now)
+	if err != nil {
+		return nil, fmt.Errorf("move the check-ins of %s from %s to %s: %w", issueKey, previous, next, err)
+	}
+	return changes, nil
+}
+
+// RestartOnReopen starts a new interval at now for each active check-in of issueKey, as its issue
+// opens again, so the time the issue was closed brings no reminder due at once. It answers one
+// reopened change for each.
+func RestartOnReopen(ctx context.Context, tx pgx.Tx, issueKey string, now time.Time) ([]model.CheckInChangedPayload, error) {
+	changes, err := changedRows(ctx, tx, `with restarted as (
+			update public.check_ins set anchor_at = $2, updated_at = $2
+			where issue_key = $1 and state = 'active'
+			returning id, thread_id, session_id, state)
+		select id::text, thread_id::text, session_id, state from restarted order by id`,
+		model.CheckInChangeReopened, "", issueKey, now)
+	if err != nil {
+		return nil, fmt.Errorf("restart the check-ins of %s at its reopen: %w", issueKey, err)
+	}
+	return changes, nil
+}
+
+func changedRows(ctx context.Context, tx pgx.Tx, statement, change, previous string, args ...any) ([]model.CheckInChangedPayload, error) {
+	rows, err := tx.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CheckInChangedPayload, error) {
+		payload := model.CheckInChangedPayload{PreviousSessionID: previous, Change: change}
+		err := row.Scan(&payload.CheckInID, &payload.ThreadID, &payload.SessionID, &payload.State)
+		return payload, err
+	})
+}

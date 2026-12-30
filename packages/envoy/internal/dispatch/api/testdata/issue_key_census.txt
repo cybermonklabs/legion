@@ -2040,6 +2040,7 @@ path attestations/{generation} none
 path attestations/{place} none
 path attestations/{task} none
 path blocks/{block_id} none
+path check-ins/{id} none
 path comments/{id} none
 path compaction-pauses/{point} none
 path credential-grants/{id} none

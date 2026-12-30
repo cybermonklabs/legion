@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1392,6 +1393,24 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
+		if reopening {
+			// A reopen starts a new interval for each active check-in of the issue and of each
+			// ancestor it opens, so the time they were closed brings no reminder due at once.
+			now := s.CheckInClock().Now()
+			for _, opened := range append([]string{key}, above.keys()...) {
+				restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				for _, change := range restarted {
+					event, err := s.QueueEvent(ledger, IssueOwner(opened).Event(model.CheckInChanged, actor, change))
+					if err != nil {
+						return IssueWriteResult{}, err
+					}
+					appended = append(appended, event)
+				}
+			}
+		}
 		for _, notice := range eligibility {
 			event, err := s.QueueEvent(ledger, notice)
 			if err != nil {

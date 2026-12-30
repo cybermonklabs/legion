@@ -74,6 +74,10 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	apitest.SeedExec(t, rig.Database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		apitest.SightHiddenSession, apitest.SightHidden)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	// A check-in read of HIDDEN's issue or comment then answers something an empty project does not.
+	apitest.SeedExec(t, rig.Database, "turn a check-in on for HIDDEN's comment", `insert into check_ins
+		(issue_key, thread_id, owner_login, session_id, state, anchor_at, created_at, updated_at)
+		values ($1, $2, 'alice', $3, 'active', now(), now(), now())`, fixture.Hidden.Issue, fixture.Hidden.Comment, apitest.SightHiddenSession)
 	if seed != nil {
 		seed(fixture)
 	}

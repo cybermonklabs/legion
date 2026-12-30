@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -29,6 +31,13 @@ var (
 	checkInNotOwnerRefusal   = apicode.Refusal{Condition: apicode.CheckInOfAnotherPerson, Code: apicode.CheckInNotOwner}
 	checkInExistsRefusal     = apicode.Refusal{Condition: apicode.CheckInAlreadyOnTheThread, Code: apicode.CheckInExists}
 	checkInMissingRefusal    = apicode.Refusal{Condition: apicode.CheckInMissing, Code: apicode.CheckInNotFound}
+
+	checkInIDUnknownRefusal    = apicode.Refusal{Condition: apicode.CheckInIDUnknown, Code: apicode.CheckInNotFound}
+	checkInOtherSessionRefusal = apicode.Refusal{Condition: apicode.CheckInOfAnotherSession, Code: apicode.CheckInOtherSession}
+	checkInRemovedRefusal      = apicode.Refusal{Condition: apicode.CheckInRemovedNow, Code: apicode.CheckInRemoved}
+	checkInPausedRefusal       = apicode.Refusal{Condition: apicode.CheckInPausedNow, Code: apicode.CheckInPaused}
+	checkInNotDueRefusal       = apicode.Refusal{Condition: apicode.CheckInEarly, Code: apicode.CheckInNotDue}
+	checkInsOfAnotherSession   = apicode.Refusal{Condition: apicode.CheckInsNotTheSession, Code: apicode.SessionScope}
 )
 
 // maxCheckInReminders bounds the reminders a thread's check-in read answers.
@@ -64,6 +73,8 @@ type checkInView struct {
 	NextDueAt     *time.Time    `json:"next_due_at" description:"Null while the check-in is paused or removed, or its issue is closed."`
 	Now           time.Time     `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
 	Mark          checkins.Mark `json:"mark"`
+
+	issueOpen bool
 }
 
 type checkInReminderView struct {
@@ -79,6 +90,54 @@ type threadCheckInView struct {
 	CheckIn   *checkInView          `json:"check_in"`
 	Settings  *checkInSettingsView  `json:"settings"`
 	Reminders []checkInReminderView `json:"reminders" nullable:"false"`
+}
+
+// sessionCheckInView is a check-in as its agent session reads it to know when its next reminder
+// is due.
+type sessionCheckInView struct {
+	ID            string     `json:"id"`
+	IssueKey      string     `json:"issue_key"`
+	ThreadID      string     `json:"thread_id" description:"The first comment of the thread."`
+	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the session answers in."`
+	State         string     `json:"state" enum:"active,paused"`
+	IssueOpen     bool       `json:"issue_open"`
+	IntervalHours int        `json:"interval_hours"`
+	Prompt        string     `json:"prompt"`
+	NextDueAt     *time.Time `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
+}
+
+type sessionCheckInsView struct {
+	Now      time.Time            `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
+	CheckIns []sessionCheckInView `json:"check_ins" nullable:"false"`
+}
+
+type checkInReminderRecord struct {
+	ID         string    `json:"id"`
+	DueAt      time.Time `json:"due_at" description:"The due time the reminder answers: one interval after the start of the interval it ends."`
+	RecordedAt time.Time `json:"recorded_at" description:"Dispatch's check-in clock at the record; the next interval starts here."`
+	Text       string    `json:"text" description:"The issue's prompt at the record."`
+	ThreadURL  string    `json:"thread_url"`
+	IssueKey   string    `json:"issue_key"`
+	ThreadID   string    `json:"thread_id"`
+}
+
+type recordedCheckInReminder struct {
+	Reminder  checkInReminderRecord `json:"reminder"`
+	NextDueAt time.Time             `json:"next_due_at"`
+	Now       time.Time             `json:"now" description:"Dispatch's check-in clock at the record."`
+}
+
+// checkInNotDueBody is the refusal of an early reminder. due_at and now are members of the body
+// itself, so the plugin waits due_at - now without reading the message.
+type checkInNotDueBody struct {
+	Code  string    `json:"code"`
+	Error string    `json:"error"`
+	DueAt time.Time `json:"due_at"`
+	Now   time.Time `json:"now"`
+}
+
+func checkInThreadURL(issueKey, thread string) string {
+	return "dispatch://" + issueKey + "/comment/" + thread
 }
 
 type issueCheckInsView struct {
@@ -595,7 +654,7 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 		view := checkInView{
 			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: row.SessionID,
 			SessionTitle: titles[row.SessionID], State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt, Now: now,
-			Mark: checkins.MarkOf(row.State, row.IssueOpen, next, one.silent, now),
+			Mark: checkins.MarkOf(row.State, row.IssueOpen, next, one.silent, now), issueOpen: row.IssueOpen,
 		}
 		if row.State == model.CheckInStateActive && row.IssueOpen {
 			view.NextDueAt = &next
@@ -635,4 +694,134 @@ func checkInReminders(ctx context.Context, q core.Queryer, thread string) ([]che
 		reminders[index].SessionTitle = titles[reminders[index].SessionID]
 	}
 	return reminders, nil
+}
+
+func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	session, err := s.BearerSessionActor(r, caller, &model.Actor{Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id"))})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	// A session reads its own check-ins of every project: the prompt reaches it whatever its
+	// credential can see.
+	views, err := s.checkInViews(r.Context(), pool, `ci.session_id = $1 and ci.state <> 'removed'`, session.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: make([]sessionCheckInView, 0, len(views))}
+	for _, view := range views {
+		answer.CheckIns = append(answer.CheckIns, sessionCheckInView{
+			ID: view.ID, IssueKey: view.IssueKey, ThreadID: view.ThreadID, ThreadURL: checkInThreadURL(view.IssueKey, view.ThreadID),
+			State: view.State, IssueOpen: view.issueOpen, IntervalHours: view.IntervalHours, Prompt: view.Prompt, NextDueAt: view.NextDueAt,
+		})
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	session, err := s.BearerSessionActor(r, caller, core.V2Body[core.ActorInput](r).Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	tx, row, err := s.checkInReminderTx(ctx, id, session)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	// The clock is read under the row's lock, so a second record at one due time sees the first's
+	// anchor and is early.
+	now := s.CheckInClock().Now()
+	due := checkins.NextDue(row.AnchorAt, row.IntervalHours)
+	switch {
+	case row.SessionID != session.ID:
+		err = core.Errorf(apicode.CheckInOtherSession, "check-in %s names session %s, and only it records its reminders", row.ID, row.SessionID)
+	case row.State == model.CheckInStateRemoved:
+		err = core.Errorf(apicode.CheckInRemoved, "check-in %s is removed", row.ID)
+	case !row.IssueOpen:
+		err = core.ErrIssueClosed
+	case row.State == model.CheckInStatePaused:
+		err = core.Errorf(apicode.CheckInPaused, "check-in %s is paused", row.ID)
+	case now.Before(due):
+		message := fmt.Sprintf("check-in %s is due at %s, and Dispatch's check-in clock reads %s", row.ID, due.Format(time.RFC3339), now.Format(time.RFC3339))
+		core.WriteBody(w, r, apicode.CheckInNotDue, 0, func(name string) any {
+			return checkInNotDueBody{Code: name, Error: message, DueAt: due, Now: now}
+		})
+		return
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reminder := checkInReminderRecord{
+		DueAt: due, RecordedAt: now, Text: row.Prompt, ThreadURL: checkInThreadURL(row.IssueKey, row.ThreadID), IssueKey: row.IssueKey, ThreadID: row.ThreadID,
+	}
+	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(row.IssueKey).Event(model.CheckInReminded, session, model.CheckInRemindedPayload{
+		CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, DueAt: due, RecordedAt: now, Text: row.Prompt,
+	}))
+	if err == nil {
+		err = tx.QueryRow(ctx, `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, text, event_id)
+			values ($1, $2, $3, $4, $5, $6) returning id::text`, row.ID, row.SessionID, due, now, row.Prompt, event.ID).Scan(&reminder.ID)
+	}
+	if err == nil {
+		_, err = tx.Exec(ctx, `update check_ins set anchor_at = $2, updated_at = $2 where id = $1`, row.ID, now)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("record a reminder of check-in %s: %w", row.ID, err))
+		return
+	}
+	s.Publish(ctx, event)
+	core.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
+}
+
+// checkInReminderTx opens the record of a reminder of check-in id under its issue's lock, with the
+// check-in's row locked too.
+func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor) (pgx.Tx, checkins.Row, error) {
+	missing := core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, checkins.Row{}, missing
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, checkins.Row{}, err
+	}
+	var issueKey string
+	err = pool.QueryRow(ctx, `select issue_key from check_ins where id = $1`, id).Scan(&issueKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, checkins.Row{}, missing
+	}
+	if err != nil {
+		return nil, checkins.Row{}, fmt.Errorf("read the issue of check-in %s: %w", id, err)
+	}
+	var row checkins.Row
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", session, nil)); err != nil {
+			return err
+		}
+		row, err = checkins.LoadForUpdate(ctx, tx, id)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = missing
+	}
+	return tx, row, err
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -182,8 +183,8 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
 		// A check-in read answers the check-in clock's now, so two reads of one check-in agree only on a
-		// clock that stands still.
-		CheckInClock: clocktest.New(time.Now()),
+		// clock that stands still. The offset is the test hook's, which the caller table calls.
+		CheckInClock: checkins.NewOffsetClock(clocktest.New(time.Now())),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
