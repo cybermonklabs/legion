@@ -41,7 +41,8 @@ for name in "$@"; do
   started=$SECONDS
   "$bazel" test --config=ci --nocache_test_results --test_output=all \
     "--build_metadata=COMMIT_SHA=$commit" --test_arg=-test.v "--test_arg=-test.run=^($name)\$" "$target" 2>&1 | tee "$work/test.log"
-  if ! jq -Rse --arg line "--- PASS: $name (" 'any(split("\n")[]; startswith($line))' "$work/test.log" >/dev/null; then
+  # rules_go runs the binary with -test.v=test2json, which puts U+0016 before each result line.
+  if ! jq -Rse --arg line "--- PASS: $name (" 'any(split("\n")[]; ltrimstr("\u0016") | startswith($line))' "$work/test.log" >/dev/null; then
     printf 'Bazel reported no pass for %s on %s.\n' "$name" "$target" >&2
     exit 1
   fi
