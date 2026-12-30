@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -63,16 +64,16 @@ func selectionDoc(t *testing.T, tx pgx.Tx, slug, role string, primary bool) sele
 func selectionIndex(t *testing.T, tx pgx.Tx, doc selectionDocument, blocks ...selectionBlock) {
 	t.Helper()
 	var markdown strings.Builder
-	indexed := make([]model.ArtifactBlock, len(blocks))
+	indexed := make([]pmdoc.BlockOffset, len(blocks))
 	for i, block := range blocks {
 		from := markdown.Len()
 		markdown.WriteString(block.text)
-		indexed[i] = model.ArtifactBlock{ID: block.id, Type: block.kind, From: from, To: markdown.Len()}
+		indexed[i] = pmdoc.BlockOffset{ID: block.id, Type: block.kind, From: from, To: markdown.Len()}
 	}
 	selectionIndexDocument(t, tx, doc, markdown.String(), indexed)
 }
 
-func selectionIndexDocument(t *testing.T, tx pgx.Tx, doc selectionDocument, markdown string, indexed []model.ArtifactBlock) {
+func selectionIndexDocument(t *testing.T, tx pgx.Tx, doc selectionDocument, markdown string, indexed []pmdoc.BlockOffset) {
 	t.Helper()
 	var at time.Time
 	if err := tx.QueryRow(t.Context(), `insert into artifact_versions (artifact_id,number,markdown,authors)
@@ -243,15 +244,15 @@ func TestStoreSourceCheckParentMustBeReachable(t *testing.T) {
 			tx, source := selectionFixture(t, database)
 			spec := selectionDoc(t, tx, "spec", "", true)
 			const markdown = "Outer container.\nInner container.\nRequirement.\n"
-			blocks := []model.ArtifactBlock{
+			blocks := []pmdoc.BlockOffset{
 				{ID: "outer", Type: fixture.outer, From: 0, To: len(markdown)},
 			}
 			if fixture.inner != "" {
-				blocks = append(blocks, model.ArtifactBlock{
+				blocks = append(blocks, pmdoc.BlockOffset{
 					ID: "inner", Type: fixture.inner, From: len("Outer container.\n"), To: len(markdown),
 				})
 			}
-			blocks = append(blocks, model.ArtifactBlock{
+			blocks = append(blocks, pmdoc.BlockOffset{
 				ID: "need", Type: "requirement", From: len("Outer container.\nInner container.\n"), To: len(markdown),
 			})
 			selectionIndexDocument(t, tx, spec, markdown, blocks)
@@ -559,7 +560,7 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 		tx, source := selectionFixture(t, database)
 		doc := selectionDoc(t, tx, "notes-md", "", false)
 		const markdown = "Outer owner.\nInner owner.\n"
-		selectionIndexDocument(t, tx, doc, markdown, []model.ArtifactBlock{
+		selectionIndexDocument(t, tx, doc, markdown, []pmdoc.BlockOffset{
 			{ID: "outer", Type: "blockquote", From: 0, To: len(markdown)},
 			{ID: "owner", Type: "callout", From: len("Outer owner.\n"), To: len(markdown)},
 		})
@@ -636,7 +637,7 @@ func TestStoreSourceRelationalOwnerPrivacy(t *testing.T) {
 			owner := Position{Kind: "artifact", ID: doc.ref}
 			if fixture.block {
 				const markdown = "Outer owner.\nInner owner.\n"
-				selectionIndexDocument(t, tx, doc, markdown, []model.ArtifactBlock{
+				selectionIndexDocument(t, tx, doc, markdown, []pmdoc.BlockOffset{
 					{ID: "outer", Type: "callout", From: 0, To: len(markdown)},
 					{ID: "owner", Type: "callout", From: len("Outer owner.\n"), To: len(markdown)},
 				})
