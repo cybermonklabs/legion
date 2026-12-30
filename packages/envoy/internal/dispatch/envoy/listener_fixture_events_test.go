@@ -210,6 +210,7 @@ func eventPayloadTypes() map[string]reflect.Type {
 		"step.recorded": reflect.TypeFor[model.StepRecordedEventPayload](), "thread.follower_added": reflect.TypeFor[model.ThreadFollowerEventPayload](),
 		"thread.follower_removed": reflect.TypeFor[model.ThreadFollowerEventPayload](), "user_agent_state.updated": reflect.TypeFor[model.UserAgentStateEventPayload](),
 		"user_thread_state.updated": reflect.TypeFor[model.UserThreadStateEventPayload](), "workflow.report.accepted": reflect.TypeFor[report.Wake](),
+		"node.changed":          reflect.TypeFor[model.NodeChangedEventPayload](),
 		"workflow.task.changed": reflect.TypeFor[report.TaskChanged](), "workflow.task.github_readiness.changed": reflect.TypeFor[report.TaskGitHubReadinessWake](),
 	}
 }
