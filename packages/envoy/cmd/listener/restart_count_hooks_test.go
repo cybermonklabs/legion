@@ -371,7 +371,7 @@ func (r *restartRig) madeAgainAndConfirmed(t *testing.T, before *jetstream.Consu
 		return again.Created, floor
 	}
 	_, floor = storeAs(t, r.relayRig, landedCreateSession, "elsewhere-")
-	pull, err := other.Pull(testwait.Context(t), landedCreateSession, before.Name)
+	pull, err := other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending))
 	if err != nil {
 		t.Fatalf("pull on another process's behalf: %v", err)
 	}
@@ -714,7 +714,7 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 					}
 				}
 				var err error
-				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name); err != nil {
+				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
 					t.Fatalf("pull on another process's behalf: %v", err)
 				}
 				t.Cleanup(open.Stop)

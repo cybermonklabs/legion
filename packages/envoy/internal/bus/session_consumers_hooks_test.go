@@ -365,7 +365,7 @@ func TestARestartThatReplacesAConsumerMadeAgainStartsAfterTheFloorItReadFirst(t 
 				update.Release()
 				testwait.Receive(t, "the restart to have put the messages back", between)
 			}
-			open := pullSessionNamed(t, other, session, name)
+			open := pullSessionNamed(t, other, session, name, PullRequeued(SessionConsumerMaxAckPending))
 			if row.name != lower {
 				comes = append(comes, publishStored(t, owner, added, "passed"), publishStored(t, owner, agent, "taken"), publishStored(t, owner, agent, "unconfirmed"))
 				for seq := uint64(0); seq != comes[3]; {
