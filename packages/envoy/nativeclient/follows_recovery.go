@@ -28,11 +28,16 @@ func (s listState) isTheEnd() bool { return s == listWaitsToEnd || s == listEnds
 type followRecovery struct {
 	stay         uint64
 	lastWrite    string
-	noLists      int
+	noLists      followPause
 	isWhole      bool
 	topics       []string
 	changes      []uint64
 	isRemembered bool
+}
+
+type followPause struct {
+	times int
+	until time.Time
 }
 
 type followPauses struct {
@@ -271,15 +276,15 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 func (f *follows) noList(r *native.SessionListResult, now time.Time) {
 	f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
 	if whole := &f.recovery; f.sent.isWhole && whole.stay == r.CameBy {
-		if whole.noLists > 0 {
-			f.call.at = f.call.earliest(now.Add(f.pause(whole.noLists)))
+		if whole.noLists.times > 0 {
+			whole.noLists.until = now.Add(f.pause(whole.noLists.times))
 		}
-		whole.noLists++
+		whole.noLists.times++
 		whole.lastWrite = r.LastWrite
 		return
 	}
 	saved := f.willHave()
-	f.recovery = followRecovery{stay: r.CameBy, lastWrite: r.LastWrite}
+	f.recovery, f.noMail.until = followRecovery{stay: r.CameBy, lastWrite: r.LastWrite}, time.Time{}
 	if f.sent.isWhole || f.fresh {
 		f.asks(nil)
 		return
@@ -367,7 +372,7 @@ func (f *follows) pausedUntil() time.Time {
 	at := f.restated[followContexts{f.context, f.rights.context}]
 	switch {
 	case !f.isPassive():
-		return f.pauses.until
+		return slices.MaxFunc([]time.Time{f.pauses.until, f.noMail.until, f.recovery.noLists.until}, time.Time.Compare)
 	case f.rights.isFresh:
 		return f.restateAt
 	case at.IsZero(), f.reconcile.is && f.differs.ListSeq == 0:

@@ -14,6 +14,13 @@ const (
 	takenOnByMove    = "move"
 )
 
+type followWord int
+
+const (
+	toldOn followWord = iota + 1
+	toldOff
+)
+
 type followChange struct {
 	topic  string
 	ends   bool
@@ -27,6 +34,7 @@ type followChange struct {
 
 	wasFollowed bool
 	brought     bool
+	word        followWord
 }
 
 func (c *followChange) setTries(tries int) {
@@ -187,7 +195,7 @@ type follows struct {
 	sent       followSent
 	answers    uint64
 	started    uint64
-	mailless   int
+	noMail     followPause
 	refusal    string
 	refusedNow bool
 
@@ -242,7 +250,7 @@ func (f *follows) connect(changed, isAsked bool, now time.Time) {
 	f.online, f.tries, f.adding = true, nil, nil
 	switch {
 	case !isAsked:
-		f.pauses.until = time.Time{}
+		f.pauses.until, f.noMail.until, f.recovery.noLists.until = time.Time{}, time.Time{}, time.Time{}
 	case f.restateAt.After(f.pauses.until):
 		f.pauses.until = f.restateAt
 	}
@@ -278,7 +286,7 @@ func (f *follows) addChange(c followChange) {
 		if c.number == old.number && c.id == old.id {
 			return
 		}
-		c.since, c.told, c.brought = old.since, old.told, old.brought
+		c.since, c.told, c.brought, c.word = old.since, old.told, old.brought, old.word
 		prior := *old
 		prior.before = nil
 		c.before = append(append(slices.Clone(old.before), prior), c.before...)
@@ -382,16 +390,16 @@ func (f *follows) mailHasNoList(now time.Time) {
 	if f.state().isTheEnd() {
 		return
 	}
-	f.call.at = f.call.earliest(now.Add(f.pause(f.mailless + 1)))
-	f.mailless++
+	f.noMail.times++
+	f.noMail.until = now.Add(f.pause(f.noMail.times))
 }
 
-func (f *follows) mailCame() { f.mailless = 0 }
+func (f *follows) mailCame() { f.noMail.times = 0 }
 
 func (f *follows) end(until time.Time, pause time.Duration) {
 	f.ending, f.endsBy, f.endPause, f.tokenAsked = true, until, pause, false
 	f.changes, f.news, f.given = nil, nil, false
-	f.asksHost, f.adoption, f.recovery, f.pauses = false, nil, followRecovery{}, followPauses{}
+	f.asksHost, f.adoption, f.recovery, f.pauses, f.noMail = false, nil, followRecovery{}, followPauses{}, followPause{}
 }
 
 func (f *follows) maySignIn(s followSent) bool {
@@ -561,6 +569,9 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 		f.isRefused(*a.Refusal, isNewest, now)
 		return
 	case f.sent.stale && (a.Refusal == nil || a.Refusal.Code != native.SessionCallRefusalUnavailable):
+		if f.sent.start {
+			f.tries = slices.DeleteFunc(f.tries, func(s followSent) bool { return s.stale && s.start })
+		}
 		if isNewest {
 			f.callEnds(now)
 		}
@@ -713,6 +724,9 @@ func (f *follows) endsWhatIsThrough(now time.Time) {
 	if isThrough || f.isPassive() {
 		f.pauses = followPauses{}
 	}
+	if isThrough {
+		f.noMail.until = time.Time{}
+	}
 	if isThrough && f.call.number == 0 && f.call.at.After(now) {
 		f.call.at = f.call.earliest(now)
 	}
@@ -762,12 +776,12 @@ func (f *follows) savedTopics() (topics []string) {
 
 func (f *follows) believes(topic string) bool {
 	c := f.pending(topic)
-	return c != nil && c.provesFollow()
+	return c != nil && (c.word == toldOn || c.word != toldOff && c.provesFollow())
 }
 
 func (f *follows) cameInSilence(topic string) bool {
 	c := f.pending(topic)
-	return c != nil && c.brought && !c.provesFollow()
+	return c != nil && c.brought && c.word != toldOn && !c.provesFollow()
 }
 
 func (f *follows) takes(l *native.SessionList) {
@@ -984,12 +998,14 @@ func (f *follows) isSaved(number uint64, now time.Time) {
 	}
 	if n.list != nil {
 		for _, c := range f.changes {
-			if n.takenOn[c.topic] == "" && n.takenOff[c.topic] == "" {
-				continue
-			}
-			c.wasFollowed, c.brought = false, false
-			for i := range c.before {
-				c.before[i].wasFollowed = false
+			switch {
+			case n.takenOn[c.topic] != "":
+				c.word, c.brought, c.wasFollowed = toldOn, false, false
+				for i := range c.before {
+					c.before[i].wasFollowed = false
+				}
+			case n.takenOff[c.topic] != "":
+				c.word, c.brought = toldOff, false
 			}
 		}
 	}

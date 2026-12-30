@@ -39,7 +39,11 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, sent followSent,
 	has.leaves = maps.Clone(has.leaves)
 	maps.DeleteFunc(has.leaves, func(t string, _ []string) bool { return has.takenOff[t] != "" })
 	for _, t := range slices.Sorted(maps.Keys(has.takenOff)) {
-		if r := f.removals[t]; r == nil || r.reason != has.takenOff[t] {
+		r := f.removals[t]
+		if r == nil && slices.Contains(off, t) {
+			continue
+		}
+		if r == nil || r.reason != has.takenOff[t] {
 			f.removals[t] = &followRemoval{topic: t, reason: has.takenOff[t], list: list, heard: f.calls}
 			n.removals = append(n.removals, f.removals[t])
 		}

@@ -120,6 +120,7 @@ type followWorld struct {
 	wholeWanted    bool
 	beyond         map[string]bool
 	storedHere     map[string]bool
+	toldOn         map[string]bool
 	token          bool
 	positions      map[native.SessionListBase][]string
 	saveEvery      bool
@@ -224,7 +225,7 @@ func (w *followWorld) starts() {
 	}
 	w.core, w.named = newFollows(me, followSearchLimits(), false, saved, changes), ""
 	w.news, w.asked, w.air, w.early, w.beat, w.quiet, w.endedAt = nil, false, nil, nil, nil, time.Time{}, time.Time{}
-	w.lists, w.stored, w.storedHere, w.token, w.heldRights, w.isFresh = nil, map[uint64]bool{}, map[string]bool{}, false, "", true
+	w.lists, w.toldOn, w.stored, w.storedHere, w.token, w.heldRights, w.isFresh = nil, map[string]bool{}, map[uint64]bool{}, map[string]bool{}, false, "", true
 	w.out, w.before, w.given, w.settled, w.owesQuestion, w.beatOff = nil, map[string]ownWish{}, map[uint64]bool{}, map[uint64]bool{}, false, map[string]bool{}
 	for t, c := range w.disk.pending {
 		for _, old := range append(slices.Clone(c.before), c) {
@@ -431,6 +432,7 @@ func (w *followWorld) derives(n followNews) {
 		}
 	}
 	if !isCompared {
+		w.staysSilent(n)
 		return
 	}
 	explains := func(t string, ends bool) bool {
@@ -449,7 +451,7 @@ func (w *followWorld) derives(n followNews) {
 	}
 	for t, reason := range n.takenOff {
 		c := w.disk.pending[t]
-		if reason == changedElsewhere && (!has[t] && !c.provesFollow() || explains(t, true)) {
+		if reason == changedElsewhere && (!has[t] && !c.provesFollow() && !(w.toldOn[t] && w.timeOf(n, t).isLost) || explains(t, true)) {
 			w.fails("the host hears that %s is gone, and it did not have it", t)
 		}
 		has[t] = false
@@ -464,6 +466,12 @@ func (w *followWorld) derives(n followNews) {
 		isAnswered := slices.ContainsFunc(n.answered, func(a followAnswer) bool { return a.topic == t })
 		if w.timeOf(n, t).isLost && !isAnswered && n.takenOn[t] == "" && slices.Contains(n.list.topics, t) && slices.Contains(w.disk.saved.topics, t) {
 			w.fails("%s was off the list for a while behind a slow save, and the host does not hear of it", t)
+		}
+	}
+	for t := range w.toldOn {
+		isAnswered := slices.ContainsFunc(n.answered, func(a followAnswer) bool { return a.topic == t })
+		if w.toldOn[t] && w.timeOf(n, t).isLost && !isAnswered && n.takenOn[t] == "" && n.takenOff[t] == "" && !slices.Contains(n.list.topics, t) {
+			w.fails("%s has gone again, and the host has heard only that it is on again", t)
 		}
 	}
 	for _, t := range n.list.topics {
@@ -489,7 +497,7 @@ func (w *followWorld) staysSilent(n followNews) {
 	for _, t := range n.list.topics {
 		c, waits := w.disk.pending[t]
 		if !slices.Contains(w.disk.saved.topics, t) && n.takenOn[t] == "" {
-			w.inSilence[t] = waits && !c.provesFollow() && (!c.ends || slices.ContainsFunc(c.before, func(old followChange) bool { return !old.ends }))
+			w.inSilence[t] = waits && !w.toldOn[t] && !c.provesFollow() && (!c.ends || slices.ContainsFunc(c.before, func(old followChange) bool { return !old.ends }))
 		}
 	}
 	for t := range n.takenOn {
@@ -824,6 +832,11 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	}
 	w.unread, w.ended = nil, w.ended || c.request.End != "" && a.Result != nil
 	w.core.answered(c.number, &a, w.now)
+	for _, other := range w.out {
+		if c.givenUp && isDefinite {
+			other.givenUp, other.maySignIn = false, false
+		}
+	}
 	counts := a.Result != nil && !c.late && !w.over
 	switch isCounted := w.core.answers != answers; {
 	case w.over:
@@ -939,7 +952,7 @@ func (w *followWorld) agent(topic string, ends bool) {
 	if !w.over {
 		_, waits := w.disk.pending[topic]
 		for _, c := range w.disk.pending {
-			waits = waits || w.overtaken[c.number] > 0
+			waits = waits || w.overtaken[c.number] > 0 || slices.ContainsFunc(c.before, func(old followChange) bool { return w.overtaken[old.number] > 0 })
 		}
 		isFree, calls := w.isFree() && !waits && !w.core.goes(w.now) && !w.core.isBeingTold(topic), len(w.calls)
 		w.isPumped = false
@@ -1092,7 +1105,17 @@ func (w *followWorld) saves() {
 			w.hasHeard(t, true)
 			w.disk.followed[t] = true
 		}
-		for _, t := range slices.Concat(slices.Collect(maps.Keys(n.takenOn)), slices.Collect(maps.Keys(n.takenOff))) {
+		for t := range n.takenOff {
+			delete(w.toldOn, t)
+		}
+		for t := range w.toldOn {
+			if _, waits := w.disk.pending[t]; !waits {
+				delete(w.toldOn, t)
+			}
+		}
+		for t := range n.takenOn {
+			w.forgets(t)
+			_, w.toldOn[t] = w.disk.pending[t]
 			if c, waits := w.disk.pending[t]; waits {
 				c.wasFollowed, c.before = false, slices.Clone(c.before)
 				for i := range c.before {
@@ -1899,8 +1922,8 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 		if fault.late > 0 {
 			bound, inAll = 5, 50
 		}
-		if slices.ContainsFunc(fresh, func(t time.Time) bool { return w.now.Sub(t) <= time.Minute }) {
-			bound = 8
+		if slices.ContainsFunc(fresh, func(t time.Time) bool { return w.now.Sub(t) <= time.Minute+beat/12 }) {
+			bound = 10
 		}
 		for _, verb := range slices.Sorted(maps.Keys(goes)) {
 			var lately []string

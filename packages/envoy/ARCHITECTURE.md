@@ -823,7 +823,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
   A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
-  For the same reason no token cuts a pause short: a list whose rights nobody has met before asks for a new token at once, and the next list still waits.
+  For the same reason no token cuts a pause short, neither the one after a `changed` nor the one after a `no_list`, whether the list or the mail heard it.
+  A list that states the rights alone asks at once for a new token where nobody has met the rights of the newest list before, and the next list still waits; a list that is owed for another reason waits out its pause first and then asks.
   On a new connection the list goes at once, but not on one that such a token has brought: else each token would be a way around the pause.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
@@ -843,7 +844,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The host is asked for its topics only once no waiting save changes what it would give: a change that the save strikes would leave a topic that nobody asks for again, and a topic that the save brings would be missing in its answer.
   Each list is judged when it comes, against the list before it and the wishes of that moment, and lists that wait behind one save join what was found of each topic: judged at the save, an old wish would explain a later change.
   A topic that one of them lacked is told as back all the same, since its messages were not copied for a while.
-  A topic that an own try brought without a word goes without one too, unless a waiting follow says that the agent believes in it: what the host hears must not depend on how fast it saves.
+  A topic that an own try brought without a word goes without one too, unless a waiting follow says that the agent believes in it or the host has heard since that follow that the topic is on again: what the host hears must not depend on how fast it saves.
   A refusal that no change of the host asked for is told once, by what was told and with which save, not by what still waits.
   After a move the service names topics of the old path that no call carried, and it names them once, so the save of that answer already holds a follow for each one that has to wait and a notice for each refusal.
   A list of another stay is not compared, so the saved list names the topics that came with it without a word (`untold`), until the service says that the move brought them; a record without that field has none.
