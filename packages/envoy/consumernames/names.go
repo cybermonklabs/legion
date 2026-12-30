@@ -115,16 +115,13 @@ func New(cfg Config) *Names {
 }
 
 type Selection struct {
-	Logical  string
-	Record   Record
-	Revision uint64
-	Exists   bool
-	State    StoreState
-	Info     *jetstream.ConsumerInfo
-	Missing  bool
-	// Unsettled is true on a Missing selection that does not say that the logical consumer is gone:
-	// another process changed the record while the consumer that it named was read, or the record
-	// could not be read again to tell.
+	Logical   string
+	Record    Record
+	Revision  uint64
+	Exists    bool
+	State     StoreState
+	Info      *jetstream.ConsumerInfo
+	Missing   bool
 	Unsettled bool
 	Created   bool
 	Deleted   *Deletion
