@@ -1,26 +1,27 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,6 +36,8 @@ import (
 
 func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	t.Parallel()
+	// sweep is the outbox's sweep interval in this test, short so that the wait for a pass of the outbox stays short.
+	const sweep = 200 * time.Millisecond
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.AdmissionCap = 2
 	other := "OTHER" + randomSuffix(t)
@@ -90,24 +93,10 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	board.show(own, "todo")
 	board.sequence(own, "m", 1)
 	board.listing()
-	var admissionChecked, started atomic.Bool
+	var started atomic.Bool
 	dispatchServer := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.RequestURI(), other) {
 			t.Errorf("the daemon asked Dispatch about another project's issue: %s %s", r.Method, r.URL.RequestURI())
-		}
-		if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+own {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read the PATCH of %s: %v", own, err)
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			var write struct {
-				CheckAdmission bool   `json:"check_admission"`
-				Status         string `json:"status"`
-			}
-			if json.Unmarshal(body, &write) == nil && write.CheckAdmission && write.Status == "in_progress" {
-				admissionChecked.Store(true)
-			}
 		}
 		board.ServeHTTP(w, r)
 	})))
@@ -134,7 +123,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		done <- run(runCtx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url, owedRest: testOwedPassRest, holdOutbox: hold,
+			githubAPI: github.url, owedRest: testOwedPassRest, holdOutbox: hold, outboxSweep: sweep,
 		}))
 	}()
 	t.Cleanup(func() {
@@ -170,24 +159,28 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		t.Fatalf("admission is %v, want %s alone: another project's slots and waiting root are not this daemon's", active, own)
 	}
 
-	if status := testwait.Until(t, "Dispatch to show "+own+" in_progress after its admission check", func() (string, bool) {
-		status := board.statusOf(own)
-		return status, status == "in_progress"
-	}); status != "in_progress" {
-		t.Fatalf("Dispatch shows %s %q, want in_progress", own, status)
-	}
-	if !admissionChecked.Load() {
-		t.Errorf("Dispatch shows %s in_progress with no PATCH that checked its admission, want the move made by the admission check", own)
-	}
-	testwait.Until(t, "the outbox to take up the start of "+own, func() (bool, bool) {
-		return started.Load(), started.Load()
+	testwait.Eventually(t, "Dispatch to show "+own+" in_progress after its admission check", func() bool {
+		return board.statusOf(own) == "in_progress"
 	})
-	var attempts int
-	var failure string
-	if err := st.Pool().QueryRow(ctx, `select attempts, last_error from outbox where issue = $1`, running).Scan(&attempts, &failure); err != nil {
-		t.Fatalf("read the seeded outbox row of %s: %v", running, err)
+	if !slices.ContainsFunc(board.writes(), func(write liveDispatchWrite) bool {
+		return write.Issue == own && write.Status == "in_progress" && write.CheckAdmission
+	}) {
+		t.Errorf("Dispatch shows %s in_progress with no status write that checked its admission, want the move made by the admission check", own)
 	}
-	if attempts != 0 || failure != "" {
+	testwait.Eventually(t, "the outbox to take up the start of "+own, started.Load)
+	// Each sweep of the outbox wakes every lane that holds a row due (outbox_lanes.go sweep). Wait out several sweeps
+	// before the other project's row and slots are read, so a lane that would take the row up has had its pass.
+	seeded := func() (attempts int, failure string) {
+		if err := st.Pool().QueryRow(ctx, `select attempts, last_error from outbox where issue = $1`, running).Scan(&attempts, &failure); err != nil {
+			t.Fatalf("read the seeded outbox row of %s: %v", running, err)
+		}
+		return attempts, failure
+	}
+	testwait.Holds(5*sweep, testwait.Poll, func() bool {
+		attempts, failure := seeded()
+		return attempts != 0 || failure != ""
+	})
+	if attempts, failure := seeded(); attempts != 0 || failure != "" {
 		t.Errorf("the seeded outbox row of %s has %d attempt(s) and error %q, want it unsent: the row is another project's", running, attempts, failure)
 	}
 
@@ -623,6 +616,162 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 					generation.own, emptied, gateStands(t, generation.own))
 			}
 		})
+	}
+}
+
+// TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands boots the daemon over two merged issues, one of its
+// own project and one of OTHER's, and no notice reaches the daemon after the boot.
+//
+// The pull request of the project's own issue merged while the daemon was down. Dispatch's workflow of the issue now
+// shows the merge and the production check that Dispatch made for it, a ready task (envoy issue_close.go
+// closeProductionChecks). The daemon's record of the issue stops one revision before the merge. A configured production
+// check runs for each merge (spec R13), and the daemon takes the facts it missed from Dispatch's current workflow (R53),
+// so the boot's first task roster pass takes the production task.
+//
+// OTHER-1 is OTHER's merged issue, admitted in the same store. Each project has its own daemon, so the boot leaves
+// OTHER-1 as OTHER's daemon left it and asks Dispatch nothing about it.
+func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.T) {
+	t.Parallel()
+	const (
+		revision    = 9
+		production  = "generated/production/1/implement"
+		implemented = "5d1f4c7e-8b2a-4e61-9c3d-0a7b6e2f1c48"
+		checking    = "c2a6e9d4-1f3b-4a8c-b5e7-3d9f0a1c6b25"
+	)
+	r := newBusRig(t)
+	ctx := t.Context()
+	own := r.key(1)
+	merging := func(project, key, repo string, number int) (record.Issue, record.PullRequest) {
+		return record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: project, Title: key,
+				Phase: phase.Merging, Generation: 1, Status: "retro", Rank: key},
+			record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: repo, Number: number, Branch: "legion/" + key,
+				HeadSHA: fmt.Sprintf("h%d", number), Failing: []string{}}
+	}
+	theirIssue, theirPR := merging("OTHER", "OTHER-1", "acme/other", 6)
+
+	root := r.rootAt(own, phase.Admitted)
+	root.LastDispatchSeq = revision - 1
+	r.seedRoot(root)
+	r.board.sequence(own, root.Rank, revision)
+	r.board.listing()
+	r.seed("OTHER's merged issue and both admission slots", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, r.records, theirIssue, phase.Merging); err != nil {
+			return err
+		}
+		if err := r.records.PutPullRequest(ctx, tx, theirPR); err != nil {
+			return err
+		}
+		for index, key := range []string{own, theirIssue.Key} {
+			if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	implementation, err := r.st.ReserveTaskTake(ctx, own, "implement", 2)
+	if err != nil {
+		t.Fatalf("reserve the take of %s's implementation: %v", own, err)
+	}
+	if err := r.st.RecordTaskTake(ctx, implementation, implemented); err != nil {
+		t.Fatalf("record the take of %s's implementation: %v", own, err)
+	}
+	team := implementation.TeamRun
+
+	// Dispatch recorded the merge at the revision after the daemon's record of the issue. The board keeps that event
+	// in the issue's own log alone, as boot_check_state_snapshot_test.go does: no notice of it reaches the daemon.
+	finalized, err := json.Marshal(map[string]any{"id": 9001, "seq": revision, "type": "pull_request.finalized", "issue_key": own,
+		"payload": map[string]any{"repository": liveRepo, "number": 1, "state": "merged"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.board.logEvents(own, finalized)
+	implement := dispatch.WorkflowTask{ID: "implement", Role: "implementer", Needs: []string{}, Merges: new(true)}
+	r.board.showWorkflow(own, dispatch.WorkflowSnapshot{
+		Issue: own, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo), Open: true, Labeled: true, Status: "in_progress",
+		Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Plan: &dispatch.WorkflowPlan{ID: "selected-" + own, Generation: 1, Source: "owner", ProductionCheckRole: "tester",
+			Tasks: []dispatch.WorkflowTask{implement}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "implement", Key: "implement", Role: "implementer", TeamRun: team, Attempt: implemented, ReadinessRevision: 2,
+				DeliveryReady: new(true)},
+			{ID: production, Key: production, Role: "tester", Serves: new("implement"), ReadinessRevision: revision, Ready: true},
+		},
+		Attempts: []dispatch.WorkflowAttempt{{ID: implemented, Task: "implement", TaskKey: "implement", TeamRun: team,
+			TeamProject: r.cfg.Project, PlanID: "selected-" + own, Definition: implement, Current: true, Decision: "pass",
+			PassStands: true, Delivered: true, Report: &report.Receipt{ID: "implementation-result", Status: report.Applied}}},
+		PullRequests: []dispatch.WorkflowPull{{Repository: liveRepo, Number: 1, Head: strings.Repeat("a", 40),
+			Merge: strings.Repeat("b", 40), State: "merged", Base: "main", Protected: true}},
+	})
+
+	var mu sync.Mutex
+	var takes []dispatch.TaskTake
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.RequestURI(), "OTHER") {
+			t.Errorf("the daemon asked Dispatch about %s, another project's issue: %s %s", theirIssue.Key, req.Method, req.URL.RequestURI())
+		}
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/tasks/"+production+"/take":
+			var take dispatch.TaskTake
+			if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
+				t.Errorf("decode the take of %s's production task: %v", own, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return true
+			}
+			mu.Lock()
+			takes = append(takes, take)
+			mu.Unlock()
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: production, Attempt: checking, TeamRun: take.TeamRun})
+			return true
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
+			// Dispatch keeps an issue open while the production check of its merge has no standing pass.
+			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its checks "+production+" have no standing pass.")
+			return true
+		}
+		return false
+	})
+
+	r.boot()
+	pass := testwait.Until(t, "the boot's first task roster pass to end", func() (map[string]any, bool) {
+		lines := r.lines(bootPassLine, map[string]any{"project": r.cfg.Project})
+		if len(lines) == 0 {
+			return nil, false
+		}
+		return lines[0], true
+	})
+	mu.Lock()
+	taken := slices.Clone(takes)
+	mu.Unlock()
+	if len(taken) == 0 {
+		t.Fatalf("the boot's first task roster pass ended (%v failed reconciles) and took no production task of %s, want %s taken: "+
+			"Dispatch's workflow shows the merge that happened while the daemon was down and its production check ready", pass["failedReconciles"], own, production)
+	}
+	if take := taken[0]; take.TeamRun != team || take.ReadinessRevision != revision || take.RequestID == "" {
+		t.Errorf("the take of %s's production task = %+v, want team run %s at readiness revision %d, the workflow's", own, take, team, revision)
+	}
+
+	var theirs *record.Issue
+	var check *record.ProductionCheck
+	var rows int
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if theirs, err = r.records.Issue(ctx, tx, theirIssue.Key); err != nil {
+			return err
+		}
+		if check, err = r.records.NewestProductionCheck(ctx, tx, theirIssue.Key); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select count(*) from outbox where issue = $1`, theirIssue.Key).Scan(&rows)
+	}); err != nil {
+		t.Fatalf("read the records after the boot: %v", err)
+	}
+	if theirs == nil || theirs.Project != "OTHER" || theirs.Phase != phase.Merging || theirs.Status != "retro" || theirs.LingerUntil != nil {
+		t.Errorf("%s after the boot = %+v, want OTHER's record merging and lingering nowhere, as OTHER's daemon left it", theirIssue.Key, theirs)
+	}
+	if check != nil {
+		t.Errorf("%s's production check after the boot = %+v, want none: the issue is OTHER's", theirIssue.Key, check)
+	}
+	if rows != 0 {
+		t.Errorf("the boot queued %d outbox rows keyed %s, want none: OTHER's daemon runs every row of its issues", rows, theirIssue.Key)
 	}
 }
 

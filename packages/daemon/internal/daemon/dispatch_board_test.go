@@ -268,6 +268,8 @@ type liveDispatchWrite struct {
 	Issue  string
 	Status string
 	Body   string
+	// CheckAdmission marks a status write that asked Dispatch to check the issue's admission (check_admission).
+	CheckAdmission bool
 }
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
