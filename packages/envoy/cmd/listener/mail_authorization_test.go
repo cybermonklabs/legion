@@ -244,6 +244,19 @@ func stopKnownRecord(t *testing.T, rig *privateRig, sessionID string, read func(
 
 func failedKnownRead(context.Context, int) error { return errors.New("known leader read failed") }
 
+func entryRenewedAt(entry session.SessionEntry, at int64) session.SessionEntry {
+	if entry.CredentialRecorded() {
+		entry.CredentialAt = at
+	}
+	if entry.Receiving != nil {
+		receiving := *entry.Receiving
+		receiving.RecordedAt = at
+		entry.Receiving = &receiving
+	}
+	entry.UpdatedAt = at
+	return entry
+}
+
 func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *testing.T) {
 	t.Parallel()
 	const another = "ses_outage_another_agent"
@@ -281,7 +294,9 @@ func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry.UpdatedAt = time.Now().Add(-2 * session.LiveWindow).UnixMilli()
+			if entry = entryRenewedAt(entry, time.Now().Add(-2*session.LiveWindow).UnixMilli()); entry.Receiving == nil {
+				t.Fatalf("the agent's entry %+v holds no receiving credential for a renewal to keep", entry)
+			}
 			putRecord(t, holder.harness.client, privIntruder, entry)
 			lapsed := epochLeaderClaim(t, holder.deps.registry, holder.own)
 			reads, fake := row.lose(t, holder)
@@ -306,8 +321,7 @@ func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *
 			if err != nil || !found || renewed.UpdatedAt <= entry.UpdatedAt {
 				t.Errorf("the agent's entry is %+v (found %t, %v), want it renewed after %d", renewed, found, err, entry.UpdatedAt)
 			}
-			renewed.UpdatedAt = entry.UpdatedAt
-			if !reflect.DeepEqual(renewed, entry) {
+			if renewed = entryRenewedAt(renewed, entry.UpdatedAt); !reflect.DeepEqual(renewed, entry) {
 				t.Errorf("the heartbeat changed the agent's entry from %+v to %+v, want the renewal alone", entry, renewed)
 			}
 			if claim := epochLeaderClaim(t, holder.deps.registry, holder.own); claim.RenewedAt <= lapsed.RenewedAt {

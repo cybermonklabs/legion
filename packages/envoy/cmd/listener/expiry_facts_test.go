@@ -215,9 +215,9 @@ func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *
 
 func newRecipientExpiryRig(t *testing.T) (*privateRig, *expiryRig, *bustest.UnreadableReads) {
 	t.Helper()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	reads := bustest.StartUnreadableReads(t, url)
-	access := newPrivateRigWith(t, privateRigOptions{url: reads.URL(), deliveryURL: url, clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: before(t, url, reads.URL()), deliveryURL: url, clock: newAheadClock()})
 	return access, recipientExpiryRigOn(t, access), reads
 }
 
@@ -278,7 +278,7 @@ func TestOwedNonDispatchMailReadsItsRecipientOnce(t *testing.T) {
 					}
 					sequence := rig.storeRaw(t, subject, data)
 					candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
-						Sequence: sequence, Subject: subject, Data: data, Time: time.Now(),
+						Sequence: sequence, Subject: subject, Data: data, Time: rig.now(),
 					})
 					if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidate); err != nil {
 						t.Fatal(err)
@@ -317,7 +317,7 @@ func TestTheNextHolderReadsNoRecipientThatAnEarlierOneInspected(t *testing.T) {
 	data := marshalListenerEnvelope(t, item)
 	sequence := rig.storeRaw(t, item.Topic, data)
 	candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
-		Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+		Sequence: sequence, Subject: item.Topic, Data: data, Time: rig.now(),
 	})
 	if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidate); err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestTheNextHolderReadsNoRecipientThatAnEarlierOneInspected(t *testing.T) {
 
 func TestALossJudgementEndsWithItsTermAndTheNextHolderAsksAgain(t *testing.T) {
 	t.Parallel()
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	released, release := newRelease(t)
 	asked := make(chan struct{}, 8)
 	var questions atomic.Int32
@@ -366,7 +366,7 @@ func TestALossJudgementEndsWithItsTermAndTheNextHolderAsksAgain(t *testing.T) {
 	awaitReceivingReports(t, access)
 	data := routed(t, issueEvent("INFRA", "plan.recorded", map[string]string{"issue": "INFRA-1"}), infraEvent, "")
 	lost := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
-		Sequence: rig.storeRaw(t, infraEvent, data), Subject: infraEvent, Data: data, Time: time.Now(),
+		Sequence: rig.storeRaw(t, infraEvent, data), Subject: infraEvent, Data: data, Time: rig.now(),
 	})
 	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 		record.Expiry.Lose(lost)
@@ -411,7 +411,7 @@ func TestALossJudgementEndsWithItsTermAndTheNextHolderAsksAgain(t *testing.T) {
 func TestANoticeThatReplacesARefusedOneIsToldUnderItsConsumer(t *testing.T) {
 	t.Parallel()
 	const refused, allowed = "dispatch-41", "dispatch-42"
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	rig := recipientExpiryRigAsking(t, access, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		return bus.DispatchSessionAccessAnswer{Allowed: request.Named == nil || request.Named.EventID != refused, Settled: true}, nil
 	})
@@ -422,7 +422,7 @@ func TestANoticeThatReplacesARefusedOneIsToldUnderItsConsumer(t *testing.T) {
 			item.EventID = eventID
 		})
 		return rig.relays.expiryCandidate(rig.sessionID, streamID, bus.StoredMessage{
-			Sequence: rig.storeRaw(t, infraEvent, data), Subject: infraEvent, Data: data, Time: time.Now(),
+			Sequence: rig.storeRaw(t, infraEvent, data), Subject: infraEvent, Data: data, Time: rig.now(),
 		})
 	}
 	withdrawn, due := lost(refused), lost(allowed)
@@ -465,7 +465,7 @@ func TestNonDispatchExpiryFactsStayOneSetAcrossARestriction(t *testing.T) {
 			first = sequence
 		}
 		candidate := rig.relays.expiryCandidate(rig.sessionID, streamID, bus.StoredMessage{
-			Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+			Sequence: sequence, Subject: item.Topic, Data: data, Time: rig.now(),
 		})
 		if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidate); err != nil {
 			t.Fatal(err)
@@ -487,7 +487,7 @@ func TestAnOwedMessageMissingAheadOfTheFrontHoldsNoOtherNotice(t *testing.T) {
 	data := marshalListenerEnvelope(t, item)
 	missing := rig.storeRaw(t, item.Topic, data)
 	candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
-		Sequence: missing, Subject: item.Topic, Data: data, Time: time.Now(),
+		Sequence: missing, Subject: item.Topic, Data: data, Time: rig.now(),
 	})
 	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 		record.Expiry.Owe(candidate)
@@ -527,7 +527,7 @@ func TestAnOwedMessageMissingAheadOfTheFrontHoldsNoOtherNotice(t *testing.T) {
 
 func TestAnUnansweredExpiryIdentityReadWritesNothingUntilReadsResume(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	unanswered := testnats.StartUnansweredRelayOn(t, url, storedReads)
 	client := relayRigClient(t, unanswered.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithRequestWait(time.Second))
 	relay := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
@@ -541,7 +541,7 @@ func TestAnUnansweredExpiryIdentityReadWritesNothingUntilReadsResume(t *testing.
 	data := marshalListenerEnvelope(t, item)
 	sequence := rig.storeRaw(t, item.Topic, data)
 	candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
-		Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+		Sequence: sequence, Subject: item.Topic, Data: data, Time: rig.now(),
 	})
 	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 		record.Expiry.Owe(candidate)
@@ -593,7 +593,7 @@ func TestAnExpiryWriteConflictReusesIdentityReadsAndReadsNewMailOnce(t *testing.
 	for i := range candidates {
 		sequence := rig.storeRaw(t, item.Topic, data)
 		candidates[i] = rig.relays.expiryCandidate(rig.sessionID, streamID, bus.StoredMessage{
-			Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+			Sequence: sequence, Subject: item.Topic, Data: data, Time: rig.now(),
 		})
 	}
 	if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidates[0]); err != nil {

@@ -582,11 +582,15 @@ func TestARoleThatGivesAPrivateProjectAnywhereInItsNameIsRefused(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	token := rig.namedToken(privIntruder, "INFRA")
 	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the registration")
-	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1", "notifications.github.acme.widgets.pr")), http.StatusOK, "the service session's registration")
+	requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1", "notifications.github.acme.widgets.pr")), http.StatusOK, "the session's registration by Dispatch")
 	hidden := []string{"PRIV.reviewer", "legion-priv-controller", "legion-infra-priv-7-tester"}
 	shown := []string{"legion-infra-infra-7-tester", "legion-infra-pub-7-tester"}
+	claim := func(role string) string { return fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, role) }
+	for _, role := range hidden {
+		requireEdgeRefusal(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", claim(role)), http.StatusForbidden, edgeRoleNotInProject, "a claim of "+role+" without the caller's own token")
+	}
 	for _, role := range slices.Concat(hidden, shown) {
-		requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, role)), http.StatusOK, "the service session's claim of "+role)
+		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", claim(role)), http.StatusOK, "the session's claim by Dispatch of "+role)
 	}
 	row := listed(t, rig.call(t, http.MethodGet, token, "/v1/sessions", ""))[service]
 	for _, role := range hidden {

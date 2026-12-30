@@ -645,7 +645,7 @@ func requireSentFrame(t *testing.T, frames *natsgo.Subscription, eventID string,
 func TestAFrameWithheldAtTheSendLeavesItsGapAndNoticeToTheNextOne(t *testing.T) {
 	t.Parallel()
 	const withheld, shown = "dispatch-41", "dispatch-42"
-	rig := recipientExpiryRigAsking(t, newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()}),
+	rig := recipientExpiryRigAsking(t, newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()}),
 		func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 			return bus.DispatchSessionAccessAnswer{Allowed: request.Item == nil || request.Item.EventID != withheld, Settled: true}, nil
 		})
@@ -680,7 +680,7 @@ func TestAFrameTellsNothingOfALossThatDispatchRefusesAtTheSend(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := recipientExpiryRigAsking(t, newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()}),
+			rig := recipientExpiryRigAsking(t, newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()}),
 				func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 					return bus.DispatchSessionAccessAnswer{Allowed: request.Named == nil || row.allowed, Settled: true}, nil
 				})
