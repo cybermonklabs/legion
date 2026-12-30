@@ -83,7 +83,7 @@ func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, name := range chosen.Operations {
 			operation, _ := s.goingAPI.Named(name)
-			answer.Changes = append(answer.Changes, goingLineChange{Operation: name, Says: operationSays(operation)})
+			answer.Changes = append([]goingLineChange{{Operation: name, Says: operationSays(operation)}}, answer.Changes...)
 		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
