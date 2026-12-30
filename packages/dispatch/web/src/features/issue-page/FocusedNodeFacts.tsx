@@ -45,7 +45,7 @@ import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
-import { standingFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
@@ -291,6 +291,7 @@ function ItemControls({
   });
   const [reading, setReading] = useState<readonly string[]>([]);
   const actions = useCommentActionQueue({
+    comments: comments.data,
     onError: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
@@ -324,7 +325,7 @@ function ItemControls({
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
       : undefined;
-  const actionFailure = standingFailure(actions.actionFailure, comment);
+  const { actionFailure } = actions;
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
   const undecided = comment?.suggestion !== null && comment?.suggestion?.accepted === null;
   const orphaned = comment?.anchor?.orphaned === true;

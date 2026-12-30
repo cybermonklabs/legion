@@ -39,11 +39,7 @@ import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
-import {
-  type CommentAction,
-  standingFailure,
-  useCommentActionQueue,
-} from "./useCommentActionQueue";
+import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
 export type MarginTab = "comments" | "pinned";
 
@@ -662,15 +658,11 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const {
-    actionFailure: failedAction,
-    mutateItem,
-    pendingActionIds,
-    retryItem,
-  } = useCommentActionQueue<{
+  const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
+    comments: comments.data,
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: issueKey,
     onError: (_error, _input, context) => {
@@ -713,11 +705,6 @@ export function useMarginItems(
       }
     },
   });
-
-  const actionFailure = standingFailure(
-    failedAction,
-    comments.data?.find((one) => one.id === failedAction?.id)
-  );
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =

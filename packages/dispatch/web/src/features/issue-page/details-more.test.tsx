@@ -1768,6 +1768,62 @@ test("an Accept the reader stopped says nothing more once a new read shows the s
   }
 });
 
+test.each([
+  { label: CONTROL_LABELS.resolve, made: true, write: "resolveComment" },
+  { label: CONTROL_LABELS.reopen_thread, made: false, write: "reopenComment" },
+] as const)(
+  "a stopped $label that a new read overtook stays gone once another person undoes it, and a later one keeps its own failure",
+  async ({ label, made, write }) => {
+    const before = bobsComment("comment-9", { resolved: !made });
+    const listComments = spyOn(api, "listComments").mockResolvedValue([before]);
+    const press = spyOn(api, write).mockRejectedValue(
+      new NetworkError(`/api/v1/comments/comment-9/${write}`, new TypeError("Failed to fetch"))
+    );
+    const client = readsHeld();
+    client.setQueryData(["comments", KEY], [before]);
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <FocusedNodeProvider>
+            <Focus node={commentNode(before)} />
+            <DetailsFocusedNode issue={issue} state={undefined} />
+          </FocusedNodeProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const retry = () => screen.queryByRole("button", { name: CONTROL_LABELS.retry });
+    const reads = (row: Comment) => {
+      listComments.mockResolvedValue([row]);
+      act(() => client.setQueryData(["comments", KEY], [row]));
+    };
+    try {
+      const control = await screen.findByRole("button", { name: label });
+      await onFakeClock(async () => {
+        await userOnFakeClock().click(control);
+        await stopTheLateWrite(client);
+      });
+      expect(screen.getByText(/may have been saved/)).toBeDefined();
+      expect(retry()).not.toBeNull();
+
+      reads({ ...before, resolved: made });
+      expect(screen.queryByText(/may have been saved/)).toBeNull();
+
+      reads(before);
+      expect(screen.queryByText(/may have been saved/)).toBeNull();
+      expect(retry()).toBeNull();
+
+      press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
+      await userEvent.click(screen.getByRole("button", { name: label }));
+      expect(await screen.findByText("not your thread")).toBeDefined();
+      expect(retry()).not.toBeNull();
+    } finally {
+      view.unmount();
+      listComments.mockRestore();
+      press.mockRestore();
+    }
+  }
+);
+
 function drawCommentFacts(comment: Comment) {
   const client = readsHeld();
   client.setQueryData(["comments", KEY], [comment]);

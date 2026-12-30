@@ -2018,6 +2018,55 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
   }
 });
 
+for (const { label, made, write } of [
+  { label: "Resolve", made: true, write: "resolveComment" },
+  { label: "Reopen", made: false, write: "reopenComment" },
+] as const) {
+  test(`a stopped ${label} that a new read overtook stays gone once another person undoes it, and a later one keeps its own failure`, async () => {
+    const before = comment("turned-comment", { body: "Comment to turn", resolved: !made });
+    const stub = stubLists({ comments: [before] });
+    const press = spyOn(api, write).mockRejectedValue(
+      new NetworkError(`/api/v1/comments/turned-comment/${write}`, new TypeError("Failed to fetch"))
+    );
+    const client = newQueryClient();
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    const retry = () => screen.queryByRole("button", { name: "Retry" });
+    const reads = async (row: Comment) => {
+      stub.lists.comments = [row];
+      await act(() => client.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+    };
+    try {
+      await screen.findByText(before.body);
+      await onFakeClock(async () => {
+        const user = userOnFakeClock();
+        await user.click(screen.getByRole("button", { name: "Expand thread" }));
+        await user.click(screen.getByRole("button", { name: label }));
+        await stopTheLateWrite(client);
+      });
+      expect(screen.getByText(/may have been saved/)).toBeVisible();
+      expect(retry()).not.toBeNull();
+
+      await reads({ ...before, resolved: made });
+      await waitFor(() => expect(screen.queryByText(/may have been saved/)).toBeNull());
+
+      await reads(before);
+      const again = await screen.findByRole("button", { name: label });
+      expect(screen.queryByText(/may have been saved/)).toBeNull();
+      expect(retry()).toBeNull();
+
+      press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
+      await userEvent.click(again);
+      expect(await screen.findByText("not your thread")).toBeVisible();
+      expect(retry()).not.toBeNull();
+    } finally {
+      view.unmount();
+      client.clear();
+      press.mockRestore();
+      stub.restore();
+    }
+  });
+}
+
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);

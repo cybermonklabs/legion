@@ -10,7 +10,7 @@ import {
 import type { ReadHold } from "../../api/query-client";
 import type { Comment } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -26,10 +26,6 @@ export interface CommentActionFailure {
   decided?: true;
 }
 
-interface FailedCommentAction extends CommentActionFailure {
-  kind: CommentAction;
-}
-
 const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
 const permanentRefusals = new Set([
@@ -40,21 +36,19 @@ const permanentRefusals = new Set([
 ]);
 
 function actionFailure(
-  { id, kind }: CommentActionInput,
+  { id }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
-): FailedCommentAction {
+): CommentActionFailure {
   if (apiErrorCodeIn(action.error, decidedRefusals)) {
     return {
       decided: true,
       id,
-      kind,
       message: "This suggestion was already decided.",
       retryable: false,
     };
   }
   return {
     id,
-    kind,
     message:
       stoppedNote(action, "this action", "saved") ??
       apiErrorMessage(action.error, "Could not save this action."),
@@ -62,7 +56,7 @@ function actionFailure(
   };
 }
 
-type ActedComment = Pick<Comment, "resolved" | "suggestion">;
+type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
 
 const decided = ({ suggestion }: ActedComment) => typeof suggestion?.accepted === "boolean";
 
@@ -73,15 +67,8 @@ const SETTLED: Record<CommentAction, (comment: ActedComment) => boolean> = {
   resolve: ({ resolved }) => resolved,
 };
 
-export function standingFailure(
-  failure: FailedCommentAction | undefined,
-  comment: ActedComment | undefined
-): CommentActionFailure | undefined {
-  if (failure === undefined || failure.decided === true || comment === undefined) return failure;
-  return SETTLED[failure.kind](comment) ? undefined : failure;
-}
-
 interface CommentActionQueueOptions<TContext> {
+  comments: readonly ActedComment[] | undefined;
   issue?: string;
   holds?(input: CommentActionInput): ReadHold;
   onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
@@ -104,6 +91,7 @@ function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBoun
 }
 
 export function useCommentActionQueue<TContext = undefined>({
+  comments,
   holds,
   issue,
   onError,
@@ -154,7 +142,12 @@ export function useCommentActionQueue<TContext = undefined>({
   const activeId = action.isPending ? action.variables?.id : undefined;
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
-  const failedInput = action.isError ? action.variables : undefined;
+  const stands = useRefusalOfSubject(action, ({ id, kind }) => {
+    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    const comment = comments?.find((one) => one.id === id);
+    return comment === undefined || !SETTLED[kind](comment);
+  });
+  const failedInput = stands ? action.variables : undefined;
   const { error, method } = action;
   const failure = useMemo(
     () =>

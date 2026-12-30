@@ -34,6 +34,7 @@ test("a second Resolve is sent though the read after the first got no answer", a
         queryKey: KEY,
       });
       return useCommentActionQueue({
+        comments: undefined,
         issue: "CORE-1",
         onSuccess: () => client.invalidateQueries({ queryKey: KEY }),
       });

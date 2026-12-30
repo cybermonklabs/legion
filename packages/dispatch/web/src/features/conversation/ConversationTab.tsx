@@ -48,7 +48,7 @@ import {
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
-import { standingFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { standsFailed } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -276,6 +276,7 @@ export const ConversationTab = memo(function ConversationTab({
   const rereadComments = () =>
     void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const commentActions = useCommentActionQueue({
+    comments: commentRows,
     issue: issueKey,
     onError: rereadComments,
     onSuccess: ({ id, kind }) => {
@@ -330,11 +331,7 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const failedAction = commentActions.actionFailure;
-  const actionFailure = standingFailure(
-    failedAction,
-    commentRows.find((row) => row.id === failedAction?.id)
-  );
+  const { actionFailure } = commentActions;
   const commentsFailed = (comments.isError || standsFailed(comments)) && !isFetchNextPageError;
   const commentsFailure = commentsFailed ? (
     <QueryError
