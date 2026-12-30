@@ -436,11 +436,12 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
+  const decisionUnread = rootSuggestion?.accepted === null && actionFailure?.decided === true;
   const actionableSuggestion =
     !isClosed &&
     rootSuggestion !== null &&
     rootSuggestion.accepted === null &&
-    actionFailure?.decided !== true &&
+    !decisionUnread &&
     !thread.resolved &&
     root.anchor?.orphaned !== true;
   const resolutionLabel =
@@ -707,7 +708,8 @@ export function ThreadCard({
             )}
             {isClosed ? null : (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
+                {actionableSuggestion || decisionUnread ? null : thread.resolved &&
+                  !terminalSuggestion ? (
                   <Button onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
