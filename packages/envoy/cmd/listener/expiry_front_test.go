@@ -93,8 +93,10 @@ func TestAWalkThatFallsBehindTheFrontWarnsNoSessionThatLostNothing(t *testing.T)
 	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(recordCostBehind) } })
 	behind := 0
 	for cycle, message := range messages {
+		now := time.Now().Add(walkedAge + time.Duration(cycle)*presenceInterval)
+		rig.setClock(now)
 		budget, cancel := fake.WithTimeout(ctx, expiryWalkBudget)
-		err := rig.walkAt(budget, time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
+		err := rig.walkAt(budget, now)
 		cancel()
 		place := rig.readPlace(t)
 		t.Logf("cycle %d left the place at %+v (%v)", cycle+1, place, err)
@@ -334,6 +336,7 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			standIn := rig.attach(t, answerDone)
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
+			rig.awaitStartJudged(t)
 			if told {
 				rig.awaitReport(t)
 				rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
@@ -354,6 +357,41 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestANoticeThatComesBeforeItsRecordIsReadOnceTheRecordHoldsIt(t *testing.T) {
+	t.Parallel()
+	probe, reads := &bucketWriteProbe{}, &knownLeaderReads{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	rig.requireNoLoss(t, "before any mail left", expiryReturn{})
+	gone := rig.storeBeside(t)
+	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, gone); err != nil {
+		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
+	}
+	reads.open(t, rig.url)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+	written := make(chan struct{})
+	write := sync.OnceFunc(func() { close(written) })
+	t.Cleanup(write)
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				<-written
+			}
+			return nil
+		}
+	})
+	standIn := rig.attach(t, answerReceived)
+	rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	reads.arm(rig.sessionID, func(_ context.Context, read int) error {
+		if read > 1 {
+			write()
+		}
+		return nil
+	}, nil)
+	rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
 }
 
 func TestAPlacePastTheStreamsEndIsTakenAgainAtTheFront(t *testing.T) {
@@ -395,6 +433,7 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			server, url := testnats.Start(t)
+			url = timedURL(t, url)
 			relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax)
 			fake := clocktest.New(time.Now())
 			relay.relays.clock = fake

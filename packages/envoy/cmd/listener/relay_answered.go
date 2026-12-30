@@ -100,6 +100,9 @@ func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 		if m.lastTries != nil && m.lastTries.Err() == nil && !held.lastTried {
 			m.tryLastLocked(held)
 		}
+		if frame.withheld {
+			m.withheldLocked(frame.relay, frame.streamID, frame.streamSeq)
+		}
 		return true
 	}
 	m.dropHeldAnswerLocked(sessionID, key)

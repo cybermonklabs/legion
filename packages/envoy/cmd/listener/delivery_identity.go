@@ -60,7 +60,7 @@ type relayRecord struct {
 }
 
 type settledRanges struct {
-	all, answered, withheld seqRanges
+	all, answered, withheld, taken seqRanges
 }
 
 func (r *settledRanges) dropThrough(floor uint64) {
@@ -301,6 +301,7 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 		record.floorLearned(start.StreamID, start.AckFloor)
 	}
 	m.streamStartedLocked(start.StreamID)
+	m.leaveAnswersLocked(record)
 	for streamID, done := range record.done {
 		if start.StreamID != "" && streamID != start.StreamID {
 			delete(record.done, streamID)
@@ -417,6 +418,7 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 	}
 	record.floorLearned(key.streamID, floor.ackFloor)
 	if done := record.done[key.streamID]; done != nil {
+		m.leaveAnswersLocked(record)
 		done.dropThrough(floor.ackFloor)
 	}
 	for settled, identity := range record.identities {
@@ -674,7 +676,9 @@ func (m *sessionRelays) answeredLocked(sessionID string, key session.ExpiryKey, 
 	for _, record := range records {
 		if !record.ended {
 			record.settledOn(key.StreamID).answered.addWithin(key.Sequence, m.doneRangesBound)
+			continue
 		}
+		m.leaveAnswerLocked(sessionID, key, 0)
 	}
 	for _, stop := range m.stops[sessionID] {
 		stop.answeredLocked(key)
@@ -901,6 +905,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 		m.dropForgottenLocked(identity)
 	}
 	delete(m.records, record)
+	m.leaveAnswersLocked(record)
 	record.identities, record.done, record.unacked, record.open = nil, nil, nil, 0
 	record.owner.releaseEndedLocked()
 	return open
