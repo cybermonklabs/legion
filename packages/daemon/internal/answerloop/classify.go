@@ -188,6 +188,9 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 		if answer := event.Payload.Answer; answer == nil || answer.Text == nil || strings.TrimSpace(*answer.Text) == "" {
 			return Verdict{Decision: decision, Because: "a decision whose answer has no text, which asks nothing"}, nil
 		}
+	case "check_in.changed":
+		// The agent's Dispatch plugin reads the change for its check-in timer; it asks the agent nothing to answer.
+		return Verdict{Because: "a check-in change, which the agent's Dispatch plugin reads", wake: wakesNobody}, nil
 	default:
 		return asksNothing("a " + event.Type + " event, which asks the agent nothing"), nil
 	}
