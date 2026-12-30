@@ -1,7 +1,7 @@
 # nats-cut-unread-end-login-stays: a login that is let in while nobody can read which pods have ended lasts its usual time, so that of an ended pod outlives the row that would have ended it.
 # package: ./internal/cipher/natscallout/
-# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/the_login_that_cuts_while_nothing_answers
-# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/the_operator_while_nothing_answers
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/an_end_that_nobody_could_read
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/an_end_that_nobody_could_read,_at_a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
 @@ -494,7 +494,7 @@

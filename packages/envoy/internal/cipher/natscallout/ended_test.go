@@ -70,21 +70,8 @@ func TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut(
 			decision, err := Decide(t.Context(), deps, services, request)
 			if row.refused == "" {
 				require.NoError(t, err)
-				asked := now.Truncate(time.Second)
-				lasts := func(asked, tokenEnds time.Time) time.Duration {
-					decision.Expires = tokenEnds
-					ends, live := loginEnd(asked, now, decision)
-					require.True(t, live)
-					return ends.Sub(now.Truncate(time.Second))
-				}
-				named, unnamed := 10*time.Minute, 10*time.Minute-unnamedTimeReserve
-				if row.err != nil {
-					named, unnamed = time.Minute, time.Minute
-				}
 				require.Equal(t, caller.Expiry, decision.Expires)
-				require.Equal(t, named, lasts(asked, caller.Expiry))
-				require.Equal(t, unnamed, lasts(time.Time{}, caller.Expiry), "at a hub that does not say when it asked")
-				require.Equal(t, 20*time.Second, lasts(asked, now.Add(20*time.Second)), "with a token that ends in 20 seconds")
+				require.Equal(t, row.err != nil, decision.EndUnread)
 			} else {
 				var refused *Refusal
 				require.ErrorAs(t, err, &refused)
