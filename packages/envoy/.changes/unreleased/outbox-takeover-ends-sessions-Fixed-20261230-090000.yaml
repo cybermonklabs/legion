@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A Dispatch `worker` process that takes the events outbox from a frozen one no longer waits up to 15
+  seconds for the frozen process's locks before it sends its first events. When it replaces a hold that
+  lapsed, it first ends every database session of the process that had it, and logs
+  `dispatch outbox: ended the replaced holder's database sessions`. If it cannot end them within 2
+  seconds, it logs a warning, publishes, and tries once more. A take after a release ends no session.
+  To make a process's sessions known, each `application_name` of a Dispatch server now ends with a space
+  and the `process` ID that `dispatch: roles` logs, and keeps the last 26 bytes of the name before it.
+  A query that compares a whole name, such as `application_name = 'dispatch-leases'`, must compare
+  `split_part(application_name, ' ', 1)` instead.
+time: 2026-12-30T09:00:00Z
+custom:
+  Issue: outbox-takeover-ends-sessions

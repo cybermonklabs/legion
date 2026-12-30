@@ -142,7 +142,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	}
 	defer tx.Rollback(ctx)
 	if s.hooks != nil {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, s.store.Pool.SessionName(SettlementApplicationName)); err != nil {
 			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}

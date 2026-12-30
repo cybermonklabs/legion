@@ -1136,7 +1136,7 @@ func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	return testwait.Until(t, "a room append to wait on doc_updates' lock", func() ([]int32, bool) {
 		rows, err := pair.database.Pool.Query(context.Background(), `
 			select pid from pg_stat_activity
-			where datname = current_database() and application_name = 'dispatch-room-appends'
+			where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-room-appends'
 				and `+lockwaittest.Waiting+` and query like '%insert into doc_updates%'
 			order by pid`)
 		if err != nil {
@@ -1207,7 +1207,7 @@ func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID stri
 	if _, err := pair.database.Pool.Exec(ctx, fmt.Sprintf(`
 		create constraint trigger fail_document_update_commit after insert on doc_updates
 		deferrable initially deferred for each row
-		when (new.artifact_id = '%s' and current_setting('application_name') %s 'dispatch-room-appends')
+		when (new.artifact_id = '%s' and split_part(current_setting('application_name'), ' ', 1) %s 'dispatch-room-appends')
 		execute function fail_document_update_commit()
 	`, artifactID, writers)); err != nil {
 		t.Fatalf("create the commit-failing trigger: %v", err)

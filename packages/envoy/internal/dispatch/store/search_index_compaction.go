@@ -47,7 +47,9 @@ const SearchIndexStepIdleTimeout = 30 * time.Second
 // SearchIndexStepApplicationName is the application_name of a step's transaction, and of nothing
 // else. pg_stat_activity shows a running step by it, and the reads that wait for each open
 // transaction that may write an event pass over a session that has it and the lease of the steps
-// (textVersionsOpenWritersQuery), since a step writes no row.
+// (textVersionsOpenWritersQuery), since a step writes no row. It leaves out the process's identity
+// (WithIdentity), so a process that takes a lapsed hold does not end a step of the old holder: a
+// step holds back no writer, and an end inside a join loses the join's pages.
 const SearchIndexStepApplicationName = "dispatch-search-index-compaction"
 
 const searchIndexCompactionLease = "search-index-compaction"

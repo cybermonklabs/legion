@@ -85,7 +85,10 @@ type Deps struct {
 	// renewal back.
 	Store       *store.Store
 	UnsentReads *store.Pool
-	Publisher   Publisher
+	// Instance is the identity that the process's database sessions carry (store.WithIdentity), which
+	// the publisher hold's row then names, so that a process that replaces it can end them.
+	Instance  uuid.UUID
+	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses

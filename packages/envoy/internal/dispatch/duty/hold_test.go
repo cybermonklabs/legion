@@ -73,6 +73,40 @@ func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 	mustTakeHold(t, second.Pool, first, opts)
 }
 
+func TestATakeNamesTheHolderWhoseLapsedRowItReplaced(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		end      func(*duty.Hold, context.Context) error
+		own      bool
+		replaces bool
+	}{
+		{name: "another holder's lapsed row", end: (*duty.Hold).Lapse, replaces: true},
+		{name: "no row, after a release", end: (*duty.Hold).Release},
+		{name: "its own lapsed row", end: (*duty.Hold).Lapse, own: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
+			earlier := uuid.New()
+			if err := row.end(mustTakeHold(t, database.Pool, earlier, opts), context.Background()); err != nil {
+				t.Fatalf("end the earlier hold: %v", err)
+			}
+			holder, want := uuid.New(), uuid.Nil
+			if row.own {
+				holder = earlier
+			}
+			if row.replaces {
+				want = earlier
+			}
+			if got := mustTakeHold(t, database.Pool, holder, opts).Replaced(); got != want {
+				t.Fatalf("Replaced() = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 type stampedHolds struct {
 	pool *store.Pool
 
@@ -81,30 +115,41 @@ type stampedHolds struct {
 }
 
 func (s *stampedHolds) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	tag, err := tx.Exec(ctx, sql, args...)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	s.mu.Lock()
-	s.stamps = append(s.stamps, now)
-	s.mu.Unlock()
-	return tag, nil
+	return s.pool.Exec(ctx, sql, args...)
 }
 
 func (s *stampedHolds) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return s.pool.QueryRow(ctx, sql, args...)
+	return stampedRow{ctx: ctx, holds: s, sql: sql, args: args}
+}
+
+type stampedRow struct {
+	ctx   context.Context
+	holds *stampedHolds
+	sql   string
+	args  []any
+}
+
+func (r stampedRow) Scan(dest ...any) error {
+	tx, err := r.holds.pool.Begin(r.ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var now time.Time
+	if err := tx.QueryRow(r.ctx, `select now()`).Scan(&now); err != nil {
+		return err
+	}
+	scanned := tx.QueryRow(r.ctx, r.sql, r.args...).Scan(dest...)
+	if scanned != nil && !errors.Is(scanned, pgx.ErrNoRows) {
+		return scanned
+	}
+	if err := tx.Commit(r.ctx); err != nil {
+		return err
+	}
+	r.holds.mu.Lock()
+	r.holds.stamps = append(r.holds.stamps, now)
+	r.holds.mu.Unlock()
+	return scanned
 }
 
 func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
@@ -112,7 +157,7 @@ func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.stamps) == 0 {
-		t.Fatal("stampedHolds recorded no Exec statement")
+		t.Fatal("stampedHolds recorded no QueryRow statement")
 	}
 	return s.stamps[0]
 }
@@ -436,17 +481,22 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 
 type dayLongRows struct{ duty.Holds }
 
+const dayLongRow = 24 * time.Hour
+
 func (d dayLongRows) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	const day = 24 * time.Hour
-	switch sql {
-	case duty.TakeHold:
+	if sql == duty.RenewHold {
 		args = slices.Clone(args)
-		args[3] = day.Seconds()
-	case duty.RenewHold:
-		args = slices.Clone(args)
-		args[2] = day.Seconds()
+		args[2] = dayLongRow.Seconds()
 	}
 	return d.Holds.Exec(ctx, sql, args...)
+}
+
+func (d dayLongRows) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if sql == duty.TakeHold {
+		args = slices.Clone(args)
+		args[3] = dayLongRow.Seconds()
+	}
+	return d.Holds.QueryRow(ctx, sql, args...)
 }
 
 type unansweredRenewal struct {
@@ -538,13 +588,13 @@ func newLateStatement(t *testing.T, holds duty.Holds, sql string) *lateStatement
 	return l
 }
 
-func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (l *lateStatement) giveUp(ctx context.Context, sql string, args []any) error {
 	held := false
 	if sql == l.sql {
 		l.once.Do(func() { held = true })
 	}
 	if !held {
-		return l.Holds.Exec(ctx, sql, args...)
+		return nil
 	}
 	close(l.reached)
 	go func() {
@@ -553,8 +603,26 @@ func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgco
 		l.landed <- err
 	}()
 	<-ctx.Done()
-	return pgconn.CommandTag{}, ctx.Err()
+	return ctx.Err()
 }
+
+func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := l.giveUp(ctx, sql, args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return l.Holds.Exec(ctx, sql, args...)
+}
+
+func (l *lateStatement) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := l.giveUp(ctx, sql, args); err != nil {
+		return failedRow{err}
+	}
+	return l.Holds.QueryRow(ctx, sql, args...)
+}
+
+type failedRow struct{ err error }
+
+func (r failedRow) Scan(...any) error { return r.err }
 
 func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	t.Parallel()

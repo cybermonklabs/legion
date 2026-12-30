@@ -419,7 +419,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		return IssueWriteResult{}, err
 	}
 	if s.Deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, s.Deps.Store.Pool.SessionName(IssuePatchApplicationName)); err != nil {
 			return IssueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}

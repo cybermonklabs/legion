@@ -197,9 +197,10 @@ type Outbox struct {
 	keptDeliveriesPrunedAt time.Time
 }
 
-// New returns an outbox for deps, with an instance id of its own. Run starts it. It runs the
-// timers that Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each
-// read through deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// New returns an outbox for deps, whose instance id is deps.Instance, or one of its own where that
+// is zero. Run starts it. It runs the timers that Deps.Clock names on deps.Clock (the real clock
+// when that is nil), and it bounds each read through deps.KeptLanes at probeTimeout
+// (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -214,7 +215,7 @@ func New(deps Deps) *Outbox {
 	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
 	o := &Outbox{
 		deps:        deps,
-		instance:    uuid.New(),
+		instance:    cmp.Or(deps.Instance, uuid.New()),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
 		rankWake:    make(chan struct{}, 1),
@@ -536,6 +537,11 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // is what stops that hold's renewal before the next take starts another. Its delete and notify are
 // guarded on this holder, so a hold another process has taken is left alone.
 //
+// Where the take replaced another holder's lapsed row, publish first ends that process's database
+// sessions (endReplacedSessions), since a process that stopped inside a transaction keeps its locks,
+// and the first batch would wait on them. An ending that fails or takes longer than
+// endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below.
+//
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read
 // is a statement of its own, made once the take has committed: the take can wait on the hold's row
@@ -614,6 +620,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
+	stopEndingSessions := o.endReplacedSessions(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher != nil {
 		end = o.readPriorSends(ctx)
@@ -630,6 +637,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 		}
 		stopIntentWork()
 	}
+	stopEndingSessions()
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()

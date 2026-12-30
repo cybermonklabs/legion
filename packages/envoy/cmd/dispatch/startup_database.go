@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -40,7 +41,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
 	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded))
+		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()))
 	if err != nil {
 		return nil, err
 	}

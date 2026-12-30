@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
@@ -82,6 +83,11 @@ func roleProcessID(t *testing.T, p *dispatchProcess) string {
 		t.Fatal("the roles line has no process id")
 	}
 	return id
+}
+
+func sessionName(t *testing.T, p *dispatchProcess, name string) string {
+	t.Helper()
+	return store.SessionName(name, uuid.MustParse(roleProcessID(t, p)))
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
@@ -144,11 +150,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 		id := roleProcessID(t, p)
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
-			allowed[name] = true
+			allowed[sessionName(t, p, name)] = true
 		}
-		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		needed := []string{tags[i], tags[i] + "/dispatch-health", tags[i] + "/dispatch-registry", docs.ListenerApplicationPrefix + id}
 		if setting.set&workerRole != 0 {
-			required = append(required, tags[i]+"/dispatch-relay")
+			needed = append(needed, tags[i]+"/dispatch-relay")
+		}
+		for _, name := range needed {
+			required = append(required, sessionName(t, p, name))
 		}
 		delete(fields, "process")
 		switch setting.value {
@@ -389,7 +398,7 @@ func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
 					requireRepairBootIssues(t, database, repairBootLoaded())
 				}
 				if setting != "worker" {
-					if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+					if count := roleConnectionCounts(t, database)[sessionName(t, p, tag+"/dispatch-leases")]; count != 0 {
 						t.Errorf("process %s opened %d lease connections", roleProcessID(t, p), count)
 					}
 				}
@@ -675,7 +684,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" || fields["connections"] != strconv.Itoa(demand) {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0 connections=%d", fields, demand)
 		}
-		if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+		if count := roleConnectionCounts(t, database)[sessionName(t, p, tag+"/dispatch-leases")]; count != 0 {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 opened %d lease connections", count)
 		}
 	})
@@ -806,7 +815,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		var held []string
 		rows, err := database.Pool.Query(ctx, `
 			select application_name || ' ' || coalesce(state, '') || ' ' || left(query, 80)
-			from pg_stat_activity where datname = current_database() and application_name like 'role-all-floors%'`)
+			from pg_stat_activity where datname = current_database() and right(application_name, 36) = $1`, id)
 		if err == nil {
 			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
@@ -1316,7 +1325,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
-	rig.cancelStagedWaiters(seed)
+	rig.cancelStagedWaiters(seed, c)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
@@ -1528,7 +1537,7 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
 	return r.sqlBool(`select exists (
 		select from pg_locks l join pg_stat_activity a using (pid)
-		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
+		where split_part(a.application_name, ' ', 1) = $1 || '/dispatch-leases' and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
 	)`, tag, row.name, duty.LeaseNamespace)
@@ -1796,13 +1805,14 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	return tx
 }
 
-func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
+func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx, c *dispatchProcess) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
 	var blocker int32
 	if err := seed.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
 		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
 	}
+	process := roleProcessID(r.t, c)
 	var quietSince time.Time
 	testwait.Until(r.t, "no statement of C that the staged transaction blocks or that still runs",
 		func() ([]string, bool) {
@@ -1812,14 +1822,14 @@ func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 					select pid, application_name, query, state,
 					       pg_blocking_pids(pid) as blockers
 					from pg_stat_activity
-					where datname = current_database() and starts_with(application_name, $1)
+					where datname = current_database() and right(application_name, 36) = $1
 				)
 				select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
 				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
 				                              else 'still running' end, query))
 				from activity
 				where $2 = any(blockers) or (state = 'active' and cardinality(blockers) = 0)
-			`, takeoverWorkerC, blocker).Scan(&pending); err != nil {
+			`, process, blocker).Scan(&pending); err != nil {
 				r.t.Fatalf("read C's statements before committing the staged work: %v", err)
 			}
 			if len(pending) > 0 {
@@ -4250,7 +4260,7 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 	var tag string
 	var periodRead time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
+		select split_part(a.application_name, ' ', 1), a.query_start from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $2::int::oid and l.objid = hashtext($1)::oid
 	`, lease, duty.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -4438,8 +4448,8 @@ func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Sto
 			case <-tick.C:
 			}
 			rows, err := database.Pool.Query(ctx, `
-				select pid, application_name, query, query_start from pg_stat_activity
-				where datname = current_database() and application_name = any($1) and query_start is not null
+				select pid, split_part(application_name, ' ', 1), query, query_start from pg_stat_activity
+				where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and query_start is not null
 			`, applications)
 			if err == nil {
 				var pid int32
