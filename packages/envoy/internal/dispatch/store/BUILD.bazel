@@ -1,4 +1,3 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
@@ -6,26 +5,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 ISOLATED = {
+    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
-
-# keep
-_DOWN_FILE_PARTS = 64
-
-# keep
-_DOWN_FILE_CASES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUpPart%d" % part for part in range(
-    1,
-    _DOWN_FILE_PARTS + 1,
-)]
-
-# keep
-_DOWN_FILE_INVENTORY = ["TestEveryDownFileBelongsToExactlyOneRange"]
-
-# keep
-_DOWN_FILE_CONTROLS = [
-    "TestTheDownFileWalkReportsFailuresBeforeAnInterruption",
-    "TestTheDownFileWalkRefusesAFilterThatSelectsNoRange",
-]
 
 # keep
 RANKERS = {
@@ -90,7 +72,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + _DOWN_FILE_CASES + _DOWN_FILE_INVENTORY + _DOWN_FILE_CONTROLS + [
+        anchored(ISOLATED.values() + _READS_REST_ON + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -195,81 +177,6 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
-
-# keep
-sh_binary(
-    name = "store_down_files_check",
-    srcs = ["down-files-check.sh"],
-)
-
-# keep
-[
-    go_test_part(
-        name = "store_down_files_test_part_%d" % part,
-        size = "small",
-        timeout = "short",
-        of = "store_test",
-        args = [
-            "-test.run",
-            anchored([_DOWN_FILE_CASES[part - 1]]),
-        ],
-        check = ":store_down_files_check",
-        deadline = 60,
-        services = ["postgres"],
-        shared = True,
-        tags = ["cpu:3"],
-        tools = ["postgresql"],
-    )
-    for part in range(
-        1,
-        _DOWN_FILE_PARTS + 1,
-    )
-]
-
-# keep
-go_test_part(
-    name = "store_down_files_inventory_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored(_DOWN_FILE_INVENTORY),
-    ],
-    deadline = 60,
-    services = [],
-    shared = True,
-    tags = ["no-test-services"],
-)
-
-# keep
-go_test_part(
-    name = "store_down_files_controls_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored(_DOWN_FILE_CONTROLS),
-    ],
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:3"],
-    tools = ["postgresql"],
-)
-
-# keep
-test_suite(
-    name = "store_down_files_test",
-    tests = [
-        ":store_down_files_controls_test",
-        ":store_down_files_inventory_test",
-    ] + [":store_down_files_test_part_%d" % part for part in range(
-        1,
-        _DOWN_FILE_PARTS + 1,
-    )],
-)
 
 # keep
 go_test_part(
