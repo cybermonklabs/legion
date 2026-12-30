@@ -219,6 +219,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
+	// SocketAccessClock is what the check of what open sockets may see runs on. Nil is
+	// clock.Real(), as a deployment leaves it; only a test sets another. It is not Clock, so a test
+	// that moves the server's clock from one timer to the next meets none of this check's.
+	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
 	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
@@ -405,7 +409,7 @@ type Server struct {
 	ServerSessionsState       `dispatch:"private"`
 }
 
-// queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
+// Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
@@ -823,14 +827,14 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
+	actor, noted, err := s.resolveRecordedActor(r, caller, present, supplied)
 	if err == nil {
-		NoteActorSession(r, noted, supplied)
+		noteActorSession(r, noted, supplied)
 	}
 	return actor, err
 }
 
-func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	if noted == "" {
 		return
 	}
@@ -840,7 +844,7 @@ func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	}
 }
 
-func (s *Server) ResolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+func (s *Server) resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
 	if present {
 		return caller.Recorded(), "", nil
 	}
@@ -884,12 +888,12 @@ func actScopes(credential *model.Credential) []string {
 
 // BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
 // database time to it or, for a delegated token, to the session that acts for its subject. A caller
-// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls NoteActorSession
+// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls noteActorSession
 // on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
 	if err == nil {
-		NoteActorSession(r, noted, supplied)
+		noteActorSession(r, noted, supplied)
 	}
 	return actor, err
 }
@@ -903,7 +907,7 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 		return actor, notedSession(actor.ID, authenticated.Credential), nil
 	}
 	apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
-	return actor, actor.ID, nil
+	return actor, strings.TrimSpace(actor.ID), nil
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
@@ -1010,6 +1014,15 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.WriteHandlerError(w, r, err)
+}
+
+func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, identity.ErrSignInUnavailable) {
+		return false
+	}
+	code, message := identity.Refusal(err)
+	WriteError(w, r, code, message)
+	return true
 }
 
 func (s *Server) RequireActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -1355,24 +1368,27 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+	if session != "" {
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return acting, true
 }
 
 func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
-	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+	acting, _, err := apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+	return acting, err
 }
 
-// UnchangedActSessionOf is apiform.UnchangedActingSession for a check, which reads through q.
-func UnchangedActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (string, error) {
-	return apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+// RefuseUnchangedActSession is the refusal of apiform.UnchangedActingSession for a check, which reads
+// through q.
+func RefuseUnchangedActSession(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) error {
+	_, err := apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+	return err
 }
 
 func mayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {

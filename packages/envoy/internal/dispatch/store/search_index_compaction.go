@@ -400,8 +400,6 @@ func (s *Store) tellOfLongSearchIndexStep(ctx context.Context) error {
 	return nil
 }
 
-const searchIndexStepCancelled = "dispatch.search_index_step_cancelled"
-
 var runningSearchIndexStep = `
 	  from pg_locks step
 	  join pg_stat_activity session on session.pid = step.pid
@@ -413,14 +411,12 @@ var longSearchIndexStepQuery = `
 	   and session.query_start < clock_timestamp() - make_interval(secs => $1::float8)`
 
 var endSearchIndexStepQuery = `
-	select set_config('` + searchIndexStepCancelled + `', coalesce(bool_or(pg_cancel_backend(step.pid)), false)::text, true)::boolean` + runningSearchIndexStep + `
+	with cancel as materialized (select coalesce(bool_or(pg_cancel_backend(step.pid)), false) as sent` + runningSearchIndexStep + `
 	   and session.query_start > clock_timestamp() - make_interval(secs => $1::float8)
 	   and ($2 or exists (select from pg_locks waiter
 	                       where waiter.locktype = 'virtualxid' and not waiter.granted
-	                         and waiter.virtualxid = step.virtualtransaction))`
-
-const awaitSearchIndexStepEndQuery = `
-	select pg_advisory_xact_lock($1, hashtext($2)) where current_setting('` + searchIndexStepCancelled + `')::boolean`
+	                         and waiter.virtualxid = step.virtualtransaction)))
+	select case when sent then pg_advisory_xact_lock($3, hashtext($4)) is not null else false end from cancel`
 
 // EndSearchIndexStepWaitedFor cancels the running step, of whichever process, where another session
 // waits for its transaction to end, as a concurrent build of an index of any table does. It answers
@@ -431,8 +427,8 @@ const awaitSearchIndexStepEndQuery = `
 // the pages that the join wrote, and a second cancel in the middle of that loses the rest of them to
 // the index until a REINDEX. So one session at a time may cancel, under the lease
 // search-index-compaction-end, which it keeps until the step has ended. The cancel and the wait for
-// that end go to PostgreSQL in one message, so its session waits and keeps the lease also where ctx
-// ends or this process is killed. The answer is then only that ctx has ended.
+// that end are one statement, so its session waits and keeps the lease also where ctx ends or this
+// process is killed. The answer is then only that ctx has ended.
 //
 // Nobody cancels a step that is older than searchIndexStepLastCancel, since its statement_timeout
 // could be the second cancel. The time of that timeout also bounds the wait for the step's end, for a
@@ -490,16 +486,16 @@ func (s *Store) endSearchIndexStep(ctx context.Context, whoeverWaits bool) (held
 		return false, false, err
 	}
 	var cancelled bool
-	look := &pgx.Batch{}
-	look.Queue(endSearchIndexStepQuery, searchIndexStepLastCancel(limit).Seconds(), whoeverWaits).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&cancelled)
-	})
-	QueueLockWait(look, "", awaitSearchIndexStepEndQuery, duty.LeaseNamespace, searchIndexCompactionLease)
 	answered := make(chan error, 1)
-	go func() { answered <- tx.SendBatch(context.WithoutCancel(ctx), look).Close() }()
+	go func() {
+		answered <- tx.QueryRow(context.WithoutCancel(ctx), endSearchIndexStepQuery,
+			searchIndexStepLastCancel(limit).Seconds(), whoeverWaits, duty.LeaseNamespace, searchIndexCompactionLease).Scan(&cancelled)
+	}()
 	select {
 	case err := <-answered:
 		if err != nil {
+			// Only the wait lasts long enough for the statement_timeout, and it begins with a cancel.
+			cancelled = ReadCancellation(ctx, err) == TimedOut
 			return true, cancelled, fmt.Errorf("cancel a compaction step and wait for its end: %w", err)
 		}
 		return true, cancelled, nil

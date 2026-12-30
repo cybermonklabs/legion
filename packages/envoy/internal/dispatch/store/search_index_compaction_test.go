@@ -8,7 +8,9 @@ import (
 	"math"
 	"net"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -110,9 +112,12 @@ func standInFirst(config *pgxpool.Config) {
 // processOf is a store of a process of its own on s's database, and kill ends that process for
 // PostgreSQL: its sockets close, whatever its sessions are at, and it opens no other, on which pgx
 // would send a cancel for a session whose socket broke.
-func processOf(t *testing.T, s *Store) (process *Store, kill func()) {
+func processOf(t *testing.T, s *Store, configure ...func(*pgxpool.Config)) (process *Store, kill func()) {
 	t.Helper()
 	config := s.Pool.Config()
+	for _, set := range configure {
+		set(config)
+	}
 	dial := config.ConnConfig.DialFunc
 	var mu sync.Mutex
 	var killed bool
@@ -142,6 +147,59 @@ func processOf(t *testing.T, s *Store) (process *Store, kill func()) {
 			_ = socket.Close()
 		}
 	}
+}
+
+// deafProcess is a process that, once listening ends, hears no answer after it has sent a cancel, until
+// it is dead: whatever it would send next, it does not get to.
+type deafProcess struct {
+	listens, deaf atomic.Bool
+	dead          chan struct{}
+}
+
+func (p *deafProcess) configure(config *pgxpool.Config) {
+	config.MaxConns = 1 // each look finds its statements prepared by the first one, and hears no answer before the cancel
+	config.ConnConfig.Tracer = p
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		socket, err := dial(ctx, network, address)
+		return deafSocket{socket, p}, err
+	}
+}
+
+func (p *deafProcess) sends(sql string) {
+	if !p.listens.Load() && strings.Contains(sql, "pg_cancel_backend(") {
+		p.deaf.Store(true)
+	}
+}
+
+func (p *deafProcess) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	p.sends(data.SQL)
+	return ctx
+}
+
+func (*deafProcess) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *deafProcess) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		p.sends(query.SQL)
+	}
+	return ctx
+}
+
+func (*deafProcess) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*deafProcess) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+type deafSocket struct {
+	net.Conn
+	process *deafProcess
+}
+
+func (s deafSocket) Read(answer []byte) (int, error) {
+	if s.process.deaf.Load() {
+		<-s.process.dead
+	}
+	return s.Conn.Read(answer)
 }
 
 // outwaitTheServer waits until the server has ended each session that lets it (standInFirst).
@@ -414,9 +472,11 @@ func beginLongStep(t *testing.T, s *Store, name, lease bool) (pid uint32, work f
 // meanwhile, its session still keeps the lease of the cancels until the step has ended, though the
 // server looks for clients that are gone and ends long transactions.
 //
+// The killed process dies before it hears an answer to its cancel, so it sends nothing after it.
+//
 // Negative controls: where the second process does not try the lease of the cancels, it cancels the
-// clean-up, which then does not count; the same comes of a lease that ends with the process, and of a
-// session that the server may end.
+// clean-up, which then does not count; the same comes of a lease that ends with the process, of a
+// session that the server may end, and of a wait for the step's end that is sent after the cancel.
 func TestAStepThatSeveralProcessesFindWaitedForGetsOneCancel(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"waits", "stops", "is killed"} {
@@ -432,9 +492,15 @@ func oneCancelFromSeveralProcesses(t *testing.T, then string) {
 	ctx := testwait.Context(t)
 	s := openStoreWithALongStep(t)
 	pid, ended := startLongStep(t, s, true, true)
-	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
+	ears := &deafProcess{dead: make(chan struct{})}
+	ears.listens.Store(true)
+	die := sync.OnceFunc(func() { close(ears.dead) })
+	process, kill := processOf(t, s, ears.configure)
+	t.Cleanup(die)
+	if ended, err := process.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
 		t.Fatalf("with nobody waiting for the step a process cancelled it: %v, %v", ended, err)
 	}
+	ears.listens.Store(then != "is killed")
 	letGo := holdStepGate(t, s)
 	built := buildElsewhere(t, s, pid)
 
@@ -442,7 +508,6 @@ func oneCancelFromSeveralProcesses(t *testing.T, then string) {
 		ended bool
 		err   error
 	}
-	process, kill := processOf(t, s)
 	living, stop := context.WithCancel(ctx)
 	defer stop()
 	first := make(chan answer, 1)
@@ -460,6 +525,7 @@ func oneCancelFromSeveralProcesses(t *testing.T, then string) {
 		outwaitTheServer(t, s)
 	case "is killed":
 		kill()
+		die()
 		if got := testwait.Receive(t, "the process that cancelled the step to be gone", first); got.err == nil {
 			t.Errorf("the process that cancelled the step and was killed answers %+v, want an error", got)
 		}
