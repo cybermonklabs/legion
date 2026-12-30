@@ -24,6 +24,7 @@ import {
   AGENT,
   answered,
   askReadOf,
+  conversationPage,
   IDS,
   KEY,
   READER,
@@ -1677,4 +1678,168 @@ test("the reason a question was closed draws an address as every other text in t
       ).not.toBeNull();
     });
   });
+});
+
+const ROW_HEIGHT = 100;
+const LIST_TOP = 200;
+
+function rectOf(top: number, height: number): DOMRect {
+  return {
+    bottom: top + height,
+    height,
+    left: 0,
+    right: 800,
+    toJSON: () => ({}),
+    top,
+    width: 800,
+    x: 0,
+    y: top,
+  };
+}
+
+function laidOutTree() {
+  const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+  const original = {
+    observer: globalThis.ResizeObserver,
+    rect: Element.prototype.getBoundingClientRect,
+    rects: Element.prototype.getClientRects,
+  };
+  globalThis.ResizeObserver = class {
+    readonly targets = new Set<Element>();
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this);
+    }
+    observe(element: Element) {
+      this.targets.add(element);
+    }
+    unobserve(element: Element) {
+      this.targets.delete(element);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
+  } as unknown as typeof ResizeObserver;
+  let scroll = 0;
+  let grown = 0;
+  const page = document.documentElement;
+  const list = () => document.querySelector<HTMLElement>("[role=tree]");
+  const rows = () => [...(list()?.children ?? [])];
+  const sized = (element: Element): DOMRect | undefined => {
+    if (element === list()) {
+      return rectOf(LIST_TOP - scroll, rows().length * ROW_HEIGHT + grown);
+    }
+    const at = rows().indexOf(element);
+    if (at < 0) return undefined;
+    return rectOf(
+      LIST_TOP + at * ROW_HEIGHT + (at > 0 ? grown : 0) - scroll,
+      ROW_HEIGHT + (at === 0 ? grown : 0)
+    );
+  };
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    return sized(this) ?? original.rect.call(this);
+  };
+  Element.prototype.getClientRects = function (this: Element) {
+    const box = sized(this);
+    return box === undefined ? original.rects.call(this) : ([box] as unknown as DOMRectList);
+  };
+  Object.defineProperties(page, {
+    clientHeight: { configurable: true, get: () => window.innerHeight },
+    scrollHeight: { configurable: true, get: () => 100_000 },
+    scrollTop: {
+      configurable: true,
+      get: () => scroll,
+      set: (value: number) => {
+        scroll = value;
+      },
+    },
+  });
+  const spared = Object.getOwnPropertyDescriptor(document, "scrollingElement");
+  Object.defineProperty(document, "scrollingElement", { configurable: true, get: () => page });
+  return {
+    grow: (by: number) => {
+      grown += by;
+    },
+    listResized: () => {
+      const drawn = list();
+      for (const observer of observers) {
+        if (drawn !== null && observer.targets.has(drawn)) {
+          act(() => observer.callback([], observer as unknown as ResizeObserver));
+        }
+      }
+    },
+    restore: () => {
+      globalThis.ResizeObserver = original.observer;
+      Element.prototype.getBoundingClientRect = original.rect;
+      Element.prototype.getClientRects = original.rects;
+      for (const name of ["clientHeight", "scrollHeight", "scrollTop"]) {
+        Reflect.deleteProperty(page, name);
+      }
+      if (spared === undefined) Reflect.deleteProperty(document, "scrollingElement");
+      else Object.defineProperty(document, "scrollingElement", spared);
+    },
+    rowTop: (at: number) => rows()[at]?.getBoundingClientRect().top,
+    scrollTo: (top: number) => {
+      scroll = top;
+      act(() => {
+        document.dispatchEvent(new Event("scroll"));
+      });
+    },
+    scrolled: () => scroll,
+  };
+}
+
+const HELD_POSTS = Array.from({ length: 12 }, (_unused, at) =>
+  treeNode({
+    id: `c-held-${at}`,
+    kind: "comment",
+    made_at: `2026-12-20T10:${String(at).padStart(2, "0")}:00Z`,
+    rank: `a${String(at).padStart(2, "0")}`,
+    text: `A post of the tree, the ${at + 1} of them.`,
+  })
+);
+
+async function grownAbove(
+  between: (tree: { readonly client: QueryClient }) => Promise<void>
+): Promise<{ readonly before: number | undefined; readonly after: number | undefined }> {
+  const layout = laidOutTree();
+  try {
+    let before: number | undefined;
+    let after: number | undefined;
+    await withTree(server(conversationPage(HELD_POSTS)), async ({ client }) => {
+      layout.listResized();
+      layout.scrollTo(LIST_TOP + 2 * ROW_HEIGHT);
+      before = layout.rowTop(2);
+      layout.grow(24);
+      await between({ client });
+      layout.listResized();
+      after = layout.rowTop(2);
+      expect(layout.scrolled()).toBe(LIST_TOP + 2 * ROW_HEIGHT + 24);
+    });
+    return { after, before };
+  } finally {
+    layout.restore();
+  }
+}
+
+test("a row above that grows outside the tree's commits moves no row in the window when the tree draws again before its ResizeObserver", async () => {
+  const { after, before } = await grownAbove(async ({ client }) => {
+    await act(async () => {
+      client.setQueryData(["whoami"], { event_head: "1", kind: "user", login: "alice" });
+      await new Promise((done) => setTimeout(done, 20));
+    });
+  });
+  expect(before).toBe(0);
+  expect(after).toBe(before);
+});
+
+test("a row above that grows outside the tree's commits moves no row in the window when the Contents pane scrolls before the tree's ResizeObserver", async () => {
+  const { after, before } = await grownAbove(async () => {
+    const pane = document.querySelector("[data-tree-map-pane]");
+    if (pane === null) throw new Error("the tree draws no Contents pane");
+    act(() => {
+      pane.dispatchEvent(new Event("scroll"));
+    });
+  });
+  expect(before).toBe(0);
+  expect(after).toBe(before);
 });
