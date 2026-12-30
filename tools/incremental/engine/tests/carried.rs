@@ -505,12 +505,36 @@ fn an_earlier_record_that_has_all_the_questions_holds_after_a_step_back() {
     assert_eq!(ends["u"], KEPT, "all is as at the first run, which asked both: {ends:?}");
 }
 
-/// Case 52, where it is the last run whose record is gone. A damaged file says that something was there.
+/// Writes a file of records anew as an engine of another form of records writes it: its first line names that form and the
+/// digest of the rest, which is still its name, so the file is whole.
+fn of_form(file: &Path, form: &str) {
+    let bytes = fs::read(file).unwrap();
+    let end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+    let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+    fs::remove_file(file).unwrap();
+    fs::write(file, [format!("incremental records {form} {name}").as_bytes(), &bytes[end..]].concat()).unwrap();
+}
+
+/// Writes each file of records of this store anew in another form.
+fn all_of_form(scratch: &Scratch, form: &str) {
+    for path in fs::read_dir(scratch.store_dir().join("records")).unwrap().map(|entry| entry.unwrap().path()) {
+        if fs::read(&path).unwrap().starts_with(b"incremental records 8 ") {
+            of_form(&path, form);
+        }
+    }
+}
+
+/// Case 52, where it is the last run whose record is gone. A damaged file says that something was there, and so does a whole
+/// one that another version wrote: a missing record never means fewer questions.
 #[test]
-fn a_unit_runs_where_a_damaged_file_can_have_its_last_run() {
-    for (older, how, runs) in
-        [(3, "damaged", true), (0, "damaged", false), (3, "of another version", false), (3, "removed", false)]
-    {
+fn a_unit_runs_where_a_file_that_it_cannot_read_can_have_its_last_run() {
+    for (older, how, runs) in [
+        (3, "damaged", true),
+        (0, "damaged", false),
+        (3, "of another version", true),
+        (0, "of another version", false),
+        (3, "removed", false),
+    ] {
         let scratch = Scratch::new();
         scratch.write("a", "1");
         scratch.write("b", "1");
@@ -523,18 +547,65 @@ fn a_unit_runs_where_a_damaged_file_can_have_its_last_run() {
         match how {
             "damaged" => damage(&last),
             "removed" => fs::remove_file(&last).unwrap(),
-            _ => {
-                let bytes = fs::read(&last).unwrap();
-                let end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
-                fs::remove_file(&last).unwrap();
-                fs::write(&last, [b"incremental records 999 x", &bytes[end..]].concat()).unwrap();
-            }
+            _ => of_form(&last, "9"),
         }
         scratch.write("a", "2");
         let ends = scratch.drive(&mut plugin);
-        assert_eq!(ran_without(&ends["u"], "lacks", "is damaged"), runs, "older {older}, {how}: {ends:?}");
+        let words = if how == "damaged" { "is damaged" } else { "is of another version" };
+        assert_eq!(ran_without(&ends["u"], "lacks", words), runs, "older {older}, {how}: {ends:?}");
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["u"], KEPT, "older {older}, {how}: it runs once: {ends:?}");
+    }
+}
+
+/// Engines of two forms of records on one store, as "older": 10 of the Go plug-in has it: up and back in one checkout, then two
+/// branches in turns. Each time the engine of the newer form runs last and asks `a` too, `a` changes, and the older engine
+/// decides. It cannot read that file, so it has to take it for a run that asked more (case 52), and it runs once; from then on
+/// its own record is the later one.
+#[test]
+fn a_unit_with_older_runs_runs_once_where_a_file_of_another_form_can_have_its_last_run() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["b"][..]);
+    let mut plugin = plugin(10, &asks);
+    scratch.drive(&mut plugin);
+    for turn in 0..3 {
+        asks.set(&["a", "b"]);
+        force(&scratch, scratch.store(), &mut plugin);
+        of_form(&files(&scratch).remove(0), "9");
+        asks.set(&["b"]);
+        scratch.write("a", &(turn + 2).to_string());
+        let ends = scratch.drive(&mut plugin);
+        assert!(ran_without(&ends["u"], "lacks", "is of another version"), "turn {turn}: {ends:?}");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["u"], KEPT, "turn {turn}: it runs once: {ends:?}");
+    }
+}
+
+/// Files of another form that are older than the unit's own records start nothing: one that another engine wrote before, and
+/// all files of the store after an ordinary upgrade. The unit runs as without them: once, as it has no record, then for what
+/// changes.
+#[test]
+fn a_file_of_another_form_older_than_the_last_record_starts_nothing() {
+    for (how, form) in [("an older file of a newer form", "9"), ("an upgrade", "6")] {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.write("b", "1");
+        let asks = Cell::new(&["a", "b"][..]);
+        let mut plugin = plugin(10, &asks);
+        scratch.drive(&mut plugin);
+        if form == "6" {
+            scratch.write("a", "2");
+            scratch.drive(&mut plugin);
+        }
+        all_of_form(&scratch, form);
+        asks.set(&["b"]);
+        assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::NoRecord, None), "{how}");
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "{how}");
+        scratch.write("b", "2");
+        assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")), "{how}");
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "{how}");
     }
 }
 
