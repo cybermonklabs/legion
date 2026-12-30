@@ -77,6 +77,7 @@ import {
   storedAddress,
   storedRowId,
   underAddress,
+  unsaved,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { askAgain, commentAgain } from "./tree-remake";
@@ -291,7 +292,7 @@ export default function ConversationTreeTab({
         line.stored !== undefined &&
         line.failed === undefined &&
         line.edit === undefined &&
-        line.text === line.savedText &&
+        !unsaved(line) &&
         !lines.sending.has(line.key) &&
         tree.rows.has(storedRowId(line.stored))
     );
@@ -571,7 +572,9 @@ export default function ConversationTreeTab({
         ...(own === undefined ? {} : { stored: own }),
       });
       setSelected(row.id);
-      setEditing({ draft, row: row.id });
+      const next = { draft, row: row.id };
+      editingNow.current = next;
+      setEditing(next);
     },
     [issueKey, mayEdit]
   );
@@ -826,7 +829,7 @@ export default function ConversationTreeTab({
     if (selected === null) return;
     const line = lineOf.get(selected);
     if (line !== undefined) {
-      if (line.stored === undefined) lines.reopen(line.key);
+      if (line.stored === undefined || line.failed !== undefined) lines.reopen(line.key);
       return;
     }
     const row = tree.rows.get(selected);

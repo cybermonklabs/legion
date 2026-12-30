@@ -992,3 +992,235 @@ for (const kind of ["post", "question"] as const) {
     }
   });
 }
+
+async function writtenAgain(
+  view: View,
+  kind: LineKind,
+  state: { answer: Answer },
+  sent: readonly Sent[]
+) {
+  const first = Promise.withResolvers<unknown>();
+  state.answer = () => first.promise;
+  const key = writeOne(view, "The first words.", kind);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  rewrite(view, key, "The later words.");
+  expect(sent).toHaveLength(1);
+  return { first, key };
+}
+
+for (const kind of ["post", "question", "requirement"] as const) {
+  test(`words written over a new ${kind} while its first send is out go out as an edit, also when that send fails once and then lands`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      const alice = open("alice");
+      const { first, key } = await writtenAgain(alice.view, kind, state, sent);
+      state.answer = made(kind);
+      await act(async () => first.reject(new SendStoppedError()));
+      await waitFor(() => expect(sent).toHaveLength(3));
+      expect(sent[1]).toEqual(sent[0] as Sent);
+      expect(sent[2]?.words).toBe("The later words.");
+      await rest(50);
+      expect(sent).toHaveLength(3);
+      const line = alice.view.result.current.lines.find((each) => each.key === key);
+      expect(line?.savedText).toBe("The later words.");
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  test(`words typed over a new ${kind} and not left when the page closes stand in the open field when the tree opens again, and leaving it sends them as an edit`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      const alice = open("alice");
+      const first = Promise.withResolvers<unknown>();
+      state.answer = () => first.promise;
+      const key = writeOne(alice.view, "The first words.", kind);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      act(() => alice.view.result.current.type(key, "The later words."));
+      alice.view.unmount();
+      state.answer = made(kind);
+      first.resolve(await made(kind)());
+      await rest(50);
+      expect(sent).toHaveLength(1);
+
+      const again = open("alice", {
+        nodes: [madeRow(kind, "The first words.", kind === "requirement" ? "r1" : "c1")],
+      });
+      expect(wordsOf(again.view)).toEqual(["The later words."]);
+      expect(again.view.result.current.live).toBe(key);
+      act(() => again.view.result.current.leave(key));
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]?.words).toBe("The later words.");
+      await rest(50);
+      expect(sent).toHaveLength(2);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+function nodeServer(answers: Answer[]) {
+  const ops: Record<string, unknown>[][] = [];
+  const send = spyOn(api, "send").mockImplementation((async (request: {
+    readonly body: { readonly ops: Record<string, unknown>[] };
+  }) => {
+    ops.push(request.body.ops);
+    const answer = answers.shift();
+    if (answer !== undefined) await answer();
+    return { nodes: [{ address: "dispatch://check/k1", revision: String(ops.length) }] };
+  }) as never);
+  return { ops, restore: () => send.mockRestore() };
+}
+
+function writeCheck(view: View): string {
+  let key = "";
+  act(() => {
+    key = view.result.current.open({ after: null, parent: "requirement/r1" }, "check");
+  });
+  act(() => view.result.current.type(key, "The check."));
+  act(() => view.result.current.setNegative(key, "It fails so."));
+  act(() => view.result.current.leave(key));
+  return key;
+}
+
+test("a check whose Fails-when words change while its first send has no answer sends them once the check is stored, at the revision its write gave it", async () => {
+  const { ops, restore } = nodeServer([lost]);
+  try {
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const key = writeCheck(alice.view);
+    await waitFor(() =>
+      expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+    );
+    act(() => alice.view.result.current.setNegative(key, "It fails otherwise."));
+    act(() => alice.view.result.current.leave(key));
+    await waitFor(() => expect(ops).toHaveLength(3));
+    expect(ops[1]).toEqual(ops[0] as Record<string, unknown>[]);
+    expect(ops[2]).toEqual([
+      {
+        fields: { negative_control: "It fails otherwise." },
+        node: "dispatch://check/k1",
+        op: "set",
+        revision: "2",
+      },
+    ]);
+    await waitFor(() =>
+      expect(alice.view.result.current.lines[0]?.savedNegative).toBe("It fails otherwise.")
+    );
+    expect(alice.view.result.current.lines[0]?.stored).toEqual({
+      id: "k1",
+      kind: "check",
+      revision: "3",
+    });
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("words written over a requirement's edit that has no answer wait for it: the edit goes out again under its key, and then they go out at the revision it gave", async () => {
+  const { ops, restore } = nodeServer([async () => undefined, lost]);
+  try {
+    const alice = open("alice");
+    const key = writeOne(alice.view, "The words.", "requirement");
+    await waitFor(() => expect(ops).toHaveLength(1));
+    rewrite(alice.view, key, "Other words.");
+    await waitFor(() =>
+      expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+    );
+    rewrite(alice.view, key, "The words.");
+    await waitFor(() => expect(ops).toHaveLength(4));
+    expect(ops[1]).toEqual([
+      { node: "dispatch://check/k1", op: "text", revision: "1", text: "Other words." },
+    ]);
+    expect(ops[2]).toEqual(ops[1] as Record<string, unknown>[]);
+    expect(ops[3]).toEqual([
+      { node: "dispatch://check/k1", op: "text", revision: "3", text: "The words." },
+    ]);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+for (const [landing, answer] of [
+  ["KEY_COMMITTED", committed],
+  ["ANSWER_NOT_KEPT", notKept],
+] as const) {
+  test(`words written over a check's edit whose send is answered ${landing} wait for the next read of the tree and go out at the revision it shows`, async () => {
+    const { ops, restore } = nodeServer([async () => undefined, lost, answer]);
+    try {
+      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+      const key = writeCheck(alice.view);
+      await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
+      rewrite(alice.view, key, "Other words.");
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+      );
+      alice.tree.nodes = [
+        ...alice.tree.nodes,
+        treeNode({
+          author: [READER],
+          id: "k1",
+          kind: "check",
+          made_at: "2026-12-30T10:00:00Z",
+          revision: "88",
+          text: "Other words.",
+        }),
+      ];
+      rewrite(alice.view, key, "The last words.");
+      await waitFor(() => expect(ops).toHaveLength(4));
+      expect(ops[2]).toEqual(ops[1] as Record<string, unknown>[]);
+      expect(ops[3]).toEqual([
+        { node: "dispatch://check/k1", op: "text", revision: "88", text: "The last words." },
+      ]);
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.savedText).toBe("The last words.")
+      );
+      expect(alice.view.result.current.lines[0]?.failed).toBeUndefined();
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+test("later words of a check that somebody changed since are refused, stay in its line with the reason, and leaving them unchanged sends nothing; other words go out at the newer revision", async () => {
+  const { ops, restore } = nodeServer([
+    lost,
+    async () => undefined,
+    async () => {
+      throw new ApiError(409, {
+        code: "NODE_CHANGED",
+        error: "The node changed.",
+        ...({ current_revision: "77", node: "dispatch://check/k1" } as object),
+      });
+    },
+  ]);
+  try {
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const key = writeCheck(alice.view);
+    await waitFor(() =>
+      expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+    );
+    rewrite(alice.view, key, "The later words.");
+    await waitFor(() =>
+      expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.textChanged)
+    );
+    expect(ops).toHaveLength(3);
+    expect(wordsOf(alice.view)).toEqual(["The later words."]);
+    act(() => alice.view.result.current.reopen(key));
+    act(() => alice.view.result.current.leave(key));
+    await rest(50);
+    expect(ops).toHaveLength(3);
+    rewrite(alice.view, key, "The last words.");
+    await waitFor(() => expect(ops).toHaveLength(4));
+    expect(ops[3]).toEqual([
+      { node: "dispatch://check/k1", op: "text", revision: "77", text: "The last words." },
+    ]);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});

@@ -23,7 +23,7 @@ import {
   sampleNodes,
   treeNode,
 } from "./tree-fixtures";
-import { keepLines, readLines } from "./tree-lines";
+import { keepLines, type Line, readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { POST_PAUSE_MS } from "./useTreeLines";
 
@@ -586,6 +586,48 @@ for (const [what, stored, request] of [
     });
   });
 }
+
+test("two edits of the reader that got no answer, both found over newer words when the tree opens: the first row's editor opens with her words, and the second row's words stay in its line, which says the words changed meanwhile", async () => {
+  const unsent = (kind: "post" | "question", id: string, words: string): Line => ({
+    after: null,
+    edit: {
+      key: `edit-${id}`,
+      over: ["The words this browser saved."],
+      request:
+        kind === "post"
+          ? { body: { body: words }, method: "PATCH", path: `/api/v1/comments/${id}` }
+          : { body: { question: words }, method: "PATCH", path: `/api/v2/asks/${id}` },
+      text: words,
+    },
+    key: `line:${id}`,
+    kind,
+    parent: null,
+    savedText: "The words this browser saved.",
+    stored: { id, kind: kind === "post" ? "comment" : "ask" },
+    text: words,
+  });
+  keepLines(READER.id, KEY, [
+    unsent("post", IDS.post, "Alice's other post."),
+    unsent("question", MY_QUESTION, "Alice's other question?"),
+  ]);
+  const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row }) => {
+    const field = await waitFor(() =>
+      within(row(`comment/${IDS.post}`)).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.editLabel,
+      })
+    );
+    expect(field.value).toBe("Alice's other post.");
+    const line = row(`line:${MY_QUESTION}`);
+    expect(line.textContent).toContain("Alice's other question?");
+    expect(line.querySelector("[data-tree-unsaved]")?.textContent).toBe(
+      TREE_WORDS.notes.textChanged
+    );
+    expect(readLines(READER.id, KEY).map((each) => each.text)).toEqual(["Alice's other question?"]);
+    await act(() => Bun.sleep(50));
+    expect(store.reworded).toBeUndefined();
+  });
+});
 
 test("a question a person already answered, and a row somebody else wrote, offer no edit", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };

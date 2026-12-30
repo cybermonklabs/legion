@@ -1,7 +1,7 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
-import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
+import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
@@ -11,11 +11,13 @@ export const LINE_KINDS: readonly LineKind[] = ["post", "question", "requirement
 export interface StoredNode {
   readonly kind: "comment" | "ask" | "requirement" | "check";
   readonly id: string;
+  readonly revision?: string;
 }
 
 export interface FrozenWrite {
   readonly key: string;
   readonly text: string;
+  readonly negative?: string;
   readonly request: WriteRequest;
 }
 
@@ -34,6 +36,8 @@ export interface Line {
   readonly stored?: StoredNode;
   readonly edit?: FrozenEdit;
   readonly savedText?: string;
+  readonly savedNegative?: string;
+  readonly refused?: string;
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -107,6 +111,17 @@ export function readKindTag(
 
 export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
+}
+
+export function sameWords(
+  line: Pick<Line, "text" | "negative">,
+  written: Pick<FrozenWrite, "text" | "negative">
+): boolean {
+  return line.text === written.text && (line.negative ?? "") === (written.negative ?? "");
+}
+
+export function unsaved(line: Line): boolean {
+  return !sameWords(line, { negative: line.savedNegative, text: line.savedText ?? "" });
 }
 
 export function saysNeedsFailsWhen(line: Line): boolean {
@@ -311,6 +326,26 @@ export function createRequest(
   }
 }
 
+export function editLineRequest(
+  issueKey: string,
+  stored: StoredNode,
+  line: Line
+): WriteRequest | undefined {
+  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, line.text);
+  const node = {
+    node: nodeAddress(stored),
+    ...(stored.revision === undefined ? {} : { revision: stored.revision }),
+  };
+  const negative = line.negative?.trim() ?? "";
+  const text: NodeOperation[] =
+    line.text === line.savedText ? [] : [{ ...node, op: "text", text: line.text.trim() }];
+  const fields: NodeOperation[] =
+    negative === (line.savedNegative?.trim() ?? "")
+      ? []
+      : [{ ...node, fields: { negative_control: negative }, op: "set" }];
+  return nodeOperationsRequest(issueKey, [...text, ...fields]);
+}
+
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
   if (stored.kind === "comment") {
@@ -334,7 +369,12 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (typeof address !== "string") return undefined;
   const found = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u.exec(address);
   if (found === null) return undefined;
-  return { id: found[2] ?? "", kind: found[1] as "requirement" | "check" };
+  const revision: unknown = nodes[0]?.revision;
+  return {
+    id: found[2] ?? "",
+    kind: found[1] as "requirement" | "check",
+    ...(typeof revision === "string" ? { revision } : {}),
+  };
 }
 
 const STORED_KIND: Readonly<Record<LineKind, StoredNode["kind"]>> = {
@@ -370,7 +410,9 @@ export function landedRow(
         compareTimestamps(row.at, before) > 0);
     if (newer) found = row;
   }
-  return found === undefined ? undefined : { id: found.node.id, kind };
+  if (found === undefined) return undefined;
+  const { id, revision } = found.node;
+  return { id, kind, ...(revision === undefined ? {} : { revision }) };
 }
 
 export function linesOfKept(raw: string | null): readonly Line[] {

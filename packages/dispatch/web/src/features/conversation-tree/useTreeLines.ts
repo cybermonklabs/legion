@@ -17,7 +17,7 @@ import {
   type TreeLineStore,
   treeLineStore,
 } from "./tree-line-store";
-import { type Line, type LineKind, newLineKey, type StoredNode } from "./tree-lines";
+import { type Line, type LineKind, newLineKey, type StoredNode, unsaved } from "./tree-lines";
 
 export { type LiftPlace, type LinePlace, POST_PAUSE_MS } from "./tree-line-store";
 
@@ -66,8 +66,14 @@ export function useTreeLines({
   const store = useLineStore(login, issueKey);
   const shown = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [live, setLive] = useState<string | null>(() => {
-    const unsaved = store.snapshot().lines.filter((line) => line.stored === undefined);
-    return unsaved.at(-1)?.key ?? null;
+    const waiting = store
+      .snapshot()
+      .lines.filter(
+        (line) =>
+          line.stored === undefined ||
+          (line.edit === undefined && line.failed === undefined && unsaved(line))
+      );
+    return waiting.at(-1)?.key ?? null;
   });
   const now: LinesPage = {
     client,
