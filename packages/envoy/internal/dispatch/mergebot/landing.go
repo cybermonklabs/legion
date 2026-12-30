@@ -188,9 +188,9 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	return l.finish(ctx, lastMerge)
 }
 
-// landRetryWait is the wait after the first merge call of a unit that ended with no merge and no
-// refusal of the member: a GitHub fault, a lost answer, or a call that did not reach GitHub. Each
-// later call waits twice as long as the one before, up to landRetryWaitMax.
+// landRetryWait is the wait after the first merge call of a unit that reached GitHub and ended
+// with no merge and no refusal of the member: a GitHub fault or a lost answer. Each later such call
+// waits twice as long as the one before, up to landRetryWaitMax.
 const (
 	landRetryWait    = 15 * time.Second
 	landRetryWaitMax = 16 * time.Minute
@@ -202,7 +202,7 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	var last time.Time
 	wait := time.Duration(0)
 	for _, a := range merges {
-		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" {
+		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" || !a.directPending() && !a.StackCall && a.Request == "" {
 			continue
 		}
 		wait = min(max(2*wait, landRetryWait), landRetryWaitMax)
