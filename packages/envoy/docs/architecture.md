@@ -3783,7 +3783,8 @@ are, and the `gone` holder's claim is left where it is for the role claim reaper
 copy's hour ends with no session taking it, or the role's live holder does not take its delivery
 mode inside that hour, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the
-event id, the role, the attempt the copy was kept for, its dedupe key, its stream sequence, when it
+event id, the role, the attempt the copy was kept for, which its `Envoy-Keep-Attempt` header names
+from the second on, or its clear stored id when the header is absent (`bus.KeptCopyAttempt`), its dedupe key, its stream sequence, when it
 was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
 per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
@@ -3843,8 +3844,8 @@ the attempt, which is the outbox's own next attempt for that pair (the notice's 
 logged), so a repeated notice reopens the event's delivery to that role once. A notice writes no row
 either where an earlier expiry of the event under the same dedupe key is settled `forwarded` or
 `skipped`: the role is owed the event no more, and the notice is of a keep that the stream stored while
-its answer to the outbox was lost. It then keeps the
-event again under the next attempt (`bus.KeptAttemptMsgID`), or forwards it to the session that
+its answer to the outbox was lost. It then keeps the event again under the next attempt
+(`bus.KeptAttemptMsgID`, `bus.Keep.Attempt`), or forwards it to the session that
 holds the role by then (`keepExpiredCopiesAgain`); nothing else of the event is sent again. It
 builds that copy from the event's own row, as the first copy was built, under the dedupe key and
 the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.

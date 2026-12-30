@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -89,7 +90,7 @@ type Sender interface {
 	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
 	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
-	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
+	PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep Keep) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
 	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
@@ -170,7 +171,8 @@ type RequestOptions struct {
 // bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
 // headers included: the client's limit until the window pins its connection, then the limit the
-// window read on that connection, to which it holds each later send (window.checkSend). A message
+// window read on that connection, to which it holds each later send (window.fitSend, and
+// window.checkSend for a Request). A message
 // refused there once the pinned connection has ended answers that loss instead: the limit read may
 // be the next connection's.
 // Its first send waits for a connection no later than the deadline, and every send checks it again
@@ -233,11 +235,11 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return w.answered(w.send(item.Topic, item, StoredMsgID(item)))
+	return w.answered(w.send(item.Topic, item, StoredMsgID(item), Keep{}))
 }
 
-func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return w.answered(w.send(subject, item, msgID))
+func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep Keep) <-chan error {
+	return w.answered(w.send(subject, item, msgID, keep))
 }
 
 // Stop ends the window: every send asked after it is refused with ErrUnsent wrapping
@@ -300,18 +302,18 @@ func unsentBy(cause error) error {
 	return fmt.Errorf("%w: %w", ErrUnsent, cause)
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
-	msg, err := w.sendMessage(subject, item, msgID)
+func (w *window) send(subject string, item contracts.Envelope, msgID string, keep Keep) (func() error, error) {
+	msg, err := w.sendMessage(subject, item, msgID, keep)
 	if err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg); err != nil {
+	if err := w.fitSend(msg, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
 	return w.writeMessage(msg)
 }
 
-func (w *window) sendMessage(subject string, item contracts.Envelope, msgID string) (*nats.Msg, error) {
+func (w *window) sendMessage(subject string, item contracts.Envelope, msgID string, keep Keep) (*nats.Msg, error) {
 	if w.answers.isStopped() {
 		return nil, unsentBy(ErrWindowStopped)
 	}
@@ -331,7 +333,9 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	if err != nil {
 		return nil, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
+	header := windowHeader(msgID)
+	maps.Copy(header, keep.header())
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := w.client.lineFits(msg, asyncReply); err != nil {
 		return nil, err
 	}
