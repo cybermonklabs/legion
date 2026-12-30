@@ -133,7 +133,7 @@ func TestALockConflictHandsTheMessageBackOnEveryPath(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						_, err = ApplyBatch(ctx, tx, registry, []Raw{raw})
+						_, _, err = ApplyBatch(ctx, pool, tx, registry, []Raw{raw})
 						_ = tx.Rollback(ctx)
 						if !store.ReadSQLState(err).Is(conflict.code) {
 							t.Errorf("the batch that %s ended = %v; want SQLSTATE %s returned, so the intake hands the batch back", conflict.name, err, conflict.code)
@@ -688,7 +688,7 @@ func TestALockConflictOnTheParkingDeliveryIsParkedForTheReplayer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, batchErr := ApplyBatch(ctx, tx, batchRegistry, []Raw{raw})
+			_, _, batchErr := ApplyBatch(ctx, pool, tx, batchRegistry, []Raw{raw})
 			_ = tx.Rollback(ctx)
 			if !store.ReadSQLState(batchErr).Is(conflict.code) {
 				t.Errorf("the batch that %s ended with ParkLockConflict set = %v; want SQLSTATE %s returned", conflict.name, batchErr, conflict.code)

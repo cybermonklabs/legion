@@ -662,8 +662,15 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			return nil, err
 		}
 		results = []cievents.Result{result}
-	} else if results, err = cievents.ApplyBatch(ctx, tx, c.registry, raws); err != nil {
-		return nil, err
+	} else {
+		var back string
+		results, back, err = cievents.ApplyBatch(ctx, c.pool, tx, c.registry, raws)
+		if back != "" {
+			c.metrics.oneByOne.Inc([2]string{"reason", back})
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	var applied []cievents.Applied
 	for _, result := range results {

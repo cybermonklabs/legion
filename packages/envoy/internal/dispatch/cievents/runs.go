@@ -58,7 +58,8 @@ func init() { Register(CheckRunHandler()) }
 // Version 2 adds the stub rows and the listing's attempt, which it derives from no stored row: the
 // repair reads the rows stored before it through ci_repair_needs as they stand.
 func CheckRunHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns}
+	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Plan: planCheckRun,
+		Apply: applyPlanned(planCheckRun), Lock: lockCheckRuns}
 }
 
 func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
@@ -83,34 +84,40 @@ func lockCheckRunRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 		order by check_run_id for update`, ids)
 }
 
-func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+type checkRunStep struct {
+	in    incoming
+	held  runRow
+	found bool
+}
+
+func planCheckRun(msg Message) (step, error) {
 	in, err := incomingOf(msg)
 	if err != nil {
-		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
+		return nil, unreadable(msg, err)
 	}
-	for range 2 {
-		held, found, err := lockRun(ctx, tx, in.id)
-		if err != nil {
-			return Applied{}, err
-		}
-		next, changed := in.onto(held, found)
-		if next == nil {
-			return Applied{Repo: strings.ToLower(in.repo), SHA: in.sha}, nil
-		}
-		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: changed}
-		if found && *next == held {
-			return applied, nil
-		}
-		tag, err := tx.Exec(ctx, upsertRun, append(next.values(), found)...)
-		if err != nil {
-			return Applied{}, fmt.Errorf("cievents: store check run %d: %w", in.id, err)
-		}
-		if tag.RowsAffected() == 1 {
-			applied.evidenceChanged = !applied.Changed
-			return applied, nil
-		}
+	return &checkRunStep{in: in}, nil
+}
+
+func (s *checkRunStep) name() string { return fmt.Sprintf("check run %d", s.in.id) }
+
+func (s *checkRunStep) keys() []string { return []string{fmt.Sprintf("check run:%d", s.in.id)} }
+
+func (s *checkRunStep) queueReads(b *pgx.Batch) {
+	s.held = runRow{}
+	queueHeld(b, &s.found, "read "+s.name()+" for update", s.held.scanTargets(),
+		`select `+runSelect+` from ci_check_runs where check_run_id = $1 for update`, s.in.id)
+}
+
+func (s *checkRunStep) decide() decided {
+	next, changed := s.in.onto(s.held, s.found)
+	applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: changed}
+	if s.found && *next == s.held {
+		return decided{applied: applied}
 	}
-	return Applied{}, fmt.Errorf("cievents: check run %d was inserted under its apply twice", in.id)
+	applied.evidenceChanged = !applied.Changed
+	return decided{applied: applied, writes: []write{
+		{what: "store " + s.name(), sql: upsertRun, args: append(next.values(), s.found), stores: true},
+	}}
 }
 
 type runState struct {
@@ -196,18 +203,6 @@ func (r *runRow) values() []any {
 		}
 	}
 	return values
-}
-
-func lockRun(ctx context.Context, tx pgx.Tx, id int64) (runRow, bool, error) {
-	var r runRow
-	err := tx.QueryRow(ctx, `select `+runSelect+` from ci_check_runs where check_run_id = $1 for update`, id).Scan(r.scanTargets()...)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return runRow{}, false, nil
-	case err != nil:
-		return runRow{}, false, fmt.Errorf("cievents: read check run %d for update: %w", id, err)
-	}
-	return r, true, nil
 }
 
 func (r *runRow) checkRun() cievidence.CheckRun {

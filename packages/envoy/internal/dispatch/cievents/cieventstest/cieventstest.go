@@ -373,7 +373,7 @@ func Apply(t testing.TB, pool *store.Pool, raws ...cievents.Raw) {
 		t.Fatalf("cieventstest: begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	results, err := cievents.ApplyBatch(ctx, tx, cievents.Default(), raws)
+	results, _, err := cievents.ApplyBatch(ctx, pool, tx, cievents.Default(), raws)
 	if err != nil {
 		t.Fatalf("cieventstest: apply: %v", err)
 	}

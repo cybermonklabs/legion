@@ -59,6 +59,7 @@ type ciIntakeMetrics struct {
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
 	refused       *metrics.Counter
+	oneByOne      *metrics.Counter
 	repairAnswers *metrics.Counter
 }
 
@@ -95,6 +96,8 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
 			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
+		oneByOne: registry.NewCounter("envoy_dispatch_ci_intake_one_by_one_batches_total",
+			"Batches of CI-lane messages that went back to their savepoint and were applied one message at a time, by reason (refused or overtaken)"),
 		repairAnswers: cievents.RepairAnswers(registry),
 	}
 }

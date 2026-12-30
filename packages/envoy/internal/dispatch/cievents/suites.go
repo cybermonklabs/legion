@@ -46,7 +46,8 @@ func init() { Register(CheckSuiteHandler()) }
 //
 // Version 2 adds the stub rows, which it derives from no stored row.
 func CheckSuiteHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites}
+	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Plan: planCheckSuite,
+		Apply: applyPlanned(planCheckSuite), Lock: lockCheckSuites}
 }
 
 func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {
@@ -71,49 +72,52 @@ func lockCheckSuiteRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 		order by check_suite_id for update`, ids)
 }
 
-func applyCheckSuite(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
-	in, err := incomingSuiteOf(msg)
-	if err != nil {
-		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
-	}
-	for range 2 {
-		held, found, err := lockSuite(ctx, tx, in.id)
-		if err != nil {
-			return Applied{}, err
-		}
-		next, completed := in.onto(held, found)
-		if completed {
-			newest, err := newestAttempt(ctx, tx, in.id)
-			if err != nil {
-				return Applied{}, err
-			}
-			if next.CompletedAttempt == nil || *next.CompletedAttempt < newest {
-				next.CompletedAttempt = &newest
-			}
-		}
-		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
-		if found && suiteRowsEqual(*next, held) {
-			return applied, nil
-		}
-		tag, err := tx.Exec(ctx, upsertSuite, append(next.values(), found)...)
-		if err != nil {
-			return Applied{}, fmt.Errorf("cievents: store check suite %d: %w", in.id, err)
-		}
-		if tag.RowsAffected() == 1 {
-			applied.evidenceChanged = !applied.Changed
-			return applied, nil
-		}
-	}
-	return Applied{}, fmt.Errorf("cievents: check suite %d was inserted under its apply twice", in.id)
+type checkSuiteStep struct {
+	in     incomingSuite
+	held   suiteRow
+	found  bool
+	newest int16
 }
 
-func newestAttempt(ctx context.Context, tx pgx.Tx, suiteID int64) (int16, error) {
-	var newest int16
-	if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 1)::smallint from ci_workflow_runs where check_suite_id = $1`,
-		suiteID).Scan(&newest); err != nil {
-		return 0, fmt.Errorf("cievents: read the newest attempt of check suite %d: %w", suiteID, err)
+func planCheckSuite(msg Message) (step, error) {
+	in, err := incomingSuiteOf(msg)
+	if err != nil {
+		return nil, unreadable(msg, err)
 	}
-	return newest, nil
+	return &checkSuiteStep{in: in}, nil
+}
+
+func suiteKey(id int64) string { return fmt.Sprintf("suite:%d", id) }
+
+func (s *checkSuiteStep) name() string { return fmt.Sprintf("check suite %d", s.in.id) }
+
+func (s *checkSuiteStep) keys() []string { return []string{suiteKey(s.in.id)} }
+
+func (s *checkSuiteStep) queueReads(b *pgx.Batch) {
+	s.held = suiteRow{}
+	queueHeld(b, &s.found, "read "+s.name()+" for update", s.held.scanTargets(),
+		`select `+suiteSelect+` from ci_check_suites where check_suite_id = $1 for update`, s.in.id)
+	if s.in.fields == nil {
+		return
+	}
+	var counted bool
+	queueHeld(b, &counted, "read the newest attempt of "+s.name(), []any{&s.newest},
+		`select coalesce(max(run_attempt), 1)::smallint from ci_workflow_runs where check_suite_id = $1`, s.in.id)
+}
+
+func (s *checkSuiteStep) decide() decided {
+	next, completed := s.in.onto(s.held, s.found)
+	if completed && (next.CompletedAttempt == nil || *next.CompletedAttempt < s.newest) {
+		next.CompletedAttempt = new(s.newest)
+	}
+	applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !s.found || next.served() != s.held.served()}
+	if s.found && suiteRowsEqual(*next, s.held) {
+		return decided{applied: applied}
+	}
+	applied.evidenceChanged = !applied.Changed
+	return decided{applied: applied, writes: []write{
+		{what: "store " + s.name(), sql: upsertSuite, args: append(next.values(), s.found), stores: true},
+	}}
 }
 
 type suiteState struct {
@@ -183,18 +187,6 @@ func (r *suiteRow) values() []any {
 		}
 	}
 	return values
-}
-
-func lockSuite(ctx context.Context, tx pgx.Tx, id int64) (suiteRow, bool, error) {
-	var r suiteRow
-	err := tx.QueryRow(ctx, `select `+suiteSelect+` from ci_check_suites where check_suite_id = $1 for update`, id).Scan(r.scanTargets()...)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return suiteRow{}, false, nil
-	case err != nil:
-		return suiteRow{}, false, fmt.Errorf("cievents: read check suite %d for update: %w", id, err)
-	}
-	return r, true, nil
 }
 
 type suiteServed struct {

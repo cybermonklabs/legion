@@ -41,7 +41,8 @@ func init() { Register(StatusHandler()) }
 //     (which D5's rule for a status older than a lane gap reads), a delivery's last delivery time,
 //     and an answer's read time, status and phase.
 func StatusHandler() Handler {
-	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
+	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Plan: planStatus,
+		Apply: applyPlanned(planStatus), Lock: lockStatuses}
 }
 
 type statusKey struct{ repo, sha, context string }
@@ -77,40 +78,51 @@ func lockStatusRows(ctx context.Context, tx pgx.Tx, repos, shas, contexts []stri
 		order by lower(s.repo), s.head_sha, s.context for update of s`, repos, shas, contexts)
 }
 
-func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+type statusStep struct {
+	in       incomingStatus
+	delivery string
+	held     statusRow
+	found    bool
+}
+
+func planStatus(msg Message) (step, error) {
 	in, err := incomingStatusOf(msg)
 	if err != nil {
-		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
+		return nil, unreadable(msg, err)
 	}
-	unchanged := Applied{Repo: strings.ToLower(in.repo), SHA: in.sha}
-	for range 2 {
-		held, found, err := lockStatus(ctx, tx, in.repo, in.sha, in.context)
-		if err != nil {
-			return Applied{}, err
-		}
-		next := in.onto(held, found)
-		if next == nil {
-			return unchanged, nil
-		}
-		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
-		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
-			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
-				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
-			}
-		}
-		if !found || !statusRowsEqual(*next, held) {
-			tag, err := tx.Exec(ctx, upsertStatus, append(next.values(), found)...)
-			if err != nil {
-				return Applied{}, fmt.Errorf("cievents: store status %q of %s@%s: %w", in.context, in.repo, in.sha, err)
-			}
-			if tag.RowsAffected() != 1 {
-				continue
-			}
-			applied.evidenceChanged = !applied.Changed
-		}
-		return applied, nil
+	return &statusStep{in: in, delivery: msg.ID}, nil
+}
+
+func (s *statusStep) name() string {
+	return fmt.Sprintf("status %q of %s@%s", s.in.context, s.in.repo, s.in.sha)
+}
+
+func (s *statusStep) keys() []string {
+	return []string{"status:" + strings.ToLower(s.in.repo) + "\x00" + s.in.sha + "\x00" + s.in.context}
+}
+
+func (s *statusStep) queueReads(b *pgx.Batch) {
+	s.held = statusRow{}
+	queueHeld(b, &s.found, "read "+s.name()+" for update", s.held.scanTargets(), `select `+statusColumns+` from ci_commit_statuses
+		where lower(repo) = lower($1) and head_sha = $2 and context = $3 for update`, s.in.repo, s.in.sha, s.in.context)
+}
+
+func (s *statusStep) decide() decided {
+	next := s.in.onto(s.held, s.found)
+	if next == nil {
+		return decided{applied: Applied{Repo: strings.ToLower(s.in.repo), SHA: s.in.sha}}
 	}
-	return Applied{}, fmt.Errorf("cievents: status %q of %s@%s was inserted under its apply twice", in.context, in.repo, in.sha)
+	var to decided
+	to.applied = Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !s.found || next.served() != s.held.served()}
+	if s.found && s.held.State != nil && !sameInstant(s.held.CreatedAt, next.CreatedAt) {
+		to.hold = &write{what: fmt.Sprintf("hold %s@%s after its status %q was replaced", s.in.repo, s.in.sha, s.in.context),
+			sql: holdOnReplace, args: []any{s.in.repo, s.in.sha, s.held.CreatedAt, contracts.GithubStatusKind, s.delivery}}
+	}
+	if !s.found || !statusRowsEqual(*next, s.held) {
+		to.applied.evidenceChanged = !to.applied.Changed
+		to.writes = []write{{what: "store " + s.name(), sql: upsertStatus, args: append(next.values(), s.found), stores: true}}
+	}
+	return to
 }
 
 type statusState struct {
@@ -156,19 +168,6 @@ func (r *statusRow) values() []any {
 	return []any{r.Repo, r.RepositoryID, r.HeadSHA, r.Context, r.StatusID, r.State, r.CreatedAt, r.TargetURL,
 		r.Description, r.BodyOmitted, r.ReadAt, r.ReadStatus, r.ReadPhase,
 		r.FirstStoredAt, r.LastDeliveryAt, r.LastMessageAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
-}
-
-func lockStatus(ctx context.Context, tx pgx.Tx, repo, sha, statusContext string) (statusRow, bool, error) {
-	var r statusRow
-	err := tx.QueryRow(ctx, `select `+statusColumns+` from ci_commit_statuses
-		where lower(repo) = lower($1) and head_sha = $2 and context = $3 for update`, repo, sha, statusContext).Scan(r.scanTargets()...)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return statusRow{}, false, nil
-	case err != nil:
-		return statusRow{}, false, fmt.Errorf("cievents: read status %q of %s@%s for update: %w", statusContext, repo, sha, err)
-	}
-	return r, true, nil
 }
 
 type statusServed struct {

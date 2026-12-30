@@ -284,33 +284,50 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
-// claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
-// undecodable message is parked undecodable; a kind with no handler parks its message no_handler
-// with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
-// integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
-// poison with the error text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls
-// back to the savepoint and hands the message back later; Held keeps the message's writes and leaves
-// its acknowledgement to the holder. A parked repair answer that names its object records its read
-// (RecordParkedRead). Any other error, a lock conflict among them, is the whole batch's, which the
-// caller hands back: its transaction has to be rolled back.
-func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
+// ApplyBatch applies batch in stream order in tx, a transaction of pool. The messages whose kind has
+// one handler with a Plan go out in groups of statements, each group in one round trip: in rounds,
+// where a message is in a later round than each earlier message of the same delivery or object. Every
+// other message stands alone between two groups (applyOne), under a savepoint of its own: its claim
+// of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An undecodable
+// message is parked undecodable; a kind with no handler parks its message no_handler with its whole
+// envelope; a handler's ErrPoison, or a write Postgres refused with a data or integrity error
+// (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it poison with the error
+// text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls back to the savepoint
+// and hands the message back later; Held keeps the message's writes and leaves its acknowledgement
+// to the holder. A parked repair answer that names its object records its read (RecordParkedRead).
+//
+// Where Postgres refuses a statement of a group, or another transaction stored a row or a claim of
+// it first, the batch goes back to the savepoint before its first group and applies the messages
+// from there one by one. back is then the reason (BackRefused, BackOvertaken), and otherwise "". Any
+// other error, a lock conflict among them, is the whole batch's, which the caller hands back: its
+// transaction has to be rolled back.
+func ApplyBatch(ctx context.Context, pool *store.Pool, tx pgx.Tx, registry *Registry, batch []Raw) (results []Result, back string, err error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
 		messages[i] = decodeRaw(raw)
 	}
 	if err := lockBatch(ctx, tx, registry, messages); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	results := make([]Result, 0, len(batch))
-	for _, d := range messages {
-		result, err := applyOne(ctx, tx, registry, d, false)
-		if err != nil {
-			return nil, err
+	apply := &batchApply{pool: pool, tx: tx, registry: registry, messages: messages, results: make([]Result, len(batch)),
+		after: map[string]int{}}
+	err = apply.inGroups(ctx)
+	if err == nil {
+		return apply.results, "", nil
+	}
+	gone, ok := errors.AsType[*goneBack](err)
+	if !ok || ctx.Err() != nil || lockConflict(ctx, err) {
+		return nil, "", err
+	}
+	if _, restoreErr := tx.Exec(ctx, restoreBatch); restoreErr != nil {
+		return nil, "", errors.Join(err, restoreErr)
+	}
+	for at := apply.saved; at < len(messages); at++ {
+		if apply.results[at], err = applyOne(ctx, tx, registry, messages[at], false); err != nil {
+			return nil, gone.reason, err
 		}
-		results = append(results, result)
 	}
-	return results, nil
+	return apply.results, gone.reason, nil
 }
 
 type decoded struct {
@@ -437,7 +454,7 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		changed, err := handler.Apply(ctx, tx, msg)
 		switch {
 		case err == nil && pending:
-			if _, err := tx.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, msg.ID, handler.Effect); err != nil {
+			if _, err := tx.Exec(ctx, dropHeldClaim, msg.ID, handler.Effect); err != nil {
 				return nil, outcome, err
 			}
 		case err == nil:
@@ -454,15 +471,23 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		default:
 			return nil, outcome, err
 		}
-		if err == nil && msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
-			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
-				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
+		if err == nil && readsDebt(msg, handler.Effect, changed) {
+			if err := tx.QueryRow(ctx, readDebt, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
 				return nil, outcome, err
 			}
 		}
 		applied = append(applied, changed)
 	}
 	return applied, outcome, nil
+}
+
+const dropHeldClaim = `delete from ci_event_held where delivery_id = $1 and effect = $2`
+
+const readDebt = `select exists (select from ci_receipt_debts where delivery_guid = $1
+	and kind = $2 and raw_seq > answered_through)`
+
+func readsDebt(msg Message, effect string, changed Applied) bool {
+	return msg.Repair == nil && effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != ""
 }
 
 func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {

@@ -206,7 +206,7 @@ func applyWindowLane(t *testing.T, ctx context.Context, pool *store.Pool, window
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	results, err := cievents.ApplyBatch(ctx, tx, cievents.Default(), raws)
+	results, _, err := cievents.ApplyBatch(ctx, pool, tx, cievents.Default(), raws)
 	if err != nil {
 		t.Fatalf("apply the batch: %v", err)
 	}

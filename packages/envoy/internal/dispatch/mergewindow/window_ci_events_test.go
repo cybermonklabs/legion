@@ -161,7 +161,7 @@ func feedWindowLane(t *testing.T, database *store.Store, messages ...contracts.E
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	results, err := cievents.ApplyBatch(t.Context(), tx, cievents.Default(), raws)
+	results, _, err := cievents.ApplyBatch(t.Context(), database.Pool, tx, cievents.Default(), raws)
 	if err != nil {
 		t.Fatalf("apply the CI lane's batch: %v", err)
 	}

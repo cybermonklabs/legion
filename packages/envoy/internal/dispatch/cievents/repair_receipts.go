@@ -95,32 +95,40 @@ func applyReceiptGaps(records []headRecord) {
 }
 
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
-	r := msg.Repair
-	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
-		r.BoundaryEpoch <= 0 || r.Boundary > math.MaxInt64 || len(r.Body) == 0 {
+	i, answer := receiptAnswer(msg, applied)
+	if answer == nil {
 		return nil
 	}
-	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
-	dedicated := r.Need == receiptNeed
-	if !legacy && !dedicated {
-		return nil
-	}
-	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
-	if i < 0 || !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
-		return nil
-	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
-		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
-			and ((raw_stream = $9 and $10) or
-				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
-					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
-		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream))
+	tag, err := tx.Exec(ctx, answer.sql, answer.args...)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied[i].Changed = true
 	}
 	return err
+}
+
+func receiptAnswer(msg Message, applied []Applied) (int, *write) {
+	r := msg.Repair
+	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
+		r.BoundaryEpoch <= 0 || r.Boundary > math.MaxInt64 || len(r.Body) == 0 {
+		return 0, nil
+	}
+	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
+	dedicated := r.Need == receiptNeed
+	if !legacy && !dedicated {
+		return 0, nil
+	}
+	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
+	if i < 0 || !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
+		return 0, nil
+	}
+	return i, &write{sql: `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
+		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
+			and ((raw_stream = $9 and $10) or
+				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
+					where durable = $13 and worker = 0 and stream_epoch = $7)))`, args: []any{
+		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream)}}
 }
 
 func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, body json.RawMessage) bool {

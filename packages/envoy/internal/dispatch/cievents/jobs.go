@@ -3,7 +3,6 @@ package cievents
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,8 +30,8 @@ func init() { Register(WorkflowJobHandler()) }
 // body the lane left out, is W1-D's to repair and writes nothing here, and so does a read answer
 // with no body.
 func WorkflowJobHandler() Handler {
-	return Handler{Kind: contracts.GithubWorkflowJob, Effect: workflowJobEffect, Version: 1, Apply: applyWorkflowJob,
-		Lock: lockWorkflowJobs}
+	return Handler{Kind: contracts.GithubWorkflowJob, Effect: workflowJobEffect, Version: 1, Plan: planWorkflowJob,
+		Apply: applyPlanned(planWorkflowJob), Lock: lockWorkflowJobs}
 }
 
 type jobRow struct {
@@ -175,37 +174,52 @@ func lockWorkflowJobRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	return store.ExecLockWait(ctx, tx, `select job_id from ci_workflow_jobs where job_id = any($1) order by job_id for update`, ids)
 }
 
-func applyWorkflowJob(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
-	in, ok, err := jobMessageOf(msg)
+type workflowJobStep struct {
+	in    jobMessage
+	reads bool
+	held  jobRow
+	found bool
+}
+
+func planWorkflowJob(msg Message) (step, error) {
+	in, reads, err := jobMessageOf(msg)
 	if err != nil {
-		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
+		return nil, unreadable(msg, err)
 	}
-	if !ok {
-		return Applied{}, nil
+	return &workflowJobStep{in: in, reads: reads}, nil
+}
+
+func (s *workflowJobStep) name() string { return fmt.Sprintf("workflow job %d", s.in.id) }
+
+func (s *workflowJobStep) keys() []string {
+	if !s.reads {
+		return nil
 	}
-	for range 2 {
-		var held jobRow
-		err := tx.QueryRow(ctx, `select `+jobColumns+` from ci_workflow_jobs where job_id = $1 for update`, in.id).
-			Scan(held.scanTargets()...)
-		found := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return Applied{}, fmt.Errorf("cievents: read workflow job %d for update: %w", in.id, err)
-		}
-		next, changed := in.onto(held, found)
-		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: changed}
-		if found && next == held {
-			return applied, nil
-		}
-		tag, err := tx.Exec(ctx, upsertJob, append(next.values(), found)...)
-		if err != nil {
-			return Applied{}, fmt.Errorf("cievents: store workflow job %d: %w", in.id, err)
-		}
-		if tag.RowsAffected() == 1 {
-			applied.evidenceChanged = !applied.Changed
-			return applied, nil
-		}
+	return []string{fmt.Sprintf("job:%d", s.in.id)}
+}
+
+func (s *workflowJobStep) queueReads(b *pgx.Batch) {
+	if !s.reads {
+		return
 	}
-	return Applied{}, fmt.Errorf("cievents: workflow job %d was inserted under its apply twice", in.id)
+	s.held = jobRow{}
+	queueHeld(b, &s.found, "read "+s.name()+" for update", s.held.scanTargets(),
+		`select `+jobColumns+` from ci_workflow_jobs where job_id = $1 for update`, s.in.id)
+}
+
+func (s *workflowJobStep) decide() decided {
+	if !s.reads {
+		return decided{}
+	}
+	next, changed := s.in.onto(s.held, s.found)
+	applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: changed}
+	if s.found && next == s.held {
+		return decided{applied: applied}
+	}
+	applied.evidenceChanged = !applied.Changed
+	return decided{applied: applied, writes: []write{
+		{what: "store " + s.name(), sql: upsertJob, args: append(next.values(), s.found), stores: true},
+	}}
 }
 
 func (in jobMessage) onto(held jobRow, found bool) (jobRow, bool) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,7 +45,8 @@ func init() { Register(WorkflowRunHandler()) }
 //   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
 //     kind's handler does.
 func WorkflowRunHandler() Handler {
-	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
+	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Plan: planWorkflowRun,
+		Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
 }
 
 type attemptKey struct {
@@ -93,65 +95,89 @@ func sign(n int64) int64 {
 	return 0
 }
 
+type attemptStep struct {
+	in     incomingAttempt
+	held   attemptRow
+	found  bool
+	kept   int
+	oldest *int32
+}
+
+var errNoAttempt = errors.New("the answer names no attempt of its workflow run")
+
+func planWorkflowRun(msg Message) (step, error) {
+	in, err := incomingAttemptOf(msg)
+	if err != nil {
+		return nil, unreadable(msg, err)
+	}
+	if !in.marker && in.attempt <= 0 {
+		return nil, errNoAttempt
+	}
+	return &attemptStep{in: in}, nil
+}
+
 func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	in, err := incomingAttemptOf(msg)
 	if err != nil {
-		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
+		return Applied{}, unreadable(msg, err)
 	}
-	unchanged := Applied{Repo: strings.ToLower(in.repo), SHA: in.sha}
-	if in.marker {
-		return unchanged, nil
-	}
-	if in.attempt <= 0 {
+	if !in.marker && in.attempt <= 0 {
 		if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 0) from ci_workflow_runs where run_id = $1 and not stub`,
 			in.run).Scan(&in.attempt); err != nil {
 			return Applied{}, fmt.Errorf("cievents: read the newest attempt of workflow run %d: %w", in.run, err)
 		}
 	}
-	for range 2 {
-		held, found, err := lockAttempt(ctx, tx, in.run, in.attempt)
-		if err != nil {
-			return Applied{}, err
-		}
-		if !found && in.fields != nil {
-			kept, err := attemptKept(ctx, tx, in.run, in.attempt)
-			if err != nil || !kept {
-				return unchanged, err
-			}
-		}
-		next := in.onto(held, found)
-		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
-		if found && attemptRowsEqual(*next, held) {
-			return applied, nil
-		}
-		tag, err := tx.Exec(ctx, upsertAttempt, append(next.values(), found)...)
-		if err != nil {
-			return Applied{}, fmt.Errorf("cievents: store workflow run %d attempt %d: %w", in.run, in.attempt, err)
-		}
-		if tag.RowsAffected() != 1 {
-			continue
-		}
-		applied.evidenceChanged = !applied.Changed
-		if !found && !next.Stub {
-			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and (run_attempt = 0 and stub or run_attempt < (
-				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
-					order by run_attempt desc limit $2) newest having count(*) >= $2))`, in.run, maxAttempts); err != nil {
-				return Applied{}, fmt.Errorf("cievents: keep the newest %d attempts of workflow run %d: %w", maxAttempts, in.run, err)
-			}
-		}
-		return applied, nil
-	}
-	return Applied{}, fmt.Errorf("cievents: workflow run %d attempt %d was inserted under its apply twice", in.run, in.attempt)
+	return applyStep(ctx, tx, &attemptStep{in: in})
 }
 
-func attemptKept(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (bool, error) {
-	var held int
-	var oldest *int32
-	if err := tx.QueryRow(ctx, `select count(*), min(run_attempt) from (select run_attempt from ci_workflow_runs
-		where run_id = $1 and not stub order by run_attempt desc limit $2) newest`, run, maxAttempts).Scan(&held, &oldest); err != nil {
-		return false, fmt.Errorf("cievents: count the attempts of workflow run %d: %w", run, err)
+func (s *attemptStep) name() string {
+	return fmt.Sprintf("workflow run %d attempt %d", s.in.run, s.in.attempt)
+}
+
+func (s *attemptStep) keys() []string {
+	keys := []string{fmt.Sprintf("workflow run:%d", s.in.run)}
+	var suite int64
+	if err := s.in.fields.number("check_suite_id", &suite); err == nil && suite != 0 {
+		keys = append(keys, suiteKey(suite))
 	}
-	return held < maxAttempts || oldest == nil || attempt > *oldest, nil
+	return keys
+}
+
+func (s *attemptStep) queueReads(b *pgx.Batch) {
+	if s.in.marker {
+		return
+	}
+	s.held = attemptRow{}
+	queueHeld(b, &s.found, "read "+s.name()+" for update", s.held.scanTargets(),
+		`select `+attemptSelect+` from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update`, s.in.run, s.in.attempt)
+	if s.in.fields == nil {
+		return
+	}
+	var counted bool
+	queueHeld(b, &counted, fmt.Sprintf("count the attempts of workflow run %d", s.in.run), []any{&s.kept, &s.oldest},
+		`select count(*), min(run_attempt) from (select run_attempt from ci_workflow_runs
+			where run_id = $1 and not stub order by run_attempt desc limit $2) newest`, s.in.run, maxAttempts)
+}
+
+func (s *attemptStep) decide() decided {
+	tooOld := s.kept >= maxAttempts && s.oldest != nil && s.in.attempt <= *s.oldest
+	if s.in.marker || !s.found && s.in.fields != nil && tooOld {
+		return decided{applied: Applied{Repo: strings.ToLower(s.in.repo), SHA: s.in.sha}}
+	}
+	next := s.in.onto(s.held, s.found)
+	applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !s.found || next.served() != s.held.served()}
+	if s.found && attemptRowsEqual(*next, s.held) {
+		return decided{applied: applied}
+	}
+	applied.evidenceChanged = !applied.Changed
+	writes := []write{{what: "store " + s.name(), sql: upsertAttempt, args: append(next.values(), s.found), stores: true}}
+	if !s.found && !next.Stub {
+		writes = append(writes, write{what: fmt.Sprintf("keep the newest %d attempts of workflow run %d", maxAttempts, s.in.run),
+			sql: `delete from ci_workflow_runs where run_id = $1 and (run_attempt = 0 and stub or run_attempt < (
+				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
+					order by run_attempt desc limit $2) newest having count(*) >= $2))`, args: []any{s.in.run, maxAttempts}})
+	}
+	return decided{applied: applied, writes: writes}
 }
 
 type attemptState struct {
@@ -218,19 +244,6 @@ func (r *attemptRow) values() []any {
 	return values
 }
 
-func lockAttempt(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (attemptRow, bool, error) {
-	var r attemptRow
-	err := tx.QueryRow(ctx, `select `+attemptSelect+` from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update`,
-		run, attempt).Scan(r.scanTargets()...)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return attemptRow{}, false, nil
-	case err != nil:
-		return attemptRow{}, false, fmt.Errorf("cievents: read workflow run %d attempt %d for update: %w", run, attempt, err)
-	}
-	return r, true, nil
-}
-
 type attemptServed struct {
 	suite                               int64
 	path, event, branch, status, result string
@@ -289,6 +302,7 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 			return incomingAttempt{}, fmt.Errorf("decode the marker: %w", err)
 		}
 		in.repo, in.sha, in.marker = clean(marker.Repository), clean(marker.HeadSHA), true
+		in.run, _ = strconv.ParseInt(marker.ObjectID, 10, 64)
 		return in, nil
 	}
 	run, ok, err := top.object("workflow_run")
