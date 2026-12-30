@@ -29,7 +29,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::ops::Bound;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::PoisonError;
@@ -3141,8 +3141,7 @@ impl<'a> Engine<'a> {
             }
         }
         // The run takes away what other results of the unit left, and what is foreseen has no word for that.
-        let is_taken = |(_, path, content): (String, Below, String)| self.to_clear(&path, &content).is_some();
-        let mut is_told = puts.is_empty() || !self.of_others(unit, outputs).into_iter().any(is_taken);
+        let mut is_told = puts.is_empty() || self.of_others(unit, outputs).is_empty();
         for put in &puts {
             let entries = self.store.entries(&put.content).on(&put.content)?.unwrap_or_default();
             if let Some(plugin) = self.plugin.as_deref_mut() {
@@ -3418,11 +3417,9 @@ impl<'a> Engine<'a> {
             }
         }
         if !names.is_empty() {
-            for (name, path, content) in self.of_others(unit, outputs) {
-                if let Some(at) = self.to_clear(&path, &content) {
-                    self.note_put(unit, &at);
-                }
-                if let Err((at, error)) = self.clear(&path, &content) {
+            for (at, name) in self.of_others(unit, outputs) {
+                self.note_put(unit, &at);
+                if let Err(error) = self.clear(&at) {
                     return Ok(Err(Err(Unplaced::put(&name, &at, &error))));
                 }
             }
@@ -3430,19 +3427,48 @@ impl<'a> Engine<'a> {
         Ok(Ok(names))
     }
 
-    /// The outputs that other results of this unit have at places where this one has none, each with its name and its content.
-    /// Where the engine puts a result back, it takes away what is still there of them ([`Engine::clear`]), as a run would not
-    /// leave it now: only a file that is as such a result had it, and that no other unit makes. A directory stays.
-    fn of_others(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Vec<(String, Below, String)> {
+    /// The files that other results of this unit left at places where this one has none, each with the name of its output. Where
+    /// the engine puts a result back, it takes them away, as a run would not leave them now: only a file that is as such a
+    /// result had it, and that is nobody else's ([`Engine::is_of_another`]). A directory stays.
+    fn of_others(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> BTreeMap<PathBuf, String> {
         let is_here = |path: &Below| outputs.values().any(|kept| is_at(kept, path));
-        let of = |(name, kept): (&String, &Kept)| {
-            let Kept::Path(path, content) = kept else { return None };
-            let one = BTreeMap::from([(name.clone(), kept.clone())]);
-            let is_its = !is_here(path) && self.other_maker(unit, &one, &self.ats_of(&one)).is_none();
-            is_its.then(|| (name.clone(), path.clone(), content.clone()))
+        let there = |(name, kept): (&String, &Kept)| match kept {
+            Kept::Path(path, content) if !is_here(path) => Some((self.to_clear(path, content)?, name.clone())),
+            _ => None,
         };
         let waiting = self.store.waiting(unit);
-        self.outputs_of(unit).chain(&waiting).flatten().filter_map(of).collect()
+        let mut found: BTreeMap<_, _> = self.outputs_of(unit).chain(&waiting).flatten().filter_map(there).collect();
+        if !found.is_empty() {
+            let own: Vec<PathBuf> = self.paths_of(outputs).collect();
+            found.retain(|at, _| !own.iter().any(|own| is_within(at, own)) && !self.is_of_another(unit, at));
+        }
+        found
+    }
+
+    /// Whether the file at this place is another unit's too: one that is settled makes something there, or one that is not has a
+    /// result that is still there. A run that asks for few units settles only those.
+    fn is_of_another(&mut self, unit: &str, path: &Path) -> bool {
+        let at = Ways::new(&self.world).of_output(path.to_owned());
+        if at.as_output().any(|at| self.made.other(at, unit).is_some()) {
+            return true;
+        }
+        let others = self.reads.made_at(&at);
+        let mut open = others.iter().filter(|other| *other != unit && !self.settled.contains_key(*other));
+        open.any(|other| {
+            self.outputs_of(other).flat_map(BTreeMap::values).any(|kept| {
+                let Kept::Path(there, content) = kept else { return false };
+                let is_there = self.world.places().at(there).is_some_and(|there| is_within(path, &there));
+                is_there && matches!(self.world.has(there, content), Ok(true))
+            })
+        })
+    }
+
+    /// The path of each of these outputs that is one.
+    fn paths_of(&self, outputs: &BTreeMap<String, Kept>) -> impl Iterator<Item = PathBuf> {
+        outputs.values().filter_map(|kept| match kept {
+            Kept::Path(path, _) => self.world.places().at(path),
+            Kept::Text(_) => None,
+        })
     }
 
     /// The outputs of all results of this unit, however many there are: another project with this store can have made more of
@@ -3453,39 +3479,37 @@ impl<'a> Engine<'a> {
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
     /// unit makes now. The language says which units these are: for others such a file is a person's result. Only a file goes
-    /// that is still as a run of such a unit left it, and that no other unit has as an output. Gives how many went.
+    /// that is still as a run of such a unit left it, and that no result of another unit has as an output or in one. Gives how
+    /// many went.
     pub fn clear_gone(&mut self, units: &BTreeSet<String>) -> Result<usize> {
-        let mut left: Vec<(Below, String)> = Vec::new();
+        let mut left: BTreeSet<PathBuf> = BTreeSet::new();
         for unit in units {
             let waiting = self.store.waiting(unit);
             for kept in self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values) {
-                if let Kept::Path(path, content) = kept
-                    && matches!(self.world.has(path, content), Ok(true))
-                {
-                    left.push((path.clone(), content.clone()));
+                if let Kept::Path(path, content) = kept {
+                    left.extend(self.to_clear(path, content));
                 }
             }
         }
         if !left.is_empty() {
-            let at = |path: &Below| (path.place.clone(), path.path.clone());
-            let theirs: HashSet<(String, String)> = left.iter().map(|(path, _)| at(path)).collect();
-            let mut stay: HashSet<(String, String)> = HashSet::new();
+            // Hardly an output has the name of one of these, and only then the directories are looked at.
+            let names: HashSet<String> = left.iter().filter_map(|at| lower_name(at)).collect();
             for unit in self.store.units().filter(|unit| !units.contains(*unit)) {
                 let waiting = self.store.waiting(unit);
-                let own = self.store.records(unit).iter().map(|record| &record.outputs);
-                let paths = own.chain(&waiting).flat_map(BTreeMap::values).filter_map(|kept| match kept {
-                    Kept::Path(path, _) => Some(at(path)),
-                    Kept::Text(_) => None,
-                });
-                stay.extend(paths.filter(|path| theirs.contains(path)));
+                for kept in self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values) {
+                    let Kept::Path(path, content) = kept else { continue };
+                    let Some(output) = self.world.places().at(path) else { continue };
+                    let can_be = || lower_name(&output).is_some_and(|name| names.contains(&name));
+                    if world::kind_of(content).0 == world::Kind::Tree || can_be() {
+                        left.retain(|at| !is_within(at, &output));
+                    }
+                }
             }
-            left.retain(|(path, _)| !stay.contains(&at(path)));
         }
-        let mut gone = 0;
-        for (path, content) in left {
-            gone += usize::from(self.clear(&path, &content).map_err(|(_, error)| error).on(&path)?);
+        for at in &left {
+            self.clear(at).on(at.display())?;
         }
-        Ok(gone)
+        Ok(left.len())
     }
 
     /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]).
@@ -3496,19 +3520,22 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Takes this file away if it is as a result had it. Says whether it did, or where it can not.
-    fn clear(&mut self, path: &Below, content: &str) -> std::result::Result<bool, (PathBuf, std::io::Error)> {
-        let Some(at) = self.to_clear(path, content) else { return Ok(false) };
-        let write = self.writes_at(&at);
-        fs::remove_file(&at).map_err(|error| (at, error))?;
+    /// Takes this file away, which [`Engine::to_clear`] found.
+    fn clear(&mut self, at: &Path) -> std::io::Result<()> {
+        let write = self.writes_at(at);
+        fs::remove_file(at)?;
         self.world.wrote(write);
-        Ok(true)
+        Ok(())
     }
 
-    /// Where this file is, if it is as a result had it.
+    /// Where this file is, if it is as a result had it. A link where the result had a file is somebody's, as in
+    /// [`Engine::link_in_place`].
     fn to_clear(&self, path: &Below, content: &str) -> Option<PathBuf> {
         let places = self.world.places();
         let at = places.at(path).filter(|at| places.is_below(path) && at.is_file())?;
+        if world::kind_of(content).0 != world::Kind::Link && self.world.is_link_of_no_checkout(path) {
+            return None;
+        }
         matches!(self.world.has(path, content), Ok(true)).then_some(at)
     }
 
@@ -4641,6 +4668,34 @@ fn refuse_standpoint(unit: &str, standpoint: &Question) -> Result<()> {
 /// Whether this output is at this path.
 fn is_at(kept: &Kept, path: &Below) -> bool {
     matches!(kept, Kept::Path(here, _) if here.place == path.place && here.path == path.path)
+}
+
+/// The name of what is at this path in lower case, in which two names are the same for each file system that takes them so.
+fn lower_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().to_lowercase())
+}
+
+/// Whether what this path names is this output, or in it. One place can have several paths: one goes through a link or a mount,
+/// or has another case where the file system takes both for the same. So this compares the place itself, which is a name in a
+/// directory. Several names of one file are several places.
+fn is_within(path: &Path, output: &Path) -> bool {
+    let number = |there: fs::Metadata| (there.dev(), there.ino());
+    let dir = |path: &Path| fs::metadata(path).ok().filter(fs::Metadata::is_dir).map(number);
+    let is_dir_of = |output: &(u64, u64)| path.ancestors().skip(1).any(|above| dir(above).as_ref() == Some(output));
+    if path.starts_with(output) || dir(output).as_ref().is_some_and(is_dir_of) {
+        return true;
+    }
+    let (Some(in_dir), Some(name), Some(output_name)) = (path.parent(), path.file_name(), output.file_name()) else {
+        return false;
+    };
+    if dir(in_dir).is_none() || dir(in_dir) != output.parent().and_then(dir) {
+        return false;
+    }
+    let is_same_file = || {
+        let file = |path: &Path| fs::symlink_metadata(path).ok().map(number);
+        file(path).is_some() && file(path) == file(output)
+    };
+    name == output_name || lower_name(path) == lower_name(output) && is_same_file()
 }
 
 fn changed_while_it_ran(question: &Question) -> Missing {
