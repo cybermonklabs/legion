@@ -2,7 +2,7 @@
 title: Dispatch asks
 parent: dispatch-server
 depends_on:
-  dispatch-documents: build
+  dispatch-asks-rows: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build

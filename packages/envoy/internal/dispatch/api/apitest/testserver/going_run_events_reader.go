@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -60,4 +61,11 @@ func (w CommandWitness) OpenEvents(t *testing.T, path, token string) <-chan stri
 		apitest.EachToldEvent(res.Body, func(event string) { told <- event })
 	}()
 	return told
+}
+
+func (w CommandWitness) ReadThrough(t *testing.T, path, result string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Db, "keep a tool result of the run", `insert into going_run_steps (run_id, step, kind, body, note)
+		values ($1::uuid, 90, $2, jsonb_build_object('result', $3::text), 'Read an issue')`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), agentwire.StepTool, result)
 }

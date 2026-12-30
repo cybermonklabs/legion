@@ -22,7 +22,6 @@ type Store struct {
 	roleHoldersQueued  atomic.Pointer[func(issue string)]
 	controllerPublish  atomic.Pointer[controllerPublication]
 	leftSessionsQueued atomic.Pointer[func(issue string)]
-	stateQueued        atomic.Pointer[statePublication]
 	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
 	releasing          sync.Map
 }

@@ -8,13 +8,12 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -237,7 +236,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	if !s.RequireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	written := s.NewWrittenAskV2(r)
+	written := s.askRoutes().NewWritten(r)
 	status, answer, answered := s.requestApproval(w, r, core.V2Body[approvalRequestInput](r), written.ReadBack)
 	if !answered {
 		return
@@ -247,7 +246,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread,
 	}
 	if answer.Ask != nil {
-		ask, err := written.Answer(r)
+		ask, err := written.Row(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -258,81 +257,12 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 }
 
 type approvalRequestV2 struct {
-	Ask            *core.AskWriteV2                      `json:"ask"`
+	Ask            *displaymodel.AskWriteV2              `json:"ask"`
 	ArtifactID     string                                `json:"artifact_id"`
 	Version        int                                   `json:"version"`
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
-}
-
-type artifactAsksV2Query = core.IssueAsksV2Query
-
-func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.ActingReader(w, r)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	var b pgx.Batch
-	id, err := queueDocumentAskOwner(&b, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	query := core.V2Query[artifactAsksV2Query](r)
-	if slices.Contains(query.Include, "mark") {
-		if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		b = pgx.Batch{}
-	}
-	include, ok := s.AskIncludeOf(w, r, query.Include)
-	if !ok {
-		return
-	}
-	read := core.AskV2Read{Order: "a.created_at, a.id", MarkOf: include.MarkOf, ScopeFor: &who}
-	read.Where("a.artifact_id = " + read.Argument(id))
-	if condition := core.AskStateCondition(query.State, false); condition != "" {
-		read.Where(condition)
-	}
-	var total int
-	b.Queue(read.OwnerCountQuery(), read.Arguments...).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&total); err != nil {
-			return fmt.Errorf("count the document's asks: %w", err)
-		}
-		return nil
-	})
-	var rows []core.AskV2
-	core.QueueAskV2Rows(&b, read, &query.PageQuery, &rows)
-	if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := s.CompleteAsksV2(ctx, r, who, rows, include.Thread); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, total, query.PageQuery))
-}
-
-func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted)
-	if !ok {
-		return
-	}
-	written := s.NewWrittenAskV2(r)
-	_, advice, suggestions, ok := s.OpenAsk(w, r, owner, core.V2Body[core.CreateAskInput](r), written.ReadBack, &written.People)
-	if !ok {
-		return
-	}
-	row, err := written.Answer(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusCreated, core.WithSuggestions(row, advice, suggestions))
 }
 
 func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
@@ -388,7 +318,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
 	if core.AnswerNotModified(w, r, etag) {
 		return
@@ -403,7 +333,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := core.ShapedComments(listed.Items, reader)
+	reads := texttrees.ShapedComments(listed.Items, reader)
 	reader.Resolve()
 	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
 	if err != nil {
@@ -508,7 +438,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	listed := core.PageOf(items, query.PageQuery)
-	core.ShapeBuilt(core.WantsDisplayTrees(r), func(reader *core.DisplayTreeReader) {
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range listed.Items {
 			row := &listed.Items[index]
 			reader.TextIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
@@ -534,7 +464,7 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := core.V2Query[artifactReviewsV2Query](r).PageQuery
 	listed := core.PageOf(reviews, query)
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(listed.Items, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))

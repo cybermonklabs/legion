@@ -532,10 +532,10 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
 	var into phase.Phase
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", func() bool {
-		into = r.d.state().Issues[issue].Phase
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", r.d.stateMeets(func(s api.State) bool {
+		into = s.Issues[issue].Phase
 		return into != "" && into != phase.Accepting
-	})
+	}))
 	return into
 }
 
@@ -547,11 +547,11 @@ func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	r.t.Helper()
 	var last string
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		got, ok := r.d.state().Issues[issue]
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		got, ok := s.Issues[issue]
 		last = string(got.Phase)
 		return ok && slices.Contains(want, got.Phase)
-	}) {
+	})) {
 		r.t.Fatalf("%s stands in %q, want %v", issue, last, want)
 	}
 }

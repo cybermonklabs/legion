@@ -512,8 +512,8 @@ func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire
 	running, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
 	decider := *a.S.Deps.Decider
-	if a.DecisionTime != 0 {
-		decider.Timeout = a.DecisionTime
+	if a.decisionTime != 0 {
+		decider.Timeout = a.decisionTime
 	}
 	result, err := decider.decide(running, questions, state, func(ctx context.Context) error {
 		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {

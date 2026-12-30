@@ -33,6 +33,7 @@ case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/c
 case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
+  bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
 esac
 if [[ $status == 0 ]]; then
   printf '{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}\n' >> "$events"
@@ -132,6 +133,7 @@ class BuildAndTestStep(unittest.TestCase):
             GITHUB_JOB="ci", LEGION_BASE_SHA="b" * 40, LEGION_BASE_KIND="pull-request", REGISTRY_MODE="head",
             REGISTRY_BASE_SHA="b" * 40, REGISTRY_HEAD_SHA=HEAD, TESTED_SHA=HEAD, LEGION_SELECTION_COMPLETE=HEAD,
             BAZEL_REPOSITORY_CACHE="", CI_TEST_HEAD=HEAD,
+            CI_DISK_FLOOR_BYTES="0", CI_DISK_FLOOR_INODES_PERCENT="0",
         )
 
     @classmethod
@@ -693,6 +695,22 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
+        for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
+            with self.subTest(client):
+                runner, ran = self.build_and_test(f"disk floor {client}", BAZEL_EXIT_test_build=client,
+                                                  CI_DISK_FLOOR_BYTES=str(1 << 62))
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertTrue((runner / "test-build.args").exists(), "the watcher stopped the step before Bazel ran")
+                self.assertRegex(ran.stderr, r"(?m)^::error title=Runner disk below its floor::Bazel test-build was "
+                                             r"stopped because / had [0-9.]+ GiB and ")
+                self.assertEqual(budget(ran), [])
+                self.assertEqual(re.findall(r"^timeout: sending signal", ran.stderr, re.MULTILINE), [])
+                self.assertFalse((runner / "test.args").exists(), "a Bazel command started after the disk stop")
+                records = self.record(runner)
+                self.assertEqual(records["ci-failed-targets-test-build"][:2], ("build", "interrupted"))
+                self.assertEqual(records["ci-failed-targets"][1], "not_started")
 
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (

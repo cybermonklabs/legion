@@ -132,6 +132,22 @@ for (const [state, held] of [
   });
 }
 
+test("a press on a held submit button asks for nothing in a form that validates its own values", () => {
+  const sent = mock(() => {});
+  const asked = mock(() => {});
+  render(
+    <form noValidate onSubmit={sent}>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button pending type="submit">
+        Add source
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+  expect(asked).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
+
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(
     <Button refused="Checks have not passed" title="Merge into main">

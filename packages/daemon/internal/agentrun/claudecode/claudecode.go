@@ -1,0 +1,203 @@
+// Package claudecode is the file of the agent program Claude Code: how it starts behind its ACP
+// adapter (@agentclientprotocol/claude-agent-acp), and what the messages of the two mean.
+package claudecode
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+)
+
+const (
+	modeOption  = "mode"
+	modeAllowed = "bypassPermissions"
+)
+
+// Settings are what a start of Claude Code needs. Each path is absolute, as the program sees it.
+//
+// Adapter is the command of the ACP adapter, and Claude the binary of Claude Code. Environment is
+// the environment of the role, to which the package adds its own variables. Directory is the
+// directory that the agent works in.
+//
+// ConfigDir is Claude Code's own directory, which holds the conversation and the skills of the role.
+// Temporary is a private directory for sockets and temporary files. Its path is short, because
+// Claude Code puts sockets below it. Socket is the path of the agent's socket.
+//
+// RoleText is the file with the role's text. Model is the model, or empty for the one of Claude
+// Code's own settings. Plugins are the directories of the role's plugins, and ToolServers the only
+// tool servers that the agent gets.
+type Settings struct {
+	Adapter     []string
+	Claude      string
+	Environment []string
+	Directory   string
+	ConfigDir   string
+	Temporary   string
+	Socket      string
+	RoleText    string
+	Model       string
+	Plugins     []string
+	ToolServers []acp.McpServer
+}
+
+// Claude is Claude Code behind its adapter, for one run.
+type Claude struct {
+	settings Settings
+	roleText string
+
+	mu    sync.Mutex
+	turn  turn
+	over  []turn
+	spent float64
+
+	reading sync.Mutex
+	kept    conversation
+}
+
+// Prepare reads the role's text and gives the program for one run.
+func Prepare(settings Settings) (*Claude, error) {
+	text, err := os.ReadFile(settings.RoleText)
+	if err != nil {
+		return nil, fmt.Errorf("read the text of the role: %w", err)
+	}
+	return &Claude{settings: settings, roleText: string(text)}, nil
+}
+
+// Skills names Claude Code's own directory of skills.
+func (c *Claude) Skills() (host, directory string) {
+	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
+}
+
+// Command starts the adapter, which starts Claude Code when the conversation opens.
+func (c *Claude) Command() agentrun.Command {
+	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
+		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
+	})
+	env = append(claudelaunch.HoldModelRoute(env), claudelaunch.Environment(c.settings.ConfigDir)...)
+	return agentrun.Command{
+		Argv: c.settings.Adapter,
+		Environment: append(env,
+			"CLAUDE_CODE_EXECUTABLE="+c.settings.Claude,
+			"CLAUDE_CODE_THINKING_DISPLAY=summarized",
+			"CLAUDE_CODE_TMPDIR="+c.settings.Temporary,
+			launcherwire.SocketVariable+"="+c.settings.Socket,
+		),
+		Directory: c.settings.Directory,
+	}
+}
+
+// Open opens the conversation, and lets Claude Code use each tool without a question.
+func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string, history bool) (*acpclient.Session, error) {
+	meta, err := acp.NewMeta(c.meta())
+	if err != nil {
+		return nil, err
+	}
+	servers := c.settings.ToolServers
+	if servers == nil {
+		servers = []acp.McpServer{}
+	}
+	again := acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: c.meta()}
+	var session *acpclient.Session
+	switch {
+	case id == "":
+		session, err = conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: meta})
+	case history:
+		session, err = conn.Load(ctx, acp.SessionId(id), again)
+	default:
+		session, err = conn.Resume(ctx, acp.SessionId(id), again)
+	}
+	if errors.Is(err, acpclient.ErrNoSession) {
+		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := session.SetOption(ctx, modeOption, modeAllowed); err != nil {
+		return nil, fmt.Errorf("let Claude Code use its tools without a question: %w", err)
+	}
+	if id != "" {
+		spent, err := c.cost(id)
+		if err != nil {
+			return nil, fmt.Errorf("read what the conversation has cost: %w", err)
+		}
+		c.mu.Lock()
+		c.spent = max(c.spent, spent)
+		c.mu.Unlock()
+	}
+	return session, nil
+}
+
+func (c *Claude) meta() map[string]any {
+	plugins := make([]map[string]any, len(c.settings.Plugins))
+	for i, plugin := range c.settings.Plugins {
+		plugins[i] = map[string]any{"type": "local", "path": plugin}
+	}
+	options := map[string]any{
+		"plugins":           plugins,
+		"strictMcpConfig":   true,
+		"permissionPrompts": "none",
+	}
+	if c.settings.Model != "" {
+		options["model"] = c.settings.Model
+	}
+	return map[string]any{
+		"systemPrompt": map[string]any{"append": c.roleText},
+		"claudeCode": map[string]any{
+			"options": options,
+			"emitRawSDKMessages": []map[string]any{
+				{"type": "command_lifecycle"},
+				{"type": "result"},
+				{"type": "system", "subtype": "session_state_changed"},
+				{"type": "system", "subtype": "api_retry"},
+			},
+		},
+	}
+}
+
+// Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
+// model's API does not know, without a word.
+func (c *Claude) Takes(block acp.ContentBlock) bool {
+	switch {
+	case block.Text != nil, block.ResourceLink != nil:
+		return true
+	case block.Image != nil:
+		return isPicture(block.Image.MimeType)
+	case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
+		return true
+	case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil:
+		kind := block.Resource.Resource.BlobResourceContents.MimeType
+		return kind != nil && (isPicture(*kind) || isDocument(*kind))
+	default:
+		return false
+	}
+}
+
+func isPicture(kind string) bool {
+	return slices.Contains([]string{"image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"}, plain(kind))
+}
+
+func isDocument(kind string) bool {
+	kind = plain(kind)
+	return strings.HasPrefix(kind, "text/") || strings.HasSuffix(kind, "+json") || strings.HasSuffix(kind, "+xml") ||
+		slices.Contains([]string{
+			"application/pdf", "application/json", "application/xml", "application/javascript", "application/typescript",
+			"application/x-yaml", "application/yaml", "application/toml", "application/x-sh", "application/sql", "application/graphql",
+		}, kind)
+}
+
+func plain(kind string) string {
+	kind, _, _ = strings.Cut(kind, ";")
+	return strings.ToLower(strings.TrimSpace(kind))
+}

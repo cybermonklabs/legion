@@ -92,6 +92,7 @@ func init() {
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
 	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
+	copyRead("/_test/read-check/{kind}/{id}", "/_test/read-check/{kind}/{id}", "/_test/read-check/message/$message")
 
 	read := func(pattern, target, sql string) {
 		ReadRowDrives["GET /api/v2"+pattern] = apitest.RowDrive{Target: "/api/v2" + target, Statement: apitest.StatementOf(sql)}
@@ -103,7 +104,7 @@ func init() {
 	asks := ReadRowDrives["GET /api/v2/asks"]
 	asks.Volatile = []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}
 	ReadRowDrives["GET /api/v2/asks"] = asks
-	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)
+	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)

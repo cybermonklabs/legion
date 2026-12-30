@@ -12,7 +12,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,16 +26,8 @@ import (
 
 var repackCheckCounts = regexp.MustCompile(`(?m)^versions-repack-check: documents=(\d+) versions=(\d+) old_form_before=(\d+) old_form_after=(\d+) changed=(\d+) longest_equal_run=(\d+)$`)
 
-// TestTheRepackCheckRepacksACopyAndPrintsNoText runs the real binary's versions-repack-check on a
-// source database of the test's own: three documents of 40 versions, one of them a project's
-// document, whose texts each hold the word zanzibar and the version's number. The command reads
-// the source's URL from a file, makes a PostgreSQL cluster of its own from the binaries pg_config
-// --bindir names, under the TMPDIR the test gives it, copies the documents there, runs the pass
-// and compares every version's manifest. It exits 0 with `versions-repack-check: ok`, rows in the
-// old form before and none after, prints that it copied all 3 of the 3 documents it read and left
-// none out for size, never prints zanzibar, and leaves nothing under its TMPDIR.
-func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
-	t.Parallel()
+func repackPgBin(t *testing.T) string {
+	t.Helper()
 	pgConfig, err := exec.LookPath("pg_config")
 	if err != nil {
 		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
@@ -41,6 +36,12 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pg_config --bindir: %v", err)
 	}
+	return strings.TrimSpace(string(bindir))
+}
+
+func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
+	t.Parallel()
+	pgBin := repackPgBin(t)
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	source := storetest.Open(t)
 	ctx := context.Background()
@@ -95,7 +96,7 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	home := t.TempDir()
 
 	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
-		"--pg-bin", strings.TrimSpace(string(bindir)), "--min-versions", "100")
+		"--pg-bin", pgBin, "--min-versions", "100")
 	command.Dir = home
 	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
 	output, err := command.CombinedOutput()
@@ -140,5 +141,111 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	}
 	for _, entry := range left {
 		t.Errorf("versions-repack-check left %s in its TMPDIR", entry.Name())
+	}
+}
+
+//nolint:paralleltest // The subtests change the process working directory and environment with t.Chdir and t.Setenv.
+func TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory(t *testing.T) {
+	pgBin := repackPgBin(t)
+	short := testtmp.WithoutAccepting(t, "@scratch/versions-repack-check-0123456789/socket/.s.PGSQL.5432", `,"`, func(dir string) error {
+		physical, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return err
+		}
+		if strings.ContainsAny(physical, `,"`) {
+			return errors.New("the physical directory holds a socket-list separator or quote")
+		}
+		if len(filepath.Join(physical, "@scratch", "versions-repack-check-0123456789", "socket", repackSocketName)) > repackSocketPathMax {
+			return errors.New("the physical directory leaves no room for the cluster's socket")
+		}
+		return nil
+	})
+	short, err := filepath.EvalSymlinks(short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative := filepath.Join(short, "@scratch")
+	if err := os.Mkdir(relative, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	near, far := repackLinkedTemporaryDirectories(t)
+	for _, row := range []struct {
+		name, cwd, temporary, base string
+		shortSocket                bool
+	}{
+		{"relative @scratch", short, "@scratch", relative, false},
+		{"relative link then parent", near, "link/..", far, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Chdir(row.cwd)
+			t.Setenv("TMPDIR", row.temporary)
+			base, err := repackTemporaryDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var said strings.Builder
+			cluster, err := startRepackCluster(t.Context(), pgBin, base)
+			var stop func()
+			if cluster != nil {
+				stop = sync.OnceFunc(func() { cluster.stop(&said) })
+				t.Cleanup(stop)
+			}
+			if err != nil {
+				t.Fatalf("start a cluster under TMPDIR=%s: %v\n%s", row.temporary, err, said.String())
+			}
+			if filepath.Dir(cluster.dir) != row.base {
+				t.Errorf("the cluster directory is %s, want it directly under %s", cluster.dir, row.base)
+			}
+			if row.shortSocket {
+				if filepath.Dir(cluster.socket) != repackSocketBase {
+					t.Errorf("the cluster's socket is %s, want it under %s", cluster.socket, repackSocketBase)
+				}
+			} else if want := filepath.Join(cluster.dir, "socket"); cluster.socket != want {
+				t.Errorf("the cluster's socket is %s, want %s", cluster.socket, want)
+			}
+			databaseURL, err := cluster.createDatabase(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := pgx.Connect(t.Context(), databaseURL)
+			if err != nil {
+				t.Fatalf("connect to the scratch database: %v", err)
+			}
+			var database string
+			err = conn.QueryRow(t.Context(), "select current_database()").Scan(&database)
+			_ = conn.Close(t.Context())
+			if err != nil || database != "repack_check" {
+				t.Errorf("the cluster answered current_database() with %q (%v), want repack_check", database, err)
+			}
+			if err := os.WriteFile(filepath.Join(cluster.dir, "copied-document"), []byte("a copied document\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stop()
+			for _, path := range []string{cluster.dir, cluster.socket} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Errorf("%s is still there after the cluster stopped (%v), want it deleted", path, err)
+				}
+			}
+			if row.shortSocket {
+				repackDirectoryEntries(t, near, "link")
+				repackDirectoryEntries(t, far, "target")
+			} else {
+				repackDirectoryEntries(t, relative)
+			}
+			if said.Len() != 0 {
+				t.Errorf("the cluster did not stop cleanly:\n%s", said.String())
+			}
+			if got := os.Getenv("TMPDIR"); got != row.temporary {
+				t.Errorf("the cluster changed TMPDIR to %q, want %q", got, row.temporary)
+			}
+			before, err := os.Stat(row.cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.Stat(".")
+			if err != nil || !os.SameFile(before, after) {
+				t.Errorf("the cluster changed its working directory from %s (%v)", row.cwd, err)
+			}
+		})
 	}
 }

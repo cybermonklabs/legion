@@ -2224,10 +2224,12 @@ func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFa
 
 // ExpirePending expires every pending request past its deadline, writing the state transition,
 // its audit row, its record's expired event and the wake its session is owed together. It answers
-// how many it expired. An expiry is no decision of the policy's, so its transaction, of the pool's
-// default, takes no fence.
+// how many it expired. An expiry is no decision of the policy's, so its transaction takes no fence.
+// The transaction asks for READ COMMITTED by name, since endPending reads each wake's session in a
+// statement after the expiry's, which must see an adoption the expiry waited on
+// (endedRequestWakesQuery).
 func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error) {
-	tx, err := m.Store.Pool.Begin(ctx)
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, err
 	}
@@ -2330,23 +2332,27 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 	join credential_requests cr on cr.id = r.record_id where r.state = 'pending'`
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
-// transaction its caller has just begun for this alone and hands over: it records in tx the wake
-// that each ended request's session is owed, commits tx, or rolls it back where one of these
-// failed, and logs one grant-log line per request once tx has committed, since one audit row was
-// written per request. It answers how many requests it ended. Its callers are ExpirePending, whose
-// transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
+// READ COMMITTED transaction its caller has just begun for this alone and hands over: it records
+// in tx the wake that each ended request's session is owed (endedRequestWakes), commits tx, or
+// rolls it back where one of these failed, and logs one grant-log line per request once tx has
+// committed, since one audit row was written per request. It answers how many requests it ended.
+// Its callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose
+// transaction beginFenced began.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
 		return 0, err
 	}
-	for _, r := range ended {
-		if m.Wakes == nil || r.SessionID == "" {
-			continue
-		}
-		if err := m.Wakes.Record(ctx, tx, r.SessionID, r.ID, end.State, now); err != nil {
+	if m.Wakes != nil {
+		owed, err := endedRequestWakes(ctx, tx, ended)
+		if err != nil {
 			return 0, err
+		}
+		for _, w := range owed {
+			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, now); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

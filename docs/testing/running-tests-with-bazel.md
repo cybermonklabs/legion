@@ -26,6 +26,11 @@ For every other tag in `gotags`, all targets share one build of each third-party
 `race` always reaches third-party packages.
 A package is third-party if its import path starts with none of that patch's `_MAIN_IMPORTPATHS`.
 Gazelle also leaves out a module's files that need a tag such as `pgquery_cgo`, unless a `go_deps.gazelle_override` in `MODULE.bazel` gives that module the directive `gazelle:build_tags <tag>`; no module has one today.
+
+The cipher and broker time-unit test binaries set a link-time string with `x_defs` instead of propagating a Go tag to their dependencies.
+Host Go builds select the same hook with `cipher_test_time_unit`, and the Bazel vet matrix keeps checking those tagged sources.
+The backoff test binary still uses `cipher_test_backoff` because it selects hooks in its Go dependencies.
+
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
@@ -42,8 +47,8 @@ In a developer run, the launcher removes directories of mise shims because the s
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
 `//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
-The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
+The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:go_vet_darwin`, fail on findings from the package builds for their platform and build tags.
+`//packages/envoy:go_vet_linux_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.

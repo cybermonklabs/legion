@@ -111,6 +111,7 @@ type outbox struct {
 	podEnded              func(context.Context, []string)
 	prepareHandover       func(context.Context, intake.Handover) (intake.Handover, error)
 	now                   func() time.Time
+	refreshSelectedClaims func(context.Context, string, time.Time) error
 	clock                 supervise.Clock
 	sweepEvery            time.Duration
 	acts                  workspaceActs
@@ -779,17 +780,70 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	if errors.As(cause, &failure) {
 		wrote = failure.wrote
 	}
-	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
-	if err != nil {
-		return func(context.Context, pgx.Tx) error { return err }, nil, false
-	}
-	follow := func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
+	notice := statusWriteRefused(row.Issue, payload, cause, wrote)
+	follow := func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }
 	told := func() {
 		r.log.Error("outbox status write refused by Dispatch; its architect is told what the issue holds now",
 			"row", row.ID, "issue", row.Issue, "status", payload.Status,
 			"status_set", wrote.status, "reason_posted", wrote.reason, "error", storetext.FarSideError(cause.Error()))
 	}
 	return follow, told, false
+}
+
+func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice record.Notice) error {
+	enqueue := func(to string, payload record.OutboxPayload) error {
+		row, err := record.NewOutboxRow(to, payload, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}
+	issue, route, err := r.readNoticeRoute(ctx, tx, key, map[string]noticeRoute{})
+	if errors.Is(err, errNoticeUnroutable) || err == nil && notice.Kind == "message-refused" && route.root.Lingers() {
+		return enqueue(key, notice)
+	}
+	if err != nil {
+		return err
+	}
+	runs := r.ownerRuns(route.coming)
+	var failed error
+	reads := func(token claim.Token) bool {
+		owner, _ := token.IssueKey()
+		run, err := r.records.RoleRun(ctx, tx, token, route.issues[owner], claim.RoleArchitect)
+		failed = cmp.Or(failed, err)
+		held := r.supervisedClaim(token)
+		stop := workflow.ActingStop(run, route.root)
+		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+			return queued.ID > max(stop, held.StoppedStartRow) && queued.Request.StartsWork()
+		}) {
+			return true
+		}
+		return stop == 0 && !held.StopHolds() && !stoppedWithTree(route.root.Lingers(), held) &&
+			(runs(token) || owner == route.root.Key && wakesRoot(route.root, held))
+	}
+	architect := func(issue string) claim.Token {
+		token, _ := claim.NewToken(route.project, issue, claim.RoleArchitect)
+		return token
+	}
+	to, payload := key, record.OutboxPayload(notice)
+	if !reads(architect(key)) {
+		above := record.OwningIssue(route.project, route.issues, issue, true, reads)
+		if above != key && reads(architect(above)) {
+			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
+			to, payload = above, notice
+		} else {
+			if notice.Kind == "close-refused" {
+				notice.Reason += " Only an architect can call close_root: for that, start one of this tree again with retry."
+			}
+			notice.Reason += fmt.Sprintf(" No architect runs to settle what this leaves undone on %s, so it is yours: settle it, or ask a person with `dispatch ask`.", key)
+			notice.Kind = record.ArchitectEscalationNotice
+			payload = record.ControllerNotice(notice)
+		}
+	}
+	if failed != nil {
+		return failed
+	}
+	return enqueue(to, payload)
 }
 
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
@@ -944,6 +998,15 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.seedReparent(ctx, row, value)
 	case record.LingerClose:
 		return r.linger(ctx, row, value)
+	case record.SelectedClaimRefresh:
+		if r.refreshSelectedClaims == nil {
+			return fmt.Errorf("selected claim publication is not configured")
+		}
+		now := r.now().UTC()
+		if now.Before(value.DueAt) {
+			return wait.Until(value.DueAt, "the selected claim refresh deadline has not arrived")
+		}
+		return r.refreshSelectedClaims(ctx, row.Issue, now)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.WorkspaceRemove:
@@ -1298,11 +1361,8 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
-	notice, err := record.NewOutboxRow(row.Issue, record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}, r.now().UTC())
-	if err != nil {
-		return func(context.Context, pgx.Tx) error { return err }, nil
-	}
-	return func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }, func() {
+	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}
+	return func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }, func() {
 		r.log.Warn("outbox close request refused by Dispatch; its architect is told", "row", row.ID, "issue", row.Issue,
 			"error", storetext.FarSideError(cause.Error()))
 	}
@@ -3153,6 +3213,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
 			}
+			if payload.CanStartReleasedAcceptanceArchitect(issue) &&
+				(!found && payload.RuleResume || found && machine.Claim().ProjectReleased()) {
+				active, err := acceptanceArchitectInWorkflow(ctx, r.dispatch, issue)
+				if err != nil {
+					return err
+				}
+				if !active {
+					r.log.Info("outbox skipped the released architect of an issue outside workflow", "row", row.ID, "issue", issue.Key)
+					return r.owedRowDropped(ctx, issue.Key, payload)
+				}
+			}
 			if record.HeldFor(issue, record.HoldTaskStopped) {
 				var stopped claim.Role
 				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -3188,8 +3259,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if !current {
-				r.log.Info("outbox wait-time start is stale; finished without a launch or delivery", "row", row.ID, "wait", payload.WaitID, "claim", token)
-				return r.owedRowDropped(ctx, issue.Key, payload)
+				const stale = "outbox wait-time start is stale; finished without a launch or delivery"
+				if !payload.CanStartReleasedAcceptanceArchitect(issue) {
+					r.log.Info(stale, "row", row.ID, "wait", payload.WaitID, "claim", token)
+					return r.owedRowDropped(ctx, issue.Key, payload)
+				}
+				started, resumes, err := r.releaseStoppedInRun(ctx, token, payload, issue, stale,
+					"serves an invalidated wait", "row", row.ID, "wait", payload.WaitID, "claim", token)
+				if err != nil {
+					return err
+				}
+				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !resumes {
+					return err
+				}
+				payload = started
 			}
 		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {

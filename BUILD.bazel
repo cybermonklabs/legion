@@ -158,6 +158,7 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
@@ -220,6 +221,7 @@ tool_harness_test(
         ],
         data = [
             ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-disk-floor.py",
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-oom-kills.sh",
             ".github/scripts/ci-package-parts.py",
@@ -252,11 +254,28 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_disk_floor_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_disk_floor_test",
+    ],
+    data = [
+        ".github/scripts/ci-disk-floor.py",
+        ".github/scripts/ci_disk_floor_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
     data = [
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
     ],
@@ -552,6 +571,20 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "ci_concurrency_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_concurrency_test",
+    ],
+    data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
 harness_test(
     name = "disk_cache_flags_test",
     size = "small",
@@ -841,6 +874,21 @@ _RELEASE_WORKFLOW_DATA = [
         ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
+        (
+            "release_publish_merge_proofs_image_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_is_required_before_listener_publication",
+        ),
+        (
+            "release_publish_merge_proofs_image_present_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_publishes_with_attestation",
+        ),
+        (
+            "release_publish_merge_proofs_image_failed_build_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_build_failure_skips_publication",
+        ),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
     ]
 ]
@@ -1005,11 +1053,6 @@ workspace_sources(name = "tree")
 workspace_sources(
     name = "architecture_tree",
     kind = "architecture",
-)
-
-workspace_sources(
-    name = "go_sleeps_tree",
-    kind = "sleeps",
 )
 
 filegroup(

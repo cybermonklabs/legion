@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,7 +47,7 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 		blocks = []struct{ id, excerpt string }{blocks[0], {apitest.PrivateBlockID, "A passage about " + apitest.PrivateNodePhrase + "."}, blocks[1]}
 	}
 	var markdown strings.Builder
-	var windowed []model.ArtifactBlock
+	var windowed []pmdoc.BlockOffset
 	for _, block := range blocks {
 		apitest.SeedExec(t, database, "a block of the spec", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -56,7 +56,7 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 		if markdown.Len() > 0 {
 			markdown.WriteString("\n\n")
 		}
-		windowed = append(windowed, model.ArtifactBlock{
+		windowed = append(windowed, pmdoc.BlockOffset{
 			ID: block.id, Type: "paragraph", From: markdown.Len(), To: markdown.Len() + len(block.excerpt),
 		})
 		markdown.WriteString(block.excerpt)

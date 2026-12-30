@@ -5,8 +5,6 @@ package api
 import (
 	"net/http"
 	"sync/atomic"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -67,6 +65,8 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 	return &goingRunRefused{key: f.Key, login: f.Login}
 }
 
+func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
+
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
@@ -81,17 +81,15 @@ var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
 var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
 
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
-
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
+var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
+
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 var ServerGoingRunSightsForTest = (*server).GoingRunSights
-
-func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 
@@ -108,3 +106,5 @@ var ServerReadGoingRequestForTest = (*server).readGoingRequest
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
 
 var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
+
+var V2DecoderArmOfForTest = (*v2Decoder).armOf

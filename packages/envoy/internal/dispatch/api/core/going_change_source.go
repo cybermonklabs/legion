@@ -39,7 +39,6 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	if refusal != nil {
 		return false, refusal
 	}
-	caller.Actor = goingVisibilityActor(caller.Actor)
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
@@ -101,12 +100,12 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 	if filter.Open {
 		query.Set("open", "true")
 	}
-	type Page struct {
+	type page struct {
 		Items []changeIssue `json:"items"`
 		Total int           `json:"total"`
 	}
-	pageAt := func(ctx context.Context, offset int) (Page, error) {
-		var got Page
+	pageAt := func(ctx context.Context, offset int) (page, error) {
+		var got page
 		asked := url.Values{"offset": {strconv.Itoa(offset)}}
 		for name, values := range query {
 			asked[name] = values
@@ -125,7 +124,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 	if err != nil {
 		return nil, 0, err
 	}
-	pages := make([]Page, 1+max(0, min(first.Total, changeIssuesMax)-1)/changePageLimit)
+	pages := make([]page, 1+max(0, min(first.Total, changeIssuesMax)-1)/changePageLimit)
 	pages[0] = first
 	reads, reading := errgroup.WithContext(ctx)
 	reads.SetLimit(changePageReads)

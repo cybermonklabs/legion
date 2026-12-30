@@ -602,11 +602,16 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let leaf = native.leaf
-  while (leaf !== undefined && !visited.has(leaf)) {
-    const row = native.rows.get(leaf)
+  let parentAt: ParentAt | undefined
+  let leaf = resumedLeaf(native)
+  while (leaf !== undefined) {
+    let row = visited.has(leaf) ? undefined : native.rows.get(leaf)
+    if (row === undefined) {
+      parentAt ??= parentByTime(native, visited)
+      row = parentAt(chain.at(-1))
+    }
     if (row === undefined) break
-    visited.add(leaf)
+    visited.add(row.uuid)
     chain.push(row)
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
@@ -647,6 +652,66 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   }
   if (chain.length === chainLength) return chain.reverse()
   return chain.sort((left, right) => left.start - right.start)
+}
+
+function resumedLeaf({ leaf, rows }: JsonlIndex<NativeRow>): string | undefined {
+  if (leaf === undefined) return undefined
+  const children = new Map<string, NativeRow[]>()
+  for (const row of rows.values()) {
+    if (row.parent === undefined) continue
+    const siblings = children.get(row.parent)
+    if (siblings === undefined) children.set(row.parent, [row])
+    else siblings.push(row)
+  }
+  const seen = new Set([leaf])
+  const below = [...(children.get(leaf) ?? [])]
+  let newest: NativeRow | undefined
+  for (let row = below.pop(); row !== undefined; row = below.pop()) {
+    if (seen.has(row.uuid)) continue
+    seen.add(row.uuid)
+    below.push(...(children.get(row.uuid) ?? []))
+    const later =
+      newest === undefined ||
+      ((row.time ?? Number.NEGATIVE_INFINITY) - (newest.time ?? Number.NEGATIVE_INFINITY) ||
+        row.start - newest.start) > 0
+    if (later) newest = row
+  }
+  return newest?.uuid ?? leaf
+}
+
+const PARENT_BY_TIME_MS = 5_000
+
+type TimedRow = NativeRow & { readonly time: number }
+type ParentAt = (child: NativeRow | undefined) => NativeRow | undefined
+
+function parentByTime({ rows }: JsonlIndex<NativeRow>, walked: ReadonlySet<string>): ParentAt {
+  const byTime = [...rows.values()]
+    .filter((row): row is TimedRow => row.time !== undefined)
+    .reverse()
+    .sort((left, right) => left.time - right.time)
+  const takenFrom = byTime.map((_, index) => index)
+  return (child) => {
+    const time = child?.time
+    if (time === undefined) return undefined
+    let low = 0
+    let high = byTime.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if ((byTime[middle]?.time ?? time) <= time) low = middle + 1
+      else high = middle
+    }
+    let found = low - 1
+    for (let row = byTime[found]; row !== undefined && walked.has(row.uuid); row = byTime[found]) {
+      found = (takenFrom[found] ?? 0) - 1
+    }
+    for (let index = low - 1; index > found; ) {
+      const next = (takenFrom[index] ?? 0) - 1
+      takenFrom[index] = found + 1
+      index = next
+    }
+    const row = byTime[found]
+    return row !== undefined && time - row.time <= PARENT_BY_TIME_MS ? row : undefined
+  }
 }
 
 interface TimelinePlaces {

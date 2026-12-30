@@ -37,6 +37,8 @@ export const AGENT_STREAM_LIMITS = {
   turnIdChars: 200,
   stopReasonChars: 200,
   withdrawnMessages: 100,
+  images: 16,
+  imageTypeChars: 100,
 } as const;
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
@@ -194,6 +196,14 @@ export interface AgentStreamMessage {
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
+}
+
+export interface AgentStreamImage {
+  readonly mimeType: string;
+  readonly bytes: number;
+  readonly cursor: string;
 }
 
 export interface AgentStreamToolResult {
@@ -202,6 +212,8 @@ export interface AgentStreamToolResult {
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
 }
 
 export interface AgentStreamCommand {
@@ -535,7 +547,76 @@ export interface AgentStreamHistoryPage {
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
   readonly earlier?: string;
+  readonly image?: AgentStreamImagePieceData;
   readonly transcriptSources?: TranscriptSources;
+}
+
+export interface AgentStreamImagePieceData {
+  readonly data: string;
+  readonly next?: string;
+}
+
+export type AgentStreamImagePiece = Omit<AgentStreamHistoryPage, "frames" | "image"> & {
+  readonly frames: readonly [];
+  readonly image: AgentStreamImagePieceData;
+};
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+function isHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
+function isImage(value: unknown): value is AgentStreamImage {
+  if (!isWireObject(value)) return false;
+  const { mimeType, bytes, cursor } = value;
+  return (
+    typeof mimeType === "string" &&
+    mimeType.length > 0 &&
+    mimeType.length <= AGENT_STREAM_LIMITS.imageTypeChars &&
+    typeof bytes === "number" &&
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    isHistoryCursor(cursor)
+  );
+}
+
+export function readAgentStreamImages(value: unknown): readonly AgentStreamImage[] | undefined {
+  return Array.isArray(value) && value.length <= AGENT_STREAM_LIMITS.images && value.every(isImage)
+    ? value
+    : undefined;
+}
+
+export function readAgentStreamImagesOmitted(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function readAgentStreamImagePiece(
+  value: unknown,
+  sessionID: string
+): AgentStreamImagePiece | undefined {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "history" ||
+    value["session_id"] !== sessionID ||
+    !Array.isArray(value["frames"]) ||
+    value["frames"].length > 0 ||
+    !isWireObject(value["image"])
+  ) {
+    return undefined;
+  }
+  const { data, next } = value["image"];
+  return typeof data === "string" &&
+    data.length % 4 === 0 &&
+    BASE64.test(data) &&
+    (next === undefined || isHistoryCursor(next))
+    ? (value as unknown as AgentStreamImagePiece)
+    : undefined;
 }
 
 export function capAgentStreamText(text: string, limit: number): string {

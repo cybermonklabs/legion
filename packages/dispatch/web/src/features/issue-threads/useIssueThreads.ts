@@ -15,7 +15,6 @@ import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
-import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { type HandoffRow, placeHandoffs } from "./handoff-rows";
@@ -30,6 +29,7 @@ import {
   mergeIssueThreads,
 } from "./issue-thread-rows";
 import type { ThreadsSection } from "./threads-view";
+import { waitingAsks, waitingRows } from "./waiting";
 
 export const ISSUE_THREADS_PAGE = 50;
 
@@ -127,23 +127,8 @@ export interface IssueThreadList {
   readonly retry: () => void;
   readonly retrying: boolean;
   readonly rows: readonly IssueThreadsEntry[];
+  readonly settled: boolean;
   readonly waiting: number | undefined;
-}
-
-export function waitingRows(rows: readonly MyReplyRow[] | null, key: string): MyReplyRow[] {
-  const project = issueProject(key);
-  return (rows ?? []).filter((row) => row.unread && !isDaemon(row.root_author, project));
-}
-
-export function waitingAsks(
-  issue: IssueOfThreads,
-  asks: readonly InboxRow[],
-  viewer: string | undefined
-): InboxRow[] {
-  return waitingOnYou(
-    asks.filter((ask) => ask.issue_key === issue.key),
-    viewer
-  );
 }
 
 export function waitingEntries(
@@ -153,7 +138,7 @@ export function waitingEntries(
   viewer: string | undefined,
   askRoots: ReadonlyMap<string, InboxRow> = new Map()
 ): IssueThreadEntry[] {
-  const ours = waitingAsks(issue, asks, viewer);
+  const ours = waitingAsks(issue.key, asks, viewer);
   const askIds = new Set(ours.map((ask) => ask.id));
   const entries: IssueThreadEntry[] = [
     ...ours.map((ask): IssueThreadEntry => {
@@ -214,7 +199,7 @@ export function useIssueThreads(
   const inboxRows = inbox.data;
   const rootThreads = useMemo(() => {
     if (section !== "waiting" || inboxRows === undefined) return [];
-    const ours = new Set(waitingAsks(issue, inboxRows, viewer).map((ask) => ask.id));
+    const ours = new Set(waitingAsks(issue.key, inboxRows, viewer).map((ask) => ask.id));
     return waitingRows(replyRows ?? null, key).filter((thread) => !ours.has(thread.thread_id));
   }, [inboxRows, issue, key, replyRows, section, viewer]);
   const askRootReads = useQueries({
@@ -427,6 +412,7 @@ export function useIssueThreads(
     },
     retrying,
     rows,
+    settled: !reads.some((read) => read.isError || read.isFetching),
     waiting: waiting?.length,
   };
 }

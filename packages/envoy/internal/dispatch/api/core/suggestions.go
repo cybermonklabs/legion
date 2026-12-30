@@ -102,18 +102,10 @@ func notMadeSuggestions(text string) *displaymodel.Suggestions {
 	return &displaymodel.Suggestions{Outcome: RelatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
-func WithSuggestions(payload any, advice *WriteAdvice, suggestions *displaymodel.Suggestions) any {
-	if advice != nil {
-		advice.Suggestions = suggestions
-		return WithAdvice(payload, advice)
-	}
-	return withRawAdvice(payload, SuggestionsOnlyAdvice{Suggestions: suggestions})
-}
-
 func (s *Server) DecisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),
-) []decisionBlockCheck {
+) []displaymodel.DecisionBlockCheck {
 	if len(blocks) == 0 {
 		return nil
 	}
@@ -126,7 +118,7 @@ func (s *Server) DecisionBlockChecks(
 		}
 		return viewer(viewerCtx)
 	})
-	checks := make([]decisionBlockCheck, len(blocks))
+	checks := make([]displaymodel.DecisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
 	var running sync.WaitGroup
 	for index, block := range blocks {
@@ -142,7 +134,7 @@ func (s *Server) DecisionBlockChecks(
 			meaningBy: s.writeMeaningDeadline(committed, 0),
 			Viewer:    func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
-		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
+		checks[index] = displaymodel.DecisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
 			suggestions := notMadeSuggestions("more than five new ask blocks in one edit")
 			checks[index].Suggestions = suggestions
@@ -680,11 +672,11 @@ type crossProjectOutcome struct {
 	reason string
 }
 
-func (o crossProjectOutcome) columns() (took *int, dropped, reason any) {
+func (o crossProjectOutcome) stored() *asks.CrossProject {
 	if o == (crossProjectOutcome{}) {
-		return nil, nil, nil
+		return nil
 	}
-	return o.took, o.reason != "", NullableText(o.reason)
+	return &asks.CrossProject{MS: o.took, DropReason: o.reason}
 }
 
 func (s *Server) AwaitCrossProject(
@@ -1017,23 +1009,7 @@ func relatedAskStates(ctx context.Context, q Queryer, items []displaymodel.Searc
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(ctx, `select a.id::text, `+asks.NodeStateOf("a")+` from asks a where a.id = any($1::uuid[])`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, state string
-		if err := rows.Scan(&id, &state); err != nil {
-			return nil, err
-		}
-		states[id] = state
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return states, nil
+	return asks.StatesUnchecked(ctx, q, ids)
 }
 
 func suggestionFromResult(result displaymodel.SearchResult, state string) displaymodel.WriteSuggestion {
@@ -1077,19 +1053,10 @@ type relatedCheckRecord struct {
 	record      relatedRecord
 }
 
-const relatedCheckInsert = `
-	insert into related_checks
-		(id, project_key, source_kind, source_issue_key, source_artifact_id, source_ask_id, source_block_id,
-		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count,
-		 cross_project_ms, cross_project_dropped, cross_project_drop_reason)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-	on conflict (id) do nothing
-`
-
 func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
 	defer cancel()
-	var inserts [][]any
+	var checks []asks.RelatedCheck
 	for _, row := range rows {
 		source, record, suggestions := row.source, row.record, row.suggestions
 		if source.kind == "issue" || source.kind == "ask" {
@@ -1102,24 +1069,24 @@ func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 		if source.issueKey != "" {
 			artifactID = ""
 		}
-		crossMS, crossDropped, crossReason := record.crossProject.columns()
-		inserts = append(inserts, []any{
-			uuid.New(), record.project, source.kind, NullableText(source.issueKey), NullableText(artifactID),
-			NullableText(source.askID), NullableText(source.blockID), source.actor.Kind, source.actor.ID,
-			suggestions.Outcome, NullableText(suggestions.Search), NullableText(record.reason), record.terms,
-			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
-			crossMS, crossDropped, crossReason,
+		stored := storedSource(source)
+		stored.ArtifactID = artifactID
+		checks = append(checks, asks.RelatedCheck{
+			ID: uuid.New(), Project: record.project, Source: stored,
+			Outcome: suggestions.Outcome, Search: suggestions.Search, Reason: record.reason, Terms: record.terms,
+			KeywordMS: record.keywordMS, MeaningMS: record.meaningMS, TotalMS: record.totalMS, Related: len(suggestions.Related),
+			CrossProject: record.crossProject.stored(),
 		})
 	}
-	if len(inserts) == 0 {
+	if len(checks) == 0 {
 		return
 	}
-	err := s.insertRelatedChecks(ctx, inserts)
+	err := s.insertRelatedChecks(ctx, checks)
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
-		"dispatch: related-item check not recorded", "rows", len(inserts))
+	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, checks) },
+		"dispatch: related-item check not recorded", "rows", len(checks))
 }
 
 func (s *Server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
@@ -1143,15 +1110,15 @@ func (s *Server) retryRecord(err error, write func(context.Context) error, messa
 	})
 }
 
-func (s *Server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
+func (s *Server) insertRelatedChecks(ctx context.Context, checks []asks.RelatedCheck) error {
 	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	batch := &pgx.Batch{}
-	for _, args := range inserts {
-		batch.Queue(relatedCheckInsert, args...)
+	for _, check := range checks {
+		asks.QueueRelatedCheck(batch, check)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
@@ -1168,39 +1135,25 @@ func relatedRecordRetryable(err error) bool {
 }
 
 func (s *Server) persistSuggestions(ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions) {
-	type row struct {
-		role string
-		rank int
-		item displaymodel.WriteSuggestion
-	}
-	rows := make([]row, 0, len(suggestions.Related)+len(suggestions.OtherProjects))
-	for i, item := range suggestions.Related {
-		rows = append(rows, row{role: "related", rank: i, item: item})
-	}
-	for i, item := range suggestions.OtherProjects {
-		rows = append(rows, row{role: "other_project", rank: i, item: item})
-	}
-	if len(rows) == 0 {
-		return
-	}
-	batch := &pgx.Batch{}
-	for _, r := range rows {
-		batch.Queue(`
-			insert into write_suggestions
-				(source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
-				 role, rank, suggested_kind, suggested_id, suggested_issue_key)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		`,
-			source.kind, NullableText(source.issueKey), NullableText(source.artifactID), NullableText(source.askID),
-			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
-		)
-	}
-	results := s.Deps.Store.Pool.SendBatch(ctx, batch)
-	for range rows {
-		if _, err := results.Exec(); err != nil {
-			slog.Warn("dispatch: write suggestion not recorded", "error", err)
-			break
+	offered := make([]asks.Suggestion, 0, len(suggestions.Related)+len(suggestions.OtherProjects))
+	offer := func(role string, items []displaymodel.WriteSuggestion) {
+		for rank, item := range items {
+			offered = append(offered, asks.Suggestion{Role: role, Rank: rank, Kind: item.Kind, ID: item.ID, IssueKey: suggestedIssueKey(item)})
 		}
 	}
-	_ = results.Close()
+	offer("related", suggestions.Related)
+	offer("other_project", suggestions.OtherProjects)
+	if len(offered) == 0 {
+		return
+	}
+	if err := asks.RecordSuggestions(ctx, s.Deps.Store.Pool, storedSource(source), offered); err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+	}
+}
+
+func storedSource(source suggestionSource) asks.SuggestionSource {
+	return asks.SuggestionSource{
+		Kind: source.kind, IssueKey: source.issueKey, ArtifactID: source.artifactID, AskID: source.askID,
+		BlockID: source.blockID, Writer: source.actor,
+	}
 }
