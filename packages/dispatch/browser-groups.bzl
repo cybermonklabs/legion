@@ -34,6 +34,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-activity.e2e.ts",
             "e2e/agent-codex-kinds.e2e.ts",
+            "e2e/agent-tool-parts.e2e.ts",
             "e2e/done.e2e.ts",
             "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",

@@ -84,7 +84,7 @@ import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -1777,7 +1777,9 @@ test("the labels' count names every label the line does not draw whole after the
 
       await holdLabelsAtTheirChips(swapping);
       await framesDrawn(swapping, 4);
-      const inTheFallback = await labelsAgainstTheCount(swapping);
+      const inTheFallback = await settledValue("the labels in the fallback", () =>
+        labelsAgainstTheCount(swapping)
+      );
       expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
       expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
       expect(
@@ -1792,7 +1794,9 @@ test("the labels' count names every label the line does not draw whole after the
         })
         .toEqual(["loaded"]);
       await framesDrawn(swapping, 4);
-      const inTheFace = await labelsAgainstTheCount(swapping);
+      const inTheFace = await settledValue("the labels in the loaded face", () =>
+        labelsAgainstTheCount(swapping)
+      );
       expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
       expect(
         inTheFace.whole + inTheFace.left,

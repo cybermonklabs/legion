@@ -57,7 +57,7 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, check boxes, radio buttons, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
