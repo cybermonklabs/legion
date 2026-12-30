@@ -66,8 +66,8 @@ type BuildRead struct {
 }
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
-	for _, e := range events {
-		if e.Kind != BuildResult {
+	for i, e := range events {
+		if !e.ReplayableResult() {
 			continue
 		}
 		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
@@ -84,7 +84,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 				}
 				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence})
 			}
-			for _, recorded := range events {
+			for _, recorded := range events[i+1:] {
 				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil {
 					read.Cause = recorded.Cause
 					break
@@ -159,7 +159,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 			return BuildRead{}, err
 		}
-		job.body, err = t.Settings.renderJob(job.req)
+		job.body, job.oneShot, err = t.Settings.renderJob(job.req)
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -265,7 +265,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 				return BuildRead{}, err
 			}
-			job.body, err = t.Settings.renderJob(job.req)
+			job.body, job.oneShot, err = t.Settings.renderJob(job.req)
 			if err != nil {
 				return rejectPlan(fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
 					part.Part, part.Arch, buildPartTests(part, inventory), err))
@@ -362,6 +362,13 @@ func buildPartTests(part buildPlanPart, inventory []buildTarget) []string {
 	return tests
 }
 
+func (t *BuildTester) workerClusters() []string {
+	if t.Settings.Worker != "" {
+		return []string{t.Settings.Worker}
+	}
+	return t.Workers.Clusters()
+}
+
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
@@ -370,13 +377,13 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 		}
 		return err
 	}
-	for _, cluster := range t.Workers.Clusters() {
+	for _, cluster := range t.workerClusters() {
 		t.follow(ctx, s, push, req.Name, req.Token, cluster)
 	}
 	name, uid, err := t.Manager.CreateJob(ctx, job.body)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
+		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, OneShot: &job.oneShot, At: now})
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
 		reason := "the create got no answer"
 		if err == nil {
@@ -398,8 +405,11 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	if j.unknown || !j.created {
 		return lose("the create's outcome is unknown, so a Job of its name and token is not Dispatch's")
 	}
-	clusters := t.Workers.Clusters()
+	clusters := t.workerClusters()
 	if j.admitted {
+		if t.Settings.Worker != "" && j.worker != t.Settings.Worker {
+			return lose(fmt.Sprintf("Dispatch cannot read worker %q, where the manager placed the Job", j.worker))
+		}
 		t.unfollow(s, push, j.name, j.worker)
 		if slices.Contains(clusters, j.worker) {
 			t.follow(ctx, s, push, j.name, j.token, j.worker)
@@ -570,6 +580,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		return nil
 	}
 	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
+	e.Bound = read.State == BuildPassed || read.State == BuildFailed
 	if main {
 		e.MainCommit, e.MainBase, e.MainTree = s.SHA, s.BaseSHA, s.Tree
 		if read.State == BuildFailed {

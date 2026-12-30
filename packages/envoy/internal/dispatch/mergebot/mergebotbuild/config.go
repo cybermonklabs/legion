@@ -42,7 +42,8 @@ type Config struct {
 	ArmJobFile            string                        `json:"arm_job_file"`
 	KataJobFile           string                        `json:"kata_job_file"`
 	Manager               EndpointFile                  `json:"manager"`
-	LegacyWorker          json.RawMessage               `json:"worker"`
+	Worker                string                        `json:"worker"`
+	ClusterAnnotation     string                        `json:"cluster_annotation"`
 	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
 	Workers               map[string]EndpointFile       `json:"workers"`
 	GoogleServiceAccount  string                        `json:"google_service_account"`
@@ -83,6 +84,7 @@ func LoadConfig(path string) (Loaded, error) {
 	}
 	s := mergebot.BuildSettings{
 		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
+		Worker: c.Worker, ClusterAnnotation: c.ClusterAnnotation,
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, RemoteCache: c.RemoteCache, CacheCredentialHelper: c.CacheCredentialHelper, WriterPin: c.WriterPin,
 	}
@@ -133,6 +135,9 @@ func LoadConfig(path string) (Loaded, error) {
 	}
 	if len(c.Workers) == 0 {
 		return Loaded{}, fmt.Errorf("%s: no workers", path)
+	}
+	if _, ok := c.Workers[c.Worker]; c.Worker != "" && !ok {
+		return Loaded{}, fmt.Errorf("%s: worker %q is not in workers", path, c.Worker)
 	}
 	out.Workers = make(map[string]Endpoint, len(c.Workers))
 	for name, file := range c.Workers {

@@ -55,6 +55,8 @@ type WriterPin struct {
 type BuildSettings struct {
 	Namespace                  string
 	TokenLabel                 string
+	Worker                     string
+	ClusterAnnotation          string
 	Bucket, Prefix             string
 	NativeJob, ArmJob, KataJob json.RawMessage
 	Parts                      int
@@ -125,6 +127,12 @@ func (s BuildSettings) Validate() error {
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
 	}
+	if s.Worker == "" && s.ClusterAnnotation != "" {
+		return errors.New("build-service tester: cluster_annotation requires worker")
+	}
+	if s.Worker != "" && s.ClusterAnnotation == "" {
+		return errors.New("build-service tester: worker requires cluster_annotation")
+	}
 	if s.RemoteCache == "" {
 		if s.CacheCredentialHelper != "" {
 			return errors.New("build-service tester: cache_credential_helper needs remote_cache")
@@ -168,8 +176,9 @@ type buildJobRequest struct {
 }
 
 type preparedBuildJob struct {
-	req  buildJobRequest
-	body json.RawMessage
+	req     buildJobRequest
+	body    json.RawMessage
+	oneShot bool
 }
 
 func randomLower(n int) (string, error) {
@@ -266,18 +275,18 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	return b.String()
 }
 
-func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
+func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, error) {
 	template, runner := s.jobTemplate(req.Arch)
 	if len(template) == 0 {
-		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
+		return nil, false, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
 	var job map[string]any
 	if err := json.Unmarshal(template, &job); err != nil {
-		return nil, errors.New("build-service tester: the Job template does not decode as a JSON object")
+		return nil, false, errors.New("build-service tester: the Job template does not decode as a JSON object")
 	}
 	test, err := testContainer(job)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	env, _ := test["env"].([]any)
 	old := map[string]string{}
@@ -288,7 +297,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		old[name] = value
 	}
 	if old["RT_RUN"] == "" || old["RT_REF"] == "" {
-		return nil, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
+		return nil, false, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
 	}
 	replacer := strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit)
 	job = replaceStrings(job, replacer).(map[string]any)
@@ -302,25 +311,28 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	delete(meta, "resourceVersion")
 	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
-	setBuildLabel(job, s.TokenLabel, req.Token)
+	setBuildMetadataValue(job, "labels", s.TokenLabel, req.Token)
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
-		return nil, errors.New("build-service tester: the Job template has no spec")
+		return nil, false, errors.New("build-service tester: the Job template has no spec")
 	}
 	deadline := int64(s.Deadline / time.Second)
 	spec["activeDeadlineSeconds"] = deadline
 	podTemplate, _ := spec["template"].(map[string]any)
 	podSpec, _ := podTemplate["spec"].(map[string]any)
 	if podSpec == nil {
-		return nil, errors.New("build-service tester: the Job template has no pod spec")
+		return nil, false, errors.New("build-service tester: the Job template has no pod spec")
 	}
-	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
+	setBuildMetadataValue(podTemplate, "labels", s.TokenLabel, req.Token)
+	if s.Worker != "" {
+		setBuildMetadataValue(podTemplate, "annotations", s.ClusterAnnotation, s.Worker)
+	}
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
 	test, err = testContainer(job)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name}
 	if _, ok := old["RT_STORE_KEY"]; ok {
@@ -361,7 +373,8 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		}
 	}
 	test["env"] = kept
-	return json.Marshal(job)
+	body, err := json.Marshal(job)
+	return body, buildUsesOneShot(kept), err
 }
 
 func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
@@ -375,18 +388,18 @@ func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
 	}
 }
 
-func setBuildLabel(object map[string]any, key, value string) {
+func setBuildMetadataValue(object map[string]any, field, key, value string) {
 	meta, _ := object["metadata"].(map[string]any)
 	if meta == nil {
 		meta = map[string]any{}
 		object["metadata"] = meta
 	}
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-		meta["labels"] = labels
+	values, _ := meta[field].(map[string]any)
+	if values == nil {
+		values = map[string]any{}
+		meta[field] = values
 	}
-	labels[key] = value
+	values[key] = value
 }
 
 func testContainer(job map[string]any) (map[string]any, error) {
@@ -400,6 +413,16 @@ func testContainer(job map[string]any) (map[string]any, error) {
 		}
 	}
 	return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
+}
+
+func buildUsesOneShot(env []any) bool {
+	for _, item := range env {
+		entry, _ := item.(map[string]any)
+		if entry["name"] == "RT_ONE_SHOT" && entry["value"] == "1" {
+			return true
+		}
+	}
+	return false
 }
 
 func replaceStrings(v any, r *strings.Replacer) any {

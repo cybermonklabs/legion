@@ -139,7 +139,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 					parts = append(parts, mergebot.BuildFailedPart{Job: "mbb-ahead-1-test-p3", DecodeError: "unreadable failed-target file"})
 				}
 				if tc.baseOutcome != "" {
-					result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts}
+					result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, Bound: true, FailedParts: parts}
 					if tc.via == viaMain {
 						result.MainCommit, result.MainBase, result.MainTree = sha, "earlier-main", "base-tree"
 					}
@@ -156,7 +156,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				}
 				if tc.disagree || tc.mainPassed {
 					otherID := recordWholeTreeBuildBase(t, r, sha, baseJob)
-					otherResult := mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "passed",
+					otherResult := mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "passed", Bound: true,
 						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"}
 					if !tc.mainPassed {
 						other := wholeTreeLegFile(t)
@@ -180,7 +180,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				}
 				return predecessor[s.BaseSHA], nil
 			}
-			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
+			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
 				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
 				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group}}})
 			r.step(t)

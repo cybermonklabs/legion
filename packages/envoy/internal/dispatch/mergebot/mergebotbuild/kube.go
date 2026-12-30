@@ -37,9 +37,12 @@ type Kube struct {
 
 // NewKube is a client of the endpoint's API server in namespace, with tokens from tokens.
 func NewKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource) (*Kube, error) {
-	pool := x509.NewCertPool()
-	if len(endpoint.CAData) > 0 && !pool.AppendCertsFromPEM(endpoint.CAData) {
-		return nil, errors.New("mergebotbuild: the endpoint's certificate authority is not PEM")
+	var pool *x509.CertPool
+	if len(endpoint.CAData) > 0 {
+		pool = x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(endpoint.CAData) {
+			return nil, errors.New("mergebotbuild: the endpoint's certificate authority is not PEM")
+		}
 	}
 	if endpoint.Server == "" || namespace == "" {
 		return nil, errors.New("mergebotbuild: no API server or namespace")
@@ -129,6 +132,7 @@ type kubeJob struct {
 		CompletionTime time.Time `json:"completionTime"`
 		Conditions     []struct {
 			Type, Status, Reason string
+			LastTransitionTime   time.Time `json:"lastTransitionTime"`
 		} `json:"conditions"`
 	} `json:"status"`
 }
@@ -148,6 +152,9 @@ func (j kubeJob) job() mergebot.BuildJob {
 		switch c.Type {
 		case "Complete":
 			out.Complete = true
+			if out.CompletedAt.IsZero() {
+				out.CompletedAt = c.LastTransitionTime
+			}
 		case "Failed":
 			out.Failed, out.FailedReason = true, c.Reason
 		}

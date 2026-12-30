@@ -134,21 +134,24 @@ func (t *BuildTester) bindJobResult(ctx context.Context, j *buildJobState) (buil
 }
 
 func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState, jobUID string) (BuildPod, string, error) {
-	template, runner := t.Settings.jobTemplate(j.arch)
-	var job map[string]any
-	if err := json.Unmarshal(template, &job); err != nil {
-		return BuildPod{}, fmt.Sprintf("the deployment gives no readable %s Job template", runner), nil
-	}
-	test, err := testContainer(job)
-	if err != nil {
-		return BuildPod{}, err.Error(), nil
-	}
-	env, _ := test["env"].([]any)
-	for _, e := range env {
-		entry, _ := e.(map[string]any)
-		if entry["name"] == "RT_ONE_SHOT" && entry["value"] == "1" {
-			return t.buildClaimPod(ctx, j, jobUID)
+	var oneShot bool
+	if j.oneShot != nil {
+		oneShot = *j.oneShot
+	} else {
+		template, runner := t.Settings.jobTemplate(j.arch)
+		var job map[string]any
+		if err := json.Unmarshal(template, &job); err != nil {
+			return BuildPod{}, fmt.Sprintf("the deployment gives no readable %s Job template", runner), nil
 		}
+		test, err := testContainer(job)
+		if err != nil {
+			return BuildPod{}, err.Error(), nil
+		}
+		env, _ := test["env"].([]any)
+		oneShot = buildUsesOneShot(env)
+	}
+	if oneShot {
+		return t.buildClaimPod(ctx, j, jobUID)
 	}
 	var succeeded BuildPod
 	for _, pod := range j.workerPods[j.worker] {

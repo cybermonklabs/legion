@@ -1091,7 +1091,7 @@ func TestBuildFollowerReplaysAndKeepsThePodEnd(t *testing.T) {
 	end := pod
 	end.Phase, end.Ended = "Succeeded", []BuildContainerEnd{{Name: "test", Message: "termination evidence"}}
 	r.emitWorker(q, BuildWatchObject{Token: token, Pod: &end}, false)
-	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return slices.Equal(s.starts, []int{0, 0, 1}) && s.ack == 2 })
+	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return slices.Equal(s.starts, []int{0, 0, 2}) && s.ack == 2 })
 	r.emitWorker(q, BuildWatchObject{Token: token, Pod: &end}, true)
 	r.emitWorker(q, BuildWatchObject{Token: token, Pod: &pod}, false)
 	seen, ends := r.jr.kinds(BuildPodSeen), r.jr.kinds(BuildPodEnd)
@@ -1135,6 +1135,42 @@ func TestBuildFollowerRetriesItsSnapshotWhenThePodIsGone(t *testing.T) {
 	}
 }
 
+func TestBuildFollowerKeepsTheDeliveredEndWhenResumeExpires(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	const run, token = "watch-run", "watch-token"
+	q := BuildWatchQuery{Cluster: rigWorker, Resource: BuildWatchPods, Label: rigLabel, Token: token}
+	pod := BuildPod{Name: "pod", UID: "pod-uid", OwnerUID: "job-uid", Phase: "Running"}
+	end := pod
+	end.Phase, end.Ended = "Succeeded", []BuildContainerEnd{{Name: "test", Message: "termination evidence"}}
+	object := BuildWatchObject{Token: token, Pod: &end}
+	r.tester.Journal = &failWorkerJournal{
+		memJournal: r.jr,
+		failures:   []string{"pod end append failed"},
+		onFirstFailure: func() {
+			r.workers.emit(q, object, true)
+			r.workers.mu.Lock()
+			r.workers.stream(q).expire = true
+			r.workers.notify()
+			r.workers.mu.Unlock()
+		},
+	}
+	r.tester.follow(t.Context(), r.s, r.push.N, run, token, rigWorker)
+	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return len(s.starts) == 1 })
+	r.emitWorker(q, BuildWatchObject{Token: token, Pod: &pod}, false)
+	r.workers.emit(q, object, false)
+	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.lists == 2 && len(s.starts) == 3 && s.ack == 3 })
+
+	r.workers.mu.Lock()
+	starts := slices.Clone(r.workers.stream(q).starts)
+	r.workers.mu.Unlock()
+	ends := r.jr.kinds(BuildPodEnd)
+	if len(ends) != 1 || ends[0].Pod == nil || ends[0].Pod.UID != pod.UID || !slices.Equal(ends[0].Pod.Ended, end.Ended) ||
+		!slices.Equal(starts, []int{0, 2, 3}) {
+		t.Fatalf("after pod deletion and cursor expiry: pod ends = %+v, resumes = %v; want one end before resume at version 2", ends, starts)
+	}
+}
+
 func TestBuildFollowsOnlyTheAdmittedWorkerAfterAdmission(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -1153,6 +1189,61 @@ func TestBuildFollowsOnlyTheAdmittedWorkerAfterAdmission(t *testing.T) {
 		r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.active == 0 })
 		q.Cluster = rigWorker
 		r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.active == 1 })
+	}
+}
+
+func TestBuildFollowsOnlyThePinnedWorker(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.tester.Settings.Worker, r.tester.Settings.ClusterAnnotation = rigWorker, "example.invalid/cluster"
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	check := func(stage string) {
+		t.Helper()
+		for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
+			q := BuildWatchQuery{Cluster: rigWorker, Resource: resource, Label: rigLabel, Token: r.token(plan)}
+			r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.active == 1 })
+		}
+		r.tester.mu.Lock()
+		defer r.tester.mu.Unlock()
+		if len(r.tester.followers) != 1 || r.tester.followers[buildFollowerKey{r.s.Repo, r.s.ID, r.push.N, plan, rigWorker}] == nil {
+			t.Fatalf("%s followers = %v, want only the pinned worker", stage, r.tester.followers)
+		}
+	}
+	check("at launch")
+
+	stopRigFollowers(r.tester)
+	settings := r.tester.Settings
+	r.tester = &BuildTester{Settings: settings, Manager: r.mgr, Workers: r.workers, Bucket: r.bkt, Journal: r.jr}
+	r.read()
+	check("after a restart before admission")
+}
+
+func TestBuildRefusesAdmissionOutsideThePin(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []bool{false, true} {
+		name := "new admission"
+		if recorded {
+			name = "admission recorded before restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newBuildRig(t)
+			if !recorded {
+				r.tester.Settings.Worker, r.tester.Settings.ClusterAnnotation = rigWorker, "example.invalid/cluster"
+			}
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.admit(plan)
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.workload.Cluster = "other-worker" })
+			if recorded {
+				r.read()
+				stopRigFollowers(r.tester)
+				settings := r.tester.Settings
+				settings.Worker, settings.ClusterAnnotation = rigWorker, "example.invalid/cluster"
+				r.tester = &BuildTester{Settings: settings, Manager: r.mgr, Workers: r.workers, Bucket: r.bkt, Journal: r.jr}
+			}
+			wantNoResult(t, r.read(), `Dispatch cannot read worker "other-worker", where the manager placed the Job`)
+		})
 	}
 }
 

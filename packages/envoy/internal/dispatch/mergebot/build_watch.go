@@ -63,7 +63,7 @@ func (t *BuildTester) unfollow(s Staging, push int, run, keepCluster string) {
 
 func (t *BuildTester) followWorker(ctx context.Context, s Staging, push int, run string, q BuildWatchQuery) {
 	var version string
-	var snapshot BuildWatchBatch
+	var pending *BuildWatchBatch
 	var lastError error
 	jobs := map[string]bool{}
 	pods := map[string]BuildPod{}
@@ -71,6 +71,7 @@ func (t *BuildTester) followWorker(ctx context.Context, s Staging, push int, run
 		if batch.Version == "" {
 			return errors.New("build service: worker watch returned no resourceVersion")
 		}
+		pending = &batch
 		for _, object := range batch.Objects {
 			if object.Token != q.Token {
 				continue
@@ -105,23 +106,19 @@ func (t *BuildTester) followWorker(ctx context.Context, s Staging, push int, run
 			}
 		}
 		version = batch.Version
+		pending = nil
 		return nil
 	}
 	for ctx.Err() == nil {
 		var err error
-		if version == "" {
-			if snapshot.Version == "" {
-				var batch BuildWatchBatch
-				batch, err = t.Workers.ListWatch(ctx, q)
-				if err == nil {
-					snapshot = batch
-				}
-			}
+		switch {
+		case pending != nil:
+			err = consume(*pending)
+		case version == "":
+			var batch BuildWatchBatch
+			batch, err = t.Workers.ListWatch(ctx, q)
 			if err == nil {
-				err = consume(snapshot)
-				if err == nil {
-					snapshot = BuildWatchBatch{}
-				}
+				err = consume(batch)
 			}
 		}
 		if err == nil {

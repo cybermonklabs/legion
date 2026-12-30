@@ -25,8 +25,8 @@ func buildTesterFile(t *testing.T) string {
 	data, _ := json.Marshal(map[string]any{
 		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"workers":      map[string]any{"dispatch": map[string]string{"server": "https://worker.example.invalid"}},
-		"remote_cache": "grpcs://cache.example.invalid",
+		"workers": map[string]any{"dispatch": map[string]string{"server": "https://worker.example.invalid"}},
+		"worker":  "dispatch", "cluster_annotation": "example.invalid/cluster",
 	})
 	path := filepath.Join(dir, "tester.json")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
@@ -149,7 +149,8 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	db := storetest.Open(t)
 	bot := newMergeBot(boot, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{})
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Namespace != "builds" ||
-		bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
+		bot.BuildTester.Settings.Worker != "dispatch" || bot.BuildTester.Settings.ClusterAnnotation != "example.invalid/cluster" ||
+		bot.BuildTester.Settings.RemoteCache != "" || bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}
 	if bot.BuildTester.MainRunsAt == nil || bot.BuildTester.PredecessorRunAt == nil {
@@ -191,7 +192,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		t.Fatalf("finish the staging's landing: %t, %v", closed, err)
 	}
 	if err := bot.BuildTester.Journal.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed",
+		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
 		MainCommit: landed, MainBase: parent, MainTree: tree,
 	}); err != nil {
 		t.Fatal(err)

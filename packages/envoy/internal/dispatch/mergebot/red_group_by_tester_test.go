@@ -925,7 +925,7 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 		t.Fatal(err)
 	}
 	result := intent
-	result.Kind, result.Result = mergebot.BuildResult, "failed"
+	result.Kind, result.Result, result.Bound = mergebot.BuildResult, "failed", true
 	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
 	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
 		t.Fatal(err)

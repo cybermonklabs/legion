@@ -37,6 +37,18 @@ func TestBuildKubeRefusesAPlainHTTPServer(t *testing.T) {
 	}
 }
 
+func TestBuildKubeUsesSystemTrustWithoutAnEndpointCA(t *testing.T) {
+	t.Parallel()
+	k, err := NewKube(Endpoint{Server: "https://manager.example.invalid"}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := k.client.Transport.(*oauth2.Transport).Base.(*http.Transport)
+	if transport.TLSClientConfig.RootCAs != nil {
+		t.Fatal("the transport overrides the system roots without an endpoint CA")
+	}
+}
+
 func TestBuildKubeCreateWithNoAnswerIsUnknown(t *testing.T) {
 	t.Parallel()
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +146,20 @@ func TestBuildKubeReadsJobCompletionTime(t *testing.T) {
 	})
 	job, found, err := k.GetJob(context.Background(), "test-job")
 	if err != nil || !found || !job.Complete || job.CompletedAt.Format(time.RFC3339) != "2026-12-25T12:00:00Z" {
+		t.Fatalf("Job = %+v, found = %v, error = %v", job, found, err)
+	}
+}
+
+func TestBuildKubeUsesTheCompleteTransitionTimeWhenCompletionTimeIsAbsent(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"metadata":{"name":"test-job","uid":"job-uid"},"status":{"conditions":[
+			{"type":"Complete","status":"False","lastTransitionTime":"2026-12-25T15:14:00Z"},
+			{"type":"Complete","status":"True","lastTransitionTime":"2026-12-25T15:16:00Z"}
+		]}}`)
+	})
+	job, found, err := k.GetJob(t.Context(), "test-job")
+	if err != nil || !found || !job.Complete || job.CompletedAt.Format(time.RFC3339) != "2026-12-25T15:16:00Z" {
 		t.Fatalf("Job = %+v, found = %v, error = %v", job, found, err)
 	}
 }
