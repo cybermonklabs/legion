@@ -456,9 +456,9 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
-	var definition string
-	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read graph_edges' definition: %v", err)
+	definition, err := GraphEdgesArmsForTest(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for index, arm := range strings.Split(definition, "UNION ALL") {
 		arm = strings.TrimSuffix(strings.TrimSpace(arm), ";")

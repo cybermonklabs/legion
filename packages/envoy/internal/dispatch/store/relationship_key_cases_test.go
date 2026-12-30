@@ -242,5 +242,7 @@ func relationshipSurfaceRelations(t *testing.T) []string {
 			t.Fatalf("allocated relation %s has no row-security class", name)
 		}
 	}
-	return names
+	return slices.DeleteFunc(names, func(name string) bool {
+		return RowSecurityClasses[name].Class == RowSecurityServer && !slices.Contains(serverOnlyRelations, name)
+	})
 }

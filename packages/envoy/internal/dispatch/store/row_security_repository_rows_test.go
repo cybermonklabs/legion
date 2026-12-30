@@ -160,14 +160,17 @@ func openRepositories(t *testing.T) *Store {
 	return database
 }
 
+// wordsReadSQL stores that every word of pull request $2 of repository $1 was read, and that its title names issue $3, or none.
+const wordsReadSQL = `update pull_request_items i set own_inputs = jsonb_build_object('version', 1, 'url', 'x',
+		'head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest,
+		'inputs', '{"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"BodyTrailerKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[]}'::jsonb
+			|| jsonb_build_object('HeadRepo', h.repo, 'TitleKeys', array_remove(array[nullif($3::text, '')], null)))
+	from pull_request_heads h where h.repo = $1 and h.number = $2 and i.repo = lower(h.repo) and i.number = h.number`
+
 func readWords(t *testing.T, database *Store, repo string, number int, issue string) {
 	t.Helper()
 	settleItems(t, database)
-	tag, err := database.Pool.Exec(t.Context(), `update pull_request_items i set own_inputs = jsonb_build_object('version', 1, 'url', 'x',
-			'head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest,
-			'inputs', '{"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"BodyTrailerKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[]}'::jsonb
-				|| jsonb_build_object('HeadRepo', h.repo, 'TitleKeys', array_remove(array[nullif($3::text, '')], null)))
-		from pull_request_heads h where h.repo = $1 and h.number = $2 and i.repo = lower(h.repo) and i.number = h.number`, repo, number, issue)
+	tag, err := database.Pool.Exec(t.Context(), wordsReadSQL, repo, number, issue)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("store the words of %s#%d in %d items: %v", repo, number, tag.RowsAffected(), err)
 	}

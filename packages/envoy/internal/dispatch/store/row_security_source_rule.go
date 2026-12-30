@@ -114,22 +114,31 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 }
 
 // sourceRulePredicate renders who reads a row of a table whose rows store the source rule. A null key reads as a pull
-// request with unread words, which leaves the row to full members, and to all of them while no project is private.
+// request with unread words, which leaves the row to full members, and to all of them while no project is private. An
+// anonymous viewer brings no repository list, so it reads no row that needs one.
 func sourceRulePredicate(table RowSecurityTable, name string, column func(string) string, viewer RowSecurityViewer) string {
 	among := func(repositories string) string {
 		return "lower(" + ofRow(table.repository(), column) + ") = any((" + repositories + ")::text[])"
 	}
-	source := "(" + viewer.Open + ") and not " + among(viewer.ClosedRepositories) +
-		" and (" + column("words_unread") + " is false or not " + among(viewer.HiddenNamedRepositories) + ")"
+	source, exempt := "false", column("source_rule_required")+" is false"
+	if viewer.Anonymous {
+		exempt = "(" + exempt + " and " + column("words_unread") + " is false)"
+	} else {
+		source = "(" + viewer.Open + ") and not " + among(viewer.ClosedRepositories) +
+			" and (" + column("words_unread") + " is false or not " + among(viewer.HiddenNamedRepositories) + ")"
+	}
 	if len(table.Targets) == 0 {
 		return "(" + source + ")"
 	}
-	target, exempt := column(table.TargetColumn()), column("source_rule_required")+" is false"
+	target := column(table.TargetColumn())
 	if name == "delivery_changes" {
 		exempt += " or (" + column("repo") + " like '%/%') is not true"
 	}
-	return rowSecurityTargetPredicate(table, column, viewer) +
-		" and case when " + exempt + " then cardinality(" + target + ") > 0 or (" + viewer.Open + ") else " + source + " end"
+	rule := "case when " + exempt + " then cardinality(" + target + ") > 0 or (" + viewer.Open + ") else " + source + " end"
+	if table.SourceRuleFor != "" {
+		return "case when " + ofRow(table.SourceRuleFor, column) + " then " + rule + " else true end"
+	}
+	return rowSecurityTargetPredicate(table, column, viewer) + " and " + rule
 }
 
 func sourceRuleKeyCheck(table RowSecurityTable) string {

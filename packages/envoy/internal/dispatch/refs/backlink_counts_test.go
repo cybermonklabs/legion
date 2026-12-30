@@ -712,10 +712,9 @@ var graphViewArms = []graphViewArm{
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
-	var definition string
-	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+	definition, err := store.GraphEdgesArmsForTest(t.Context(), fixture.database.Pool)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	got := parseGraphViewArms(t, definition)

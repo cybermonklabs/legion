@@ -58,6 +58,11 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		Policies: policies,
 		Source:   entry.Source,
 	}
+	catalogue, err := sharedCataloguePolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
+	metadata.Policies = append(metadata.Policies, catalogue...)
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}

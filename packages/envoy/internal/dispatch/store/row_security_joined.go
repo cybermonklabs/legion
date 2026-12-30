@@ -110,6 +110,10 @@ func registryObjects() ([]string, map[string]string, error) {
 }
 
 func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+	return renderedObjects(classes, rowSecurityGoingLocksSQL)
+}
+
+func renderedObjects(classes RowSecurityList, renders ...func(RowSecurityList) (string, error)) ([]string, map[string]string, error) {
 	if err := classes.refuseMissingSources(); err != nil {
 		return nil, nil, err
 	}
@@ -123,9 +127,7 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	}
 	var sql strings.Builder
 	sql.WriteString(keys + statements.Stamps)
-	for _, render := range []func(RowSecurityList) (string, error){
-		rowSecurityGoingLocksSQL,
-	} {
+	for _, render := range renders {
 		rendered, err := render(classes)
 		if err != nil {
 			return nil, nil, err

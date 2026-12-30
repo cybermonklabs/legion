@@ -2,8 +2,11 @@ package store
 
 import (
 	"errors"
+	"strconv"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -48,6 +51,59 @@ func TestGitHubRepositoryObservationSchemaRefusesInventedOrIncompleteIdentity(t 
 		var constraint *pgconn.PgError
 		if !errors.As(err, &constraint) || constraint.Code != "23514" {
 			t.Errorf("incomplete/invented observation %s returned %v, want check violation", values, err)
+		}
+	}
+}
+
+func TestARenamedRepositoryIsKnownByItsLastStoredName(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
+	for index, seen := range []GitHubRepositoryObservation{
+		{RepositoryID: 1, PreviousRepository: "Acme/One", Repository: "Acme/Two", ObservedAt: day(1)},
+		{RepositoryID: 1, PreviousRepository: "Acme/Two", Repository: "Acme/Three", ObservedAt: day(2)},
+		{RepositoryID: 1, QueriedRepository: "acme/one", ObservedAt: day(3)},
+		{RepositoryID: 2, PreviousRepository: "acme/back", Repository: "acme/away", ObservedAt: day(1)},
+		{RepositoryID: 2, PreviousRepository: "acme/away", Repository: "acme/back", ObservedAt: day(2)},
+		{RepositoryID: 3, QueriedRepository: "acme/remade", ObservedAt: day(1)},
+		{RepositoryID: 3, PreviousRepository: "acme/remade", Repository: "acme/left", ObservedAt: day(2)},
+		{RepositoryID: 4, QueriedRepository: "acme/remade", ObservedAt: day(3)},
+		{RepositoryID: 5, PreviousRepository: "acme/given", Repository: "acme/gone", ObservedAt: day(1)},
+		{RepositoryID: 6, PreviousRepository: "acme/other", Repository: "acme/given", ObservedAt: day(2)},
+		{RepositoryID: 7, PreviousRepository: "acme/first", Repository: "acme/second", ObservedAt: day(1)},
+		{RepositoryID: 7, QueriedRepository: "acme/third", ObservedAt: day(2)},
+	} {
+		seen.Source, seen.SourceKey = GitHubRepositoryObservationREST, strconv.Itoa(index)
+		if seen.QueriedRepository == "" {
+			seen.Source, seen.Action = GitHubRepositoryObservationDelivery, "renamed"
+		}
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			_, err := RecordGitHubRepositoryObservation(ctx, tx, seen)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []struct{ why, name, now string }{
+		{"two renames away", "acme/one", "Acme/Three"},
+		{"one rename away", "acme/two", "Acme/Three"},
+		{"the present name", "acme/three", ""},
+		{"renamed back", "acme/back", ""},
+		{"left for the first name", "acme/away", "acme/back"},
+		{"another repository answers under it since", "acme/remade", ""},
+		{"another repository was renamed to it since", "acme/given", ""},
+		{"GitHub answered under a name that no rename gives", "acme/first", ""},
+		{"never renamed", "acme/web", ""},
+	} {
+		now, renamed, err := RenamedRepository(ctx, database.Pool, want.name)
+		if err != nil || renamed != (want.now != "") || renamed && now != want.now {
+			t.Errorf("%s: RenamedRepository(%s) = %q, %t, %v; want %q", want.why, want.name, now, renamed, err, want.now)
+		}
+	}
+	for id, want := range map[int64]string{1: "Acme/Three", 2: "acme/back", 3: "acme/left", 4: "", 7: "", 8: ""} {
+		if name, known, err := RepositoryNameNow(ctx, database.Pool, id); err != nil || name != want || known != (want != "") {
+			t.Errorf("RepositoryNameNow(%d) = %q, %t, %v; want %q", id, name, known, err, want)
 		}
 	}
 }

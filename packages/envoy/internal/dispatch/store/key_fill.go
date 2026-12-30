@@ -98,6 +98,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 			add(name)
 		}
 	}
+	if l[filledLast].installed() {
+		fills = append(fills, decisionLinkSigners)
+	}
 	add(filledLast)
 	l.countAfterTheLastSource(fills)
 	return fills

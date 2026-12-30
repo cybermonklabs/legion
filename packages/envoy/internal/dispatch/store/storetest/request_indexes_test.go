@@ -282,11 +282,11 @@ func TestTheIndexCheckPairsLookupsOneToOne(t *testing.T) {
 	}{
 		{"the same lookups in another order", []indexSearch{by("a"), by("a", "b")}, []indexSearch{by("a", "b"), by("a")}, nil},
 		{"a wider lookup leaves the narrow one to the other", []indexSearch{by("a"), by("b")}, []indexSearch{by("a", "b"), by("a")}, nil},
-		{"one lookup of two is weaker", []indexSearch{by("a"), by("a")}, []indexSearch{by("a"), by("p")}, []IndexFault{{Without: []string{"a"}}}},
+		{"one lookup of two is weaker", []indexSearch{by("a"), by("a")}, []indexSearch{by("a"), by("p")}, []IndexFault{{Without: []string{"a"}, Kept: []string{"p"}}}},
 		{"one lookup fewer", []indexSearch{by("a"), by("a")}, []indexSearch{by("a")}, []IndexFault{{Check: true}}},
 		{"one lookup fewer beside a whole read of both", []indexSearch{by("a"), whole}, []indexSearch{whole}, []IndexFault{{Check: true}}},
 		{"no lookup", []indexSearch{by("a")}, nil, []IndexFault{{Check: true}}},
-		{"one weaker lookup for two", []indexSearch{by("c", "d"), by("a", "b")}, []indexSearch{by("a")}, []IndexFault{{Without: []string{"b"}}}},
+		{"one weaker lookup for two", []indexSearch{by("c", "d"), by("a", "b")}, []indexSearch{by("a")}, []IndexFault{{Without: []string{"b"}, Kept: []string{"a"}}}},
 		{"a whole read for a lookup", []indexSearch{by("a")}, []indexSearch{whole}, []IndexFault{{Without: []string{"a"}}, {Whole: true}}},
 		{"a lookup that only the request makes", []indexSearch{by("a")}, []indexSearch{by("a"), by("p")}, nil},
 	} {
@@ -307,9 +307,10 @@ func TestTheIndexCheckPairsLookupsOneToOne(t *testing.T) {
 			}
 			for _, want := range tc.want {
 				if !slices.ContainsFunc(got, func(f IndexFault) bool {
-					return f.Table == "probe" && f.Refused == nil && f.Whole == want.Whole && f.Check == want.Check && slices.Equal(f.Without, want.Without)
+					return f.Table == "probe" && f.Refused == nil && f.Whole == want.Whole && f.Check == want.Check &&
+						slices.Equal(f.Without, want.Without) && slices.Equal(f.Kept, want.Kept)
 				}) {
-					t.Errorf("the check answered %v, want whole=%t check=%t without=%q", got, want.Whole, want.Check, want.Without)
+					t.Errorf("the check answered %v, want whole=%t check=%t without=%q kept=%q", got, want.Whole, want.Check, want.Without, want.Kept)
 				}
 			}
 		})
@@ -535,6 +536,30 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 	var rows int
 	if err := database.Pool.QueryRow(ctx, "select count(*) from whole_probe").Scan(&rows); err != nil || rows != 0 {
 		t.Errorf("whole_probe holds %d rows after the check, %v, want its work rolled back", rows, err)
+	}
+}
+
+func TestTheIndexCheckReportsACursorOverATableReadWhole(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create table cursor_probe (word text not null check (word <> 'x'), project_key text);
+		create index on cursor_probe (lower(word));
+		alter table cursor_probe enable row level security;
+		create policy viewer on cursor_probe to dispatch_app using (project_key is null and (select dispatch_viewer_open()));
+		grant select on cursor_probe to dispatch_app`)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select word from cursor_probe where lower(word) = $1", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "cursor_probe" && f.Whole && f.Place == "the declaration" && slices.Equal(f.Bitmaps, []string{"off", "on"})
+	}) {
+		t.Errorf("the check answered %v, want cursor_probe read whole at the declaration, with and without bitmap scans", report.faults)
 	}
 }
 
@@ -815,7 +840,7 @@ func TestTheOwnerFunctionCatalogueRunsTheSetupOfOneCallForThatCallAlone(t *testi
 	}
 }
 
-func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
+func TestABodyReachesNoTableThatOnlyItsParameterOrCommentNames(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
 		create function public.probe_takes_a_name(issues text[]) returns boolean
@@ -830,13 +855,20 @@ func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
 		language sql stable security definer set search_path = pg_catalog, public, pg_temp
 		begin atomic
 			select public.probe_reads_a_relation(array[i.key]) > 0 from public.issues i where i.key = wanted;
-		end`)
+		end;
+		create function public.probe_names_a_table_in_a_comment(wanted text) returns boolean
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			-- The comments of the issue are no part of the answer.
+			return exists (select from public.asks a where a.issue_key = wanted);
+		end $$`)
 	_, catalog := prepared(t, ctx, conn)
 
 	for function, want := range map[string][]string{
-		"probe_takes_a_name":     nil,
-		"probe_reads_a_relation": {"asks"},
-		"probe_reads_through":    {"asks", "issues"},
+		"probe_takes_a_name":               nil,
+		"probe_reads_a_relation":           {"asks"},
+		"probe_reads_through":              {"asks", "issues"},
+		"probe_names_a_table_in_a_comment": {"asks"},
 	} {
 		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
 			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
@@ -854,14 +886,19 @@ func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
 		create function public.probe_reads_projects_too(wanted text) returns setof text
 		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_asks_for_the_repositories(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select d.repo from public.deploys d where d.repo = wanted and not lower(d.repo) = any((select public.dispatch_viewer_closed_repositories())::text[])
 		$$`)
 	_, catalog := prepared(t, ctx, conn)
 
 	for function, want := range map[string][]string{
-		"probe_asks_the_viewer":    {"issues"},
-		"probe_reads_projects_too": {"projects"},
-		"dispatch_viewer_projects": {"projects"},
-		"dispatch_privacy_active":  {"project_privacy_preparations", "projects"},
+		"probe_asks_the_viewer":           {"issues"},
+		"probe_reads_projects_too":        {"projects"},
+		"probe_asks_for_the_repositories": {"deploys"},
+		"dispatch_viewer_projects":        {"projects"},
+		"dispatch_privacy_active":         {"project_privacy_preparations", "projects"},
 	} {
 		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
 			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
@@ -1104,6 +1141,8 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 		{table: "small", sizeBound: "20 rows"},
 		{table: "small", reason: "one row for each setting"},
 		{reason: "names nothing", sizeBound: "20 rows"},
+		{table: "small", sender: "read", lost: "repo", reason: "names no column that it keeps", sizeBound: "20 rows"},
+		{table: "small", lost: "repo", kept: "head_sha", reason: "names no sender", sizeBound: "20 rows"},
 	} {
 		if _, err := withoutExceptions(faults, []indexException{exception}); err == nil {
 			t.Errorf("the check took the exception %+v, want it refused", exception)
@@ -1131,6 +1170,42 @@ func TestAStatementThatLosesItsSearchIsAdmittedOnlyByItsSenderAndItsTable(t *tes
 	} {
 		if got := beforeTheOwnerReads(row.fault, listed); got != row.want {
 			t.Errorf("%s: admitted=%t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
+func TestAnExceptionForALostColumnNeedsItsSenderAndTheColumnItKeeps(t *testing.T) {
+	t.Parallel()
+	exceptions := []indexException{
+		{
+			table: "heads", sender: "internal/heads.Read", lost: "repo", kept: "head_sha",
+			reason: "it still searches by the commit", sizeBound: "one search for each repository",
+		},
+		{
+			table: "heads", sender: "internal/heads.Read", lost: "number, repo", kept: partialIndexRows,
+			reason: "it can begin with the open heads", sizeBound: "the open heads",
+		},
+	}
+	const place = "internal/heads.Read (heads.go:7)"
+	for _, tc := range []struct {
+		name     string
+		fault    IndexFault
+		admitted bool
+	}{
+		{"by the commit", IndexFault{Table: "heads", Place: place, Without: []string{"repo"}, Kept: []string{"head_sha"}}, true},
+		{"by the commit from another sender", IndexFault{Table: "heads", Place: "internal/heads.ReadAll (heads.go:7)", Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
+		{"by the state alone", IndexFault{Table: "heads", Place: place, Without: []string{"repo"}, Kept: []string{"state"}}, false},
+		{"without the commit too", IndexFault{Table: "heads", Place: place, Without: []string{"head_sha", "repo"}, Kept: []string{"state"}}, false},
+		{"of a partial index", IndexFault{Table: "heads", Place: place, Without: []string{"number", "repo"}}, true},
+		{"of a partial index without another column", IndexFault{Table: "heads", Place: place, Without: []string{"head_sha", "repo"}}, false},
+		{"by the state where a partial index is excused", IndexFault{Table: "heads", Place: place, Without: []string{"number", "repo"}, Kept: []string{"state"}}, false},
+		{"whole", IndexFault{Table: "heads", Place: place, Whole: true}, false},
+		{"whole without the number", IndexFault{Table: "heads", Place: place, Whole: true, Without: []string{"number", "repo"}}, false},
+		{"in another table", IndexFault{Table: "rows", Place: place, Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
+	} {
+		kept, err := withoutExceptions([]IndexFault{tc.fault}, exceptions)
+		if err != nil || (len(kept) == 0) != tc.admitted {
+			t.Errorf("a search %s: the exceptions left %v, %v; want admitted=%t", tc.name, kept, err, tc.admitted)
 		}
 	}
 }

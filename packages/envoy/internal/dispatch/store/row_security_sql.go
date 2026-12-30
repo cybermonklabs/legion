@@ -28,7 +28,8 @@ type RowSecurityColumn struct {
 // ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to this
 // viewer and those that a project hidden from it names. A table that takes the source rule needs both.
 //
-// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
+// Anonymous excludes caller-owned search history, and each row that needs a repository list, without requiring owner-run
+// helper privileges.
 type RowSecurityViewer struct {
 	Projects  string
 	Open      string
@@ -139,10 +140,10 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if table.Class == RowSecurityBeside {
 		return besidePredicate(name, alias, table.Beside, viewer), nil
 	}
+	if table.SourceRule && !viewer.Anonymous && (viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "") {
+		return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
+	}
 	if table.sourceRuled() {
-		if viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "" {
-			return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
-		}
 		return sourceRulePredicate(table, name, column, viewer), nil
 	}
 	key := column(table.KeyColumn())
@@ -153,10 +154,18 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
 	}
-	if !table.HasTargets() {
-		return "(" + home + ")", nil
+	rule := "(" + home + ")"
+	if table.NamedProjects != "" {
+		rule += " and coalesce(" + ofRow(table.NamedProjects, column) + ", '{}') <@ (" + viewer.Projects + ")::text[]"
 	}
-	return "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer), nil
+	if !table.HasTargets() {
+		return rule, nil
+	}
+	rule += " and " + rowSecurityTargetPredicate(table, column, viewer)
+	if table.SourceRuleFor != "" {
+		rule += " and " + sourceRulePredicate(table, name, column, viewer)
+	}
+	return rule, nil
 }
 
 // besidePredicate is whether the reader reads the row that a row of name is about. It asks with the reader's own rights, so

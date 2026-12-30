@@ -39,7 +39,15 @@ var keptCountFunctions = []string{
 	"backlink_ask_of_part(text)", "backlink_mark_links(text[], text[])", "backlink_mark_pending(text, text[])",
 }
 
-var keptCountCalled = []string{"block_pointer_targets(text, text)", "block_ref_listed(text[], text)", "user_threads_login(text)"}
+var keptCountCoreCalled = []string{"block_pointer_targets(text, text)", "block_ref_listed(text[], text)", "user_threads_login(text)"}
+
+var keptCountSchemaHelperCalled = []string{
+	"dispatch_block_type_pointer_targets(text[], text)",
+	"dispatch_block_type_pointer_targets_direct(text[], text)",
+	"dispatch_viewer_block_type_pointer_targets(text[], text)",
+}
+
+var keptCountCalled = slices.Concat(keptCountCoreCalled, keptCountSchemaHelperCalled)
 
 var keptCountStorage = func() string {
 	relations := make([]string, len(keptCountedRelations))
@@ -47,13 +55,19 @@ var keptCountStorage = func() string {
 		relations[i] = `to_regclass('` + relation + `')`
 	}
 	counted := `array[` + strings.Join(relations, ", ") + `]`
+	tables := slices.Concat(keptCountedRelations, keptCountTables, keptSourceTables, keptUntrackedSourceTables)
+	slices.Sort(tables)
 	return store.StorageIdentity{
-		Tables:      append(slices.Clone(keptCountedRelations), keptCountTables...),
-		Triggers:    keptCountTriggers(),
+		Tables:      slices.Compact(tables),
+		Triggers:    keptStorageTriggers(),
 		Functions:   keptCountFunctions,
-		Definitions: keptCountCalled,
+		Definitions: append(slices.Clone(keptCountCoreCalled), keptSourceCalled()...),
 		Parts: []string{
-			`select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs`,
+			`select concat_ws(' ', 'epoch', epochs.epoch, (
+			select string_agg(concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid))), ',' order by p.proname, p.oid)
+			from unnest(array[` + store.QuoteLiterals(keptCountSchemaHelperCalled) + `]) as kept(signature)
+			join pg_proc p on p.oid = to_regprocedure(kept.signature)
+		)) from backlink_count_epochs epochs`,
 			`select concat_ws(' ', 'columns', string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.xmin), ',' order by a.attrelid, a.attnum))
 			from pg_attribute a where a.attrelid = any(` + counted + `) and a.attnum > 0`,
 			`select 'no child tables' where not exists (select 1 from pg_inherits i where i.inhparent = any(` + counted + `))`,
@@ -61,15 +75,15 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+const keptCountManifest = "bc73f0d6427980c9f4060e76907d1e20"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
-	for _, trigger := range keptCountTriggers() {
+	for _, trigger := range keptStorageTriggers() {
 		triggers = append(triggers, trigger.Name)
 	}
 	var functions []string
-	for _, signature := range append(slices.Clone(keptCountFunctions), keptCountCalled...) {
+	for _, signature := range slices.Concat(keptCountFunctions, keptCountCalled, keptSourceCalled()) {
 		functions = append(functions, `to_regprocedure('`+signature+`')`)
 	}
 	named := `t.tgname = any(array[` + store.QuoteLiterals(triggers) + `])`
@@ -96,7 +110,7 @@ var keptAskCountDefinition = sync.OnceValue(func() string {
 	sum := sha256.New()
 	for _, part := range []string{
 		statement, strings.Join(AskBacklinkExclusions, ","), strings.Join(nodeKinds, ","),
-		strings.Join(credentialComparedKinds, ","), keptCountKeysSQL,
+		strings.Join(credentialComparedKinds, ","), keptCountKeysSQL, keptSourceRestrictedSQL, "canonical-source-readers-v1",
 	} {
 		sum.Write([]byte(part))
 		sum.Write([]byte{0})
@@ -114,7 +128,7 @@ func keptReaderCount(row string) string {
 }
 
 func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
-	return keptAskCountStatementWith(ctx, who, ids, keptChecks{})
+	return keptAskCountStatementFrom(ctx, who, ids, "public.dispatch_kept_ask_counts_v1")
 }
 
 const keptPendingReadLimit = keptCountFillList
@@ -124,47 +138,29 @@ var keptPendingRead = `pending_rows as materialized (
 	), ` + keptPendingReach(`select p.kind, p.key from pending_rows p
 			where (select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit))
 
-type keptChecks struct {
-	noMarkCheck, noPendingCheck, noStorageCheck, noDefinitionCheck bool
-}
-
-func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []string, skip keptChecks) (string, []any, error) {
+func keptAskCountStatementFrom(ctx context.Context, who model.Actor, ids []string, reader string) (string, []any, error) {
 	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
 	if err != nil {
 		return "", nil, err
 	}
-	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
-	if len(ids) > 1 {
-		keyed = `c.target_id = any($1)`
+	requested, missing, gate := `$1::text[]`, ``, `not exists (select 1 from stored)`
+	if len(ids) == 1 {
+		requested = `array[$1::text]`
+	} else {
 		missing = `, missing as materialized (
 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
 		where not exists (select 1 from stored s where s.id = asked.id)
 	)`
-		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
+		live = strings.ReplaceAll(live, `$1`, `(select missing.ids from missing)::text[]`)
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}
-	checks := []string{`c.target_kind = 'ask'`, keyed}
-	if !skip.noDefinitionCheck {
-		checks = append(checks, `c.definition = '`+keptAskCountDefinition()+`'`)
-	}
-	if !skip.noStorageCheck {
-		checks = append(checks, `c.storage = `+keptCountStorage)
-	}
-	if !skip.noMarkCheck {
-		checks = append(checks, `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`)
-	}
-	if !skip.noPendingCheck {
-		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
-			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
-			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
-	}
-	return `with ` + keptPendingRead + `, stored as materialized (
-		select c.target_id as id, ` + keptReaderCount("c") + ` as count
-		from backlink_counts c
-		where ` + strings.Join(checks, "\n\t\t\tand ") + `
+	return `with stored as materialized (
+		select c.ask_id as id, c.kept_count as count
+		from ` + reader + `(` + requested + `, '` + keptAskCountDefinition() + `', $3::jsonb) c
+		where ` + VisibleKind("ask", "c.ask_id", backlinkSeen) + `
 	)` + missing + `
-	select s.id, s.count::int from stored s where s.count <> 0
+	select s.id, s.count from stored s where s.count <> 0
 	union all
 	select live.to_id, live.count from (` + live + `) live (to_id, count)
 	where ` + gate, args, nil

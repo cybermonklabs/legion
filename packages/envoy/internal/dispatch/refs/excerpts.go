@@ -193,16 +193,13 @@ const recordDifferingExcerptsStatement = `
 	select $1::text::uuid, $2 from document where unchecked
 	` + raiseFreshness
 
+// ExcerptsMoved reads what is stored as the tables' owner: an excerpt of a target that the writer may not see has to move with
+// the others. Only the write and its event may use the answer.
 func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, ExcerptRecord, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
 	}
-	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
-	if err != nil {
-		return nil, ExcerptRecord{}, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
-	}
-	defer rows.Close()
 	stored := make(map[Target]storedExcerpt)
 	unchecked, owedWhole := false, false
 	record := ExcerptRecord{fromID: fromID, version: version, excerpts: excerpts}
@@ -213,22 +210,30 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		}
 		return row.block == nil || row.text == nil || *row.block != excerpt.BlockID || *row.text != excerpt.Text
 	}
-	for rows.Next() {
-		var kind, id *string
-		var row storedExcerpt
-		if err := rows.Scan(&kind, &id, &row.version, &row.block, &row.text, &unchecked, &owedWhole, &record.whole); err != nil {
-			return nil, ExcerptRecord{}, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
+		if err != nil {
+			return err
 		}
-		if kind == nil || id == nil {
-			continue
+		defer rows.Close()
+		for rows.Next() {
+			var kind, id *string
+			var row storedExcerpt
+			if err := rows.Scan(&kind, &id, &row.version, &row.block, &row.text, &unchecked, &owedWhole, &record.whole); err != nil {
+				return err
+			}
+			if kind == nil || id == nil {
+				continue
+			}
+			target := Target{Kind: *kind, ID: *id}
+			stored[target] = row
+			if row.version == nil || (*row.version < version && unchecked && differs(row, target)) {
+				record.differing = append(record.differing, target)
+			}
 		}
-		target := Target{Kind: *kind, ID: *id}
-		stored[target] = row
-		if row.version == nil || (*row.version < version && unchecked && differs(row, target)) {
-			record.differing = append(record.differing, target)
-		}
-	}
-	if err := rows.Err(); err != nil {
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, ExcerptRecord{}, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {

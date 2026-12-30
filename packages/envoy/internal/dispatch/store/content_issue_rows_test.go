@@ -295,3 +295,28 @@ func contentCredentialWrite(t *testing.T, database *Store, person, project, stat
 		t.Fatalf("write as %s with the credential of %q: %s: %v", person, project, statement, err)
 	}
 }
+
+func TestIssueLinksRequireBothEndpointsWhenTargetLinkIsReplaced(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-2')`)
+	require := func(projects string, want []string) {
+		t.Helper()
+		var targets []string
+		if err := contentIssueRequest(t.Context(), database, projects, func(tx pgx.Tx) error {
+			return tx.QueryRow(t.Context(), `select coalesce(array_agg(target_key), '{}') from issue_links`).Scan(&targets)
+		}); err != nil || !slices.Equal(targets, want) {
+			t.Fatalf("reader of %s sees targets %v (%v), want %v", projects, targets, err, want)
+		}
+	}
+	require("SEEDA,SEEDB", []string{"KEYCASE-2"})
+	require("SEEDA", []string{})
+	require("SEEDB", []string{})
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-3', 'GAMMA', 3, 'replacement blocker', '00000000000000000003', '{"kind":"user","id":"carol"}')`)
+	contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-1' and kind = 'blocked_by' and target_key <> 'KEYCASE-3'`)
+	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-3')`)
+	contentWant(t, database, `select project_key || ':' || target_project_key from issue_links`, "SEEDA:GAMMA")
+	require("SEEDA,SEEDB", []string{})
+	require("GAMMA,SEEDA", []string{"KEYCASE-3"})
+}

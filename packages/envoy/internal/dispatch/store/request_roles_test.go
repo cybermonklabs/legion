@@ -179,12 +179,18 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
 					and has_table_privilege($1, c.oid, p.privilege) = `+closedToRequests+`
 				union all
-				select c.relname::text || '/USAGE'
-				from pg_catalog.pg_class c
-				where c.relnamespace = 'public'::regnamespace and c.relkind = 'S'
+				select s.relname::text || '/' || p.privilege
+				from pg_catalog.pg_class s
+				cross join unnest(array['SELECT', 'UPDATE', 'USAGE']) p(privilege)
+				cross join lateral (select exists (select from pg_catalog.pg_depend held
+					join pg_catalog.pg_class c on c.oid = held.refobjid
+					where held.classid = 'pg_catalog.pg_class'::regclass and held.objid = s.oid
+						and held.refclassid = 'pg_catalog.pg_class'::regclass and held.deptype in ('a', 'i')
+						and `+closedToRequests+`)) its(closed)
+				where s.relnamespace = 'public'::regnamespace and s.relkind = 'S' and (its.closed or p.privilege = 'USAGE')
 					and not exists (select from pg_catalog.pg_depend d
-						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-					and case when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end
+						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = s.oid and d.deptype = 'e')
+					and case when s.relkind = 'S' then has_sequence_privilege($1, s.oid, p.privilege) = its.closed else false end
 			) grants`, RequestRole).Scan(&mismatched); err != nil {
 			t.Fatal(err)
 		}
@@ -194,13 +200,20 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Errorf("%s privileges differ from the producers' contract: %q", RequestRole, got)
 	}
 	if _, err := system.Pool.Exec(ctx, `revoke insert on later_probe from dispatch_app;
+		grant select on sequence backlink_marks_id_seq to dispatch_app;
+		grant select on github_repository_identity_cursor to dispatch_app;
+		grant select on github_repository_observations to dispatch_app;
 		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
+		grant select on pull_request_item_claim_marks to dispatch_app;
+		grant select on pull_request_item_heads to dispatch_app;
+		grant select on pull_request_items to dispatch_app;
+		grant select on search_builtin_ranking to dispatch_app;
 		grant select on session_history_complete to dispatch_app;
 		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"backlink_marks_id_seq/SELECT", "github_repository_identity_cursor/SELECT", "github_repository_observations/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "pull_request_item_claim_marks/SELECT", "pull_request_item_heads/SELECT", "pull_request_items/SELECT", "question_document_removals/INSERT", "search_builtin_ranking/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

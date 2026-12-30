@@ -242,21 +242,24 @@ type RowSecurityParent struct {
 // sessions and the nodes that its graph write names, and a use of a session holds the session while it writes the events
 // that mark its agent.
 type RowSecurityTable struct {
-	Class                           RowSecurityClass
-	Key                             string
-	OwnerKey                        string
-	Parties                         string
-	Parents                         []RowSecurityParent
-	Owner                           string
-	Writer                          bool
-	Targets                         []RowSecurityParent
-	Placed                          string
-	HomeOnly                        string
-	Unfound                         string
-	EachTarget                      bool
-	EveryProjectWhen                string
-	NobodyWhen                      string
-	EveryProjectStops               string
+	Class             RowSecurityClass
+	Key               string
+	OwnerKey          string
+	Parties           string
+	Parents           []RowSecurityParent
+	Owner             string
+	Writer            bool
+	Targets           []RowSecurityParent
+	Placed            string
+	HomeOnly          string
+	Unfound           string
+	EachTarget        bool
+	EveryProjectWhen  string
+	NobodyWhen        string
+	EveryProjectStops string
+	// NamedProjects is the SQL over row t of a text[] of the projects that the server names in the row's own words, or null.
+	// A reader must see each of them. No stamp stores them, so the rule also holds for a row that an earlier release wrote.
+	NamedProjects                   string
 	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
 	PullRequests                    string
@@ -973,10 +976,10 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
 	"outbox_role_undelivered_notes":        {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
 	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
-	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
-	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true, ClosedLater: "a question's page and the lists of questions read their counts of references there"},
-	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed", Requests: true},
-	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes", Requests: true},
+	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances"},
+	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it"},
+	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed"},
+	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes"},
 	"block_grammar_owed":                   {Class: RowSecurityServer, Holds: "an item whose blocks a worker owes a read", Requests: true},
 	"check_run_post_attempts":              {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"check_run_verdicts":                   {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},

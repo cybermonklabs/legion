@@ -126,6 +126,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsContent3(t *testing.T) { proveKeyFill
 func TestKeyFillsFinishBlocksAndDearestRowsContent4(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsDecisionLinkSigners(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.

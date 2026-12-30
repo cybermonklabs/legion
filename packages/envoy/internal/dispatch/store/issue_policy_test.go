@@ -119,6 +119,17 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 		if _, err := request.Exec(outsider, statement); !refusedByPolicy(err) {
 			t.Fatalf("WITH CHECK allowed %s: %v", statement, err)
 		}
+		tx, err := request.Begin(member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(member, statement)
+		if refusedByPolicy(err) {
+			t.Errorf("control, the policy refused %s to a viewer that sees both projects: %v", statement, err)
+		}
+		if err := tx.Rollback(member); err != nil {
+			t.Fatal(err)
+		}
 	}
 	policyIssueKeys(t, ctx, system.Pool, []string{"PRIV-1", "PUB-1"})
 	for _, row := range []struct {
@@ -238,8 +249,8 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
-	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}})
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	for _, viewer := range []context.Context{outsider, member, WithViewer(ctx, Viewer{})} {
 		for _, statement := range []string{
 			`select * from dispatch_issue_inheritance(array['PUB-1', 'PRIV-1'])`,
@@ -661,8 +672,8 @@ func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
 		}
 		return strings.Contains(plan, `"Workers Planned": 1`), rows
 	}
-	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
-	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}})
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	past := new("2026-12-25 11:00:00+00")
 	for _, test := range []struct {
 		name   string
