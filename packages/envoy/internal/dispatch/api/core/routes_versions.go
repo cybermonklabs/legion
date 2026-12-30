@@ -259,6 +259,7 @@ type RouteRow struct {
 	NoWriteRecipients      bool
 	NoSession              bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	RefuseNewKeyedWrite    func() *apicode.Refused
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool

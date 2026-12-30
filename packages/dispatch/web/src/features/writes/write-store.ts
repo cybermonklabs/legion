@@ -29,6 +29,7 @@ import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
   endingOf,
+  isExpiredInboxMute,
   KEYED_SEND_ATTEMPT_MS,
   type RetryWords,
   retriesUnderItsKey,
@@ -598,6 +599,7 @@ export class Writes {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
+    if (isExpiredInboxMute(entry.request?.path, entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -1337,6 +1339,7 @@ export class Writes {
         if (!endedWithoutVerdict(write.refusal)) continue;
         entry.outdated = true;
         this.#forget(entry);
+        this.#show(entry, { ...write, stored: false });
       }
     }
   }
@@ -1424,7 +1427,8 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
-    if (write.stored !== kept) entry.write = { ...write, stored: kept };
+    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
+    if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
       takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];

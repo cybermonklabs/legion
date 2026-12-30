@@ -21,8 +21,9 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -234,12 +235,12 @@ func (rig *callerRig) credentials(t *testing.T) callerCredentials {
 		Active:       true,
 		Session:      callerSession,
 		Person:       callerAlice,
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{callerProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    expires.Unix(),
 		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   rig.holder.JKT(),
 	}))
 	resolved := []callerCredential{cookie, personal, shared, cut, session}
@@ -735,11 +736,11 @@ func TestTheHeaderSaysThatACallerHasToSignIn(t *testing.T) {
 		Active:       true,
 		Session:      callerSession,
 		Service:      machine,
-		ProjectScope: ciphertoken.ProjectScopePerson,
+		ProjectScope: cipheroauth.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   rig.holder.JKT(),
 	}))
 	want := []string{`kind="agent", session="` + callerSession + `", service="` + machine + `", project_scope="person", scopes=(), sign_in_required`}

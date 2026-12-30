@@ -1112,12 +1112,12 @@ export function replyToMessageDelivery(
   messageID: string,
   input: Body<"/api/v1/messages/{id}/reply", "post">,
   actor: Actor,
-  { followUp = false }: { followUp?: boolean } = {}
+  { followUp = false, headers = {} }: { followUp?: boolean; headers?: ApiOptions["headers"] } = {}
 ) {
   return post(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
-    { actor, as: "agent" }
+    { actor, as: "agent", headers }
   );
 }
 
@@ -1330,6 +1330,27 @@ export function publishAgentStreamHistory(
   return publishAgentStream(
     sessionID,
     { earlier, frames, kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+    { as: "history", before },
+    options
+  );
+}
+
+export function publishAgentStreamImagePiece(
+  sessionID: string,
+  before: string,
+  data: string,
+  next?: string,
+  options: ApiOptions = {}
+) {
+  return publishAgentStream(
+    sessionID,
+    {
+      frames: [],
+      image: { data, ...(next === undefined ? {} : { next }) },
+      kind: "history",
+      session_id: sessionID,
+      v: AGENT_STREAM_PROTOCOL,
+    },
     { as: "history", before },
     options
   );

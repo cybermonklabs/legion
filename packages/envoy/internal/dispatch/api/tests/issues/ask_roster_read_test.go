@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An ask list reads the stored listener answer inside its own batch, not through readRouteRoster.
-// Where that answer is due to expire within the lead, the list answers it at once and starts the
-// one next fetch: it returns while the listener still holds that fetch's call. The next read
-// answers what that fetch stored, with no other call.
 func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 	t.Parallel()
 	for index, list := range []string{"the Inbox", "the ask list"} {
@@ -53,7 +48,7 @@ func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 			testcleanup.Add(t, listener.Close)
 			testcleanup.Add(t, release)
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
-			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = aheadTTL
+			served.Rosters.Ttl = aheadTTL
 			testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "role:sre"), "ses-asks", "Routed question?")
 			seedStoredAnswer(t, served, withinTheLead)
 			setLastFetch(served, aheadFetch)
@@ -71,7 +66,7 @@ func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 				t.Fatalf("no fetch is in flight while the listener holds a call, want the one %s started", list)
 			}
 			release()
-			testwait.Receive(t, "the fetch "+list+" started to end once the listener answered", core.RosterFetchDoneForTest(fetch))
+			testwait.Receive(t, "the fetch "+list+" started to end once the listener answered", core.RosterFetchStoredForTest(fetch))
 			read = apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
 			requireAskListHolder(t, read, list+" after the fetch", "ses-next")
 			if got := calls.Load() - before; got != 1 {
@@ -89,34 +84,30 @@ func requireAskListHolder(t *testing.T, read *httptest.ResponseRecorder, what, h
 	}
 }
 
-// While an ask list holds its snapshot, this process stores a listener answer that keeps the
-// route's session, and another process then stores a newer one without it. The list saw only the
-// expired answer of its snapshot, so it reads the stored row again and answers the other process's
-// newer answer, not this process's own copy, and asks the listener nothing.
 func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for index, list := range []string{"the Inbox", "the ask list"} {
 		t.Run(list, func(t *testing.T) {
 			t.Parallel()
-			roster, snapshot := &apitest.FakeRoster{}, &heldSnapshot{}
+			roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
 			roster.Set("s1")
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(), Tracer: snapshot})
-			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+			served.Rosters.Ttl = apitest.PastTheRun
 			other, _ := secondRouteStatusServer(t, served)
 			testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
 			apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
 			testserver.ExpireStoredRoster(t, served)
 			before := roster.Lookups.Load()
-			snapshot.act = func() {
+			snapshot.Act = func() {
 				apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
 				testserver.ExpireStoredRoster(t, served)
 				roster.End("s1")
 				apitest.RoundTripSeedRead[json.RawMessage](t, other, "/api/v1/agents")
 			}
-			snapshot.armed.Store(true)
+			snapshot.Armed.Store(true)
 			read := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
 			apitest.RequireRoundTripSeedResponse(t, read, http.StatusOK, "read "+list)
-			if snapshot.armed.Load() {
+			if snapshot.Armed.Load() {
 				t.Fatalf("%s never read its rows in a batch, so nothing was stored behind its snapshot", list)
 			}
 			if want := `"route_status":"` + model.RouteNoHolder + `"`; !strings.Contains(read.Body.String(), want) {
@@ -129,26 +120,22 @@ func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapsho
 	}
 }
 
-// A queued read names the answer that the process kept when it was queued, so the stored row leaves
-// that answer out. An answer kept between the query and its row is another one and is not the read's.
 func TestAQueuedRosterReadAnswersTheRosterItsQueryNamed(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
 	roster.Set("s1")
 	_, _, served := testserver.CachedRouteStatusServer(t, roster)
-	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+	served.Rosters.Ttl = apitest.PastTheRun
 	stored := readRoster(t, served, t.Context())
 	var batch pgx.Batch
-	read := api.ServerQueueRouteRosterForTest(served, &batch)
-	later := core.BuildRouteRosterForTest(nil)
-	later.Sent = stored.Sent.Add(time.Second)
-	core.RosterCacheKeepForTest(api.ServerRostersForTest(served), later)
-	if err := api.ServerDepsForTest(served).Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+	read := served.QueueRouteRoster(&batch)
+	core.RosterCacheKeepForTest(&served.Rosters, core.RouteRosterSentAtForTest(core.BuildRouteRosterForTest(nil), core.RouteRosterSentForTest(stored).Add(time.Second)))
+	if err := served.Deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}
-	got, err := core.QueuedRouteRosterFinishForTest(read, t.Context(), served.Server)
-	if err != nil || !got.Sent.Equal(stored.Sent) || core.RouteRosterStateForTest(got, "s1") != envoy.StateLive {
+	got, err := core.QueuedRouteRosterFinishForTest(read, t.Context(), served.Server, true)
+	if err != nil || !core.RouteRosterSentForTest(got).Equal(core.RouteRosterSentForTest(stored)) || core.RouteRosterStateForTest(got, "s1") != envoy.StateLive {
 		t.Fatalf("a roster kept between the read's query and its answer gave the answer sent at %s with s1 %s (%v), want the stored one sent at %s with s1 live",
-			got.Sent, core.RouteRosterStateForTest(got, "s1"), err, stored.Sent)
+			core.RouteRosterSentForTest(got), core.RouteRosterStateForTest(got, "s1"), err, core.RouteRosterSentForTest(stored))
 	}
 }

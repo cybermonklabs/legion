@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +18,7 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_INVOCATIONS": invocationDeclarationReachesTheDocument,
 	"DISPATCH_ROLES": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
 			t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
@@ -97,6 +101,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
+	"DISPATCH_INBOX_MUTE_ENABLED": func(t *testing.T) {
+		for _, config := range []struct {
+			env  map[string]string
+			want bool
+		}{
+			{env: nil, want: false},
+			{env: map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "off"}, want: false},
+			{env: map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "on"}, want: true},
+		} {
+			boot := resolveWith(t, config.env)
+			opts := appContextOptions(boot, routes.AppContextOptions{})
+			if boot.InboxMuteEnabled != config.want || opts.InboxMuteEnabled != config.want {
+				t.Errorf("%v: InboxMuteEnabled boot=%t route=%t, want %t", config.env, boot.InboxMuteEnabled, opts.InboxMuteEnabled, config.want)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "yes"}, `DISPATCH_INBOX_MUTE_ENABLED="yes"`)
+	},
 	"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
 		documentCapReachesTheService(t, "DISPATCH_MAX_LIVE_ROOMS", func(rooms, _ int) int { return rooms })
 	},
@@ -147,6 +168,38 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+func invocationDeclarationReachesTheDocument(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		overrides map[string]string
+		want      bool
+	}{
+		{name: "unset"},
+		{name: "empty", overrides: map[string]string{"DISPATCH_INVOCATIONS": ""}},
+		{name: "off", overrides: map[string]string{"DISPATCH_INVOCATIONS": "off"}},
+		{name: "on", overrides: map[string]string{"DISPATCH_INVOCATIONS": "on"}, want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			boot := resolveWith(t, row.overrides)
+			response := httptest.NewRecorder()
+			routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/openapi", nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET /api/v2/openapi = %d: %s, want 200", response.Code, response.Body.String())
+			}
+			var document map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
+				t.Fatal(err)
+			}
+			if declared, ok := document["x-dispatch-invocations"].(bool); !ok || declared != row.want {
+				t.Errorf("x-dispatch-invocations = %v, want %t", document["x-dispatch-invocations"], row.want)
+			}
+		})
+	}
+	for _, invalid := range []string{"yes", "true", "1", "ON", " on ", " "} {
+		refusedWith(t, map[string]string{"DISPATCH_INVOCATIONS": invalid}, "DISPATCH_INVOCATIONS")
+	}
+}
 
 var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
 	cases := map[string]func(t *testing.T){}

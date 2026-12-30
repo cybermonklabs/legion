@@ -221,7 +221,7 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
 		return
 	}
-	if kept == nil || kept.Before(roster.Sent) {
+	if kept == nil || kept.Before(roster.SentAt()) {
 		refusal := core.Errorf(apicode.DatabaseUnavailable,
 			"the agent list the listener answered could not be stored; try again in a moment")
 		refusal.RetryAfter = agentRosterNotStoredRetryAfter

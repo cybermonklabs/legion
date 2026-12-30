@@ -57,6 +57,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { noteDispatchTime } from "./dispatch-clock";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -481,11 +482,6 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
   );
 }
 
-/**
- * Whether a read was refused: a 4xx, but for the 408 and the 429 of a server that is slow or busy.
- * Every other error, such as a lost network, a body that breaks off or a page in place of JSON
- * under a 200, says nothing about what was asked for.
- */
 export function isReadRefusal(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -507,7 +503,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
-    !isFinalGitHubProxyError(error)
+    !isFinalGitHubProxyError(error) &&
+    !isAgentHistoryNoAnswer(error)
   );
 }
 
@@ -698,6 +695,12 @@ export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
 }
 
+export const INBOX_MUTE_PATH = "/api/v2/me/inbox/mute";
+
+export function inboxMuteRequest(body: Body<typeof INBOX_MUTE_PATH, "post">) {
+  return writeRequest("post", INBOX_MUTE_PATH, {}, body);
+}
+
 export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
   return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
 }
@@ -771,8 +774,6 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
     | { readonly file?: undefined; readonly uploadSource?: never }
   );
 
-/**
- *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
@@ -1353,15 +1354,23 @@ export class DispatchApiClient {
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
     press: NamedPress | undefined,
-    signal?: AbortSignal
+    {
+      answered,
+      signal,
+    }: { readonly answered?: (response: Response) => void; readonly signal?: AbortSignal } = {}
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query, { signal });
+    if (timing === undefined && answered === undefined) {
+      return this.read(pattern, params, query, { signal });
+    }
     return this.exchange(
       routeUrl(pattern, params, query),
       { signal },
       undefined,
-      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      (response) => {
+        answered?.(response);
+        return response.json() as Promise<Json200<Op<P, "get">>>;
+      },
       timing
     );
   }
@@ -1784,12 +1793,31 @@ export class DispatchApiClient {
     return this.read("/api/v1/people/{login}/nodes", { login }, page);
   }
 
-  listMyReplies(
+  async listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
     }
   ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
+    const kind = page.kind?.join(",");
+    if (page.state === "dismissed") {
+      try {
+        return await this.read(
+          "/api/v2/me/inbox/dismissed",
+          {},
+          { artifact: page.artifact, cursor: page.cursor, issue: page.issue, kind }
+        );
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        const legacy = await this.read("/api/v1/me/replies", {}, { ...page, kind });
+        delete legacy.mute_held;
+        return legacy;
+      }
+    }
+    return this.read("/api/v1/me/replies", {}, { ...page, kind });
+  }
+
+  getInboxMuteStatus(kind: InboxThreadKind, id: string, signal: AbortSignal) {
+    return this.get("/api/v2/me/inbox/dismissed/{kind}/{id}", { id, kind }, undefined, { signal });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {
@@ -1846,7 +1874,9 @@ export class DispatchApiClient {
   }
 
   getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, signal);
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+      signal,
+    });
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -1931,7 +1961,13 @@ export class DispatchApiClient {
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
-      press
+      press,
+      {
+        answered: (response) => {
+          const date = Date.parse(response.headers.get("Date") ?? "");
+          if (Number.isFinite(date)) noteDispatchTime(date);
+        },
+      }
     );
   }
 
@@ -1961,13 +1997,9 @@ export class DispatchApiClient {
   }
 
   getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessage,
-      { id, key },
-      undefined,
-      press,
-      signal
-    );
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press, {
+      signal,
+    });
   }
 
   getMessageThread(id: string) {
