@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +42,8 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireRebuildWaitsForOtherBuilds(t, f, notes)
+	deregisterTwoBuilds(t, f)
 
 	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {
@@ -62,7 +65,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	if got := readBlockAsk(t, f.handler, blockAsk); got.State != "open" || got.Resolution != nil {
 		t.Fatalf("ask %s after the reopen = %s %#v, want open with no record", blockAsk, got.State, got.Resolution)
 	}
-	requireLiveTree(t, f.documents, notes, open)
+	requireLiveTree(t, f.documents, notes, `#rebuilt-decision urgency="med" multiple="false"}`)
 	requireLiveText(t, f.handler, notes, `#rebuilt-decision state="open"`)
 }
 
@@ -97,41 +100,72 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 			own := requireBlockAsk(t, f.handler, issue.Key, notes, "rebuilt-decision")
 			awaitTextShows(t, f.handler, notes, "the notes' copy of the answered decision", contains(`copied_from="`+source+`"`), nil)
 			awaitSettled(t, f.database, notes)
+			if twoBuilds {
+				serving := liveTree(t, f.documents, notes)
+				requireAskAttributesInStep(t, serving, "rebuilt-decision", readBlockAsk(t, f.handler, own), "", true)
+				requireAskAttributesInStep(t, serving, "close-decision", readBlockAsk(t, f.handler, source), "dispatch://"+issue.Key+"/spec", true)
+			}
 
 			makeDocumentUnloadable(t, f, notes)
 			if closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 				t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 			}
 			requireWithdrawn(t, f.handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
+			if twoBuilds {
+				requireRebuildWaitsForOtherBuilds(t, f, notes)
+				deregisterTwoBuilds(t, f)
+			}
 			if rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
 				t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 			}
 
 			live := liveTree(t, f.documents, notes)
 			ownRow, sourceRow := readBlockAsk(t, f.handler, own), readBlockAsk(t, f.handler, source)
-			if !twoBuilds {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", true)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			}
+			requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
+			requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
 			if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 				t.Fatalf("settle the rebuilt notes: %v", err)
 			}
 			awaitSettled(t, f.database, notes)
-			if !twoBuilds {
-				_, version := documentTexts(t, f.handler, notes)
-				requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, liveTree(t, f.documents, notes), "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", true)
-			}
+			_, version := documentTexts(t, f.handler, notes)
+			requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
+			requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
 			requireLiveText(t, f.handler, notes,
 				`#rebuilt-decision state="resolved"`,
 				`#close-decision state="answered" answered_by="alice"`,
 			)
 		})
+	}
+}
+
+func requireRebuildWaitsForOtherBuilds(t *testing.T, f repairFixture, document string) {
+	t.Helper()
+	writes := readDocumentWrites(t, f.database, document)
+	versions := versionHashes(t, f.database, document)
+	room := readRoomState(t, f.database, document)
+	refused := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOCUMENT_LIVE" {
+		t.Fatalf("rebuild %s while another build serves: status=%d body=%s, want 409 DOCUMENT_LIVE", document, refused.Code, refused.Body.String())
+	}
+	if after := readDocumentWrites(t, f.database, document); after != writes {
+		t.Fatalf("the refused rebuild changed the stored history of %s from %+v to %+v", document, writes, after)
+	}
+	if after := versionHashes(t, f.database, document); !slices.Equal(after, versions) {
+		t.Fatalf("the refused rebuild changed the versions of %s from %v to %v", document, versions, after)
+	}
+	if after := readRoomState(t, f.database, document); !after.same(room) {
+		t.Fatalf("the refused rebuild changed the room state of %s from %+v to %+v", document, room, after)
+	}
+}
+
+func deregisterTwoBuilds(t *testing.T, f repairFixture) {
+	t.Helper()
+	removed, err := f.database.Pool.Exec(context.Background(), `delete from server_processes where commit in ('the-release-before', 'this-release')`)
+	if err != nil {
+		t.Fatalf("remove the processes registerTwoBuilds added: %v", err)
+	}
+	if removed.RowsAffected() != 2 {
+		t.Fatalf("removed %d processes registerTwoBuilds added, want 2", removed.RowsAffected())
 	}
 }
 

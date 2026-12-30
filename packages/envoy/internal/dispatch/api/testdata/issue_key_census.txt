@@ -2162,4 +2162,10 @@ report.Submission return_to none
 report.Submission session none
 report.Submission summary none
 report.Submission verdict none
+roombus.FaultSettings drop_legacy[] none
+roombus.FaultSettings drop_received[] none
+roombus.FaultSettings drop_sent[] none
+roombus.FaultSettings hold[] none
+roombus.FaultSettings owner_closed none
+roombus.FaultSettings reread_off none
 wire.MachineLookupRequest code none
