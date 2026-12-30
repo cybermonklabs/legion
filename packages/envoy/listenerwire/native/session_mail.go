@@ -204,7 +204,7 @@ func (r *recordReader) ownLogID(logID string) string {
 	return logID
 }
 
-func (o *markObject) ownLogID(own, logID string) *markObject {
+func (o *jsonObject) ownLogID(own, logID string) *jsonObject {
 	if own != logID {
 		o.text("log_id", own)
 	}
@@ -218,8 +218,8 @@ func (r *recordReader) sessionHandled(key, logID string) *SessionHandled {
 	}
 }
 
-func (h SessionHandled) object(logID string) *markObject {
-	return newMarkObject().ownLogID(h.LogID, logID).number("log_seq", h.LogSeq).text("message_id", h.MessageID)
+func (h SessionHandled) object(logID string) *jsonObject {
+	return newJSONObject().ownLogID(h.LogID, logID).number("log_seq", h.LogSeq).text("message_id", h.MessageID)
 }
 
 func (r *recordReader) sessionPlaces(key, logID string) map[string]SessionPlace {
@@ -233,21 +233,21 @@ func (r *recordReader) sessionPlaces(key, logID string) map[string]SessionPlace 
 	})
 }
 
-func (o *markObject) object(name string, value *markObject) *markObject {
+func (o *jsonObject) object(name string, value *jsonObject) *jsonObject {
 	return o.raw(name, value.bytes())
 }
 
-func mapObject[T any](values map[string]T, write func(o *markObject, name string, value T)) *markObject {
-	o := newMarkObject()
+func mapObject[T any](values map[string]T, write func(o *jsonObject, name string, value T)) *jsonObject {
+	o := newJSONObject()
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		write(o, name, values[name])
 	}
 	return o
 }
 
-func placesObject(places map[string]SessionPlace, logID string) *markObject {
-	return mapObject(places, func(o *markObject, session string, p SessionPlace) {
-		o.object(session, newMarkObject().number("seq", p.Seq).ownLogID(p.LogID, logID).number("log_seq", p.LogSeq))
+func placesObject(places map[string]SessionPlace, logID string) *jsonObject {
+	return mapObject(places, func(o *jsonObject, session string, p SessionPlace) {
+		o.object(session, newJSONObject().number("seq", p.Seq).ownLogID(p.LogID, logID).number("log_seq", p.LogSeq))
 	})
 }
 
@@ -269,7 +269,7 @@ func (r *recordReader) sessionGaps(values []json.RawMessage) []SessionMailGap {
 }
 
 func (g SessionMailGap) json() []byte {
-	o := newMarkObject().text("kind", g.Kind).text("session", g.Session).text("mailbox_id", g.MailboxID)
+	o := newJSONObject().text("kind", g.Kind).text("session", g.Session).text("mailbox_id", g.MailboxID)
 	if g.LastLost != 0 {
 		o.number("last_lost", g.LastLost)
 	}
@@ -298,8 +298,8 @@ func decodeSessionAnswer[T any](what string, raw []byte, read func(result *recor
 	return a, nil
 }
 
-func encodeSessionAnswer[T any](a SessionCallAnswer[T], result func(T) *markObject, decode func([]byte) (SessionCallAnswer[T], error)) ([]byte, error) {
-	o := newMarkObject().text("request_id", a.RequestID)
+func encodeSessionAnswer[T any](a SessionCallAnswer[T], result func(T) *jsonObject, decode func([]byte) (SessionCallAnswer[T], error)) ([]byte, error) {
+	o := newJSONObject().text("request_id", a.RequestID)
 	if a.Result != nil {
 		o.object("result", result(*a.Result))
 	}
@@ -312,7 +312,7 @@ func encodeSessionAnswer[T any](a SessionCallAnswer[T], result func(T) *markObje
 		case refusal.MailboxID != "" && refusal.Code != SessionCallRefusalOtherMailbox:
 			return nil, fmt.Errorf("native: mailbox_id beside the code %s", refusal.Code)
 		}
-		reason := newMarkObject().text("code", refusal.Code)
+		reason := newJSONObject().text("code", refusal.Code)
 		if refusal.RetryAfterMs != 0 {
 			reason.number("retry_after_ms", refusal.RetryAfterMs)
 		}
@@ -349,11 +349,11 @@ func DecodeSessionMailRequest(raw []byte) (SessionMailRequest, error) {
 // EncodeSessionMailRequest is the text of c, which DecodeSessionMailRequest reads. This and every other
 // encoder of a session's call writes one text for one value, and refuses a value that its decoder refuses.
 func EncodeSessionMailRequest(c SessionMailRequest) ([]byte, error) {
-	o := newMarkObject().text("request_id", c.RequestID)
+	o := newJSONObject().text("request_id", c.RequestID)
 	if len(c.After) > 0 || c.Reach != 0 {
 		o.text("mailbox_id", c.MailboxID)
 	}
-	o.object("after", mapObject(c.After, func(o *markObject, session string, seq uint64) { o.number(session, seq) }))
+	o.object("after", mapObject(c.After, func(o *jsonObject, session string, seq uint64) { o.number(session, seq) }))
 	if c.Reach != 0 {
 		o.number("reach", c.Reach)
 	}
@@ -443,7 +443,7 @@ func (c SessionMailCopy) whole() error {
 }
 
 func (c SessionMailCopy) json(logID string) []byte {
-	o := newMarkObject().text("session", c.Session).number("seq", c.Seq)
+	o := newJSONObject().text("session", c.Session).number("seq", c.Seq)
 	if c.ListSeq != 0 {
 		o.number("before", c.Before)
 	}
@@ -461,13 +461,13 @@ func (c SessionMailCopy) json(logID string) []byte {
 	return c.content(o.text("handled_elsewhere", c.HandledElsewhere))
 }
 
-func (c SessionMailCopy) content(o *markObject) []byte {
+func (c SessionMailCopy) content(o *jsonObject) []byte {
 	o.number("first_at", c.FirstAt)
 	if c.Kind == SessionMailCopyKindProjectRemoved {
 		return o.text("origin_project", c.OriginProject).bytes()
 	}
 	return o.text("publication_digest", c.PublicationDigest).text("publisher", c.Publisher).
-		object("mention_dedupe_keys", mapObject(c.MentionDedupeKeys, func(o *markObject, name, key string) { o.text(name, key) })).
+		object("mention_dedupe_keys", mapObject(c.MentionDedupeKeys, func(o *jsonObject, name, key string) { o.text(name, key) })).
 		text("origin_subject", c.OriginSubject).text("origin_project", c.OriginProject).text("body", c.Body).bytes()
 }
 
@@ -548,18 +548,18 @@ func EncodeSessionMailAnswer(a SessionCallAnswer[SessionMailPage]) ([]byte, erro
 	})
 }
 
-func (p SessionMailPage) object() *markObject {
-	o := newMarkObject().text("mailbox_id", p.MailboxID).text("log_id", p.LogID).
+func (p SessionMailPage) object() *jsonObject {
+	o := newJSONObject().text("mailbox_id", p.MailboxID).text("log_id", p.LogID).
 		object("through", placesObject(p.Through, p.LogID)).boolean("more", p.More)
 	if p.RetryAfterMs != 0 {
 		o.number("retry_after_ms", p.RetryAfterMs)
 	}
 	copyText := func(c SessionMailCopy) []byte { return c.json(p.LogID) }
-	o.raw("gaps", markList(p.Gaps, SessionMailGap.json)).raw("given_again", markList(p.GivenAgain, copyText))
+	o.raw("gaps", jsonList(p.Gaps, SessionMailGap.json)).raw("given_again", jsonList(p.GivenAgain, copyText))
 	if h := p.HostHandled; h != nil {
 		o.object("host_handled", h.object(p.LogID))
 	}
-	return o.raw("copies", markList(p.Copies, copyText))
+	return o.raw("copies", jsonList(p.Copies, copyText))
 }
 
 // DecodeSessionLiveCopy reads a live copy of the mail of session. Its headers and its body together are a copy
@@ -641,7 +641,7 @@ func EncodeSessionLiveCopy(c SessionLiveCopy) (Headers, []byte, error) {
 		{HeaderMailboxID, c.MailboxID}, {HeaderMailboxBefore, FormatSequence(c.Before)}, {HeaderLogID, c.LogID}, {HeaderLogSeq, FormatSequence(c.LogSeq)},
 		{HeaderListSeq, FormatSequence(c.ListSeq)}, {HeaderMessageID, c.MessageID}, {HeaderKind, c.Kind},
 	}
-	body := c.content(newMarkObject())
+	body := c.content(newJSONObject())
 	stored := append(slices.Clone(headers), HeaderField{HeaderNatsSequence, FormatSequence(c.Before + 1)})
 	read, err := DecodeSessionLiveCopy(c.Session, stored.Map(), body)
 	if err == nil {
@@ -677,15 +677,15 @@ func DecodeSessionReceiptRequest(raw []byte) (SessionReceiptRequest, error) {
 
 // EncodeSessionReceiptRequest is the text of c.
 func EncodeSessionReceiptRequest(c SessionReceiptRequest) ([]byte, error) {
-	o := newMarkObject().text("request_id", c.RequestID).text("mailbox_id", c.MailboxID).text("log_id", c.LogID).
+	o := newJSONObject().text("request_id", c.RequestID).text("mailbox_id", c.MailboxID).text("log_id", c.LogID).
 		object("places", placesObject(c.Places, c.LogID))
 	if c.Handled == nil {
 		o.raw("handled", []byte("null"))
 	} else {
 		o.object("handled", c.Handled.object(c.LogID))
 	}
-	o.raw("gaps", markList(c.Gaps, SessionMailGap.json))
-	o.raw("given_again", markList(c.GivenAgain, func(id string) []byte { return appendJSONString(nil, id) }))
+	o.raw("gaps", jsonList(c.Gaps, SessionMailGap.json))
+	o.raw("given_again", jsonList(c.GivenAgain, func(id string) []byte { return appendJSONString(nil, id) }))
 	return checked(o.bytes(), DecodeSessionReceiptRequest)
 }
 
@@ -700,8 +700,8 @@ func DecodeSessionReceiptAnswer(raw []byte) (SessionCallAnswer[SessionPlaces], e
 
 // EncodeSessionReceiptAnswer is the text of a.
 func EncodeSessionReceiptAnswer(a SessionCallAnswer[SessionPlaces]) ([]byte, error) {
-	return encodeSessionAnswer(a, func(p SessionPlaces) *markObject {
-		return newMarkObject().text("mailbox_id", p.MailboxID).text("log_id", p.LogID).object("places", placesObject(p.Places, p.LogID))
+	return encodeSessionAnswer(a, func(p SessionPlaces) *jsonObject {
+		return newJSONObject().text("mailbox_id", p.MailboxID).text("log_id", p.LogID).object("places", placesObject(p.Places, p.LogID))
 	}, DecodeSessionReceiptAnswer)
 }
 
@@ -734,14 +734,14 @@ func EncodeSessionRefuseRequest(c SessionRefuseRequest) ([]byte, error) {
 	if c.Reason.Case != "" && c.Reason.Kind != AgentInputRefused || c.Reason.Format != 0 && c.Reason.Kind != RefuseKindNewerFormat {
 		return nil, fmt.Errorf("native: the reason %q has a field of another one", c.Reason.Kind)
 	}
-	reason := newMarkObject().text("kind", c.Reason.Kind)
+	reason := newJSONObject().text("kind", c.Reason.Kind)
 	if c.Reason.Case != "" {
 		reason.text("case", c.Reason.Case)
 	}
 	if c.Reason.Format != 0 {
 		reason.number("format", c.Reason.Format)
 	}
-	o := newMarkObject().text("request_id", c.RequestID).text("mailbox_id", c.MailboxID).text("session", c.Session).
+	o := newJSONObject().text("request_id", c.RequestID).text("mailbox_id", c.MailboxID).text("session", c.Session).
 		number("seq", c.Seq).object("reason", reason)
 	return checked(o.bytes(), DecodeSessionRefuseRequest)
 }
@@ -755,5 +755,5 @@ func DecodeSessionRefuseAnswer(raw []byte) (SessionCallAnswer[SessionRefuseResul
 
 // EncodeSessionRefuseAnswer is the text of a.
 func EncodeSessionRefuseAnswer(a SessionCallAnswer[SessionRefuseResult]) ([]byte, error) {
-	return encodeSessionAnswer(a, func(r SessionRefuseResult) *markObject { return newMarkObject().text("status", r.Status) }, DecodeSessionRefuseAnswer)
+	return encodeSessionAnswer(a, func(r SessionRefuseResult) *jsonObject { return newJSONObject().text("status", r.Status) }, DecodeSessionRefuseAnswer)
 }

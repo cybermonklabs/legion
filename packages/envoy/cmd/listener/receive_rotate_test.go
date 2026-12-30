@@ -802,6 +802,9 @@ func TestAWildcardSubscriberLeavesTheDurableOnItsSubjectAndThePodReceiving(t *te
 			}
 			handle, received := recordingHandler()
 			timing := testReceiveTiming()
+			if row.transient {
+				timing.moveRetry = 10 * time.Second
+			}
 			started := time.Now()
 			next := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-new", handle, timing, patientLeaseTiming())
 			next.awaitState(t, receiveActive, 20*time.Second)
