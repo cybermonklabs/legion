@@ -457,16 +457,16 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
+	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
+	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
-	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	r.mountPasskeys(mux, shares)
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares)))
+	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -614,7 +614,11 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+}
+
+type okAnswer struct {
+	OK bool `json:"ok"`
 }
 
 type whoamiAnswer struct {
@@ -693,6 +697,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
+	core.HoldSignedInPerson(req.Context(), login)
 	return login, true
 }
 
@@ -1184,7 +1189,8 @@ const (
 
 var apiV2Roots = []string{"/api/v2"}
 
-// RefuseWhileStarting answers an application request before the server opens its routes.
+// RefuseWhileStarting answers an application request before the server opens its routes, and after
+// a stop has closed them.
 func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
 }

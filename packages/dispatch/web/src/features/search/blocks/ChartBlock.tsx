@@ -17,6 +17,7 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { answerChart, textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { issueStatuses } from "../../project/board-model";
@@ -175,6 +176,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
   const [focused, setFocused] = useState<number | null>(null);
   const { mark, x, y } = block.spec;
   const points = useMemo(() => chartPoints(block), [block]);
+  const pointKeys = useMemo(() => occurrenceKeys(points, (point) => point.label), [points]);
   const labelWidth = useLabelWidth(host);
   const widestWord = useMemo(
     () =>
@@ -298,6 +300,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
                 aria-label={`${point.label}, ${yWords}: ${point.value}`}
                 className="outline-none"
                 data-testid="going-block-chart-mark"
+                // biome-ignore lint/suspicious/noArrayIndexKey: a mark is its place on the axis: the focus, the pointer, the tab stop and the refs are all kept by place, so its key is its place too.
                 key={index}
                 onBlur={() => setFocused((was) => (was === index ? null : was))}
                 onFocus={() => {
@@ -369,7 +372,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
         >
           {points.map((point, index) =>
             slanted ? (
-              <span className="relative" key={index}>
+              <span className="relative" key={pointKeys[index]}>
                 {}
                 <span
                   className="absolute top-1 right-1/2 block origin-top-right -rotate-45 truncate"
@@ -380,7 +383,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
                 </span>
               </span>
             ) : (
-              <span className="break-words px-1 pt-1 pb-2 text-center" key={index}>
+              <span className="break-words px-1 pt-1 pb-2 text-center" key={pointKeys[index]}>
                 {point.label}
               </span>
             )
@@ -421,7 +424,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
           </TableHead>
           <TableBody>
             {points.map((point, index) => (
-              <TableRow data-testid="going-block-chart-point" key={index}>
+              <TableRow data-testid="going-block-chart-point" key={pointKeys[index]}>
                 <TableCell>{point.label}</TableCell>
                 <TableCell>{point.value}</TableCell>
               </TableRow>

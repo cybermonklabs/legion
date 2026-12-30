@@ -229,7 +229,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 }
 
 // Membership reads email's membership; found is false for a person who never signed in. The
-// confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
+// confirmation's age is the database's: clock_timestamp() minus confirmed_at, both on its clock, so no server
 // process's clock takes part and every process judges a confirmation alike. A refresh token that
 // does not open (sealed under no key of the signing key set, for another person, or stored in plain
 // text) is no refresh token: the read answers none, so the person signs in again, and logs that
@@ -245,8 +245,8 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	var sealed *string
 	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
-	err := q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''),
-		(select now() - a.confirmed_at from passkey_accounts a where a.email = people.email)
+	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, ''),
+		(select clock_timestamp() - a.confirmed_at from passkey_accounts a where a.email = people.email)
 		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
@@ -257,7 +257,6 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	if passkeyAge != nil {
 		membership.PasskeyConfirmed, membership.PasskeyConfirmedAge = true, *passkeyAge
 	}
-	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
 		return membership, true, nil
 	}

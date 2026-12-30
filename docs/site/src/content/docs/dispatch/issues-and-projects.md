@@ -439,7 +439,8 @@ as an upload whose file it could not save, or had not saved yet when your sign-i
 lookup, approval or denial of a machine login
 code, because Dispatch does not write the code to the browser's storage. The sign-in page lists
 these apart, under **Leaving this page drops this. Check it after you sign in as …, and do it again
-if needed**. Signing out asks you first,
+if needed**. A stopped change that a later one replaced is listed there too, and needs nothing from
+you. Signing out asks you first,
 listing each change it would discard, in this tab and in your other Dispatch tabs (when a tab does
 not answer at once, it says it would also discard **any unsent changes in your other Dispatch
 tabs**), and discards nothing until Dispatch has signed you out: meanwhile none of your changes
