@@ -166,6 +166,7 @@ go_test(
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",
+        "private_subjects_test.go",
         "rank_readback_test.go",
         "rank_test.go",
         "reads_test.go",

@@ -193,10 +193,10 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
 	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
-		Durable:       WakeConsumerName(spec.Project),
-		FilterSubject: legionWakeSubject,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       spec.AckWait,
+		Durable:        WakeConsumerName(spec.Project),
+		FilterSubjects: []string{legionWakeSubject, privateSubject(spec.Project, legionWakeSubject)},
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		AckWait:        spec.AckWait,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
@@ -292,12 +292,24 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 			filters = append(filters, projectEventSubject(project, eventType))
 		}
 	}
+	filters = append(filters, privateSubject(spec.Project, "notifications.dispatch.issue.>"))
+	for _, eventType := range projectRankEventTypes {
+		filters = append(filters, privateSubject(spec.Project, projectEventSubject(spec.Project, eventType)))
+	}
 	return jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
 		FilterSubjects: filters,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
+}
+
+func privateSubject(project, subject string) string {
+	return "private." + project + "." + subject
+}
+
+func intakeSubject(project, subject string) string {
+	return strings.TrimPrefix(subject, privateSubject(project, ""))
 }
 
 func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
