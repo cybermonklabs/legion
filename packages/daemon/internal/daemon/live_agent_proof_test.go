@@ -155,6 +155,67 @@ func proofPluginsDir() string {
 	return ""
 }
 
+func checkoutPacksDispatch(t testing.TB, root string) bool {
+	t.Helper()
+	packScript := filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh")
+	body, err := os.ReadFile(packScript)
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", packScript, err)
+	}
+	return strings.Contains(string(body), "pi-dispatch")
+}
+
+func TestCheckoutPacksDispatchRecognizesHistoricalAndModernLayouts(t *testing.T) {
+	t.Parallel()
+	scriptDir := filepath.Join("scripts", "e2e", "lib")
+	for _, tc := range []struct {
+		name    string
+		content string // empty means no file at all
+		want    bool
+	}{
+		{
+			name: "modern checkout with pi-dispatch in pack-plugin.sh",
+			content: "#!/usr/bin/env bash\ncase \"$package\" in\n" +
+				"pi-envoy | pi-legion) parent=packages ;;\n" +
+				"pi-dispatch) parent=plugins ;;\n" +
+				"esac\n",
+			want: true,
+		},
+		{
+			name: "historical pair without pi-dispatch in pack-plugin.sh",
+			content: "#!/usr/bin/env bash\ncase \"$package\" in\n" +
+				"pi-envoy | pi-legion) parent=packages ;;\n" +
+				"esac\n",
+			want: false,
+		},
+		{
+			name: "checkout predating pack-plugin.sh entirely",
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			if tc.content != "" {
+				dir := filepath.Join(root, scriptDir)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "pack-plugin.sh"), []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := checkoutPacksDispatch(t, root)
+			if got != tc.want {
+				t.Fatalf("checkoutPacksDispatch = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // Proof root selection uses the process environment and working directory.
 func TestProofCheckoutRootLayouts(t *testing.T) {
 	for _, layout := range []struct {
@@ -309,24 +370,11 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	}
 	testbin.OMPHome(t, omp, home)
 	plugins := proofPluginsDir()
-	// Determine whether this checkout carries the standalone pi-dispatch package.
-	// Evidence: the checkout's own pack-plugin.sh accepts "pi-dispatch" in its
-	// case statement.  An older checkout whose dispatch was bundled inside
-	// pi-envoy does not, and its pack helper refuses the name outright.
-	hasDispatch := false
-	if plugins != "" {
-		// Prebuilt tarballs: check whether the producer supplied pi-dispatch.tgz.
-		if _, err := os.Stat(filepath.Join(plugins, "pi-dispatch.tgz")); err == nil {
-			hasDispatch = true
-		}
-	} else {
-		packScript := filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh")
-		if body, err := os.ReadFile(packScript); err == nil && strings.Contains(string(body), "pi-dispatch") {
-			hasDispatch = true
-		}
-	}
 	required := []string{"pi-envoy", "pi-legion"}
-	if hasDispatch {
+	if plugins != "" {
+		// The Bazel producer (plugin_pack.bzl) always packs all three.
+		required = append(required, "pi-dispatch")
+	} else if checkoutPacksDispatch(t, root) {
 		required = append(required, "pi-dispatch")
 	}
 	for _, pkg := range required {

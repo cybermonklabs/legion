@@ -85,10 +85,7 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 		h.t.Fatalf("pane-identities: decode installed profile %s: %v", name, err)
 	}
 	expected := []string{"pi-envoy", "pi-legion"}
-	// A build whose pack-plugin.sh accepts pi-dispatch carries the standalone
-	// CLI and must have installed it.
-	packScript := filepath.Join(build.Root, "scripts", "e2e", "lib", "pack-plugin.sh")
-	if body, err := os.ReadFile(packScript); err == nil && strings.Contains(string(body), "pi-dispatch") {
+	if checkoutPacksDispatch(h.t, build.Root) {
 		expected = append(expected, "pi-dispatch")
 	}
 	for _, pkg := range expected {
