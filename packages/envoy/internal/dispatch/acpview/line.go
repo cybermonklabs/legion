@@ -13,6 +13,7 @@ import (
 type line struct {
 	number  int64
 	at      int64
+	size    int
 	session string
 	update  update
 }
@@ -114,7 +115,7 @@ func readLine(params json.RawMessage) (line, bool) {
 	if err := json.Unmarshal(params, &wire); err != nil && !errors.As(err, &mismatch) || wire.Meta.Line < 1 {
 		return line{}, false
 	}
-	return line{number: wire.Meta.Line, at: wire.Meta.At, session: wire.SessionID, update: wire.Update}, true
+	return line{number: wire.Meta.Line, at: wire.Meta.At, size: len(params), session: wire.SessionID, update: wire.Update}, true
 }
 
 func readBlocks(content json.RawMessage) []block {

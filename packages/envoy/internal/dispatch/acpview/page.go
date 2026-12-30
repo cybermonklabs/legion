@@ -149,12 +149,12 @@ type record struct {
 }
 
 func (f *fold) records() []record {
-	records := make([]record, 0, len(f.rows)+len(f.calls))
+	records := make([]record, 0, len(f.rows)+len(f.calls)+len(f.done))
 	for _, r := range f.rows {
 		records = append(records, record{place: r.first, shown: r.shown, row: r})
 	}
-	for _, c := range f.calls {
-		if c.ended != 0 {
+	for _, c := range slices.AppendSeq(slices.Clone(f.done), maps.Values(f.calls)) {
+		if c.ended != 0 && c.shown != 0 && (f.before == 0 || c.ended < f.before) {
 			records = append(records, record{place: c.ended, shown: c.shown, call: c})
 		}
 	}
@@ -167,6 +167,20 @@ func (r record) id() string {
 		return ""
 	}
 	return r.call.id
+}
+
+func (r record) size() int {
+	if r.row == nil {
+		return len(r.call.result())
+	}
+	size := 0
+	for _, p := range r.row.parts {
+		size += p.text.text.Len()
+		if p.call != nil {
+			size += len(p.call.args)
+		}
+	}
+	return size
 }
 
 func (r record) at() int64 {
