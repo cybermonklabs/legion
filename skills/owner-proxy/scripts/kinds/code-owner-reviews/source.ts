@@ -19,6 +19,7 @@ import type {
   SourceScope,
 } from "../registry.ts";
 import { ownerPublications, readPending } from "./pending.ts";
+import { checkpointRepositoryLists, recordedRepositoryLists } from "./repositories.ts";
 import { pullTarget, repositoryName } from "./review-api.ts";
 import {
   batches,
@@ -118,6 +119,7 @@ export function createReviewSource({
       const search: SearchProgress = {
         completed: new Set(isStrings(completed) ? completed : legacyMatches.keys()),
         cursors: recordedCursors(field(saved, "cursors")),
+        repositoryLists: recordedRepositoryLists(field(saved, "repository_lists")),
         unread: new Set(),
         failures: new Set(),
         deadline: false,
@@ -194,7 +196,12 @@ export function createReviewSource({
         if (error) failures.push(`${label}: ${error}`);
         unread.push(error ? `${label}: ${error}` : label);
       }
-      const resumable = pending.size > 0 || search.cursors.size > 0 || search.deadline;
+      const repositoryLists = checkpointRepositoryLists(
+        search.repositoryLists,
+        search.deadline || search.cursors.size > 0
+      );
+      const resumable =
+        pending.size > 0 || search.cursors.size > 0 || search.deadline || repositoryLists.pending;
       const paused = resumable || failures.length > 0;
       const populationCount = previouslyFound + items.length;
       if (!resumable && failures.length && !items.length)
@@ -223,6 +230,9 @@ export function createReviewSource({
                 checked: [...checked],
                 population_count: populationCount,
                 cursors: Object.fromEntries(search.cursors),
+                ...(repositoryLists.continuation && {
+                  repository_lists: repositoryLists.continuation,
+                }),
                 arrival_history: Object.fromEntries(history),
                 completed: search.deadline && search.unread.size > 0 ? [...search.completed] : [],
               },

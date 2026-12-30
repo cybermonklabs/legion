@@ -4,6 +4,7 @@ import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/githu
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { recordGitHubFault, recordGitHubRead } from "./github-wire-fixture.ts";
 
 type Fault = "failure" | "malformed" | "slow";
 const repository = "example/managed";
@@ -42,16 +43,18 @@ function trial(endpoint: string, fault: Fault) {
   const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const pages: number[] = [];
   const records: WakeEntry[] = [{ type: "start", id: "start", kind: "proxy", at: firstArrival }];
-  const read: GitHubRead = async (_configuration, _bound, path) => {
+  const read: GitHubRead = recordGitHubRead(async (_configuration, _bound, path) => {
     const request = new URL(path, "https://api.github.com");
     const page = Number(request.searchParams.get("page") ?? 1);
     const direct = request.searchParams.get("q")?.includes("review-requested:reviewer");
     const affected = request.pathname === endpoint && (endpoint !== searchPath || direct);
     if (affected && fault === "failure") return new Response(null, { status: 503 });
+    if (affected && fault === "malformed") recordGitHubFault(path, "malformed");
     const paged = affected && fault === "slow" && endpoint !== pullPath;
     if (paged) {
       pages.push(page);
       elapsed += 48_000;
+      if (elapsed === 4 * 60_000) recordGitHubFault(path, "cutoff");
       request.searchParams.set("page", String(page + 1));
     }
     const headers = paged && page < 6 ? { link: `<${request.href}>; rel="next"` } : undefined;
@@ -81,7 +84,7 @@ function trial(endpoint: string, fault: Fault) {
       });
     }
     throw new Error(`Unexpected GitHub request ${path}`);
-  };
+  });
   const source = createReviewSource({
     read,
     projects: async () => new Map([[repository, "TEST"]]),

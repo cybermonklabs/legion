@@ -1,7 +1,12 @@
 import { captureCommand } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
 
-export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) => Promise<unknown>;
+export type DispatchRead = (
+  config: ProxyConfig,
+  path: string,
+  asOf?: string,
+  remainingMs?: number
+) => Promise<unknown>;
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -21,7 +26,7 @@ export function precedingDispatchCut(value: string): string {
   return `${new Date(milliseconds).toISOString().slice(0, -1)}${fraction}Z`;
 }
 
-export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
+export const readAsDispatchOwner: DispatchRead = async (config, path, asOf, remainingMs) => {
   const secret = credentialFor(config, "dispatch", "read");
   if (!secret) throw new Error("The proxy config has no Dispatch read credential");
   const url = process.env.DISPATCH_URL?.trim();
@@ -55,7 +60,7 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
       "--path",
       path,
     ],
-    { timeoutMs: REQUEST_TIMEOUT_MS, env }
+    { timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs ?? Infinity), env }
   );
   if (result.timedOut) throw new Error("Dispatch owner read timed out");
   if (result.code !== 0) {

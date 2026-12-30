@@ -6,7 +6,8 @@ export type GitHubRead = (
   config: ProxyConfig,
   ownerOrRepository: string,
   path: string,
-  accept?: string
+  accept?: string,
+  remainingMs?: number
 ) => Promise<Response>;
 
 const origin = "https://api.github.com";
@@ -92,7 +93,13 @@ async function snapshot(response: Response) {
   return { status: response.status, headers, data: Buffer.concat(chunks).toString("base64") };
 }
 
-export const readAsGitHubOwner: GitHubRead = async (config, ownerOrRepository, path, accept) => {
+export const readAsGitHubOwner: GitHubRead = async (
+  config,
+  ownerOrRepository,
+  path,
+  accept,
+  remainingMs
+) => {
   apiUrl(path);
   const organization = ownerOrRepository.split("/", 1)[0]?.toLowerCase();
   const github = config.credentials.github;
@@ -119,7 +126,7 @@ export const readAsGitHubOwner: GitHubRead = async (config, ownerOrRepository, p
       path,
       accept ?? defaultAccept,
     ],
-    { timeoutMs: timeoutMs + 15_000 }
+    { timeoutMs: Math.min(timeoutMs + 15_000, remainingMs ?? Infinity) }
   );
   if (result.timedOut) throw new Error("GitHub owner read timed out");
   if (result.code !== 0) {

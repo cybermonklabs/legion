@@ -6,6 +6,8 @@ import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/jud
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { recordGitHubFault, recordGitHubRead } from "./github-wire-fixture.ts";
+import { checkGitHubPacketCutoff } from "./github-wire-packet-cutoff.ts";
 
 type Fault = "failure" | "malformed" | "slow";
 const repo = "example/managed";
@@ -82,6 +84,57 @@ const endpointCases = [
   })),
 ];
 
+function reviewResponse(path: string, ownerFile: string, pages: number) {
+  const request = new URL(path, "https://api.github.com");
+  const where = request.pathname;
+  if (where === pullPath) return Response.json(pull);
+  if (where.includes("/compare/")) return Response.json(comparison);
+  if (ownerFiles.some((name) => where === `${root}/contents/${name}`))
+    return where.endsWith(`contents/${ownerFile}`)
+      ? new Response("* @reviewer\n")
+      : new Response(null, { status: 404 });
+  if (where.endsWith("/ARCHITECTURE.md")) return new Response("# Working principles\n");
+  if (where.includes("/git/commits/"))
+    return Response.json({ sha: base, committer: { date: "2026-12-01T00:17:00Z" } });
+  if (comments.some((endpoint) => where === `${root}${endpoint}`)) {
+    const number = Number(request.searchParams.get("page") ?? 1);
+    request.searchParams.set("page", String(number + 1));
+    return Response.json(
+      [{ id: number, body: `Evidence from ${where}`, user: { login: "reviewer" } }],
+      { headers: number < pages ? { link: `<${request.href}>; rel="next"` } : undefined }
+    );
+  }
+  throw new Error(`Unexpected GitHub request ${path}`);
+}
+
+export const reviewPacketCutoffCases = endpointCases.map(
+  (route) =>
+    [
+      route.name,
+      () => {
+        const earlier = "discussion" in route ? `${route.path}?per_page=100` : undefined;
+        const ownerFile = "ownerFile" in route ? route.ownerFile : ownerFiles[0];
+        const target = earlier
+          ? `${earlier}&page=2`
+          : route.path.includes("/compare/")
+            ? `${route.path}?per_page=1`
+            : route.path.includes("/contents/")
+              ? `${route.path}?ref=${base}`
+              : route.path;
+        return checkGitHubPacketCutoff({
+          config,
+          work,
+          target,
+          occurrence: "binding" in route ? route.binding : undefined,
+          previousPage: earlier,
+          prepare: (config, read) => prepareReviewPackets(work, config, { read }),
+          response: async (_config, _repository, path) =>
+            reviewResponse(path, ownerFile, earlier && path.startsWith(earlier) ? 2 : 1),
+        });
+      },
+    ] as const
+);
+
 export const reviewPacketReadCases = endpointCases.map((route) => ({
   name: route.name,
   async check(fault: Fault) {
@@ -89,7 +142,7 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
     let bindings = 0;
     let reached = 0;
     const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
-    const read: GitHubRead = async (_config, _owner, path) => {
+    const read: GitHubRead = recordGitHubRead(async (_config, _owner, path) => {
       const request = new URL(path, "https://api.github.com");
       const where = request.pathname;
       if (where === pullPath) bindings += 1;
@@ -101,37 +154,33 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
         if (fault === "slow" && !("discussion" in route))
           throw new Error("GitHub owner read timed out");
         if (fault === "malformed") {
+          recordGitHubFault(path, "malformed");
           if (where.includes("/contents/")) return new Response(Uint8Array.of(255));
           const row =
             where === `${root}/pulls/23/comments`
               ? { id: 1, body: 5, user: { login: "reviewer" } }
               : null;
-          return Response.json("discussion" in route ? [row] : row);
+          if ("discussion" in route) {
+            const sibling = {
+              id: 7,
+              body: "Readable same-page discussion",
+              user: { login: "reviewer" },
+            };
+            return Response.json([row, sibling]);
+          }
+          if (where.includes("/compare/")) {
+            return Response.json({ ...comparison, files: [null, ...comparison.files] });
+          }
+          return Response.json(row);
         }
         elapsed += 43_000;
       }
-      if (where === pullPath) return Response.json(pull);
-      if (where.includes("/compare/")) return Response.json(comparison);
-      if (ownerFiles.some((name) => where === `${root}/contents/${name}`))
-        return where.endsWith(`contents/${"ownerFile" in route ? route.ownerFile : ownerFiles[0]}`)
-          ? new Response("* @reviewer\n")
-          : new Response(null, { status: 404 });
-      if (where.endsWith("/ARCHITECTURE.md")) return new Response("# Working principles\n");
-      if (where.includes("/git/commits/"))
-        return Response.json({ sha: base, committer: { date: "2026-12-01T00:17:00Z" } });
-      if (comments.some((endpoint) => where === `${root}${endpoint}`)) {
-        const number = Number(request.searchParams.get("page") ?? 1);
-        const continued = injected && number < 6;
-        request.searchParams.set("page", String(number + 1));
-        return Response.json(
-          [{ id: number, body: `Evidence from ${where}`, user: { login: "reviewer" } }],
-          {
-            headers: continued ? { link: `<${request.href}>; rel="next"` } : undefined,
-          }
-        );
-      }
-      throw new Error(`Unexpected GitHub request ${path}`);
-    };
+      return reviewResponse(
+        path,
+        "ownerFile" in route ? route.ownerFile : ownerFiles[0],
+        injected ? 6 : 1
+      );
+    });
     let directory: string | undefined;
     try {
       const prepare = () => prepareReviewPackets(work, config, { read });
@@ -160,6 +209,10 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
             expect(facts.evidence).toContainEqual(
               expect.objectContaining({ text: `Evidence from ${root}${sibling}` })
             );
+            if (fault === "malformed")
+              expect(facts.evidence).toContainEqual(
+                expect.objectContaining({ text: "Readable same-page discussion" })
+              );
           }
         }
       }

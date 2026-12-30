@@ -50,12 +50,15 @@ export async function readDecisionWords(
   config: ProxyConfig,
   decisions: readonly LinkedDecision[],
   evidence: ReviewEvidence[],
-  argument: ArgumentEntry[]
+  argument: ArgumentEntry[],
+  invalidate: (path: string) => Promise<void>
 ) {
   for (const { issue, id, ref } of decisions) {
     if (!id) continue;
-    const ask = field(await read(config, `/api/v1/asks/${id}`), "ask");
+    const path = `/api/v1/asks/${id}`;
+    const ask = field(await read(config, path), "ask");
     if (field(ask, "id") !== id || field(ask, "issue_key") !== issue) {
+      await invalidate(path);
       throw new Error("Dispatch did not return the linked decision");
     }
     const answer = field(ask, "answer");
@@ -91,7 +94,8 @@ export async function readDiscussion(
   item: string,
   author: string,
   evidence: ReviewEvidence[],
-  argument: ArgumentEntry[]
+  argument: ArgumentEntry[],
+  invalidate: (path: string) => Promise<void>
 ) {
   const owner = config.owner.github.toLowerCase();
   const routes = [
@@ -100,24 +104,34 @@ export async function readDiscussion(
     [`${pullPath(target)}/comments`, "discussion_r"],
   ];
   const failures = new Set<string>();
+  const unreadPages = new Set<string>();
   for (const [path, anchor] of routes) {
+    let current = `${path}?per_page=100`;
+    const pageRead: GitHubRead = (...args) => {
+      current = args[2];
+      return read(...args);
+    };
+    const failed = (message: string) => {
+      failures.add(message);
+      unreadPages.add(current);
+    };
     try {
-      for await (const row of reviewRows(read, config, target.repository, `${path}?per_page=100`)) {
+      for await (const row of reviewRows(pageRead, config, target.repository, current)) {
         const login = stringField(field(row, "user"), "login").toLowerCase();
         if (!login) {
-          failures.add(`${path} returned a discussion entry without an author`);
+          failed(`${path} returned a discussion entry without an author`);
           continue;
         }
         if (login !== author && login !== owner) continue;
         const body = field(row, "body");
         if (body === null || body === "") continue;
         if (typeof body !== "string") {
-          failures.add(`${path} returned a discussion entry with unreadable text`);
+          failed(`${path} returned a discussion entry with unreadable text`);
           continue;
         }
         const id = field(row, "id");
         if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
-          failures.add(`${path} returned a discussion entry without an ID`);
+          failed(`${path} returned a discussion entry without an ID`);
           continue;
         }
         const link = `${item}#${anchor}${anchor === "discussion_r" ? "" : "-"}${id}`;
@@ -126,8 +140,9 @@ export async function readDiscussion(
         else evidence.push({ link, text: body });
       }
     } catch (error) {
-      failures.add(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+      failed(`${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  for (const path of unreadPages) await invalidate(path);
   return [...failures];
 }

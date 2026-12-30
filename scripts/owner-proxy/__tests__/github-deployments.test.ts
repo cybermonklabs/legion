@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { deploymentVerdict } from "../../../skills/owner-proxy/scripts/kinds/deployments/rule.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repo = "example/service";
 const base = `/repos/${repo}`;
@@ -21,12 +24,12 @@ const config = {
 } as ProxyConfig;
 
 function github(routes: Record<string, unknown>): GitHubRead {
-  return async (_config, repository, path) => {
+  return recordGitHubRead(async (_config, repository, path) => {
     expect(repository).toBe(repo);
     const route = routes[path];
     if (route === undefined) throw new Error(`Unexpected GitHub request ${path}`);
     return route instanceof Response ? route : Response.json(route);
-  };
+  });
 }
 
 function pending(id: number, name: string, login: string, type = "User") {

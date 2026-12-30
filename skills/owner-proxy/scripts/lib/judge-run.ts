@@ -123,6 +123,7 @@ async function runJudge(job: JudgeJob) {
       },
       initialReads: () => initialReads,
       resume: fixed,
+      skipEmptyArgument: github,
       persistBefore: async (verdict, hash, at) => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before the first verdict");
@@ -149,6 +150,8 @@ async function runJudge(job: JudgeJob) {
           throw new LateStageUnavailable(
             "The late argument packet could not be read before the judgement deadline"
           );
+        if (github && inputs?.facts.cannotRead)
+          throw new LateStageUnavailable(inputs.facts.cannotRead);
         return readLoggedJudgeArgument(job, logPath).catch(() => {
           throw new LateStageUnavailable("The late argument packet could not be read");
         });

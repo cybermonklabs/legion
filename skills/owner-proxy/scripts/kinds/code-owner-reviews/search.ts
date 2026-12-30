@@ -2,85 +2,29 @@ import { field, stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
 import type { SourceScope } from "../registry.ts";
-import { pullTarget, repositoryName } from "./review-api.ts";
-import { batches, projectFor, ReviewScanDeadline } from "./scope.ts";
-
-interface SearchScope {
-  organization: string;
-  qualifier: string;
-  repository?: string;
-}
+import {
+  type RepositoryListProgress,
+  type SearchScope,
+  visitReviewScopes,
+} from "./repositories.ts";
+import { pullTarget } from "./review-api.ts";
+import { batches, projectFor, recordReviewReadFailure } from "./scope.ts";
 
 export type SearchCursor = { page: number; count: number; consumed: number; seen: string[] };
 
-export interface SearchProgress {
+export interface SearchProgress extends RepositoryListProgress {
   completed: Set<string>;
   cursors: Map<string, SearchCursor>;
-  unread: Set<string>;
-  failures: Set<string>;
-  deadline: boolean;
 }
 
-function failedSearch(progress: SearchProgress, query: string, error: unknown): undefined {
-  if (error instanceof ReviewScanDeadline) progress.deadline = true;
-  else {
-    const cause = error instanceof Error ? error.message : String(error);
-    progress.failures.add(`${query}: ${cause}`);
-    progress.unread.delete(query);
-  }
-  return undefined;
-}
-
-function searchScopes(scope: SourceScope, projects: ProjectIndex): SearchScope[] {
-  const repositories = [...projects.keys()]
-    .filter((repository) => projectFor(scope, projects, repository))
-    .map((repository) => ({
-      organization: repository.split("/")[0],
-      repository,
-      qualifier: `repo:${repository}`,
-    }));
-  if (scope.projects) return repositories;
-  const organizations = [...new Set(scope.config.github.orgs.map((org) => org.toLowerCase()))];
-  return organizations.flatMap((organization) => {
-    if (!/^[a-z\d-]+$/.test(organization))
-      throw new Error("Invalid GitHub organization in the review scope");
-    const excluded = [...projects.keys()].filter(
-      (repository) =>
-        repositoryName.test(repository) &&
-        repository.split("/")[0] === organization &&
-        !projectFor(scope, projects, repository)
-    );
-    if (excluded.length > 5)
-      return repositories.filter((entry) => entry.organization === organization);
-    return [
-      {
-        organization,
-        qualifier: [`org:${organization}`, ...excluded.map((repo) => `-repo:${repo}`)].join(" "),
-      },
-    ];
-  });
-}
-
-export async function searchReviews(
+async function searchQueries(
   read: GitHubRead,
   scope: SourceScope,
   projects: ProjectIndex,
   progress: SearchProgress,
+  queries: (SearchScope & { query: string })[],
   verify: (matches: string[]) => Promise<void>
 ): Promise<void> {
-  const owner = scope.config.owner.github.toLowerCase();
-  if (!/^[a-z\d-]+$/.test(owner)) throw new Error("Invalid GitHub login in the review scope");
-  const teams = [...new Set(scope.config.github.teams.map((team) => team.toLowerCase()))];
-  if (teams.some((team) => !/^[a-z\d-]+\/[a-z\d_-]+$/.test(team)))
-    throw new Error("Invalid GitHub team in the review scope");
-  const queries = searchScopes(scope, projects).flatMap((boundary) =>
-    [
-      `review-requested:${owner}`,
-      ...teams
-        .filter((team) => team.startsWith(`${boundary.organization}/`))
-        .map((team) => `team-review-requested:${team}`),
-    ].map((reviewer) => ({ ...boundary, query: `is:pr is:open ${boundary.qualifier} ${reviewer}` }))
-  );
   let remaining = queries.filter(({ query }) => !progress.completed.has(query));
   for (const { query } of remaining) progress.unread.add(query);
   while (remaining.length && !progress.deadline) {
@@ -98,7 +42,7 @@ export async function searchReviews(
           scope.config,
           organization,
           `/search/issues?${params}`
-        ).catch((error: unknown) => failedSearch(progress, query, error));
+        ).catch((error: unknown) => recordReviewReadFailure(progress, query, error));
         if (!response) return undefined;
         try {
           const { body, next } = response;
@@ -157,7 +101,7 @@ export async function searchReviews(
           };
         } catch (error) {
           progress.cursors.delete(query);
-          return failedSearch(progress, query, error);
+          return recordReviewReadFailure(progress, query, error);
         }
       },
       (search, result) => {
@@ -181,4 +125,32 @@ export async function searchReviews(
     );
     remaining = nextQueries;
   }
+}
+
+export async function searchReviews(
+  read: GitHubRead,
+  scope: SourceScope,
+  projects: ProjectIndex,
+  progress: SearchProgress,
+  verify: (matches: string[]) => Promise<void>
+): Promise<void> {
+  const owner = scope.config.owner.github.toLowerCase();
+  if (!/^[a-z\d-]+$/.test(owner)) throw new Error("Invalid GitHub login in the review scope");
+  const teams = [...new Set(scope.config.github.teams.map((team) => team.toLowerCase()))];
+  if (teams.some((team) => !/^[a-z\d-]+\/[a-z\d_-]+$/.test(team)))
+    throw new Error("Invalid GitHub team in the review scope");
+  await visitReviewScopes(read, scope, projects, progress, async (boundaries) => {
+    const queries = boundaries.flatMap((boundary) =>
+      [
+        `review-requested:${owner}`,
+        ...teams
+          .filter((team) => team.startsWith(`${boundary.organization}/`))
+          .map((team) => `team-review-requested:${team}`),
+      ].map((reviewer) => ({
+        ...boundary,
+        query: `is:pr is:open ${boundary.qualifier} ${reviewer}`,
+      }))
+    );
+    await searchQueries(read, scope, projects, progress, queries, verify);
+  });
 }

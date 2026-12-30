@@ -25,7 +25,7 @@ type DeploymentReplacement = DeploymentRef & { evidence?: readonly Evidence[] } 
   );
 
 export type Order =
-  | { status: "newest" }
+  | { status: "newest"; unread?: readonly string[] }
   | {
       status: "unknown";
       reason: string;
@@ -39,7 +39,7 @@ export type Order =
       unread?: readonly string[];
     };
 
-interface JudgedDeploymentJob {
+export interface JudgedDeploymentJob {
   workflow_file: string;
   environment_id: number;
   environment: string;
@@ -63,7 +63,6 @@ type SupersessionEvidence = DeploymentRef & {
 
 export type DeploymentVerdict = JudgeVerdict & {
   depends_on?: DeploymentRef;
-  judged_job?: JudgedDeploymentJob;
   supersession?: readonly SupersessionEvidence[];
 };
 

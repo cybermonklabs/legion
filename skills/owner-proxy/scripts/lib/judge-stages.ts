@@ -1,3 +1,4 @@
+import type { JudgedDeploymentJob } from "../kinds/deployments/rule.ts";
 import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
@@ -9,7 +10,7 @@ export interface Evidence {
   quote: string;
 }
 
-export type JudgeVerdict = { evidence: Evidence[] } & (
+export type JudgeVerdict = { evidence: Evidence[]; judged_job?: JudgedDeploymentJob } & (
   | { verdict: "act"; act_text: string; action?: string; selected?: string[] }
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
@@ -48,6 +49,7 @@ interface Stages {
   persistBefore: (verdict: JudgeVerdict, hash: string, at: string) => Promise<void>;
   readArgument: () => Promise<string>;
   final: (argument: string, before: JudgeVerdict) => Promise<LateJudgement>;
+  skipEmptyArgument?: boolean;
   verifyNewFact: (proposal: ProposedRevision) => Promise<unknown>;
   initialReads?: () => string;
   now?: () => Date;
@@ -77,6 +79,7 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
   let revised: LateJudgement;
   try {
     argument = await stages.readArgument();
+    if (stages.skipEmptyArgument && !argument.trim()) return { ...recorded, verdict: before };
     revised = await stages.final(argument, before);
   } catch (error) {
     if (!(error instanceof LateStageUnavailable)) throw error;
@@ -84,6 +87,7 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
       verdict: "cannot_judge",
       cannot_judge_reason: error.message,
       evidence: [],
+      ...(before.judged_job && { judged_job: before.judged_job }),
     };
     return { ...recorded, verdict };
   }
