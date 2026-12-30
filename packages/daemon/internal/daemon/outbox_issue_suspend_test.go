@@ -820,10 +820,18 @@ func checkReopenedMembers(t *testing.T) {
 			}
 		}
 	}
+	var probeTicks []string
+	probeTick := func() {
+		t.Helper()
+		back := readIssue(t, pool, root.Key)
+		probeTicks = append(probeTicks, fmt.Sprintf("gen=%d slot=%t starts=%d", back.Generation, slotHeld(t, pool, root.Key), len(startRequestsOf(t, pool, member.Key))))
+		tick()
+	}
 	daemon.settle(t, sup, rt, root, architect, todo, "the re-admission of "+root.Key+" into its admission slot", func() bool {
 		back := readIssue(t, pool, root.Key)
 		return back != nil && back.Generation > root.Generation && slotHeld(t, pool, root.Key)
-	}, tick)
+	}, probeTick)
+	t.Logf("TESTER-PROBE ticks before the re-admission check: %v", probeTicks)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
@@ -863,6 +871,24 @@ func checkReopenedMembers(t *testing.T) {
 	if err != nil || !found || launch.Claim != worker {
 		t.Fatalf("the launch of attempt %s of %s's task %s = %+v, found=%t err=%v; want it recorded for the member's implementer %s",
 			granted[0], member.Key, importedTaskKey(definition), launch, found, err, worker)
+	}
+	if m, found := sup.Machine(worker); found {
+		testwait.Returns(t, "TESTER-PROBE the implementer's machine", m.Wait)
+		held := m.Claim()
+		resumed := resumesOf(rt, worker)
+		var gens []uint64
+		for _, call := range resumed {
+			gens = append(gens, call.Spec.Generation)
+		}
+		t.Logf("TESTER-PROBE implementer state=%v pending=%+v launch=%+v resumeGens=%v", held.State, held.Pending, launch, gens)
+		if p := held.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch.TaskLaunch || p.ID != launch.BindingID || p.PlanTask != importedTaskKey(definition) {
+			t.Errorf("TESTER-PROBE the implementer holds %+v, want the delivery of launch %+v binding %s", p, launch.TaskLaunch, launch.BindingID)
+		}
+		if len(resumed) == 1 && launch.ProcessGeneration != resumed[0].Spec.Generation {
+			t.Errorf("TESTER-PROBE launch process generation %d, resume generation %d", launch.ProcessGeneration, resumed[0].Spec.Generation)
+		}
+	} else {
+		t.Errorf("TESTER-PROBE the implementer has no machine")
 	}
 	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
 		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
