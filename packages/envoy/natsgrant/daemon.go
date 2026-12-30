@@ -166,7 +166,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 	}
 	calls := daemonConsumerCall
-	const roleExceptions = bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"
 	out := Permissions{}
 	pubSeen := make(map[string]struct{})
 	pub := func(subject string) {
@@ -212,7 +211,7 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		switch entry {
 		case inboxes:
 			out.Subscribe = append(out.Subscribe, InboxPrefix(account)+".>")
-		case roleExceptions, listenerwire.GitHubRepositoryCacheSubject:
+		case listenerwire.GitHubRepositoryCacheSubject:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
 			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)
