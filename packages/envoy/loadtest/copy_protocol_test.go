@@ -1072,12 +1072,13 @@ func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
 // TestACopyHoldsNoActorOriginOfAPublicProject writes, through the server as a proven session whose
 // origin holds the marker Predecessor in each member, a public project's issue, comment, ask that
 // the session then retracts, message, document and request for the spec's approval, and gives that
-// request an approval whose approver is that actor. It then writes the delivery records a session
+// request an approval whose approver is that actor. Each comment, event and graph tuple of a person
+// names, in its act, a personal token called by the marker. It then writes the delivery records a session
 // titled with the marker leaves: a message attempt and a mention attempt the listener refused, and
 // their events, each naming the session by its title, and delivery session groups, one named with
 // the marker, one with a name of 39 characters and 17 of one letter each. Predecessor is a word of
 // the server's code, which the id rule keeps, and no row of a public project is a private row, so
-// only the scrub of actor origins and session titles removes it. Before the copy at multiple 2
+// only the scrub of actor origins, token names and session titles removes it. Before the copy at multiple 2
 // each table that stores the actor or its session's title holds the marker; after it no row of any
 // table holds it, as text or as bytes, and each group is named with a distinct word of lowercase
 // hex of its name's length, but one of the one-letter groups, which takes two letters since only
@@ -1186,6 +1187,24 @@ func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
 	if tag, err := database.Pool.Exec(ctx, `update asks set approval = jsonb_set(approval, '{approved}', $2::jsonb) where id = $1`, request.ID, approved); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("give the request an approval by the session: %v, %d rows", err, tag.RowsAffected())
 	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = 'replica'`); err != nil {
+			return err
+		}
+		for _, actor := range [][2]string{{"comments", "author"}, {"events", "actor"}, {"graph_tuples", "who"}} {
+			tag, err := tx.Exec(ctx, fmt.Sprintf(`update %s set %[2]s = %[2]s - 'origin' || jsonb_build_object('act', jsonb_build_object('token_id', gen_random_uuid(), 'token_name', $1::text || ' laptop'))
+				where %[2]s->>'kind' = 'user'`, actor[0], actor[1]), marker)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return fmt.Errorf("%s holds no actor who is a person", actor[0])
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	before := copyMarkerRows(t, ctx, database.Pool, marker)
 	for _, table := range []string{"public.issues", "public.comments", "public.asks", "public.messages", "public.events", "public.session_titles", "public.graph_tuples",
 		"public.message_deliveries", "public.comment_deliveries", "public.delivery_session_groups"} {
@@ -1212,7 +1231,7 @@ func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
 		lines = append(lines, fmt.Sprintf("%s: %d rows, among them %s", table, after[table].rows, strings.Join(after[table].samples, " | ")))
 	}
 	if held > 0 {
-		t.Errorf("the copy holds the marker %s of an actor's origin in %d rows:\n%s", marker, held, strings.Join(lines, "\n"))
+		t.Errorf("the copy holds the marker %s of an actor's origin or token in %d rows:\n%s", marker, held, strings.Join(lines, "\n"))
 	}
 	rows, err := database.Pool.Query(ctx, `select name from delivery_session_groups`)
 	if err != nil {
