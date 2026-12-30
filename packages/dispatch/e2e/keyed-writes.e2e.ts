@@ -1249,7 +1249,7 @@ test("an upload whose answer is lost, refused before its key is read, says the f
 });
 
 // SLOW(>=2s): the artifacts tab loads, a file is staged and its document is deleted under it.
-test("an upload over a document a delete took says what the server says, not that the document changed", async ({
+test("an upload over a document a delete took says to choose the file again, and that stores it", async ({
   browser,
 }) => {
   await createProject({ key: "KWD", name: "Deleted under an upload" });
@@ -1265,11 +1265,12 @@ test("an upload over a document a delete took says what the server says, not tha
         answer.request().method() === "GET" &&
         new URL(answer.url()).pathname.endsWith(`/artifacts/notes.md/text`)
     );
-    await page.getByLabel("Upload artifact").setInputFiles({
+    const notes = {
       buffer: Buffer.from("# Notes\n\nA replacement.\n"),
       mimeType: "text/markdown",
       name: "notes.md",
-    });
+    };
+    await page.getByLabel("Upload artifact").setInputFiles(notes);
     expect((await read).status(), "the page read the base it would replace").toBe(200);
 
     await deleteArtifact(made.artifact.id);
@@ -1280,8 +1281,68 @@ test("an upload over a document a delete took says what the server says, not tha
 
     await page.getByRole("button", { exact: true, name: "Upload" }).click();
     await expect(page.getByRole("alert")).toHaveText(
-      '"notes.md" has no token for an upload to name: send it again naming no token'
+      'Choose the file again and upload it. "notes.md" has no token for an upload to name: ' +
+        "send it again naming no token"
     );
+
+    await page.getByLabel("Upload artifact").setInputFiles(notes);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page.getByRole("button", { exact: true, name: "Upload" }).click();
+    await expect(page.getByTestId("artifact-notes-md")).toContainText("1 version");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two tabs of the issue load, and an upload is refused in each.
+test("a long word in an upload's refusal stays inside its line on a phone's width", async ({
+  browser,
+}) => {
+  await createProject({ key: "KWL", name: "A long refusal" });
+  const issue = await createIssue({ project: "KWL", title: "A long refusal" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.route(`**/api/v1/issues/${issue.key}/artifacts`, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            json: { code: "PRECONDITION_FAILED", error: "x".repeat(400) },
+            status: 409,
+          })
+        : route.fallback()
+    );
+    const alert = page.getByRole("alert").filter({ hasText: "Choose the file again" });
+    const expectInside = async () => {
+      await expect(alert).toBeVisible();
+      const [line, words] = await alert.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [node.getBoundingClientRect().right, range.getBoundingClientRect().right];
+      });
+      expect(words).toBeLessThanOrEqual(line + 1);
+      expect(line).toBeLessThanOrEqual(390);
+    };
+
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Artifacts" }).click();
+    await page.getByLabel("Upload artifact").setInputFiles({
+      buffer: Buffer.from("bytes"),
+      mimeType: "application/octet-stream",
+      name: "data.bin",
+    });
+    await page.getByRole("button", { exact: true, name: "Upload" }).click();
+    await expectInside();
+
+    await page.getByRole("tab", { exact: true, name: "Conversation" }).click();
+    await page.getByRole("textbox", { name: "Comment" }).evaluate((box) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["bytes"], "data.bin", { type: "application/octet-stream" }));
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", { value: data });
+      box.dispatchEvent(paste);
+    });
+    await expectInside();
   } finally {
     await alice.close();
   }

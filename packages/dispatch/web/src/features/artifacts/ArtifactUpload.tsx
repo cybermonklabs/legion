@@ -132,6 +132,10 @@ export const UPLOAD_BASE_REQUIRED_REFUSAL =
 export const UPLOAD_BASE_UNREADABLE_REFUSAL =
   "Could not read the document this upload would replace, so nothing was uploaded.";
 
+const UPLOAD_AGAIN_REFUSAL = "Choose the file again and upload it.";
+
+const NO_REASON_TEXT = "Dispatch gave no reason.";
+
 function namesTheVersionThatStands(error: ApiError): boolean {
   const current = error.body.current;
   return typeof current === "object" && current !== null && "document" in current;
@@ -143,13 +147,16 @@ export function uploadErrorMessage(error: unknown): string {
     return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
   }
   if (error instanceof ApiError) {
-    if (error.code === "PRECONDITION_FAILED" && namesTheVersionThatStands(error)) {
-      return UPLOAD_BASE_REFUSAL;
+    const reason = error.message.trim();
+    if (error.code === "PRECONDITION_FAILED") {
+      return namesTheVersionThatStands(error)
+        ? UPLOAD_BASE_REFUSAL
+        : `${UPLOAD_AGAIN_REFUSAL} ${reason || NO_REASON_TEXT}`;
     }
     if (error.code === "PRECONDITION_REQUIRED") {
       return UPLOAD_BASE_REQUIRED_REFUSAL;
     }
-    return error.message;
+    return reason || UPLOAD_FAILED_TEXT;
   }
   return UPLOAD_FAILED_TEXT;
 }
@@ -362,14 +369,16 @@ export function DraftUploadStatus<Draft>({
         </p>
       ) : null}
       {showRefusal && upload.isError ? (
-        <QueryError
-          message={
-            stoppedNote(upload, STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made) ??
-            uploadErrorMessage(upload.error)
-          }
-          onRetry={offerRetry ? upload.retry : undefined}
-          retrying={upload.isPending}
-        />
+        <div className="wrap-anywhere">
+          <QueryError
+            message={
+              stoppedNote(upload, STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made) ??
+              uploadErrorMessage(upload.error)
+            }
+            onRetry={offerRetry ? upload.retry : undefined}
+            retrying={upload.isPending}
+          />
+        </div>
       ) : null}
       {upload.madeUnanswered === null ? null : (
         <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
@@ -414,6 +423,13 @@ interface UploadPress {
   summary: string | undefined;
 }
 
+interface StagedUpload {
+  readonly file: File | null;
+  readonly summary: string;
+}
+
+const NOTHING_STAGED: StagedUpload = { file: null, summary: "" };
+
 export function useArtifactUpload(
   owner: ArtifactOwner,
   {
@@ -430,8 +446,8 @@ export function useArtifactUpload(
 ): ArtifactUpload {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [summary, setSummary] = useState("");
+  const [{ file: pendingFile, summary }, setStaged] = useState(NOTHING_STAGED);
+  const setSummary = (value: string) => setStaged(({ file }) => ({ file, summary: value }));
   const [isDragging, setIsDragging] = useState(false);
   const chosenBase = useRef<Promise<UploadBase> | undefined>(undefined);
   const pressGuard = useSubmitGuard();
@@ -447,15 +463,16 @@ export function useArtifactUpload(
       if (endedWithoutVerdict(error)) void refreshOwnerArtifacts(queryClient, owner);
     },
     onMutate: pressOfWrite,
-    onSuccess: async (result, _input, press) => {
+    onSuccess: async (result, { file }, press) => {
       void refreshOwnerArtifacts(queryClient, owner);
       if (onReplaced !== undefined) {
         await onReplaced(press);
       } else if (result !== null) {
         void queryClient.invalidateQueries({ queryKey: ["artifact", result.artifact.id] });
       }
-      setPendingFile(null);
-      setSummary("");
+      setStaged((current) =>
+        current.file === null || current.file === file ? NOTHING_STAGED : current
+      );
     },
   });
   const held =
@@ -477,15 +494,14 @@ export function useArtifactUpload(
       void send(file, base);
     } else {
       chosenBase.current = base;
-      setPendingFile(file);
+      setStaged((current) => ({ file, summary: upload.isPending ? "" : current.summary }));
     }
   };
 
   return {
     cancel: () => {
       chosenBase.current = undefined;
-      setPendingFile(null);
-      setSummary("");
+      setStaged(NOTHING_STAGED);
       if (upload.isError && !endedWithoutVerdict(upload.error)) upload.reset();
     },
     confirm: () => {
@@ -662,7 +678,7 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
         )
       : undefined;
     return (
-      <p className={`w-full text-sm ${dangerText}`} role="alert">
+      <p className={`w-full wrap-anywhere text-sm ${dangerText}`} role="alert">
         {stopped ?? uploadErrorMessage(upload.error)}
       </p>
     );
