@@ -29,12 +29,14 @@ go_test(
     srcs = [
         "observe_test.go",
         "plan_test.go",
+        "review_test.go",
         "translate_test.go",
     ],
     embed = [":goingplan"],
     deps = [
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",
     ],
 )
