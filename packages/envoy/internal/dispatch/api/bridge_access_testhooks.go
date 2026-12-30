@@ -49,13 +49,9 @@ func PremortemCheckNodeOfForTest(v premortemCheck) model.GraphNode { return v.no
 
 var PremortemChecksForTest = premortemChecks
 
-func RefuseRetractionOfUncoveredCheckForTest(ctx context.Context, q core.Queryer, caller, checkIssue string) error {
-	return refuseRetractionOfUncoveredCheck(ctx, q, core.TiedTo(caller), checkIssue)
-}
+var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
 
-func RefuseUncoveredCheckForTest(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
-	return refuseUncoveredCheck(ctx, q, core.TiedTo(caller), checkIssue, check)
-}
+var RefuseUncoveredCheckForTest = refuseUncoveredCheck
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
 

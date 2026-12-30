@@ -40,6 +40,7 @@ go_test(
         "identity_cache_test.go",
         "lost_project_actor_test.go",
         "lost_project_handlers_test.go",
+        "lost_project_sockets_test.go",
         "lost_project_test.go",
         "main_test.go",
         "me_inbox_test.go",
