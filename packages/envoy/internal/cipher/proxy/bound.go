@@ -493,7 +493,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return errHandoffRefused
 		}
 	}
-	verifyHandoff := handoff{read: verifyWith(checkRecipient), fence: verifyWith(checkHandoff)}
+	verifyHandoff := handoff{read: verifyWith(checkHandoff), fence: verifyWith(checkRecipient)}
 	var account githubAccount
 	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
 	// the account binding, the route and the call log read it, and an operation row's check reads
