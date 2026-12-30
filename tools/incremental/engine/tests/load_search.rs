@@ -1375,10 +1375,13 @@ impl Search {
                 second.join(", ")
             )),
             (false, each_other) => Err(format!(
-                "SETTLED never{}: right after a run that ended well, a second run says {}, and a third {}",
+                "SETTLED never{}: right after a run that ended well, a second run says {}, and a third {}\nthe second run \
+                 said:\n{}\nthe third run said:\n{}",
                 if each_other { " (each reads what another makes)" } else { "" },
                 second.join(", "),
-                still.join(", ")
+                still.join(", "),
+                reasons(&again.errors),
+                reasons(&third.errors)
             )),
         }
     }
@@ -2554,9 +2557,37 @@ fn a_search_for_a_keep_that_a_run_from_nothing_gives_otherwise() {
         Err(_) => search(first, threads, steps, Instant::now() + Duration::from_secs(seconds), most, go_on),
     };
     println!("from seed {first}: {}; runs without an end: {}", counts.text(), NO_END.load(Ordering::Relaxed));
+    let (known, found): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, why)| known_reason(why).is_some());
+    for (seed, why) in &known {
+        println!("KNOWN at seed {seed}: {}", known_reason(why).unwrap_or_default());
+    }
     for (seed, why) in &found {
         println!("FOUND at seed {seed}, the sequence number {} from seed {first}:\n{why}\n", seed - first + 1);
     }
     assert!(counts.checks > 0, "nothing was compared: {}", counts.text());
     assert!(found.is_empty(), "{} sequences found a fault, the first at seed {}", found.len(), found[0].0);
+}
+
+/// What a run said on standard error, but for its profile, which is another one in each run.
+fn reasons(errors: &str) -> String {
+    let lines = errors.lines().map(str::trim_end).filter(|line| !line.is_empty() && !line.starts_with("{\"profile\""));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Why a sequence that the search found is right, where it is one of those known: its fault says exactly these units
+/// and these reasons. Anything else that such a sequence says is a fault again.
+fn known_reason(why: &str) -> Option<&'static str> {
+    // A replay names the seed first: `(as 3961-) seed 3961-: ...`.
+    let why = why.strip_prefix('(').and_then(|rest| rest.split_once(") ")).map_or(why, |(_, rest)| rest);
+    let changes_its_own = "load: nothing that rests on it is kept: the two loads differ: {\"own\":[\"base\",\"u3\"]}\n\
+        u3: {\"own\":[\"param\",\"u3\"]} changed after it had run, and nothing starts twice in one run for that: the next \
+        run starts it";
+    let settled = format!(
+        "SETTLED never: right after a run that ended well, a second run says u0 ran, u2 ran, and a third u0 ran, u2 ran\n\
+         the second run said:\n{changes_its_own}\nthe third run said:\n{changes_its_own}\nthe project at its start:\n"
+    );
+    ["3961", "3961-"].iter().any(|seed| why.starts_with(&format!("seed {seed}: {settled}"))).then_some(
+        "u3 changes its own parameter in each run, so the load is another one each time, and what rests on it starts; no \
+         wrong keep",
+    )
 }
