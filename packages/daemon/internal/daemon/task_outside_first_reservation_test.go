@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -324,9 +325,25 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 		case "GET /api/v1/issues":
 			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
 		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-				"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}]`, seq, custodyTestIssue, status)
+			query := r.URL.Query()
+			id, after := query.Get("ids"), query.Get("after")
+			cursor, err := strconv.Atoi(after)
+			if after != "" && err != nil {
+				t.Errorf("invalid history cursor in %s: %v", r.URL, err)
+				http.Error(w, "invalid history cursor", http.StatusBadRequest)
+				return
+			}
+			events := []json.RawMessage{}
+			for offset, eventStatus := range []string{"backlog", "todo"} {
+				revision := 2 + offset
+				if revision > seq || revision <= cursor || (id != "" && id != strconv.Itoa(revision)) {
+					continue
+				}
+				event := fmt.Sprintf(`{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
+					"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}`, revision, custodyTestIssue, eventStatus)
+				events = append(events, json.RawMessage(event))
+			}
+			writeOutsideTaskTestJSON(t, w, events)
 		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: int64(seq), Open: true, Status: status, Labeled: true})
 		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
@@ -367,8 +384,8 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	}
 	check(custodyTestIssue, 1)
 	resumed.Store(true)
-	if err := read(3); err == nil {
-		t.Fatal("the resume applied while the exact recorded outside take still holds custody before first reservation")
+	if err := read(3); err == nil || err.Error() != "resume of "+custodyTestIssue+" waits for its task custody to be released" {
+		t.Fatalf("resume while the exact outside take holds custody returned %v, want a custody refusal", err)
 	}
 	check(custodyTestIssue, 1)
 	released.Store(true)

@@ -1253,12 +1253,14 @@ in that interval, including returned kept places. An older kept place can delay 
 The log's `joinedAt` names the original join; `turnsWaited` counts from that join within one
 daemon boot, or from the kept place's return after a restart.
 
-A daemon restart forgets each waiting wake's place but a kept one. The launches it finds unfinished, a
-claim launching with no process, and the relaunches of processes the previous daemon found dead go
-back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
-oldest first, so among those a claim that waited before the restart goes ahead of work owed after
-it; the stale-plugin pass takes its places as it reaches the gate, and while the project is paused
-the unfinished launches wait for the resume instead. A relaunch that reaches its gate an interval
+A daemon restart forgets each waiting wake's place but a kept one.
+Boot takes up unfinished launches with no recorded process locator, queued claims still owed a
+replacement, and relaunches for recorded process deaths.
+When pacing is enabled, boot orders eligible relaunches within each queue by the time their held
+tasks were queued, oldest first. Claims with no queued time go last.
+The stale-plugin pass takes its places as it reaches the gate.
+While the project is paused, unfinished launches wait for resume.
+A relaunch that reaches its gate an interval
 or more after the pacing let out the place the boot took for it — its admission waits behind every
 other launch's — joins its queue afresh, at the back unless the pacing has drained, and the daemon
 logs `supervise: this launch reached the wake gate an interval or more after the pacing let out the
@@ -2984,8 +2986,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
-  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
