@@ -74,6 +74,12 @@ func WithMergeState(observer MergeStateObserver) GitHubOption {
 	return func(o *githubOptions) { o.mergeState = observer }
 }
 
+// WithRepositoryCache publishes a repository's moved branch or changed identity once more, on
+// listenerwire.GitHubRepositoryCacheSubject.
+func WithRepositoryCache(on bool) GitHubOption {
+	return func(o *githubOptions) { o.repositoryCache = on }
+}
+
 const githubMaxBody = 25 << 20
 
 const githubPublishAction = "github publish"
@@ -407,7 +413,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		cachePublished := false
-		if ordinary {
+		if ordinary && options.repositoryCache {
 			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
 				item.EventID = id.New()
 				if _, ok := publish(item, false); !ok {
