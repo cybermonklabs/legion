@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -48,6 +49,7 @@ type UnansweredRelay struct {
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
 	writes                    sync.Mutex
+	shift                     func(time.Time) time.Time
 }
 
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
@@ -317,6 +319,7 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
+			line, payload = r.shifted(line, payload)
 		}
 		if _, err := io.WriteString(client, line); err != nil {
 			return

@@ -1,6 +1,9 @@
 package delivery
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -339,6 +342,51 @@ func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 	}
 }
 
+// An event that only owes a read fences nothing off, so a repair read already under way can hold
+// an answer older than the event. That debt outlasts the read, and a debt made again keeps its
+// place in the line, or a busy pull request would never have its turn.
+func TestARepairOwedAgainDuringItsReadIsStillOwed(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	owe := func(delivery string, number int) {
+		if _, err := in.route(ctx, nil, &contracts.Envelope{EventID: delivery, Source: "github", SourceEventID: delivery,
+			Topic: fmt.Sprintf("%sacme.widgets.pr.%d", contracts.GithubTopicPrefix, number), GithubEvent: "pull_request",
+			GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
+				Action: "synchronize", Delivery: delivery, Repository: "acme/widgets", Number: strconv.Itoa(number)}}); err != nil {
+			t.Errorf("route %s: %v", delivery, err)
+		}
+	}
+	requireOwed := func(when string, want ...int) {
+		t.Helper()
+		var owed []int
+		if err := r.pool.QueryRow(ctx, `select coalesce(array_agg(number order by owed_at), '{}') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(owed, want) {
+			t.Fatalf("%s the reads owed, longest first, are of %v, want %v", when, owed, want)
+		}
+	}
+	owe("delivery-7", 7)
+	owe("delivery-8", 8)
+	owe("delivery-7-again", 7)
+	requireOwed("after a second event of #7", 7, 8)
+
+	fake.mu.Lock()
+	fake.direct[7], fake.direct[8] = windowTestPull(7, "main"), windowTestPull(8, "main")
+	fake.beforeDirect = sync.OnceFunc(func() { owe("delivery-7-during", 7) })
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass with an event of #7 during its read: %v", err)
+	}
+	requireOwed("after a read of #7 and #8 with an event of #7 during it", 7)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after: %v", err)
+	}
+	requireOwed("after a read of #7 with no event during it")
+}
+
 func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {
 	t.Helper()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
@@ -420,6 +468,61 @@ func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
 	defer g.mu.Unlock()
 	if g.fileReads[9] != 1 {
 		t.Errorf("the pass whose read the base move made complete read #9's files %d times, want once", g.fileReads[9])
+	}
+}
+
+// A repair pass whose queue read finds the base moved, before the push event that moved it, drops
+// the file lists of the base's pull requests only where GitHub answers that the new base does not
+// contain the old one. An ordinary merge leaves every list good, and dropping them all left the
+// code owners of a busy repository unread for an hour. A comparison GitHub fails decides nothing:
+// the pass fails, the stored base stays, and the next pass asks again.
+//
+// Fails where every move the window has no event of counts as a force push: the merge drops both
+// lists.
+func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, comparison string
+		lost             bool
+		reads            []int
+		records          int
+		base             string
+		fails            bool
+	}{
+		{name: "an ordinary merge", comparison: "behind", reads: []int{1, 1}, base: "base-2"},
+		{name: "a force push", comparison: "diverged", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a base reset to an older commit", comparison: "ahead", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a base with an unrelated history", comparison: "unrelated", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true, reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a new base GitHub does not compare yet", comparison: "gone", reads: []int{1, 1}, base: "base", fails: true},
+		{name: "a comparison GitHub fails", comparison: "refused", reads: []int{1, 1}, base: "base", fails: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			g.mu.Lock()
+			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
+			g.mu.Unlock()
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); (err != nil) != row.fails {
+				t.Fatalf("the pass that finds the base moved: %v, want a failure %t", err, row.fails)
+			}
+			var base string
+			var records int
+			if err := r.pool.QueryRow(ctx, `select base_sha, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
+				t.Fatal(err)
+			}
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || base != row.base {
+				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded and the stored base is %q; want %v, %d and %q",
+					got, records, base, row.reads, row.records, row.base)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if len(g.comparisons) == 0 || g.comparisons[0] != "base-2...base" {
+				t.Errorf("GitHub was asked to compare %q, want base-2...base", g.comparisons)
+			}
+		})
 	}
 }
 
