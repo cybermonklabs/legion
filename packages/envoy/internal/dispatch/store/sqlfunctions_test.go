@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -42,8 +43,14 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
+	var parser errgroup.Group
+	parser.Go(eventidtest.CompileParser)
 	db := openMigratedTestStore(t, latestVersion)
-	for _, difference := range functionListDifferences(t, db.Pool, migrationFunctions(t, "")) {
+	list := migrationFunctions(t, "")
+	if err := parser.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, difference := range functionListDifferences(t, db.Pool, list) {
 		t.Error(difference)
 	}
 }
@@ -104,11 +111,12 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 		t.Fatal(err)
 	}
 	classes := make([]Class, len(functions))
+	var nested sync.Map
 	var reading errgroup.Group
 	reading.SetLimit(runtime.GOMAXPROCS(0))
 	for i, function := range functions {
 		reading.Go(func() error {
-			class, err := definitionClass(function.Definition, list)
+			class, err := definitionClass(function.Definition, list, &nested)
 			if err != nil {
 				return fmt.Errorf("read %s: %w", function.Name, err)
 			}
@@ -140,7 +148,12 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 	return differences
 }
 
-func definitionClass(definition string, list map[string]Class) (Class, error) {
+type nestedClass struct {
+	class Class
+	err   error
+}
+
+func definitionClass(definition string, list map[string]Class, nested *sync.Map) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
 		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
@@ -166,8 +179,43 @@ func definitionClass(definition string, list map[string]Class) (Class, error) {
 			class = Write
 			return nil
 		},
+		NestedSQL: func(sql string, walk func() error) error {
+			read, held := nested.Load(sql)
+			if !held {
+				outer := class
+				class = Read
+				err := walk()
+				read, class = nestedClass{class, err}, outer
+				nested.Store(sql, read)
+			}
+			text := read.(nestedClass)
+			class = max(class, text.class)
+			return text.err
+		},
 	})
 	return class, err
+}
+
+func TestFunctionsThatHoldOneTextHaveItsClass(t *testing.T) {
+	t.Parallel()
+	var nested sync.Map
+	for _, row := range []struct {
+		body string
+		want Class
+	}{
+		{"delete from things;", Write},
+		{"execute 'delete from things';", Write},
+		{"perform pg_advisory_xact_lock(1);", Lock},
+		{"new.seen := exists (select from things for update);", Lock},
+		{"new.seen := exists (select from things);", Read},
+	} {
+		for _, name := range []string{"first", "second"} {
+			definition := "create function " + name + "() returns trigger language plpgsql as $f$ begin " + row.body + " return new; end $f$"
+			if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
+				t.Errorf("the %s function of %q: %v, %v, want %v", name, row.body, class, err, row.want)
+			}
+		}
+	}
 }
 
 func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {

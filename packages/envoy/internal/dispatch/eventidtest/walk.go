@@ -18,11 +18,21 @@ type DynamicEvent struct {
 	Location    int
 }
 
-// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from either callback
-// stops the traversal and is returned unchanged by Walk.
+// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from any callback
+// stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set, stands around
+// the walk of each SQL text that a routine or a statement holds, and returns that walk's error
+// unchanged. The walk visits the same nodes for the same text wherever the text stands, so a
+// visitor that keeps what it read from a text needs no second walk of it.
 type Visitor struct {
 	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
 	DynamicSQL func(event DynamicEvent) error
+	NestedSQL  func(sql string, walk func() error) error
+}
+
+// CompileParser compiles PostgreSQL's parser, which the first Walk of a process otherwise waits for.
+func CompileParser() error {
+	_, err := parseSQLJSON("select 1")
+	return err
 }
 
 // Walk parses sql with PostgreSQL's parser and visits each statement's tree, with the routine
