@@ -129,6 +129,54 @@ func TestAStoppedChildsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.
 	}
 }
 
+// TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration is the root's case of the test
+// above, on the daemon's task path (newBacklogStopRig): a person's backlog stops the running root, the
+// person sets it back to todo and then retitles it. A listing that reads the root at todo past the
+// retitle, while the stop holds, then the owed admission pass that applies what the listing retained,
+// must leave the todo to its own event (listingHoldsStoppedTodo): had they taken the retitle's
+// revision, the todo's event would be outdated, and the root would stand done at its old generation
+// with no stop once the issue worker's custody write cleared it. The control takes the notifications
+// with no listing before them.
+func TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reads int
+	}{
+		{name: "control: the notifications with no listing before them"},
+		{name: "the listing reads the root at todo past the retitle first", reads: 1},
+		{name: "two listings read the root at todo past the retitle first", reads: 2},
+	} {
+		reads := tc.reads
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			for pass := range reads {
+				rig.pass(t)
+				if _, err := rig.w.applyOwedAdmissionPass(t.Context(), "root-todo-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("the admission pass after listing %d of %s: %v", pass+1, backlogStopRoot, err)
+				}
+				rig.settle(t)
+			}
+			rig.receive(t, todo)
+			rig.receive(t, retitle)
+			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after its person's todo and a retitle, with %d listings before their notifications, stands at %s/%s, sequence %d, "+
+					"generation %d, stopped by %q; want it resumed once by its own todo, at generation %d with no stop",
+					backlogStopRoot, reads, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
 // lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
 // by id (IssueEvent finds nothing).
 type lostTodoReadDispatch struct{ *eventLogDispatch }
