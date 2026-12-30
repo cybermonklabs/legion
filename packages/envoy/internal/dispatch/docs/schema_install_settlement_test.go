@@ -165,6 +165,66 @@ func TestASecondInstallDuringASettlementsVersionRenderWithAPageOpenStoresTheStam
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestASettlementThatStoresItsStampAloneNeverWaitsForTheCloseOfItsRemovedDocument(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	ctx := context.Background()
+	service, id := newResidentReadService(t, calloutsDocument)
+	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+	typeUnstampedBlock(t, peer, typedOnAPage)
+	waitForLandedAppends(t, service, id)
+	var first atomic.Bool
+	var checksAfterFirst atomic.Int32
+	service.beforeSettleVersionRender = func(string, *pmdoc.Node, bool) {
+		if first.CompareAndSwap(false, true) {
+			installRespellingSchema(t)
+		}
+	}
+	closed := make(chan error, 1)
+	service.OnWriteSchemaCheckForTest(func() {
+		if !first.Load() || checksAfterFirst.Add(1) != 2 {
+			return
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+			t.Errorf("install the first schema again: %v", err)
+		}
+		if _, err := service.store.Pool.Exec(ctx, documentDeletion, id); err != nil {
+			t.Fatalf("remove the document as its settlement renders its version: %v", err)
+		}
+		go func() { closed <- service.CloseDeletedRoom(ctx, id) }()
+		wrote := testwait.Until(t, "the removed document's close to wait for the owner lock its settlement holds", func() (int, bool) {
+			var holders, wrote int
+			if err := service.store.Pool.QueryRow(ctx, `
+				select count(distinct held.pid), count(distinct held.pid) filter (where held.backend_xid is not null)
+				from pg_stat_activity waiting
+				cross join lateral unnest(pg_blocking_pids(waiting.pid)) as blocking(pid)
+				join pg_stat_activity held on held.pid = blocking.pid
+				where waiting.datname = current_database()
+			`).Scan(&holders, &wrote); err != nil {
+				t.Fatalf("read who holds the owner lock: %v", err)
+			}
+			return wrote, holders == 1
+		})
+		if wrote != 0 {
+			t.Error("the settlement had written to the database before its version was judged, so dropping its queue does not undo its version")
+		}
+	})
+	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+	settleCurrentGeneration(t, service, id)
+	if checksAfterFirst.Load() < 2 {
+		t.Fatal("no second install landed while the settlement rendered its version whole again")
+	}
+	if err := testwait.Receive(t, "the removed document's room to close", closed); err != nil {
+		t.Fatalf("close the room of the document removed during its settlement: %v", err)
+	}
+	if service.srv.GetDoc(id) != nil {
+		t.Error("the removed document's room is still resident after its close")
+	}
+	if repairs := storedBlockIDRepairs(t, service, id); repairs != 0 {
+		t.Errorf("after the overtaken settlement the stored document owes %d block ids, want the stamped ids stored", repairs)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallBeforeASettlementsStampStoresNothingAndItsNextPassSettles(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)

@@ -402,28 +402,12 @@ func (st *settlement) commitStampAlone(ctx context.Context) settleOutcome {
 	if len(st.slots) == 0 {
 		return st.overtaken()
 	}
-	s, room := st.service, st.room
 	st.ledger.Discard()
-	if err := st.tx.Rollback(ctx); err != nil {
-		return st.abandon(fmt.Errorf("give up the transaction of a settlement an install overtook: %w", err))
-	}
-	ledger := &Ledger{service: s, ownTx: true, schema: st.ledger.schema, pinned: true}
-	defer ledger.Discard()
-	ctx = withLedger(ctx, ledger)
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
-	if err != nil {
-		return st.abandon(fmt.Errorf("begin the transaction of a settlement's document identity update: %w", err))
-	}
-	defer tx.Rollback(ctx)
-	if err := s.hooks.nameSettlement(ctx, tx); err != nil {
-		return st.abandon(fmt.Errorf("name the transaction of a settlement's document identity update: %w", err))
-	}
-	ledger.openQueue(tx)
-	st.ledger, st.tx = ledger, tx
-	if _, _, err := lockArtifactOwner(ctx, tx, room); err != nil {
-		return st.abandon(err)
-	}
-	if err := lockSettlementFence(ctx, tx, room); err != nil {
+	st.ledger = &Ledger{service: st.service, ownTx: true, schema: st.ledger.schema, pinned: true}
+	defer st.ledger.Discard()
+	st.ledger.openQueue(st.tx)
+	ctx = withLedger(ctx, st.ledger)
+	if err := lockSettlementFence(ctx, st.tx, st.room); err != nil {
 		return st.abandon(err)
 	}
 	_, outcome := st.commitStamp(ctx, st.overtaken())
