@@ -200,6 +200,11 @@ func runCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := os.MkdirAll(options.out, 0o755); err != nil {
 		return err
 	}
+	logs, err := logTo(options.out)
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
 	held, err := readRecords(options.out)
 	if err != nil {
 		return err

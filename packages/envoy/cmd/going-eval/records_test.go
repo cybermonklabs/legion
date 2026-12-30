@@ -1,6 +1,8 @@
 package main
 
 import (
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,5 +69,30 @@ func TestEachSessionOfARunIsKept(t *testing.T) {
 	sessions, err := readSessions(out)
 	if err != nil || len(sessions) != 2 || sessions[1].HighestMinute != 480_000 {
 		t.Fatalf("readSessions = %+v, %v; want both sessions in order", sessions, err)
+	}
+}
+
+func TestTheLogsOfTheServerCodeTheRunnerCallsGoToItsLogFile(t *testing.T) {
+	out, before := t.TempDir(), slog.Default()
+	logs, err := logTo(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.Info("dispatch: committed a searchable write", "kind", "issue")
+	log.Print("dispatch: a line of the log package")
+	if err := logs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if slog.Default() != before || log.Writer() != os.Stderr || log.Flags() != log.LstdFlags {
+		t.Error("the logs still go to the closed log file")
+	}
+	data, err := os.ReadFile(filepath.Join(out, "runner.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"committed a searchable write", "a line of the log package"} {
+		if !strings.Contains(string(data), line) {
+			t.Errorf("runner.log lacks %q: %s", line, data)
+		}
 	}
 }

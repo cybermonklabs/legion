@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -143,4 +146,28 @@ func readSessions(out string) ([]session, error) {
 		sessions = append(sessions, s)
 	}
 	return sessions, nil
+}
+
+type logFile struct {
+	file   *os.File
+	before *slog.Logger
+	output io.Writer
+	flags  int
+}
+
+func logTo(dir string) (io.Closer, error) {
+	file, err := os.OpenFile(filepath.Join(dir, "runner.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	logs := &logFile{file: file, before: slog.Default(), output: log.Writer(), flags: log.Flags()}
+	slog.SetDefault(slog.New(slog.NewTextHandler(file, nil)))
+	return logs, nil
+}
+
+func (l *logFile) Close() error {
+	slog.SetDefault(l.before)
+	log.SetOutput(l.output)
+	log.SetFlags(l.flags)
+	return l.file.Close()
 }
