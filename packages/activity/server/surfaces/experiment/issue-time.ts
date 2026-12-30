@@ -19,7 +19,7 @@ export const experimentIssueTimeSurface = "experiment-issue-time";
  */
 export const experimentIssueTimeMigrations: readonly Migration[] = [
   {
-    id: "experiment.019",
+    id: "experiment.021",
     sql: `
       CREATE TABLE experiment_issue_time_sessions (
         host TEXT NOT NULL, session_id TEXT NOT NULL,
