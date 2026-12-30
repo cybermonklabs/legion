@@ -295,17 +295,24 @@ pub fn start(
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
+    let stop = match way {
+        Way::Notify => Some(filter::RET_USER_NOTIF),
+        Way::Trace => Some(filter::RET_TRACE),
+        Way::Either | Way::None => None,
+    };
+    let filter = || stop.map(|stop| filter::build(stop, &settings.blind));
     let watching = if way == Way::Notify {
-        let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
-        let keeper = child::Keeper::new(filter())?;
-        let _ = world.guard.set(guard::Guard::new(filter()));
-        Some(notify::watch(keeper, &world, settings.threads))
+        let _ = filter().map(|filter| world.guard.set(guard::Guard::new(filter)));
+        Some(notify::Watching::new(settings.threads)?)
     } else {
         None
     };
-    let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
     let keeper = watching.as_ref().map(|watching| &watching.keeper);
-    let mut process = child::start(command, dir, env, keeper, filter, piped, settings.errors_into_output)?;
+    let mut process = child::start(command, dir, env, keeper, filter(), piped, settings.errors_into_output)?;
+    // Until it is let go, it makes no call that stops.
+    if let Some((watching, listener)) = watching.as_ref().zip(process.listener.take()) {
+        watching.serve(listener, &world);
+    }
     world.begins(process.pid);
     let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);

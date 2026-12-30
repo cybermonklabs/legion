@@ -7,9 +7,9 @@ use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
 use std::io::Error;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -63,18 +63,21 @@ pub fn works() -> bool {
     asked == 0
         && usize::from(sizes[0]) == size_of::<Notif>()
         && usize::from(sizes[1]) == size_of::<Answer>()
-        && child::has_flags()
+        && child::can_listen()
 }
 
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
     pub keeper: Keeper,
-    shared: Arc<Shared>,
+    /// None in it where the work did not start.
+    shared: Arc<OnceLock<Option<Shared>>>,
     threads: Vec<(i32, JoinHandle<()>)>,
 }
 
 struct Shared {
     listener: i32,
+    /// That one, which the others here know by its number.
+    _listener: OwnedFd,
     hand_over: HandOver,
     world: Arc<World>,
     is_hasty: bool,
@@ -129,31 +132,6 @@ impl HandOver {
     fn answers(&self) {
         self.served.fetch_sub(1, Relaxed);
     }
-}
-
-/// Serves the stops of a filter.
-pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
-    let listener = keeper.listener.as_raw_fd();
-    guard::can_wake();
-    let done = AtomicBool::new(false);
-    let shared = Arc::new(Shared {
-        listener,
-        hand_over: HandOver::new(listener),
-        world: world.clone(),
-        is_hasty: is_hasty(),
-        done,
-    });
-    let one = |_| {
-        let shared = shared.clone();
-        let (say, said) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let _ = say.send(unsafe { gettid() });
-            shared.serve();
-        });
-        (said.recv().unwrap_or(0), thread)
-    };
-    let threads = (0..threads.max(1)).map(one).collect();
-    Watching { keeper, shared, threads }
 }
 
 /// Whether no thread has the filter any more, or none has it within this time. It answers at once when the last one lets go.
@@ -245,24 +223,61 @@ fn is_hasty() -> bool {
 }
 
 impl Watching {
+    /// Makes the threads, before the work is there. Where the work is to have what this process has open, it has a copy of all from
+    /// its start on, and until its program begins nobody can start a program that another thread was just writing. So nothing that
+    /// takes time may come in between.
+    ///
+    /// Where the system gives no more threads, those that are there already end with what this began.
+    pub fn new(threads: usize) -> std::io::Result<Self> {
+        guard::can_wake();
+        let mut watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Vec::new() };
+        for _ in 0..threads.max(1) {
+            let shared = watching.shared.clone();
+            let (say, said) = std::sync::mpsc::channel();
+            let thread = std::thread::Builder::new().spawn(move || {
+                let _ = say.send(unsafe { gettid() });
+                if let Some(shared) = shared.wait() {
+                    shared.serve();
+                }
+            })?;
+            watching.threads.push((said.recv().unwrap_or(0), thread));
+        }
+        Ok(watching)
+    }
+
+    /// Serves the stops that come to this listener, from now on.
+    pub fn serve(&self, owned: OwnedFd, world: &Arc<World>) {
+        let listener = owned.as_raw_fd();
+        let _ = self.shared.set(Some(Shared {
+            listener,
+            _listener: owned,
+            hand_over: HandOver::new(listener),
+            world: world.clone(),
+            is_hasty: is_hasty(),
+            done: AtomicBool::new(false),
+        }));
+    }
+
     /// Waits for the first process. Gives how it ended, and whether another one lives on.
     pub fn wait(&mut self, pid: i32) -> (i32, bool) {
         let ended = child::wait(pid);
-        // Nothing is started from the keeper any more. Without it only processes of the work hold the filter: on Linux 6.6
-        // also one that has ended and that nobody buried, on 6.18 not. Those that were given to this process are buried
-        // before each look, also where the filter is let go at once: else they stay here.
+        // Nothing is started from the keeper any more.
         self.keeper.end();
+        let Some(Some(shared)) = self.shared.get() else { return (ended, false) };
+        // Only processes of the work hold the filter: on Linux 6.6 also one that has ended and that nobody buried, on 6.18 not.
+        // Those that were given to this process are buried before each look, also where the filter is let go at once: else they
+        // stay here.
         let by = Instant::now() + LINGER;
         let mut pause = Duration::from_micros(50);
         // The kernel lets go of the filter a moment after a thread has ended.
         loop {
             mem::bury();
-            if is_over(self.shared.listener, pause) || Instant::now() > by {
+            if is_over(shared.listener, pause) || Instant::now() > by {
                 break;
             }
             pause = (pause * 2).min(Duration::from_millis(5));
         }
-        let lives_on = !is_over(self.shared.listener, Duration::from_millis(100));
+        let lives_on = !is_over(shared.listener, Duration::from_millis(100));
         (ended, lives_on)
     }
 }
@@ -271,7 +286,9 @@ impl Watching {
 impl Drop for Watching {
     fn drop(&mut self) {
         self.keeper.end();
-        self.shared.done.store(true, SeqCst);
+        if let Some(shared) = self.shared.get_or_init(|| None) {
+            shared.done.store(true, SeqCst);
+        }
         while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
             for (tid, thread) in &self.threads {
                 if !thread.is_finished() {
