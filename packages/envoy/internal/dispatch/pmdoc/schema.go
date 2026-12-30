@@ -492,7 +492,7 @@ func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
 }
 
 func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+	return active.Load().writesDefault(typ.Name, attr)
 }
 
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {

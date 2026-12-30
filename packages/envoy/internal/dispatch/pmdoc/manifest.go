@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -112,6 +113,10 @@ type compiledManifest struct {
 	source []byte
 	serial uint64
 	digest string
+	// defaultsMoved is the serial of the last manifest installed, up to this one, that no longer writes
+	// a default the manifest before it wrote, by its value or at all; 0 when there is none
+	// (KeptDefaultsSince).
+	defaultsMoved uint64
 }
 
 // active holds the installed manifest, the one this process reads and writes by: the embedded
@@ -137,6 +142,38 @@ func init() {
 
 func (m *compiledManifest) install() {
 	active.Store(m)
+}
+
+// succeed installs m, compiled from a schema other than the served one, in the served one's place.
+func (m *compiledManifest) succeed() {
+	served := active.Load()
+	m.defaultsMoved = served.defaultsMoved
+	if !m.keepsDefaultsOf(served) {
+		m.defaultsMoved = m.serial
+	}
+	m.install()
+}
+
+// writesDefault reports whether m's writer gives a block of type block that holds no value for attr
+// the attribute's default.
+func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
+	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
+}
+
+func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
+	for name, typ := range earlier.types {
+		kept := m.types[name].Attributes
+		for _, attr := range typ.Attributes {
+			if !earlier.writesDefault(name, attr) {
+				continue
+			}
+			now := BlockAttribute{Name: attr.Name, BlockAttributeSchema: kept.Get(attr.Name)}
+			if !m.writesDefault(name, now) || !reflect.DeepEqual(now.Default, attr.Default) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Install makes value, read from the node store, the installed manifest. The store holds the
@@ -171,7 +208,7 @@ func Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
 	}
-	compiled.install()
+	compiled.succeed()
 	return nil
 }
 

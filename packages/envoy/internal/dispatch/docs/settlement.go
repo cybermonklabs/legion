@@ -499,8 +499,6 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 
-	st.versioned = st.reconciled
-	versionRead := st.reconciledAt
 	if len(st.slots) > 0 {
 		update, err := mergeUpdates(st.updates)
 		if err != nil {
@@ -509,28 +507,41 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		if err := s.srv.BroadcastUpdate(ctx, room, update); err != nil {
 			return settleDone, st.abandon(fmt.Errorf("broadcast document closure update: %w", err))
 		}
-		if versionRead, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
-			return settleDone, st.abandon(err)
-		}
-		if err := ledger.flushThrough(ctx, tx, room, versionRead.point); err != nil {
-			return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's version read: %w", err))
-		}
-		st.versioned = versionRead.tree
 	}
-	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
-	if err != nil {
+	if err := st.readVersion(ctx); err != nil {
 		return settleDone, st.abandon(err)
+	}
+	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) readVersion(ctx context.Context) error {
+	s, room, tx := st.service, st.room, st.tx
+	st.versioned = st.reconciled
+	read := st.reconciledAt
+	if len(st.slots) > 0 {
+		var err error
+		if read, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
+			return err
+		}
+		if err := st.ledger.flushThrough(ctx, tx, room, read.point); err != nil {
+			return fmt.Errorf("store the room's updates through the settlement's version read: %w", err)
+		}
+		st.versioned = read.tree
+	}
+	credit, err := s.settlementCredit(ctx, tx, st.state, room, read)
+	if err != nil {
+		return err
 	}
 	st.credit = credit
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
-		return settleDone, st.abandon(err)
+		return err
 	}
 	st.snapshotCursor = stored.head
 	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {
 		s.afterSettleVersionRead(room)
 	}
-	return settleOn, settleOutcome{}
+	return nil
 }
 
 func (st *settlement) appendEvents(ctx context.Context, events ...settlementEvent) error {

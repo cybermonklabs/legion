@@ -355,7 +355,6 @@ func TestAnInstallAfterTheItemCountKeepsADocumentWithinItsItemLimit(t *testing.T
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-
 func TestAnInstallDuringTheItemCountHasTheItemsCountedAgain(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	const limit = 4

@@ -9,11 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// ErrSchemaChangedDuringWrite answers a request's write that two block schema installs overtook:
-// one after the schema its step's inputs were made under, and one during the step's second run
-// under the installed schema. Nothing of the write is kept, and the same write sent again runs
-// under the schema served then.
-var ErrSchemaChangedDuringWrite = fmt.Errorf("%w: the block schema changed twice during this write, which stored nothing; send the same request again", ErrServiceUnavailable)
+// ErrSchemaChangedDuringWrite answers a request's write that block schema installs overtook in a way
+// the write cannot follow: two of them, one after the schema its step's inputs were made under and
+// one during the step's second run under the installed schema, or one that moved or withdrew a
+// default that a version's tree already holds (pmdoc.KeptDefaultsSince). Nothing of the write is
+// kept, and the same write sent again runs under the schema served then.
+var ErrSchemaChangedDuringWrite = fmt.Errorf("%w: the block schema changed during this write, which stored nothing; send the same request again", ErrServiceUnavailable)
 
 // ErrSchemaChangedDuringRead answers a read that two block schema installs overtook, one during
 // the read and one during its second run: nothing of it is kept, and the same read sent again
@@ -42,8 +43,8 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 // UnderWriteSchema runs step, a schema-dependent step of the write joined on ctx. The step returns
 // everything it decides and changes nothing shared before the check that follows it. Where the
 // served schema is no longer the one the write took, the whole step runs once more under the
-// served schema and its second result replaces the first; an install during that second run
-// answers ErrSchemaChangedDuringWrite. A run under the served schema that ends in an ordinary
+// served schema and its second result replaces the first; an install during that second run, or a
+// second run that answers so itself, ends the write with ErrSchemaChangedDuringWrite. A run under the served schema that ends in an ordinary
 // refusal keeps the loss checks and staged removals it decided, which a write holds once it decides
 // them, and drops its renamed asks and their carried authors. Outside a joined write, or inside
 // another step, it runs step once.
@@ -70,7 +71,7 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 			return made, err
 		}
 		ledger.beforeSchemaCheck()
-		if pmdoc.ServedSchema() != served {
+		if errors.Is(err, ErrSchemaChangedDuringWrite) || pmdoc.ServedSchema() != served {
 			ledger.staged = stagedWrites{}
 			var zero T
 			return zero, ErrSchemaChangedDuringWrite

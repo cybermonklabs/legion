@@ -43,6 +43,15 @@ func (s Schema) Digest() string {
 	return s.manifest.digest
 }
 
+// KeptDefaultsSince reports whether each install since the one that served s kept every attribute
+// default that the schema before it wrote. A read tree holds the defaults of the schema it was read
+// under as values of its own, and the renderer adds the served schema's to a block that holds none:
+// so a tree read under s, or under a schema served since, renders as a tree read now does only where
+// this is true. It follows each install and does not compare s with the served schema alone: a
+// default that one install added and the next moved is in neither, and a tree read between them
+// holds it.
+func KeptDefaultsSince(s Schema) bool { return active.Load().defaultsMoved <= s.Serial() }
+
 // ErrSchemaChangedTwice answers work that two block schema installs overtook: one during its run
 // and one during its second run.
 var ErrSchemaChangedTwice = errors.New("the block schema changed twice during the work")

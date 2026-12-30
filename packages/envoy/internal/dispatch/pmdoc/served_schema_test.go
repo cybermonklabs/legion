@@ -77,6 +77,58 @@ func TestASchemasDigestNamesItsContent(t *testing.T) {
 	}
 }
 
+func servedValueWithCalloutKindDefault(t *testing.T, value any) BlockSchema {
+	t.Helper()
+	var schema BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &schema); err != nil {
+		t.Fatalf("decode the served manifest: %v", err)
+	}
+	changeManifestAttribute(t, &schema, "callout", "kind", func(attr *BlockAttributeSchema) {
+		attr.Default = value
+	})
+	return schema
+}
+
+// A schema's defaults are kept through an install that adds one, and not through one that moves or
+// withdraws one, a default that an install between the two added included.
+//
+//nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
+func TestKeptDefaultsSinceFollowsEachInstall(t *testing.T) {
+	if err := installStoreManifest(t, servedValueWithCalloutKindDefault(t, nil)); err != nil {
+		t.Fatal(err)
+	}
+	served := map[string]Schema{"no default": ServedSchema()}
+	for _, step := range []struct {
+		name  string
+		value func() BlockSchema
+		kept  map[string]bool
+	}{
+		{"note", func() BlockSchema { return servedValueWithCalloutKindDefault(t, "note") },
+			map[string]bool{"no default": true}},
+		{"warning", func() BlockSchema { return servedValueWithCalloutKindDefault(t, "warning") },
+			map[string]bool{"no default": false, "note": false}},
+		{"not creatable", func() BlockSchema { return servedValueWithCalloutKindCreatableSince(t, BuiltSchemaVersion()+1) },
+			map[string]bool{"note": false, "warning": false}},
+		{"creatable again", func() BlockSchema { return servedValueWithCalloutKindCreatableSince(t, 1) },
+			map[string]bool{"warning": false, "not creatable": true}},
+		{"no default again", func() BlockSchema { return servedValueWithCalloutKindDefault(t, nil) },
+			map[string]bool{"not creatable": false, "creatable again": false}},
+	} {
+		if err := Install(step.value()); err != nil {
+			t.Fatalf("install %q: %v", step.name, err)
+		}
+		served[step.name] = ServedSchema()
+		if !KeptDefaultsSince(ServedSchema()) {
+			t.Errorf("after the install of %q the served schema's own defaults are not kept", step.name)
+		}
+		for earlier, want := range step.kept {
+			if got := KeptDefaultsSince(served[earlier]); got != want {
+				t.Errorf("after the install of %q the defaults since %q are kept: %t, want %t", step.name, earlier, got, want)
+			}
+		}
+	}
+}
+
 // UnderOneSchema runs work once more where an install landed during it, answers what the second
 // run made with the schema it ran under, and answers ErrSchemaChangedTwice where a second install
 // landed during that run.
