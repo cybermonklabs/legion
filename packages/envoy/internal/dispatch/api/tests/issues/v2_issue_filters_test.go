@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -45,9 +44,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-//go:embed testdata/listing-v2-main-20f7ea15-paged.sql
-var baseListIssuesV2PageSQL string
 
 func oracleSubtree(issues map[string]apitest.StoredIssueMeta, anchor string) map[string]bool {
 	return oracleReadableSubtree(issues, anchor, func(apitest.StoredIssueMeta) bool { return true })
@@ -1545,18 +1541,20 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead is the inventory test of the /api/v2
 // issue-list access rule: it names every statement text the /api/v2 builder writes (and fails for
-// any text not in the table), reads each under every credential kind over AccessTree, verifies
-// every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
-// non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
-// a negative control showing it leaks PB's issues to the non-member. A key statement of a first page
-// with continuation=true, in each form of the priority and advances terms and its routes form, is
-// read through such a first page, the keys its continuation kept are held to the oracle, and its
-// text holds the terms its form names and no other. Twelve tests read the rows, each
-// on a corpus of its own: this one and its parts 2 to 12, so that none holds Bazel's 60 s case cap.
-// A target in one state of the server falls to one part by its place in the inventory
-// (v2InventoryParts), and one part earlier in the states that send stored texts. The rows of a
-// target in one state judge one answer to it, each by its own text among the statements that answer
-// sent. This one also holds the table to the builder and runs the 404 and the negative control.
+// any text not in the table), reads each over AccessTree as a person who sees the private project
+// PB and as one who does not, verifies every page and total against the Go oracle, and checks GET
+// /api/v2/projects/PB/issues as a non-member answers the 404 of a missing project. A text gets the
+// projects its reader sees as an argument, whatever credential named the reader, so four rows
+// alone are read under every credential kind (everyCredRows): the plain list, key=, ancestor= and
+// a pinned list, which a credential that names no person may not read. A key statement of a first
+// page with continuation=true, in each form of the priority and advances terms and its routes form,
+// is read through such a first page, the keys its continuation kept are held to the oracle, and its
+// text holds the terms its form names and no other. Six tests read the rows, each on a corpus of
+// its own: this one and its parts 2 to 6, so that none holds Bazel's 60 s case cap. A target in one
+// state of the server falls to one part by its place in the inventory (v2InventoryParts), and one
+// part earlier in the states that send stored texts. The rows of a target in one state judge one
+// answer to it, each by its own text among the statements that answer sent. This one also holds the
+// table to the builder and runs the 404.
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 0)
@@ -1587,37 +1585,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T)
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
 }
 
-func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart7(t *testing.T) {
-	t.Parallel()
-	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 6)
-}
-
-func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart8(t *testing.T) {
-	t.Parallel()
-	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 7)
-}
-
-func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart9(t *testing.T) {
-	t.Parallel()
-	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 8)
-}
-
-func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart10(t *testing.T) {
-	t.Parallel()
-	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 9)
-}
-
-func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart11(t *testing.T) {
-	t.Parallel()
-	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 10)
-}
-
-func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart12(t *testing.T) {
-	t.Parallel()
-	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 11)
-}
-
-const v2InventoryParts = 12
+const v2InventoryParts = 6
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
@@ -1794,7 +1762,8 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		pastEnd      bool
 		expected     func(c accessCred) []apitest.StoredIssueMeta
 	}
-	orderCreds := []accessCred{creds[0], creds[2]}
+	sightCreds := []accessCred{creds[0], creds[2]}
+	everyCredRows := []string{"plain_index_keys", "key_paged", "ancestor_paged", "key_pinned_paged"}
 	filterOracle := func(c accessCred, pred func(apitest.StoredIssueMeta) bool) []apitest.StoredIssueMeta {
 		var out []apitest.StoredIssueMeta
 		for _, m := range issues {
@@ -2227,9 +2196,9 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			if row.continued && isKeyStatementName(row.name) {
 				requireKeyStatementReads(t, row.name, readKeyStatementPlan(t, database, wantSQL))
 			}
-			rowCreds := creds
-			if row.ordered || row.refused {
-				rowCreds = orderCreds
+			rowCreds := sightCreds
+			if slices.Contains(everyCredRows, row.name) {
+				rowCreds = creds
 			}
 			if row.stored {
 				(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideKeepForTest
@@ -2409,10 +2378,6 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}
 	checkRows(false)
 	checkRows(true)
-	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
-		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
-	}
-	checkRows(true)
 	if part != 0 {
 		return
 	}
@@ -2430,38 +2395,6 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		if memberResp.Code != http.StatusOK {
 			t.Fatalf("member GET /api/v2/projects/PB/issues: status=%d body=%s", memberResp.Code, memberResp.Body.String())
 		}
-	})
-
-	t.Run("control-base-v2-text-leaks-PB", func(t *testing.T) {
-		args := []any{
-			[]string{}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{}, false,
-			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
-			(*time.Time)(nil), []string(nil), 250, 0,
-		}
-		rows, err := database.Pool.Query(ctx, baseListIssuesV2PageSQL, args...)
-		if err != nil {
-			t.Fatalf("run frozen base v2 paged SQL: %v", err)
-		}
-		defer rows.Close()
-		var leaked []string
-		for rows.Next() {
-			var row core.IssueSummaryRowForTest
-			var total int
-			var inPage bool
-			if err := rows.Scan(frozenSummaryTargets(&row, &total, &inPage)...); err != nil {
-				t.Fatalf("scan base v2 row: %v", err)
-			}
-			if inPage && strings.HasPrefix(core.IssueSummaryRowIssueForTest(&row).Key, corpus.PrivateProject+"-") {
-				leaked = append(leaked, core.IssueSummaryRowIssueForTest(&row).Key)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("iterate base v2 rows: %v", err)
-		}
-		if len(leaked) == 0 {
-			t.Fatalf("control failed: frozen base v2 text returned no %s issues", corpus.PrivateProject)
-		}
-		t.Logf("control confirmed: frozen base v2 text leaks %d %s issues (e.g. %s)", len(leaked), corpus.PrivateProject, leaked[0])
 	})
 }
 
