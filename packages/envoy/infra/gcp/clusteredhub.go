@@ -73,9 +73,9 @@ func clusteredHubSelector(release string) map[string]string {
 // AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
 //
 // SyncAlways sets JetStream's sync_interval to always on every server, so an acknowledged write to a
-// store of three copies is on disk on two servers. It needs a nats-server build that repairs the
-// truncate at a start after a kill (docs/nats-hub.md, "Synced writes"). Unset or false, the render is
-// as if the input did not exist. Either change rolls the pods.
+// store of three copies is on disk on two servers. No nats-server build released so far may have it
+// on where the hub has more than one server (docs/nats-hub.md, "Synced writes"). Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods.
 //
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,

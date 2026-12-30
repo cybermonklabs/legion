@@ -1978,8 +1978,11 @@ Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its 
 - With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
   So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
 - It makes every write slower.
-- On a hub with more than one server, turn it on only with a nats-server build that repairs the truncate at a start after a kill.
-  The releases of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` don't.
+- On a hub with more than one server, no nats-server build released so far may have it on: neither the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`).
+  With this setting, a server that was killed cuts each replicated stream back at its next start, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
+  Turn it on only with a later release of `sjawhar/nats-server` whose notes say that it repairs this.
+  All these builds report version `2.15.4`.
+  The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
 
 A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
