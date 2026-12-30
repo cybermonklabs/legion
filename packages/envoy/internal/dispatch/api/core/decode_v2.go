@@ -39,7 +39,8 @@ const QueryNone = "none"
 
 // ClosedSets holds the values of each set that a field's closedset tag names. The /api/v2 decoder
 // takes these values alone in a query key with the tag. The /api/v2 OpenAPI document lists them for
-// each tagged field, and the /api/v1 document where the tag ends in ",v1".
+// each tagged field, without null for a field that is required, and the /api/v1 document lists them
+// where the tag ends in ",v1".
 var ClosedSets = map[string][]string{
 	"issue_status":     model.IssueStatuses,
 	"ask_state":        pmdoc.AskStateChoices,
