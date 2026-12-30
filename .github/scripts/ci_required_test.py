@@ -1016,6 +1016,8 @@ sh_test rule //pkg/new:moved
         self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
         self.assertEqual("${{ secrets.BUILD_SERVICE != '' }}", plan['env']['LEGION_BUILD_SERVICE'])
+        # The planner runs code from the merge and signs in nowhere, so it holds no OIDC token.
+        self.assertEqual({'contents': 'read'}, prepare['permissions'])
         self.assertIn('cat-file blob "$BASE:.github/$helper"', plan['run'])
         self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE"', plan['run'])
         self.assertIn('python3 -I "$trusted/scripts/ci-required.py" "$BASE" "$MERGE" larger', plan['run'])
@@ -1191,7 +1193,8 @@ sh_test rule //pkg/new:moved
                    GITHUB_WORKSPACE=str(self.root), HELPER_REF='', GIT_NO_LAZY_FETCH='1', SELECTION='larger')
 
         def run_jobs(outputs, selected, without=''):
-            """Run each worker's take and the ci job's check with the env that ci.yaml gives each job."""
+            """Run each worker's take and the ci job's check, or its verify without parts, with the env that
+            ci.yaml gives each job."""
             needs = {'needs': {'prepare-packages': {'outputs': outputs}}}
             jobs = {}
             for name in ('package-part', 'ci'):
@@ -1204,7 +1207,7 @@ sh_test rule //pkg/new:moved
             results = runner / 'package-results'
             results.mkdir()
             ran = []
-            for part in json.loads(outputs['parts']):
+            for part in json.loads(outputs['parts'] or '[]'):
                 worker = runner / part
                 worker.mkdir()
                 (worker / 'affected-targets.txt').write_text(''.join(label + '\n' for label in selected))
@@ -1213,7 +1216,8 @@ sh_test rule //pkg/new:moved
                     capture_output=True, env=jobs['package-part'] | dict(RUNNER_TEMP=str(worker), LEGION_PACKAGE_PART=part,
                                                                          BEP_DIR=str(results / f'bazel-bep-part-2-{part}'))))
             (runner / 'affected-targets.txt').write_text(''.join(label + '\n' for label in selected))
-            ran.append(subprocess.run([sys.executable, '-I', '.github/scripts/ci-larger-parts.py', 'check'], cwd=self.root,
+            ran.append(subprocess.run([sys.executable, '-I', '.github/scripts/ci-larger-parts.py',
+                                       'check' if outputs['parts'] else 'verify'], cwd=self.root,
                                       text=True, capture_output=True, env=jobs['ci'] | dict(RUNNER_TEMP=str(runner))))
             return [result.returncode for result in ran], ''.join(result.stderr for result in ran)
 
@@ -1233,6 +1237,11 @@ sh_test rule //pkg/new:moved
                 self.assertIn('^(medium|large|enormous)$', (self.root / 'query').read_text())
                 outputs = dict(line.split('=', 1) for line in output.read_text().splitlines())
                 if not workers:
+                    # The ci job alone runs the tests, after it checks its selection against the plan.
+                    self.assertEqual(([0], ''), run_jobs(outputs, selected))
+                    codes, errors = run_jobs(outputs, selected[:-1])
+                    self.assertEqual([1], codes)
+                    self.assertIn('not the planned selection', errors)
                     continue
                 # Every worker and the ci job plan again with the switch and selection that prepare-packages
                 # passed on; a job without the switch plans no parts and stops.

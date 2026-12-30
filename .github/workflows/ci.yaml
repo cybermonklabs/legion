@@ -36,6 +36,9 @@ jobs:
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       (!inputs.selection || inputs.selection == 'required' || inputs.selection == 'larger' && inputs.build-service)
     runs-on: ubuntu-24.04
+    # The planner runs the merge's setup-bazel and ci-larger-parts.py and signs in nowhere: no OIDC token.
+    permissions:
+      contents: read
     # Bazel reads the larger selection of the whole merge, at the workspace root where setup-bazel reads it.
     timeout-minutes: ${{ inputs.selection == 'larger' && 15 || 6 }}
     defaults:
@@ -795,6 +798,8 @@ jobs:
             elif [[ ${LEGION_PLAN_RESULT:-skipped} != @(success|skipped) || ${LEGION_PART_RESULT:-skipped} != skipped ]]; then
               echo '::error::The package plan failed or lost its test parts.'
               exit 1
+            elif [[ $LEGION_PACKAGE_TESTS == larger && ${LEGION_PLAN_RESULT:-} == success ]]; then
+              python3 -I "$router" verify
             fi
           fi
           if [[ -n ${LEGION_PACKAGE_TESTS:-} && ! -s $selected ]]; then

@@ -10,17 +10,19 @@
                                     and write their receipt to $BEP_DIR/part.json.
   ci-larger-parts.py check          ci: check that the workers' artifacts in $RUNNER_TEMP/package-results
                                     hold the receipts of exactly these parts, with ci-package-parts.py's check.
+  ci-larger-parts.py verify         ci, when the planner ran and planned no parts: check that this job's
+                                    selection and switch give the planner's selection and no parts.
 
 Only a run that can use the build service splits (LEGION_BUILD_SERVICE, read by build_service()). On
 GitHub's runners alone, each worker would build the whole graph again, so one ci job runs every test.
 
-Each worker and the ci job select the tests again. Before they divide them, take and check require
-the planner's selection ($LEGION_SELECTION_SHA256) and the planner's parts for that selection and
-switch ($LEGION_PACKAGE_PARTS), so a job that selects other tests or lost the switch stops. Label i
-of the sorted selection goes to part i mod K + 1, so each part gets the same mix of tests whatever
-their names. The ci job compares each receipt with its own division, so every planned test runs in
-exactly one part. The "Build and test" step runs this file from the tested checkout, as it runs
-ci-package-results.py.
+Each worker and the ci job select the tests again. Before they divide or run them, take, check and
+verify require the planner's selection ($LEGION_SELECTION_SHA256) and the planner's parts for that
+selection and switch ($LEGION_PACKAGE_PARTS, empty for none), so a job that selects other tests or
+lost the switch stops. Label i of the sorted selection goes to part i mod K + 1, so each part gets
+the same mix of tests whatever their names. The ci job compares each receipt with its own division,
+so every planned test runs in exactly one part. The "Build and test" step runs this file from the
+tested checkout, as it runs ci-package-results.py.
 """
 
 import hashlib
@@ -68,7 +70,7 @@ def divide(labels, parts):
 
 def main():
     command, *args = sys.argv[1:] or ['']
-    if command not in ('plan', 'digest', 'take', 'check') or len(args) != (command in ('plan', 'digest')):
+    if command not in ('plan', 'digest', 'take', 'check', 'verify') or len(args) != (command in ('plan', 'digest')):
         sys.exit(__doc__)
     router = runpy.run_path(str(Path(__file__).with_name('ci-package-parts.py')))
     if command == 'digest':
@@ -85,9 +87,12 @@ def main():
     if digest(labels) != planned:
         sys.exit(f'This job selected {len(labels)} larger tests (SHA-256 {digest(labels)}), not the planned '
                  f'selection (SHA-256 {planned or "missing"}).')
-    parts = json.loads(os.environ['LEGION_PACKAGE_PARTS'])
+    parts = json.loads(os.environ.get('LEGION_PACKAGE_PARTS') or '[]')
     if parts != (plan(labels) if router['build_service']() else []):
         sys.exit(f'The planned larger parts {parts!r} do not match this selection and LEGION_BUILD_SERVICE.')
+    if command == 'verify':
+        print(f'Selected the planned larger tests ({len(labels)}); this job runs them alone.')
+        return
     parts = divide(labels, parts)
     if command == 'check':
         router['check'](parts, selected.parent / 'package-results')

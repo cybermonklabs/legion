@@ -363,6 +363,40 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertIn("not the planned selection", self.collect(collector(selection.partition("\n")[2]), **larger))
         self.assertIn("do not match", self.collect(collector(), **(larger | {"LEGION_BUILD_SERVICE": "false"})))
 
+    def test_larger_ci_without_parts_runs_exactly_the_planned_selection(self):
+        per_worker = runpy.run_path(str(ROOT / ".github/scripts/ci-larger-parts.py"))["LABELS_PER_WORKER"]
+        labels = sorted(f"//packages/dispatch:e2e_full_shard_{number}" for number in range(1, per_worker + 3))
+
+        def listed(chosen):
+            return "".join(label + "\n" for label in chosen)
+
+        def planned(chosen):
+            return hashlib.sha256(listed(chosen).encode()).hexdigest()
+
+        # The planner ran on the build service and gave one test no parts: the ci job runs it alone.
+        larger = dict(LEGION_PACKAGE_TESTS="larger", LEGION_PACKAGE_PARTS="", LEGION_BUILD_SERVICE="true",
+                      LEGION_SELECTION_SHA256=planned(labels[:1]), LEGION_PLAN_RESULT="success",
+                      LEGION_PART_RESULT="skipped", BAZEL_EVENTS_test=package_events(*package_test(labels[0])))
+        hosted = dict(LEGION_PLAN_RESULT="skipped", LEGION_BUILD_SERVICE="false", LEGION_SELECTION_SHA256="")
+        for name, selected, given, status, reason in (
+            ("planned test", labels[:1], {}, 0, "planned larger tests (1)"),
+            ("lost test", [], {}, 1, "not the planned selection"),
+            ("other test", labels[1:2], {}, 1, "not the planned selection"),
+            ("planned none", [], {"LEGION_SELECTION_SHA256": planned([])}, 0, "No targets in the larger package selection"),
+            ("lost parts", labels, {"LEGION_SELECTION_SHA256": planned(labels)}, 1, "do not match"),
+            ("lost parts and tests", [], {"LEGION_SELECTION_SHA256": planned(labels)}, 1, "not the planned selection"),
+            ("hosted", [], hosted, 0, "No targets in the larger package selection"),
+        ):
+            with self.subTest(name=name):
+                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+                (runner / "affected-targets.txt").write_text(listed(selected))
+                ran = self.step("Build and test", runner, **(larger | given))
+                self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
+                self.assertIn(reason, ran.stdout + ran.stderr)
+                self.assertEqual(name == "planned test", (runner / "test.args").exists(), "Bazel ran for another plan")
+                if name == "hosted":
+                    self.assertNotIn("planned larger tests", ran.stdout + ran.stderr)
+
     def test_a_worker_rejects_results_for_the_whole_selection_and_preserves_a_bazel_failure(self):
         ran = self.run_worker(self.temp / "whole", "layout", self.selection.splitlines())
         self.assertEqual(ran.returncode, 1, ran.stderr)

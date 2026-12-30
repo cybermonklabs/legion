@@ -470,6 +470,35 @@ class LargerPartsCommandTest(unittest.TestCase):
                 self.assertIn('do not match', self.command('check', fails=True, LEGION_PACKAGE_PARTS=json.dumps(parts), **switch))
                 self.assertEqual(self.selected.read_text().splitlines(), labels)
 
+    def test_ci_without_parts_needs_the_planned_selection(self):
+        extra = '//packages/dispatch:extra_test'
+        for count, service in [(0, 'true'), (1, 'true'), (PER_WORKER, 'true'), (9 * PER_WORKER + 19, 'false')]:
+            with self.subTest(count=count, service=service):
+                labels = shards(count)
+                self.assertEqual('', self.plan(reversed(labels), LEGION_BUILD_SERVICE=service))
+                planned = self.command('digest', self.root / 'larger-targets.txt').strip()
+                given = dict(LEGION_SELECTION_SHA256=planned, LEGION_PACKAGE_PARTS='', LEGION_BUILD_SERVICE=service)
+                self.selected.write_text(''.join(label + '\n' for label in labels))
+                self.assertIn(f'planned larger tests ({count})', self.command('verify', **given))
+                for selected in ([], labels[:-1], labels[1:], labels + [extra]):
+                    if selected != labels:
+                        self.selected.write_text(''.join(label + '\n' for label in selected))
+                        self.assertIn('not the planned selection', self.command('verify', fails=True, **given))
+                self.selected.write_text(''.join(label + '\n' for label in labels))
+                self.assertIn('not the planned selection', self.command('verify', fails=True, **given | dict(
+                    LEGION_SELECTION_SHA256='')))
+        # The planner gave 32 tests two parts. A ci job that lost the parts runs none of them alone.
+        labels = shards(PER_WORKER + 2)
+        self.assertEqual(['1', '2'], json.loads(self.plan(labels)))
+        self.selected.write_text(''.join(label + '\n' for label in labels))
+        for parts in ('', '[]'):
+            with self.subTest(parts=parts):
+                self.assertIn('do not match', self.command('verify', fails=True, LEGION_PACKAGE_PARTS=parts,
+                                                           LEGION_SELECTION_SHA256=digest(labels)))
+        self.selected.write_text('')
+        self.assertIn('not the planned selection', self.command('verify', fails=True, LEGION_PACKAGE_PARTS='',
+                                                                LEGION_SELECTION_SHA256=digest(labels)))
+
     def test_no_parts_without_the_build_service_and_only_true_or_false_switch_it(self):
         labels = shards(9 * PER_WORKER + 19)
         self.assertEqual(len(json.loads(self.plan(labels))), 10)
@@ -497,6 +526,7 @@ class LargerPartsCommandTest(unittest.TestCase):
         self.command(fails=True)
         self.command('plan', fails=True)
         self.command('digest', fails=True)
+        self.command('verify', self.selected, fails=True)
 
 
 if __name__ == '__main__':
