@@ -299,7 +299,8 @@ A session's inspector starts reading the first transcript page when it opens, an
    Declare each route's accepted query fields.
    A route that does not read the selection sets `usesSelection: false`.
    The service then refuses every query field that the route does not declare.
-   A route that accepts dates across all projects, such as the Experiment chooser, sets `usesSelection: "all-projects"`.
+   A route that answers only for all projects and accepts a window, such as the Experiment chooser's list, sets `usesSelection: "all-projects"`.
+   The service refuses the `root`, `related`, `project` and `experiment` query fields on that route.
    A route that reads a request body declares its `requestSchema` for OpenAPI and parses the body in its handler.
    Set `experiments: true` only when the route handles an experiment selection.
    Use `deps.store(sql, params, decode, signal)` for a live query.

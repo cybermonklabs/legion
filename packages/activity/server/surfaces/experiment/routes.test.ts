@@ -1399,8 +1399,11 @@ describe("the experiment list", () => {
       experiment,
     ];
     for (const scope of narrower) {
-      for (const [name, value] of selectionParams({ scope, window: whole })) {
-        if (accepted.has(name)) continue;
+      const fields = [...selectionParams({ scope, window: whole })].filter(
+        ([name]) => !accepted.has(name)
+      );
+      expect(fields.length).toBeGreaterThan(0);
+      for (const [name, value] of fields) {
         const probe = new URLSearchParams(whole);
         probe.set(name, value);
         const refused = await get(listPath, probe);

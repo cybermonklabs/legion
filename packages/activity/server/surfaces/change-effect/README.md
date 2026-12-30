@@ -12,7 +12,7 @@ The Activity OpenAPI document gives the JSON shapes.
 
 ## Open a comparison from a marker
 
-A merged pull request marker in the Timeline inspector opens this page with the selected change.
+Below a merged pull request marker in the Timeline inspector, **Measure change effect** opens this page with the selected change.
 If the page asks the reader to switch to all projects, the switch keeps the selected change and its inputs.
 Build such links with `changeEffectHref` in `web/src/surfaces/change-effect/link.ts`.
 For a pull request number without a revision, the page reads `GET /api/change-effect/merge`.

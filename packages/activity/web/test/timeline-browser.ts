@@ -432,7 +432,8 @@ try {
     const caption = times[0].parentElement.getBoundingClientRect();
     return {
       dates: times.map((time) => time.dateTime),
-      besideScope: caption.top >= trigger.top && caption.bottom <= trigger.bottom,
+      besideScope:
+        caption.left >= trigger.right && caption.top >= trigger.top && caption.bottom <= trigger.bottom,
     };
   })()`);
   assert.deepEqual(
