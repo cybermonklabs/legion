@@ -273,8 +273,11 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 					}
 					return ""
 				})
+			ahead.Mu.Lock()
+			statements := slices.Clone(ahead.Sent)
+			ahead.Mu.Unlock()
 			left := time.Duration(-1)
-			for _, sent := range ahead.Sent {
+			for _, sent := range statements {
 				if isPage(sent.Sql) {
 					break
 				}
