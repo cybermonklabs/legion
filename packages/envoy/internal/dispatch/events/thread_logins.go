@@ -17,7 +17,8 @@ func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]stri
 }
 
 func threadLoginsQuery(param string) string {
-	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid`
+	return `select coalesce(array_agg(login order by login), '{}')
+		from user_threads where thread_id = ` + param + `::uuid and assignee_enrollment_private is not true`
 }
 
 func issueLoginsQuery(param string) string {

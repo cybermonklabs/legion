@@ -66,7 +66,6 @@ const (
 	peerShim
 	peerAgent
 	peerRenewer
-	peerWorkspaceRead
 	peerBroker
 	peerCommand
 	peerAgentCopy
@@ -107,7 +106,6 @@ func newPeerRig(t *testing.T) *peerRig {
 		guardProcess{pid: peerShim, ppid: peerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: peerAgent, ppid: peerShim, exe: agent, args: []string{agent, "--mode", "rpc"}, ns: testerNamespace},
 		guardProcess{pid: peerRenewer, ppid: peerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
-		guardProcess{pid: peerWorkspaceRead, ppid: peerShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: peerBroker, ppid: peerAgent, exe: agent, args: []string{agent, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: peerCommand, ppid: peerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "psql"}, ns: testerNamespace},
 		guardProcess{pid: peerAgentCopy, ppid: peerAgent, exe: agent, args: []string{agent, "-p", "write a row"}, ns: testerNamespace},
@@ -142,7 +140,6 @@ func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
 		{peerBroker, "Oh My Pi's daemon broker, a child of the agent"},
 		{peerCommand, "a command the agent runs"},
 		{peerRenewer, "agent-secrets renew, a direct child of the shim"},
-		{peerWorkspaceRead, "the jj of a workspace read, a direct child of the shim"},
 		{peerOrphanShim, "an orphan that runs legion worker-shim, younger than the shim"},
 		{peerOrphanAgent, "that orphan's child, which runs the agent's executable"},
 		{peerShim, "the shim"},

@@ -456,7 +456,6 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 			if tc.kept {
 				rig.rt.ScriptKeptVolume(podUpdateIssue, podUpdateStart.Add(-time.Hour))
 			}
@@ -501,9 +500,6 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 				t.Errorf("recovery guidance = %q, want original path present=%t", guidance, wantPath)
 			}
 			assertNoticeFacts(t, guidance, "Fetch any recovery ref separately")
-			if reads := len(rig.rt.CallsOf("WorkspaceWork")) + len(rig.rt.CallsOf("PodWorkspaceWork")); reads != 0 {
-				t.Errorf("the round used %d workspace reads, want none", reads)
-			}
 			if _, present := line["workspaceHead"]; present || strings.Contains(guidance, passedOverCommit) || strings.Contains(guidance, passedOverHead) {
 				t.Errorf("the replacement reported unverified workspace data: %+v", line)
 			}

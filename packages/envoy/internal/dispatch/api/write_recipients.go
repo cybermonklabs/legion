@@ -740,9 +740,12 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 			left join people person on person.email = u.login
 			where u.thread_id = `+threadID+` and u.replied_at is not null
 			  and u.login <> $2 and u.dismissed_at is null
+			  and (u.assignee_enrollment_private is null or (not u.assignee_enrollment_private and exists (
+				select from events e where e.id = $3 and e.payload->'thread_logins' ? u.login
+			  )))
 			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
 			order by u.login
-		`, thread, writer)
+		`, thread, writer, event.ID)
 		if err != nil {
 			return err
 		}

@@ -104,6 +104,7 @@ type Caller struct {
 	StoredPath    string
 	PathProblem   string
 	PathInstall   string
+	AgentEnrolled bool
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

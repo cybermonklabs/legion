@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type Scheduling struct {
@@ -200,7 +199,6 @@ type Options struct {
 	Paused                                   func() bool
 	GitBaseURL                               string
 	GitCA                                    []byte
-	OriginTips                               workspace.OriginTips
 	KeptPodStart                             runtime.KeptPodStart
 	MemoryGuardKilled                        runtime.MemoryGuardKilled
 	ControllerMemoryGuardKilled              runtime.ControllerMemoryGuardKilled

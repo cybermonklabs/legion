@@ -45,13 +45,13 @@ func (s *supervision) tellPodOpeningHeld(ctx context.Context, issue, pod string,
 	if _, told := hold.told[answer]; told {
 		return
 	}
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Reason: fmt.Sprintf(
+	notice := record.Notice{Kind: record.PodWaitHeldNotice, Reason: fmt.Sprintf(
 		"Pod %s of %s has breaking drift (%v). Its update round has not opened because %s: %s.",
 		pod, issue, drift.Kinds(), answer.cause, answer.detail,
 	)}
 	written, err := s.plan.enqueue(ctx, issue, notice)
 	if err != nil && ctx.Err() == nil {
-		s.log.Error("supervise: tell the controller why this issue's update round has not opened", "issue", issue, "pod", pod, "cause", cause, "error", err)
+		s.log.Error("supervise: queue an architect notice about why the update round has not opened", "issue", issue, "pod", pod, "cause", cause, "error", err)
 	}
 	if !written || err != nil {
 		return

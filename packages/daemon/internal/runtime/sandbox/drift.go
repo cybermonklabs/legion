@@ -466,7 +466,21 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := due(ctx); err != nil {
 		return err
 	}
-	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
+	current, err := r.readSandbox(ctx, name)
+	if err != nil {
+		return fmt.Errorf("replace %s's pod: read its Sandbox before suspension: %w", of, err)
+	}
+	if current == nil || current.UID != s.UID || current.mode() == modeSuspended {
+		return nil
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil {
+		return fmt.Errorf("replace %s's pod: read its pod before suspension: %w", of, err)
+	}
+	if podTaken(current, pod, podUID) {
+		return nil
+	}
+	if _, err := r.suspendDisplacing(ctx, current, pod, roundReplacement); err != nil {
 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {

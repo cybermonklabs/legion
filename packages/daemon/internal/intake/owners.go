@@ -1,9 +1,19 @@
 package intake
 
 import (
+	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/subjectforms"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -115,3 +125,85 @@ var FactOwners = sync.OnceValues(func() (*engine.Owners, error) {
 	}
 	return engine.NewOwners(kinds, owned)
 })
+
+type failedEventOwner struct {
+	issue string
+	claim claim.Token
+	role  claim.Role
+}
+
+func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage) (owner failedEventOwner, unowned bool, err error) {
+	subject := intakeSubject(message.Project, message.Subject)
+	if strings.HasPrefix(subject, subjectforms.IssueTopicPrefix) {
+		key, _, named := subjectforms.IssueEventKey(subject)
+		if !named {
+			return failedEventOwner{}, true, nil
+		}
+		if !projectIssueKey(key, message.Project) {
+			_, watched := decoded.Fact.(ForeignIssue)
+			return failedEventOwner{}, !watched && !strings.HasPrefix(message.EventID, rankEventID(message.Project, "")), nil
+		}
+		issue, err := record.NewStore().Issue(ctx, tx, key)
+		if err != nil {
+			return failedEventOwner{}, false, err
+		}
+		if issue == nil || issue.Project != message.Project {
+			return failedEventOwner{}, true, nil
+		}
+		return failedEventOwner{issue: key, role: claim.RoleArchitect}, false, nil
+	}
+	project, err := claim.ProjectToken(message.Project)
+	if err != nil {
+		return failedEventOwner{}, false, err
+	}
+	owner, err = failedEventClaim(ctx, tx, message, decoded, project)
+	return owner, false, err
+}
+
+func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage, project string) (failedEventOwner, error) {
+	var session, role string
+	switch {
+	case message.Subject == legionWakeSubject:
+		wake, ok := decoded.Fact.(ListenerWake)
+		if !ok {
+			var envelope envoyEnvelope
+			if json.Unmarshal(message.Payload, &envelope) == nil && envelope.Source == "envoy" {
+				fact, _ := decodeListenerWake(envelope.EventID, message.Project, envelope.Payload)
+				wake, _ = fact.(ListenerWake)
+			}
+		}
+		switch wake.Kind {
+		case ListenerWakeRole:
+			role = wake.Role
+		case ListenerWakeAgent, ListenerWakeFollowed:
+			session = wake.Session
+		}
+	case message.Consumer == handoffConsumerName(project):
+		if handoff, err := handoffOn(message.Subject, project, message.Payload); err == nil {
+			session = handoff.TargetSession
+		}
+	}
+	if role == "" && session == "" {
+		return failedEventOwner{}, nil
+	}
+	pods, err := new(store.Store).PodRecordsOf(message.Project)
+	if err != nil {
+		return failedEventOwner{}, err
+	}
+	var recipient supervise.Claim
+	var found bool
+	if role != "" {
+		recipient, found, err = pods.ClaimByToken(ctx, tx, role)
+	} else {
+		recipient, found, err = pods.ClaimBySession(ctx, tx, session)
+	}
+	if err != nil || !found || !claim.KeyOfProject(message.Project, recipient.Issue) {
+		return failedEventOwner{}, err
+	}
+	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, nil
+}
+
+func mayEnterWorkflow(fact Fact) bool {
+	issue, ok := fact.(DispatchIssue)
+	return ok && (issue.HandedOver || issue.AdmissionBound())
+}

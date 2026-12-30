@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -78,6 +79,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	taskReplicas                 int
+	taskMachine                  string
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -1017,6 +1020,7 @@ func main() {
 		token:          apiToken,
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
+		wakeAccount:    strings.TrimSpace(os.Getenv("ENVOY_OIDC_BROKER_WAKE_ACCOUNT")),
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
 		edgeProjects:   cfg.EdgeProjects,
@@ -1630,6 +1634,8 @@ func main() {
 		privateProjects:         private,
 		repositoryWarnings:      &repositoryWarningCache{},
 		registrationBudget:      storeRequestWait(),
+		taskReplicas:             cfg.NATSReplicas,
+		taskMachine:             cfg.MachineID,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,

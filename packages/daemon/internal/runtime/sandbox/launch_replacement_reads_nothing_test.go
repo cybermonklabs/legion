@@ -7,7 +7,7 @@ import (
 func TestALaunchThatReplacesALivePodSendsItsLaunchersNoWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
-	g := newRig(t, nil, withWorkspaceRead(oneCommitRead))
+	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		moveStream(o)

@@ -78,7 +78,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "take_task",
     "stop_task",
     "request_backward_move",
-    "escalate",
     "sign_off",
     "report_defect",
     "withdraw_defect",
@@ -118,7 +117,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
   take_task: ["issue", "task"],
   stop_task: ["issue", "task"],
-  escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -506,7 +504,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three."
+        "Required for close_root, request_backward_move, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three."
       )
       .optional(),
     summary: phaseOp.summary,
@@ -846,12 +844,9 @@ export function createLegionTool(deps: {
         "  - Use a new plan version instead on a root awaiting its first human decision. You can stop the task after that answer. " +
         "Act on the children instead for a parent in `awaiting_children`. An experiment group that runs default steps refuses stops. " +
         "On `TASK_STALE_GENERATION`, read the issue again before deciding whether to stop a task.\n" +
-        "  - Stopping a task does not free its step's admission slot. To pause work, ask the controller to move the issue to backlog under the deployment's status-write rules.\n" +
+        "  - Stopping a task does not free its step's admission slot. If a person needs to pause the issue, open a Dispatch ask.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
-        "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
-        "- `escalate (reason)`: Ask your project's controller to act on an agent or move a tree to backlog. " +
-        "Name the agent or tree, the action and the evidence. Legion queues a notice on your issue but takes no action directly. " +
-        "An automatic retry after a daemon restart does not send a second notice.\n" +
+        "Message the parent architect in Envoy if it owns the remedy. If a person must retry the claim, open a Dispatch ask naming the claim and `legion claims retry`.\n" +
         "\n#### Acceptance and close\n\n" +
         "- `sign_off (issue, task?)`: For a plan with ordered steps, accept a task in `accepting` on an issue you own. " +
         "Wait for the task's first step to start before accepting (`SIGNOFF_JOIN_WAITING`). " +
@@ -887,7 +882,7 @@ export function createLegionTool(deps: {
         "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
-        "Otherwise ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
+        "If you cannot close the child under your own Dispatch authority, ask a person to set it to `done`. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
@@ -1226,21 +1221,6 @@ export function createLegionTool(deps: {
               "stop_task",
               async () =>
                 client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
-              restart
-            );
-            return jsonSuccess({});
-          }
-          case "escalate": {
-            const reason = requiredString(parameters, operation, "reason");
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                }),
               restart
             );
             return jsonSuccess({});
