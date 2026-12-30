@@ -633,6 +633,66 @@ test("a row the reader zooms into with . is the tree, with the breadcrumb above 
   });
 });
 
+const Q1 = `ask/${IDS.q1}`;
+const Q2 = `ask/${IDS.q2}`;
+
+function entry(id: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(`[data-tree-map="${id}"]`);
+  if (found === null) throw new Error(`Contents lists no entry ${id}`);
+  return found;
+}
+
+const markedEntry = () =>
+  document.querySelector('[data-tree-map][aria-current="true"]')?.getAttribute("data-tree-map");
+
+test("a press on a Contents entry opens its row as the zoom does, with the row selected and the breadcrumb above it, from the whole tree and from inside another zoom", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(entry(POST));
+    await waitFor(() => expect(drawnRows()).toEqual([POST, REPLY2, R3, C2]));
+    expect(crumbs()).toEqual([TREE_WORDS.wholeTree]);
+    expect(crumbHere()).toContain("The map on the left");
+    await waitFor(() => expect(document.activeElement).toBe(row(POST)));
+    expect(row(POST).getAttribute("aria-selected")).toBe("true");
+
+    await pick(user, row(R3));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()).toEqual([R3, C2]));
+    await user.click(entry(Q2));
+    await waitFor(
+      () => expect(drawnRows(), "the press outside the zoomed branch opened nothing").toEqual([Q2]),
+      { timeout: 2000 }
+    );
+    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+  });
+});
+
+test("while a row is open, Contents marks that row, or the nearest entry above a row it does not list; on the whole tree it marks where the reader is", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const here = markedEntry();
+    expect(here, "the whole tree marks where the reader is").toBe(POST);
+    await user.click(entry(Q2));
+    await waitFor(() => expect(drawnRows()).toEqual([Q2]));
+    expect(markedEntry()).toBe(Q2);
+
+    await user.click(document.querySelector<HTMLElement>(`[data-tree-crumb=""]`) ?? document.body);
+    await waitFor(() => expect(markedEntry()).toBe(here));
+    await pick(user, row(R1));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()).toEqual([R1, C1]));
+    expect(markedEntry(), "a row Contents does not list marks the entry above it").toBe(
+      `${Q1}/answer`
+    );
+    await user.keyboard(",");
+    await user.keyboard(",");
+    await waitFor(() => expect(markedEntry()).toBe(Q1));
+    await user.keyboard(",");
+    await waitFor(() => expect(crumbs()).toEqual([]));
+    expect(markedEntry()).toBe(here);
+  });
+});
+
 test("n moves to the next proposal that waits, q to the next open question, and each says so when there is none", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
