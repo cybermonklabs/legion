@@ -348,7 +348,7 @@ func parkStopActor(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "" && stopSeq(fact) > 0:
 		return record.StopActorOf("user", fact.PersonActor, false)
-	case controllerStatusWrite(fact):
+	case controllerStatusWrite(fact) && record.ControllerRechecked(fact.ActorSession):
 		return record.StopActorController
 	case fact.ActorSession != "" && stopSeq(fact) > 0:
 		return record.StopActorOf("session", fact.ActorSession, false)

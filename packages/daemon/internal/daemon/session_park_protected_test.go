@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -335,6 +336,15 @@ func (p *protectedParkRig) withheldControllerPark(t *testing.T, tree, other admi
 	p.refused(t, other, "the former controller "+protectedParkControllerA, protectedParkControllerA, other.root,
 		map[string]any{"status": "backlog"}, "STATUS_WRITE_NOT_PERMITTED")
 	p.withheld(t, tree, park.Seq, workers)
+	recheck := func(session string) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var current string
+		_ = p.pool.QueryRow(ctx, `select session from controllers where project = $1`, p.cfg.Project).Scan(&current)
+		return session == current
+	}
+	record.RecheckController.Store(&recheck)
+	t.Cleanup(func() { record.RecheckController.Store(nil) })
 	held := p.heldSince(t, since)
 	p.transform(t, nil)
 	p.deliver(t, held)

@@ -1,6 +1,9 @@
 package record
 
-import "strings"
+import (
+	"strings"
+	"sync/atomic"
+)
 
 // A stop actor names who made the stop that holds an issue (issues.stop_actor). Dispatch decides who
 // may stop work; the actor decides who may clear the stop. Only a person or the project's controller
@@ -20,13 +23,20 @@ const (
 
 const sessionStopPrefix = "session:"
 
+var RecheckController atomic.Pointer[func(session string) bool]
+
+func ControllerRechecked(session string) bool {
+	recheck := RecheckController.Load()
+	return recheck == nil || (*recheck)(session)
+}
+
 // StopActorOf names the actor of a Dispatch event that stopped an issue: "user:<id>" for a person,
 // StopActorController for the project's controller, and "<kind>:<id>" for any other writer.
 func StopActorOf(kind, id string, controller bool) string {
 	switch {
 	case kind == "user" && id != "":
 		return "user:" + id
-	case controller:
+	case controller && ControllerRechecked(id):
 		return StopActorController
 	case kind == "" || id == "":
 		return StopActorDispatch
