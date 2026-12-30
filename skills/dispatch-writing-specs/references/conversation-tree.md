@@ -32,7 +32,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
 
 6. **Take up a rejection.** Wait for the person's reason under the rejected node.
    Propose a corrected requirement under the reason and a corrected check under its requirement, or ask under the reason.
-   When the person takes back an accept with no reason under the node, wait: the notice says it is no longer accepted, also when their edit or move took it back. If it still waits when all else is accepted, ask under it what must change.
+   When the person takes back an accept with no reason under the node, wait: the notice says it is no longer accepted, also when their edit or move took it back. If it still waits when all else is accepted, ask under it what must change. Do the same for a node that you changed and that still waits then: ask under it whether the change is right.
 
 7. **Follow the person.** When the person writes at another place in the tree, go on from that place.
 
@@ -51,8 +51,10 @@ Write no `verification.md` and no `:::requirement` or `:::check` block: the view
 
 3. **Request one approval.** Read the tree again. When each requirement is accepted with its accepted checks and none of your questions is open, request approval of `spec.md`. In the summary, count the accepted and the waiting requirements and checks and the open questions, and link the Spec view, `<Dispatch base URL>/issues/KEY/spec`.
 
-4. **Register the approval.** Register the `spec` step of the issue's design gate on that version of `spec.md`.
+4. **Register the approval.** Right after the request, before the person answers, register the `spec` step of the issue's design gate on that version of `spec.md`.
 
 When the person asks to approve sooner, or says they are done, ask nothing more and change no accepted node. Propose together each requirement their words settled, without what an open question decides, and each check that an accepted requirement lacks. Then write the memo and request the approval at once, whatever still waits.
+
+In the plan, leave `serves` out of each task: Dispatch takes no requirement of the tree there yet. Name in the task's text the address of each requirement it covers.
 
 Act on a node only once the person has accepted it and approved `spec.md`. A node they accept after the request, new or changed, needs no new request.
