@@ -459,12 +459,13 @@ func TestAFilterThatALateUpdateMadeWrongIsRightAgainOnceTheRegistrationIsTrusted
 
 func TestASessionWhoseConsumerIsGoneHasItAgainOnceTheRegistrationIsTrustedNoMore(t *testing.T) {
 	t.Parallel()
-	s := newCauseSession(t, "gone_trusted", "notifications.team.gone-trusted")
+	const topic = "notifications.team.gone-trusted"
+	s := newCauseSession(t, "gone_trusted", topic)
 	c := newHeldPullCase(t, s, heartbeatWireSubject)
 	moment := c.trustClock()
 	c.keep(t, s)
 	followed := c.a.filters(t, s.id)
-	c.holdBetweenPulls(t, s)
+	release := c.holdBetweenPulls(t, s)
 	if err := c.js(t).DeleteConsumer(bus.Stream, s.consumer); err != nil {
 		t.Fatalf("remove the consumer of %s: %v", s.id, err)
 	}
@@ -478,7 +479,10 @@ func TestASessionWhoseConsumerIsGoneHasItAgainOnceTheRegistrationIsTrustedNoMore
 	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
 		t.Fatalf("the consumer of %s filters on %v after that heartbeat, want %v as before its removal", s.id, got, followed)
 	}
-	c.wire.awaitPull(t, s.consumer, c.lastFrom)
+	standIn := startSessionStandIn(t, c.url, s.id, answerDone)
+	event, _ := c.a.storeEvent(t, topic)
+	release()
+	requireFrames(t, standIn.receive(t, 1), event)
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
@@ -572,6 +576,56 @@ func TestAHeartbeatPastTheTrustIsAcceptedWhileTheHubDoesNotAnswer(t *testing.T) 
 			relay.Arm(0)
 			c.fullThenUnchanged(t, s, "the hub's return")
 		})
+	}
+}
+
+func TestTheReadsOfAHeartbeatPastTheTrustShareOneSecond(t *testing.T) {
+	t.Parallel()
+	s := newCauseSession(t, "shared_second", "notifications.team.shared-second")
+	url := testnats.URL(t)
+	stream := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	interest := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket)
+	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: stream.URL(), interestURL: interest.URL()}, heartbeatWireSubject)
+	moment, bounds := c.trustClock(), heldToTheGiveUpOn(t, clocktest.New(time.Unix(0, 0)))
+	c.a.deps.consumers.clock = clocktest.WithNow(bounds, moment.Now)
+	c.keep(t, s)
+
+	moment.Advance(registrationTrustedFor(s.id))
+	answerStream := make(chan struct{})
+	stream.HoldNext(answerStream)
+	interest.Arm(math.MaxInt)
+	wait := sendRequestBound(trustEndedReadWait)
+	most, limit := wait*9/10, bounds.Now().Add(wait)
+	var answered atomic.Bool
+	var secondOfItsOwn bool
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		await := func(what string, sent func() bool) {
+			_ = testwait.InHelper("TestTheReadsOfAHeartbeatPastTheTrustShareOneSecond", what, func() bool { return answered.Load() || sent() })
+		}
+		await("the heartbeat's read of the stream", func() bool {
+			return stream.Sent() > 0 && slices.ContainsFunc(bounds.Armed(), limit.Equal)
+		})
+		bounds.Advance(most)
+		close(answerStream)
+		await("the heartbeat's read of the interest row", func() bool { return interest.Sent() > 0 })
+		secondOfItsOwn = slices.ContainsFunc(bounds.Armed(), limit.Add(most).Equal)
+		bounds.Advance(wait - most)
+		if secondOfItsOwn {
+			bounds.Advance(most)
+		}
+	}()
+	func() {
+		defer answered.Store(true)
+		c.register(t, s, "the heartbeat whose stream read took most of the second and whose interest read got no answer", wantUnchangedPath)
+	}()
+	testwait.Receive(t, "the end of the second that the reads share", ended)
+	if stream.Sent() == 0 || interest.Sent() == 0 {
+		t.Fatalf("the plant did not take: the heartbeat of %s sent %d reads of the stream and %d of the interest row", s.id, stream.Sent(), interest.Sent())
+	}
+	if secondOfItsOwn {
+		t.Errorf("the read of the interest row of %s could wait %s of its own after the stream's read took %s, want it to end %s after the first read began", s.id, wait, most, wait)
 	}
 }
 

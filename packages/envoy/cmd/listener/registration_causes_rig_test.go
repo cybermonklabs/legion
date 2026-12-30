@@ -504,10 +504,11 @@ func newHeldPullCase(t *testing.T, s *causeSession, wireSubjects ...string) *hel
 	return c
 }
 
-func (c *heldPullCase) holdBetweenPulls(t *testing.T, s *causeSession) {
+func (c *heldPullCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
 	t.Helper()
-	c.causeCase.holdBetweenPulls(t, s)
+	release = c.causeCase.holdBetweenPulls(t, s)
 	c.held.Store(true)
+	return release
 }
 
 func (c *causeCase) awaitCachedRow(t *testing.T, s *causeSession, what string, holds func(topics []string) bool) {

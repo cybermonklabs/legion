@@ -87,17 +87,21 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A registration that the listener answers without its machine's durable binding does not count.
   A registration counts as the first again after the session's entry goes or names another machine, and after the listener gains or loses that binding, since another listener can write the filter while this one is without it.
   A listener trusts a kept registration for 15 minutes, less a part of 5 minutes that follows from the session's id, and the first heartbeat after that takes the full path, which reads the consumer and sets a wrong filter right (`registrationTrustedFor`).
-  Where only that age asks for the full path, the listener first reads the stream, then the session's interest row at its bucket's leader and then the consumer, all within 1 second (`trustEndedReadWait`), and the heartbeat takes the full path once the hub has answered all three.
-  A refusal, a missing row and a missing consumer are answers, and an error that says one of the three has no leader is none.
-  Without all three answers the heartbeat takes the unchanged path, which renews the session's entry, and the next heartbeat reads again, so a session stays live while the hub is silent on any of the three and still takes the write of the entry.
+  Where only that age asks for the full path, the listener first makes the reads that a full registration needs, all within 1 second (`trustEndedReadWait`): the stream, then the session's interest row at its bucket's leader, and then the consumer.
+  In the fixed naming mode, where a reconnect has left the gate of the session consumers' cutover marker shut, it reads that marker before them, so the warning that names the read without an answer can name the marker too.
+  The heartbeat takes the full path once the hub has answered each of these reads.
+  A refusal, a missing row and a missing consumer are answers, and an error that says one of them has no leader is none.
+  Without every answer the heartbeat takes the unchanged path, which renews the session's entry, and the next heartbeat reads again, so while the hub is silent on one of these reads the end of the trust alone refuses no heartbeat.
+  A relay's restart whose consumer call gets no answer still drops the kept registration (`sessionRelays.restart`), so the session's next heartbeat takes the full path and is refused while the hub stays silent.
   The unchanged path itself needs the session's entry and its known-session record, so a hub that is silent on either refuses the heartbeat on both paths, and the listener reads neither here.
+  A hub that answers these reads but refuses, or does not finish in time, a write that the registration needs refuses the heartbeat.
+  The listener then keeps nothing, so each later heartbeat takes the full path until one succeeds, and a session that its entry write alone kept live can lapse.
   The entry's write keeps the rest of the request's 3.5 seconds (`sendRequestBudget`), and a hub that does not answer is asked for at most one read of the interest row and one of the consumer for each session in a heartbeat's 90 seconds, and for four stream reads a second for all sessions together, which share them.
   So a filter that a late update makes wrong unseen stays wrong for at most 15 minutes and the wait for the next heartbeat (90 seconds, `contracts.SessionHeartbeat`) while the hub answers, whether that update was overtaken, was sent before a take-over, came from a second live listener of the session, or only looked made because the consumer already showed its list.
   Events published meanwhile on a topic that the filter lacks do not come back to the session, and nothing tells the session.
   A late update can also bring back a topic that the session has left, and then the session's client is sent the events on it until the filter is set right, and answers them `done` without showing them.
   The bound costs each live session one full registration in 10 to 15 minutes: about eleven requests to the hub beyond an unchanged heartbeat's, which are nine reads (two of the stream, three of the consumer and four of the stores) and a write each of its interest row and its known-session record, both past their refresh ages by then (`store.InterestRefreshAge`, `session.KnownSessionRefreshAge`).
   It sends no filter update where the filter is right.
-  A hub that cannot answer about that many requests in a request's 3.5 seconds refuses any full registration, a new session's too, so the bound adds no case of its own there.
   nats-server puts back what awaits an acknowledgement whatever the filter is now, so a message on a topic the session has left is sent once more, and the session's client answers it `done` without showing it.
   A session that answers nothing would be sent it again at each restart, with every other unconfirmed message behind it, so a restart after a probe that found its message outside the filter deletes and creates the consumer instead (`RestartAtFloorDroppingUnfollowed`).
   Where the answer to either update shows a pull request that waits, another relay's or one that a lost connection left, that request takes what is put back, so the restart deletes and creates the consumer instead.
@@ -1141,7 +1145,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
 
 1. The registration answer, `delivery.gap`.
    Where the registration sends a resume point on the current stream, the answer tells a gap when the next sequence that point is owed, the resume point plus 1, is below the stream's first sequence, read with the stream's identity in one read, and that resume point's gap was not told before.
-   A heartbeat on the unchanged path makes no such read: it tells that gap from the first sequence the listener holds, at the first heartbeat after the read that shows it (below).
+   A heartbeat on the unchanged path judges the gap by no such read: it tells that gap from the first sequence the listener holds, at the first heartbeat after the read that shows it (below).
    The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one; `Ensure` reports no gap for a consumer that exists.
    The answer also tells a gap where the resume point names another stream than the current one or lies past the stream's end, and where the consumer's start was clamped; the registration records none of these as told, so each full registration that sends such a point is told the gap again, and each such answer counts.
 
@@ -1154,8 +1158,9 @@ A gap is a notice to a session that messages may be missing, not a count of lost
 A gap for a resume point below the stream's first sequence is told once for each resume point.
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
 A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
-A heartbeat that the listener answers on its unchanged path reads no stream (`registerUnchanged`).
-Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations and never on the unchanged path.
+A heartbeat that the listener answers on its unchanged path judges no gap by a stream read of its own (`registerUnchanged`).
+Once the listener no longer trusts the kept registration, that heartbeat can read the stream, only to learn whether the hub answers ("Runtime shape", above).
+Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations.
 The unchanged path compares the resume point plus 1 with that held first sequence and tells the gap once for each resume point, as the full path does, recording the told point in its one write of the session's entry (`heldResumeGap`).
 So when the stream's first sequence rises above a resume point plus 1, the point is told at the first heartbeat after the listener's next successful read: at most 150 seconds after the rise, while the reads succeed and the heartbeats come on time.
 When the known-session fence fails after an unchanged write that recorded a told point, the full path answers the registration in that write's place and judges the point from its own read; where its answer tells no gap from that point and the entry still records it, the full path's write sets the entry's told point back to the one the unchanged write replaced, none included, so a later registration with that point is compared again.

@@ -189,8 +189,8 @@ max_age=2h
 max_age_shown=2h0m0s
 older_bucket_max_age=5m
 older_bucket_max_age_shown=5m0s
-quiet_window=660
-unchanged_per_session=100
+quiet_window=960
+unchanged_per_session=145
 fresh_bound_ms=15000
 trust_least_ms=600000
 reg_full=
@@ -1413,7 +1413,7 @@ unchanged_heartbeats_window() {
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
   local seen seen_at age joined settle_note watching='' delta=null puts total excess straddle other_unseen
-  local full_delta=null went_full=0 written shown at=() saw=() failed=()
+  local full_delta=null went_full=0 written at=() saw=() failed=()
   registrations "$port_a" ||
     refuse "listener A's /metrics answered $api_status before the sessions started: $(head -c 200 "$answer")" || return 1
   before=${reg_full:-0}
@@ -1477,14 +1477,14 @@ unchanged_heartbeats_window() {
       now=$(observed "$end" "$host" "${record}_revision")
       mapfile -t at < <(record_puts "$tally" "$host" "$record")
       [ "${#at[@]}" -le 1 ] ||
-        failed+=("the $host session $session's $(record_name "$record") was written ${#at[@]} times from the window's start on, where the one full registration the session may take writes it once")
+        failed+=("the $host session $session's $(record_name "$record") was written ${#at[@]} times from the window's start on, where the session's one full registration writes it once")
       if counted "$was" && counted "$now" && [ "$now" != "$was" ] && [ "${#at[@]}" -eq 0 ]; then
         failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw")
       fi
     done
     mapfile -t at < <(record_puts "$tally" "$host" known)
     if [ "${#at[@]}" -eq 0 ]; then
-      saw+=("the $host session took no full registration")
+      failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most")
       continue
     fi
     went_full=$((went_full + 1))
@@ -1497,7 +1497,7 @@ unchanged_heartbeats_window() {
   done
   if counted "$full_start" && counted "$full_end" &&
     { [ "$full_delta" -lt 0 ] || [ "$full_delta" -gt "$went_full" ]; }; then
-    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and $went_full of the two sessions had its known record written, where a session may take the full path once in the ${quiet_window}s window, when the listener's trust in its kept registration ends, and has that record written then")
+    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and $went_full of the two sessions had its known record written, where a session takes the full path once in the ${quiet_window}s window, when the listener's trust in its kept registration ends, and has that record written then")
   fi
   for record in interest known; do
     puts=$(jq -r --arg field "${record}_puts_at_ms" \
@@ -1528,10 +1528,8 @@ unchanged_heartbeats_window() {
   fi
   joined=$(printf '%s; ' "${failed[@]}")
   [ "${#failed[@]}" -eq 0 ] || refuse "${joined%; }" || return 1
-  shown="the end of the listener's trust in a kept registration, seen live"
-  [ "$went_full" -gt 0 ] || shown="the unchanged path alone: the window ended before the listener's trust in either kept registration did"
   joined=$(printf '%s; ' "${saw[@]}")
-  note "over ${quiet_window}s: $shown; ${joined%; }; $full_delta full registrations and $delta unchanged ones counted, the omp session's entry written $(observed "$tally" omp entry_puts) times and the claude session's $(observed "$tally" claude entry_puts), and both sessions fresh at the end read"
+  note "over ${quiet_window}s: the end of the listener's trust in each session's kept registration, seen live; ${joined%; }; $full_delta full registrations and $delta unchanged ones counted, the omp session's entry written $(observed "$tally" omp entry_puts) times and the claude session's $(observed "$tally" claude entry_puts), and both sessions fresh at the end read"
 }
 
 counted() { [[ $1 =~ ^[0-9]+$ ]]; }
