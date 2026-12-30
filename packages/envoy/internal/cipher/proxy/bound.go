@@ -632,10 +632,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if !held || refreshed == value {
 			return true
 		}
-		if allowed, _ := proxyrules.Decide(rules, grant, refreshed, request); refreshed == "" || !allowed {
-			refuseChanged()
-			return false
-		}
+		// MUTANT: the refreshed value is used without the decision.
 		value = refreshed
 		return true
 	}
