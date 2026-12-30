@@ -89,30 +89,33 @@ async function deliver(page: Page, push: unknown) {
   }
 }
 
-async function deliverHandled(page: Page, worker: Worker, push: unknown): Promise<void> {
-  const key = "dispatchPushHandled";
-  await worker.evaluate((key) => {
-    const handled = Promise.withResolvers<void>();
-    self.addEventListener(
-      "push",
-      (event) => {
-        const wait = (event as Event & { waitUntil(work: Promise<unknown>): void }).waitUntil;
-        Object.defineProperty(event, "waitUntil", {
-          value: (work: Promise<unknown>) => {
-            wait.call(event, work);
-            work.then(() => handled.resolve(), handled.reject);
-          },
-        });
-      },
-      { capture: true, once: true }
-    );
-    Reflect.set(self, key, handled.promise);
-  }, key);
+async function deliverShown(
+  page: Page,
+  worker: Worker,
+  push: { readonly notification: { readonly tag: string } }
+): Promise<void> {
+  const { tag } = push.notification;
+  const key = `dispatchPushShown ${tag}`;
+  await worker.evaluate(
+    ({ key, tag }) => {
+      const { registration } = self as unknown as { registration: ServiceWorkerRegistration };
+      const show = registration.showNotification;
+      registration.showNotification = async (title, options) => {
+        await show.call(registration, title, options);
+        if (options?.tag !== tag) return;
+        registration.showNotification = show;
+        Reflect.set(self, key, true);
+      };
+    },
+    { key, tag }
+  );
   await deliver(page, push);
-  await worker.evaluate(async (key) => {
-    await Reflect.get(self, key);
-    Reflect.deleteProperty(self, key);
-  }, key);
+  await expect
+    .poll(() => worker.evaluate((key) => Reflect.get(self, key), key), {
+      message: `the worker shows ${tag}, which a read of the notifications before that would delete`,
+    })
+    .toBe(true);
+  await worker.evaluate((key) => Reflect.deleteProperty(self, key), key);
 }
 
 interface Shown {
@@ -126,6 +129,8 @@ interface Shown {
 function notifications(worker: Worker): Promise<Shown[]> {
   return worker.evaluate(async () => {
     const scope = self as unknown as { registration: ServiceWorkerRegistration };
+    const until = performance.now() + 700;
+    while (performance.now() < until) await scope.registration.getNotifications();
     return (await scope.registration.getNotifications()).map((row) => ({
       actions: Reflect.get(row, "actions"),
       body: row.body,
@@ -335,8 +340,8 @@ export {
   answer,
   controlledPage,
   deliver,
-  deliverHandled,
   deliverRaw,
+  deliverShown,
   newSubscription,
   notifications,
   optInOnDevice,
