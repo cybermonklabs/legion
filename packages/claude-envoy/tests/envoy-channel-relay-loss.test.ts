@@ -551,6 +551,7 @@ const FOLLOWED_LATER = "notifications.dispatch.issue.DSP-2"
 class SavingStore {
   readonly saved: HostRecord[] = []
   refusals = 0
+  isOpened = false
 
   constructor(
     readonly sessionId: string,
@@ -566,6 +567,7 @@ class SavingStore {
   }
 
   readonly open: OpenHostRecords = async ({ binding }) => {
+    this.isOpened = true
     const view = projectRecords(binding, this.saved)
     if (view.kind !== "found") return view
     const absent = async () => ({ kind: "absent" }) as const
@@ -631,8 +633,9 @@ async function inSessionOfRefusingStore(
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const startedAt = Date.now()
+  const identity = new SessionIdentity(LEFT, "/tmp")
   const session = await startChannelSession(
-    optionsWithRecords(new SessionIdentity(LEFT, "/tmp"), directory, {
+    optionsWithRecords(identity, directory, {
       connection: nats,
       notifier,
       heartbeatMs: HEARTBEAT_MS,
@@ -653,8 +656,11 @@ async function inSessionOfRefusingStore(
       await fileTurn()
     }
   }
+  const state = (): string =>
+    `in ${identity.id}; refused saves: ${left.refusals} in ${LEFT}, ${next.refusals} in ${NEXT}; ` +
+    `the store of ${NEXT} was ${next.isOpened ? "opened" : "not opened"}`
   const until = (what: string, done: () => boolean): Promise<void> =>
-    turnsUntil(what, done, { each: pass, turn: fileTurn })
+    turnsUntil(what, done, { state, each: pass, turn: fileTurn })
   const betweenHeartbeats = (): Promise<void> =>
     until(
       "the middle between two heartbeats",
@@ -662,7 +668,11 @@ async function inSessionOfRefusingStore(
     )
   const hasRelay = (sessionId: string): boolean => nats.subscriptions.has(deliverSubject(sessionId))
   const openRelayOf = (sessionId: string, each = pass): Promise<void> =>
-    turnsUntil(`the relay of ${sessionId}`, () => hasRelay(sessionId), { each, turn: fileTurn })
+    turnsUntil(`the relay of ${sessionId}`, () => hasRelay(sessionId), {
+      state,
+      each,
+      turn: fileTurn,
+    })
   const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
   const messageWaits = async (sessionId: string): Promise<void> => {
     await openRelayOf(sessionId)
