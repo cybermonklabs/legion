@@ -84,7 +84,7 @@ var labelArms = map[string][]string{
 	"publish route":                            {"1"},
 	"publish claimant route to":                {"2"},
 	"publish primary document author route to": {"3"},
-	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f", "9"},
+	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f", "4g", "9"},
 	"publish follower route to":                {"5"},
 	"publish answer party route to":            {"6"},
 	"publish claim change to":                  {"7"},
@@ -168,6 +168,12 @@ func pairPayloads() []namedPayload {
 		{"artifact_id", with("artifact_id", document)},
 		{"target", with("target", "session:probe-target")},
 		{"quiet", with("quiet", true)},
+		{"under", with("under", "dispatch://T-1")},
+		{"under and asked_of", map[string]any{"id": id, "under": "dispatch://T-1", "asked_of": "bob"}},
+		{"nodes a person changed", map[string]any{
+			"by_person": true,
+			"nodes":     []any{map[string]any{"author": map[string]any{"kind": "session", "id": "probe-node-author"}}},
+		}},
 	}
 }
 
@@ -346,6 +352,8 @@ const (
 	worldNamed       = "session-n"
 	worldParty       = "session-p"
 	worldPrevious    = "session-v"
+	worldProposer    = "session-o"
+	worldActing      = "session-i"
 	worldRole        = "r"
 )
 
@@ -439,7 +447,27 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{"the ask's thread", inTheAsk},
 		}
 	case "ask.opened":
-		return []namedPayload{{"the ask", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key)}}}}
+		under := "dispatch://" + w.key
+		return []namedPayload{
+			{"the ask", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key)}}},
+			{"the ask under the issue", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key)}, Under: under}},
+			{"the ask of a person under the issue", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key), AskedOf: new("bob")}, Under: under}},
+		}
+	case model.NodeChangedEventType:
+		var nodes []model.ChangedNode
+		for _, author := range []model.Actor{
+			{Kind: "session", ID: worldProposer},
+			{Kind: "user", ID: "alice"},
+			{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: worldActing}},
+			{Kind: "session", ID: worldProposer},
+			{Kind: "session", ID: worldWriter},
+		} {
+			nodes = append(nodes, model.ChangedNode{Kind: "requirement", Text: "Writes keep their order.", Act: model.NodeActEdited, Author: author})
+		}
+		return []namedPayload{
+			{"nodes a person changed", model.NodeChangedEventPayload{Nodes: nodes, ByPerson: true}},
+			{"nodes no person changed", model.NodeChangedEventPayload{Nodes: nodes}},
+		}
 	case "ask.edited", "ask.resolved":
 		return []namedPayload{
 			{"the ask", map[string]any{"id": w.ask}},
@@ -633,6 +661,35 @@ func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) ma
 		chosen[item.event.ID] = selected.list
 	}
 	return chosen
+}
+
+func requireRecordedAsLookedUp(t *testing.T, database *store.Store, event model.Event, want []string) {
+	t.Helper()
+	event = appendWorldEvent(t, database, events.NewBroker().RecordRecipients(), "the case's "+event.Type, event)
+	ids := []int64{event.ID}
+	type choice struct {
+		recipient recipientKey
+		reason    string
+	}
+	var recorded, chosen []choice
+	for _, row := range storetest.ReadRecipientRows(t, database, ids)[event.ID] {
+		recorded = append(recorded, choice{recipientKey{row.Kind, row.Addressee}, row.Reason})
+	}
+	forgetRecipients(t, database, ids)
+	for _, dest := range lookupPathDestinations(t, database, ids)[event.ID] {
+		if kind, addressee, ok := staticAddressee(dest); ok {
+			chosen = append(chosen, choice{recipientKey{kind, addressee}, dest.reason})
+		}
+	}
+	if !slices.Equal(recorded, chosen) {
+		t.Errorf("the write of the %s recorded %v, where the lookup path chooses %v", event.Type, recorded, chosen)
+	}
+	for _, topic := range want {
+		session, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+		if ok && !slices.ContainsFunc(recorded, func(c choice) bool { return c.recipient == recipientKey{model.RecipientKindSession, session} }) {
+			t.Errorf("the write of the %s recorded %v, without the session %s", event.Type, recorded, session)
+		}
+	}
 }
 
 // Ignore stored recipient marks so the comparison exercises lookup selection.

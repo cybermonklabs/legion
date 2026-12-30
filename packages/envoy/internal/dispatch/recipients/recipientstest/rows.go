@@ -15,6 +15,7 @@ var Rows = []Row{
 	{Case: "route session", Route: "1", Reason: "route", Type: "comment.created"},
 	{Case: "route role", Route: "1", Reason: "route", Type: "comment.created"},
 
+	{Case: "claimant ask.opened", Route: "2", Reason: "claimant", Type: "ask.opened"},
 	{Case: "claimant ask.answered", Route: "2", Reason: "claimant", Type: "ask.answered"},
 	{Case: "claimant ask.handed_back", Route: "2", Reason: "claimant", Type: "ask.handed_back"},
 	{Case: "claimant ask.resolved", Route: "2", Reason: "claimant", Type: "ask.resolved"},
@@ -27,10 +28,13 @@ var Rows = []Row{
 	{Case: "claimant message.answered", Route: "2", Reason: "claimant", Type: "message.answered"},
 	{Case: "claimant message.edited", Route: "2", Reason: "claimant", Type: "message.edited"},
 	{Case: "claimant message.deleted", Route: "2", Reason: "claimant", Type: "message.deleted"},
+	{Case: "claimant node.changed", Route: "2", Reason: "claimant", Type: "node.changed"},
 
 	{Case: "primary document credits comment.created", Route: "3", Reason: "credit", Type: "comment.created"},
 	{Case: "primary document credits comment.edited", Route: "3", Reason: "credit", Type: "comment.edited"},
 	{Case: "primary document credits comment.deleted", Route: "3", Reason: "credit", Type: "comment.deleted"},
+	{Case: "primary document credits ask.opened", Route: "3", Reason: "credit", Type: "ask.opened"},
+	{Case: "primary document credits node.changed", Route: "3", Reason: "credit", Type: "node.changed"},
 
 	{Case: "thread member comment.created", Route: "4a", Reason: "author", Type: "comment.created"},
 	{Case: "thread member comment.edited", Route: "4a", Reason: "author", Type: "comment.edited"},
@@ -58,6 +62,8 @@ var Rows = []Row{
 	{Case: "named session thread.follower_removed", Route: "4e", Reason: "author", Type: "thread.follower_removed"},
 
 	{Case: "document author artifact.human_edited", Route: "4f", Reason: "credit", Type: "artifact.human_edited"},
+
+	{Case: "changed node author node.changed", Route: "4g", Reason: "author", Type: "node.changed"},
 
 	{Case: "ask follower ask.edited", Route: "5", Reason: "follower", Type: "ask.edited"},
 	{Case: "ask follower ask.resolved", Route: "5", Reason: "follower", Type: "ask.resolved"},
@@ -97,4 +103,9 @@ var Rows = []Row{
 	{Case: "an edit adds a mention of the role the issue is routed to", Type: "comment.edited"},
 	{Case: "a comment mentions a role the issue is not routed to", Type: "comment.created"},
 	{Case: "an edit adds a mention of a role the issue is not routed to", Type: "comment.edited"},
+	{Case: "a person changes a node of a routed and claimed issue whose spec a session wrote", Type: "node.changed"},
+	{Case: "an agent changes a node of a claimed issue whose spec a session wrote", Type: "node.changed"},
+	{Case: "a person's question to the agents of a routed issue whose spec a session wrote", Type: "ask.opened"},
+	{Case: "a person's question under a claimed issue that asks a person", Type: "ask.opened"},
+	{Case: "a person's question under an issue whose spec a session wrote that asks a person", Type: "ask.opened"},
 }
