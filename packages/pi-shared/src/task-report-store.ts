@@ -75,6 +75,7 @@ interface Sender {
   readonly session: string;
   readonly sent: Promise<Sent>;
   readonly alone: Promise<Sent>;
+  readonly task: string;
   agentKnows: boolean;
   work?: string | undefined;
 }
@@ -84,6 +85,10 @@ const senders = new Map<string, Sender>();
 export function taskReportWaits(session: string, work: string | undefined): boolean {
   for (const sender of senders.values()) {
     if (sender.session !== session || !sender.agentKnows) continue;
+    if (work?.startsWith("task:")) {
+      if (work.startsWith(sender.task)) return true;
+      continue;
+    }
     sender.work ??= work;
     if (sender.work === work) return true;
   }
@@ -189,8 +194,10 @@ export class TaskReportStore {
     let sender = senders.get(key);
     if (sender === undefined) {
       const alone = Promise.withResolvers<Sent>();
+      const [, issue, run, launch] = reportIdentity.parse(JSON.parse(report.identity));
       sender = {
         session: this.#session,
+        task: `task:${issue}:${run.toLowerCase()}:${launch}:`,
         alone: alone.promise,
         agentKnows: false,
         sent: this.#deliver(report, caller, options, (unconfirmed) =>
@@ -238,6 +245,11 @@ export class TaskReportStore {
     let reason: string | undefined;
     let { signal } = options;
     let retryDelay = 1_000;
+    const pause = async (): Promise<void> => {
+      await (options.sleep?.(retryDelay, signal) ??
+        wait(retryDelay, undefined, { signal, ref: agentWaits }));
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    };
     for (;;) {
       signal?.throwIfAborted();
       let receipt: WorkflowRunReportReceipt;
@@ -256,22 +268,21 @@ export class TaskReportStore {
             ? answer
             : undefined;
         if (refusal !== undefined) {
-          const tells = !agentWaits && tellAgent !== undefined;
-          if (tells) {
-            await tellAgent(
+          const refusedInput = savedReport.caller_input ?? "";
+          if (!agentWaits && tellAgent !== undefined) {
+            const message =
               `Dispatch refused your task report for ${issue}, run ${run}. Dispatch says: ${messageFor(refusal)}\n` +
-                "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report."
-            );
-          }
-          if (
+              "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report.";
+            retryDelay = 1_000;
+            void this.#tellRefusal(report, refusedInput, () => tellAgent(message), pause);
+          } else if (
             settled === 0 &&
-            (tells ||
-              (refusal.status === 400 &&
-                (refusal.code === "RUN_REPORT_INPUT" ||
-                  refusal.code === "DECISION_BLOCK_IN_BODY" ||
-                  refusal.code === "CAP_EXCEEDED")))
+            refusal.status === 400 &&
+            (refusal.code === "RUN_REPORT_INPUT" ||
+              refusal.code === "DECISION_BLOCK_IN_BODY" ||
+              refusal.code === "CAP_EXCEEDED")
           ) {
-            this.#settle(report, savedReport.caller_input ?? "");
+            this.#settle(report, refusedInput);
           }
           throw error;
         }
@@ -283,9 +294,7 @@ export class TaskReportStore {
         }
         if (answer !== undefined || reason === undefined) reason = messageFor(error);
         if (!agentWaits) goOnAlone({ commit: submission.commit, reason });
-        await (options.sleep?.(retryDelay, signal) ??
-          wait(retryDelay, undefined, { signal, ref: agentWaits }));
-        retryDelay = Math.min(retryDelay * 2, 30_000);
+        await pause();
         continue;
       }
       if (
@@ -298,6 +307,27 @@ export class TaskReportStore {
       }
       if (settled === 0) this.#settle(report);
       return receipt;
+    }
+  }
+
+  async #tellRefusal(
+    report: SavedReport,
+    refusedInput: string,
+    tell: () => void | Promise<void>,
+    pause: () => Promise<void>
+  ): Promise<void> {
+    try {
+      for (;;) {
+        try {
+          await tell();
+          break;
+        } catch {
+          await pause();
+        }
+      }
+      if (report.settled === 0) this.#settle(report, refusedInput);
+    } catch {
+      return;
     }
   }
 

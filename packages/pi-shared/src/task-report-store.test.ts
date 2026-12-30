@@ -107,8 +107,8 @@ function reporting(session: string, hold = 30_000) {
     answers(next: () => Response) {
       answer = next;
     },
-    closeInbox() {
-      inbox = false;
+    inboxOpen(open: boolean) {
+      inbox = open;
     },
     holding: () => settled("the sender to wait", holding.promise),
     wake() {
@@ -211,17 +211,26 @@ test("a refusal that comes after the call answered reaches the agent once, also 
   await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
 });
 
-test("a refusal that no message can carry ends the wait, so the reminded agent gets it from its next call", async () => {
+test("a refusal that no message can carry ends the wait, answers a repeat, and is told when the inbox is back", async () => {
   const session = reporting("ses_untold");
   await session.report();
   expect(taskReportWaits("ses_untold", "task-1")).toBe(true);
   await session.holding();
-  session.closeInbox();
+  session.inboxOpen(false);
   session.answers(refused);
   session.wake();
   await until("the wait to end", () => !taskReportWaits("ses_untold", "task-1"));
+  await session.holding();
   expect(session.rows("pending_reports")).toBe(1);
   await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
+  expect(session.sent).toHaveLength(8);
+
+  session.inboxOpen(true);
+  session.wake();
+  await until("the refused report to end", () => session.rows("refused_reports") === 1);
+  expect(session.told).toEqual([expect.stringContaining("RUN_REPORT_CONFLICT: the run ended")]);
+  expect(session.rows("pending_reports")).toBe(0);
+  expect(session.sent).toHaveLength(8);
 });
 
 test("a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent", async () => {
@@ -255,6 +264,10 @@ test("only the work whose report waits for Dispatch counts as reported", async (
   const session = reporting("ses_waiting");
   expect(taskReportWaits("ses_waiting", "task-1")).toBe(false);
   await session.report();
+  const later = "00000000-0000-4000-8000-000000000401";
+  expect(taskReportWaits("ses_waiting", `task:LEGION-208:${later}:1:3:build`)).toBe(false);
+  expect(taskReportWaits("ses_waiting", `task:LEGION-208:${run}:2:3:build`)).toBe(false);
+  expect(taskReportWaits("ses_waiting", `task:LEGION-208:${run}:1:3:build`)).toBe(true);
   expect(taskReportWaits("ses_other", "task-1")).toBe(false);
   expect(taskReportWaits("ses_waiting", "task-1")).toBe(true);
   expect(taskReportWaits("ses_waiting", "task-2")).toBe(false);
