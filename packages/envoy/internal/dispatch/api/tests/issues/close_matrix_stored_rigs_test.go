@@ -181,7 +181,7 @@ func closeUnwalkedStoredBranchRig(landings int) func(t *testing.T, path closePat
 			`, apitest.CloseCheckRepo, 100+n, n)
 		}
 		armed.Store(true)
-		rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, older, 11)
+		rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, older, 11)
 		return rig
 	}
 }
@@ -272,7 +272,7 @@ func closeStoredChainRig(unrelated, hops int) func(t *testing.T, path closePath)
 			`, apitest.CloseCheckRepo, 100+n, n)
 		}
 		armed.Store(true)
-		rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, older, 11)
+		rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, older, 11)
 		return rig
 	}
 }
@@ -316,7 +316,7 @@ func closeStoredCIHeadRig(t *testing.T, suiteFactsAtY bool) (closeRig, *apitest.
 		runs.Deliver(t, 13, headY)
 	}
 	armed.Store(true)
-	rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, headX, 13)
+	rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, headX, 13)
 	rig.expectEvery(t, model.PassStandsYes)
 	return rig, runs, []string{merged, headX, headY, headZ}
 }
@@ -355,7 +355,7 @@ func closeSameCIHeadOtherPullsRig(t *testing.T, _ closePath) closeRig {
 	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k0", "pass", head)
 	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k0", "pass", earlier)
 	armed.Store(true)
-	rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, earlier, 13)
+	rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, earlier, 13)
 	rig.expectEvery(t, model.PassStandsYes)
 	return rig
 }
@@ -794,7 +794,7 @@ func TestACloseStoresItsPreRunsWholeReadRequestsWhenALaterStatementFails(t *test
 				Suite: 22, Path: apitest.CiWorkflowPath, Event: "pull_request", RunID: 22, Attempt: 1, StartedAt: apitest.CiSuiteStartedAt,
 			})
 			armed.Store(true)
-			finish := closeCheckArmOverlay(t, handler, database, served, false, issue, apitest.CloseCheckRepo, headX, 13)
+			finish := closeCheckArmOverlay(t, database, served, false, issue, apitest.CloseCheckRepo, headX, 13)
 			defer finish()
 			for _, check := range apitest.ReadResults(t, handler, issue).Checks {
 				if check.PassStands.Answer != model.PassStandsYes {

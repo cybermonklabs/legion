@@ -1195,7 +1195,7 @@ func TestAReasonedCloseCancelsALiveHeldCheckRefusal(t *testing.T) {
 			(*api.ServerDepsForTest(f.rig.Served)).ResultsGitHub = (*api.ServerDepsForTest(source.served)).ResultsGitHubForAPI()
 			testserver.ForgetCommitPullReads(t, f.rig.Served)
 			closeUnstoredPredicate(t, f.rig.Database, apitest.CloseRepo, closeEvidenceHead, f.child)
-			finish := closeCheckHoldDiscovery(t, f.rig.Handler, f.rig.Served, f.child, apitest.CloseRepo, closeEvidenceHead)
+			finish := closeCheckHoldDiscovery(t, f.rig.Served, f.child, apitest.CloseRepo, closeEvidenceHead)
 			defer finish()
 			if reasoned {
 				testserver.WantClosed(t, f.reasonedClose(t), core.CloseOutcomeClosedForTest)

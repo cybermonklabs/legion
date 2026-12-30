@@ -480,17 +480,22 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 }
 
 type statementHook struct {
-	text  string
-	until atomic.Int64
-	then  func()
-	fired atomic.Bool
+	text, without string
+	until         atomic.Int64
+	then          func()
+	fired         atomic.Bool
+}
+
+func (hook *statementHook) starts(sql string) bool {
+	return hook.until.Load() > 0 && strings.Contains(sql, hook.text) && (hook.without == "" || !strings.Contains(sql, hook.without)) &&
+		hook.until.Add(-1) == 0
 }
 
 type statementHooks []*statementHook
 
 func (hooks statementHooks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	for _, hook := range hooks {
-		if hook.until.Load() > 0 && strings.Contains(data.SQL, hook.text) && hook.until.Add(-1) == 0 {
+		if hook.starts(data.SQL) {
 			hook.then()
 			hook.fired.Store(true)
 		}
@@ -636,7 +641,7 @@ func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 	for _, moves := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a joiner merges after the close's one statement %t", moves), func(t *testing.T) {
 			t.Parallel()
-			own, run, statement := &statementHook{text: ownMergesStatement}, &statementHook{text: closeFactsStatement}, &statementHook{text: containingStatement}
+			own, run, statement := &statementHook{text: ownMergesStatement, without: closeFactsStatement}, &statementHook{text: closeFactsStatement}, &statementHook{text: containingStatement}
 			child := newPassingContainedClose(t, apitest.MergeCommit, own, run, statement)
 			const ownPull = 71
 			own.then = func() {

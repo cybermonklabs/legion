@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func closeCheckPatch(t *testing.T, handler http.Handler, issue, status string) *httptest.ResponseRecorder {
@@ -1336,7 +1337,7 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
-func closeCheckHoldDiscovery(t *testing.T, handler http.Handler, served *api.ServerForTest, issue, repo, sha string) func() {
+func closeCheckHoldDiscovery(t *testing.T, served *api.ServerForTest, issue, repo, sha string) func() {
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
@@ -1352,17 +1353,23 @@ func closeCheckHoldDiscovery(t *testing.T, handler http.Handler, served *api.Ser
 		}
 	}
 	ctx := testwait.Context(t)
-	leader := apitest.StartJSONRequest(t, ctx, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil)
+	leader := make(chan error, 1)
+	go func() {
+		_, _, err := api.ServerReadIssueChecksForTest(served, poolguard.WithTransactionTracking(ctx), issue, core.NoCommitNamed, false, nil, nil)
+		leader <- err
+	}()
 	select {
 	case <-entered:
-	case response := <-leader:
-		t.Fatalf("leader did not hold the discovery: %d %s", response.Code, response.Body.String())
+	case err := <-leader:
+		t.Fatalf("leader did not hold the discovery: %v", err)
 	case <-ctx.Done():
 		t.Fatal("leader did not reach the discovery")
 	}
 	return func() {
 		resume()
-		apitest.RequireTaken(t, "finish the held discovery", testwait.Receive(t, "the held results request", leader), http.StatusOK)
+		if err := testwait.Receive(t, "the held results read", leader); err != nil {
+			t.Errorf("finish the held discovery: %v", err)
+		}
 	}
 }
 
@@ -1388,7 +1395,7 @@ func TestACloseIgnoresAHeldDiscoveryOutsideItsChecksRepository(t *testing.T) {
 		return "[]"
 	})
 	testserver.ForgetCommitPullReads(t, served)
-	finish := closeCheckHoldDiscovery(t, handler, served, other, linked, apitest.HeadCommit)
+	finish := closeCheckHoldDiscovery(t, served, other, linked, apitest.HeadCommit)
 	released := false
 	defer func() {
 		if !released {
@@ -1422,14 +1429,14 @@ var closeCheckOverlays = []struct {
 	storeFails bool
 }{{"store fails", true}, {"held claim", false}}
 
-func closeCheckArmOverlay(t *testing.T, handler http.Handler, database *store.Store, served *api.ServerForTest, storeFails bool, issue, repo, sha string, number int) func() {
+func closeCheckArmOverlay(t *testing.T, database *store.Store, served *api.ServerForTest, storeFails bool, issue, repo, sha string, number int) func() {
 	t.Helper()
 	testserver.ForgetCommitPullReads(t, served)
 	if storeFails {
 		apitest.RefuseHeadWrites(t, database, number)
 		return func() {}
 	}
-	return closeCheckHoldDiscovery(t, handler, served, issue, repo, sha)
+	return closeCheckHoldDiscovery(t, served, issue, repo, sha)
 }
 
 func closeCheckRefuseWrites(t *testing.T, database *store.Store, table, when string) {

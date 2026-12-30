@@ -252,7 +252,7 @@ func closeRequiredHeadsCase(name string, storeFails, heldClaim, namesMoved bool,
 			apitest.RefuseHeadWrites(t, rig.database, 91)
 		}
 		if heldClaim {
-			rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, rig.issue, apitest.CloseCheckRepo, oldPass)
+			rig.finish = closeCheckHoldDiscovery(t, rig.served, rig.issue, apitest.CloseCheckRepo, oldPass)
 		}
 		wantRead := model.PassStandsYes
 		if !namesMoved {
@@ -596,7 +596,7 @@ func closeHeldOutsideScopeRig(t *testing.T, _ closePath) closeRig {
 		return "[]"
 	})
 	testserver.ForgetCommitPullReads(t, rig.served)
-	rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, other, closeTools, apitest.HeadCommit)
+	rig.finish = closeCheckHoldDiscovery(t, rig.served, other, closeTools, apitest.HeadCommit)
 	closeUnstoredPredicate(t, rig.database, closeTools, apitest.HeadCommit, rig.issue)
 	if check := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, rig.issue), "k1"); check.PassStands.Answer != model.PassStandsYes ||
 		len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {
@@ -704,7 +704,7 @@ func closeParity(t *testing.T, answer func(issue string) string, repos map[strin
 func (p closeParityRig) arm(t *testing.T, storeFails bool, want map[string]string) closeRig {
 	t.Helper()
 	p.armed.Store(true)
-	p.finish = closeCheckArmOverlay(t, p.handler, p.database, p.served, storeFails, p.issue, apitest.CloseCheckRepo, p.discovered, 91)
+	p.finish = closeCheckArmOverlay(t, p.database, p.served, storeFails, p.issue, apitest.CloseCheckRepo, p.discovered, 91)
 	if want == nil {
 		return p.closeRig
 	}
@@ -917,7 +917,7 @@ func closeRequestLocalHeadCases() []closeCase {
 					rig, fake := closeDiscoveryRig(t, shape.repos...)
 					rig.issue = testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "A request-local head fact that no passing check uses").Key
 					leader, repo, number := shape.arm(t, rig, fake)
-					rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, mode.storeFails, leader, repo, closeOlder, number)
+					rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, mode.storeFails, leader, repo, closeOlder, number)
 					if mode.storeFails && leader != rig.issue {
 						asked := fake.Asks(repo)
 						apitest.ReadResults(t, rig.handler, leader)
@@ -1016,7 +1016,7 @@ func closeSoleMergeTimeRig(t *testing.T, _ closePath) closeRig {
 	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", closeOlder)
 	fake.Answers(closeAnswerAt(closeOlder, closeMergedPull(apitest.CloseCheckRepo, 10, rig.issue+" the work", "legion/work",
 		closeMergedHead, closeMerge, "2026-11-20T12:00:00Z")))
-	rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, closeOlder, 10)
+	rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, closeOlder, 10)
 	rig.expectEvery(t, model.PassStandsYes)
 	return rig
 }
@@ -1104,7 +1104,7 @@ func closeScopedRoutingRig(t *testing.T, _ closePath) closeRig {
 	apitest.CloseCheckDocument(t, p.handler, leader, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 	testserver.CloseCheckResult(t, p.handler, leader, "k1", "pass", p.discovered)
 	p.armed.Store(true)
-	p.finish = closeCheckArmOverlay(t, p.handler, p.database, p.served, false, leader, apitest.CloseCheckRepo, p.discovered, 91)
+	p.finish = closeCheckArmOverlay(t, p.database, p.served, false, leader, apitest.CloseCheckRepo, p.discovered, 91)
 	closeUnstoredPredicate(t, p.database, apitest.CloseCheckRepo, p.discovered, p.issue)
 	p.expect(t, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
 	before := p.asked.Load()
@@ -1273,7 +1273,7 @@ func closeHeldLinkProposedRig(t *testing.T, _ closePath) closeRig {
 		return closeMergedPull(repo, 91, other+" the work", "legion/y", gadgetHd, gadgetMrg, "2026-11-21T12:00:00Z")
 	})
 	testserver.ForgetCommitPullReads(t, rig.served)
-	rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, other, closeGadgets, elsewhere)
+	rig.finish = closeCheckHoldDiscovery(t, rig.served, other, closeGadgets, elsewhere)
 	closeUnstoredPredicate(t, rig.database, closeGadgets, elsewhere, rig.issue)
 	rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
 		if held := (*api.ServerCommitPullsForTest(rig.served)).Held(closeGadgets, elsewhere, api.ServerResultsNowForTest(rig.served)); held != delivery.CommitPullInFlight {
@@ -1316,7 +1316,7 @@ func closeLinkedHeldRig(t *testing.T, path closePath) closeRig {
 	closeHolds(t, rig.database, closeTools, shared, toolsMerge, true)
 	fake.Answers(closeAnswerAt(discovered, closeMergedPull(closeTools, 5, "Tools work", "legion/tools", toolsHead, toolsMerge, "2026-11-22T12:00:00Z")))
 	testserver.ForgetCommitPullReads(t, rig.served)
-	rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, rig.issue, closeTools, discovered)
+	rig.finish = closeCheckHoldDiscovery(t, rig.served, rig.issue, closeTools, discovered)
 	rig.expectEvery(t, model.PassStandsYes)
 	if path == closeByDryRun {
 		rig.fields = map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/tools/pull/5"}}}
@@ -1522,7 +1522,7 @@ func closeHeadExclusionCase(mode string, want map[closePath]closeWant) closeCase
 			apitest.RefuseHeadWrites(t, rig.database, 91)
 		}
 		if strings.HasSuffix(mode, "held_claim") {
-			rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, rig.issue, apitest.CloseCheckRepo, apitest.HeadCommit)
+			rig.finish = closeCheckHoldDiscovery(t, rig.served, rig.issue, apitest.CloseCheckRepo, apitest.HeadCommit)
 		}
 		if !storeFails && mode != "held_claim" && mode != "absent_held_claim" {
 			return rig
@@ -1603,7 +1603,7 @@ func closeOptionBRig(cause closeHoldCause, holds closeYHolds) func(t *testing.T,
 			closeHolds(t, rig.database, apitest.CloseCheckRepo, placed, mergeY, false)
 		}
 		armed.Store(true)
-		rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, cause == closeStoreFails, rig.issue, apitest.CloseCheckRepo, older, 11)
+		rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, cause == closeStoreFails, rig.issue, apitest.CloseCheckRepo, older, 11)
 		if holds == closeHoldsUnstoredYes || holds == closeHoldsUnstoredNo {
 			rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
 				want := int64(1)
@@ -1653,7 +1653,7 @@ func closeCIFillRig(conclusion string) func(t *testing.T, path closePath) closeR
 		runs.Deliver(t, 13, headY)
 		runs.Deliver(t, 13, headX)
 		armed.Store(true)
-		rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, headX, 13)
+		rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, headX, 13)
 		rig.expectEvery(t, model.PassStandsYes)
 		return rig
 	}
@@ -1706,7 +1706,7 @@ func closeLiveRefusesRig(t *testing.T, _ closePath) closeRig {
 	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", apitest.HeadCommit)
 	fake.Answers(apitest.OpenPullAt(13, rig.issue))
 	testserver.ForgetCommitPullReads(t, rig.served)
-	rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, rig.issue, apitest.CloseCheckRepo, apitest.HeadCommit)
+	rig.finish = closeCheckHoldDiscovery(t, rig.served, rig.issue, apitest.CloseCheckRepo, apitest.HeadCommit)
 	return rig
 }
 
@@ -1918,7 +1918,7 @@ func closeOwnChildParentRig(t *testing.T, _ closePath) closeRig {
 }
 
 func closeLiveDeployRig(changed bool) func(t *testing.T, path closePath) closeRig {
-	return func(t *testing.T, _ closePath) closeRig {
+	return func(t *testing.T, path closePath) closeRig {
 		const (
 			head     = "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
 			merge    = "1d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
@@ -1933,7 +1933,12 @@ func closeLiveDeployRig(changed bool) func(t *testing.T, path closePath) closeRi
 		closeHolds(t, rig.database, apitest.CloseCheckRepo, deployed, merge, true)
 		testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", deployed)
 		if changed {
-			rig.atFirstConfirmation(func() { closeRecordDeploy(t, rig.database, newer, time.Now()) })
+			deploy := sync.OnceFunc(func() { closeRecordDeploy(t, rig.database, newer, time.Now()) })
+			if path == closeByPatch {
+				rig.beforeEachClose(deploy)
+			} else {
+				rig.atFirstConfirmation(deploy)
+			}
 		}
 		return rig
 	}
@@ -1956,7 +1961,7 @@ func closeUnorderedHeldRig(t *testing.T, _ closePath) closeRig {
 	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", headX)
 	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", closeOlder)
 	fake.Answers(closeAnswerAt(closeOlder, closeMergedPull(apitest.CloseCheckRepo, 11, rig.issue+" the work", "legion/work", headX, mergeX, "2026-11-21T12:00:00Z")))
-	rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, closeOlder, 11)
+	rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, closeOlder, 11)
 	return rig
 }
 
@@ -2017,7 +2022,7 @@ func closeHeldLandingRig(storedPasses bool) func(t *testing.T, path closePath) c
 			apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", passed, true)
 		}
 		armed.Store(true)
-		rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, closeOlder, 6)
+		rig.finish = closeCheckArmOverlay(t, rig.database, rig.served, false, rig.issue, apitest.CloseCheckRepo, closeOlder, 6)
 		return rig
 	}
 }

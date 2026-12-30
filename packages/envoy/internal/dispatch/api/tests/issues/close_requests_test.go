@@ -1093,6 +1093,9 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 					t.Errorf("the verified close used revision %d, want %d", record.ExpectedRevision, expected)
 				}
 				apitest.CloseCheckStatus(t, rig.database, rig.issue, "done", true)
+				if row.needed {
+					wantConfirmations = 2
+				}
 			}
 			if got := confirmations.Load(); got != wantConfirmations {
 				t.Errorf("the verified close confirmed %d reads, want %d", got, wantConfirmations)

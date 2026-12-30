@@ -129,7 +129,7 @@ func TestAClosePreservesAFrozenRefusalAtAnExistingPullRequestNumber(t *testing.T
 				`, row.sha, apitest.CloseCheckRepo)
 				fake.Answers(closeAnswerAt(apitest.HeadCommit, apitest.OpenPullAt(13, issue)(apitest.CloseCheckRepo, apitest.HeadCommit)))
 				testserver.ForgetCommitPullReads(t, served)
-				finish := closeCheckHoldDiscovery(t, handler, served, issue, apitest.CloseCheckRepo, apitest.HeadCommit)
+				finish := closeCheckHoldDiscovery(t, served, issue, apitest.CloseCheckRepo, apitest.HeadCommit)
 				defer finish()
 				closeUnstoredPredicate(t, database, apitest.CloseCheckRepo, apitest.HeadCommit, issue)
 				check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1")
