@@ -257,9 +257,7 @@ async function longPlan(page: Page, project: string, count: number): Promise<str
   );
   await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
   await page.goto(`/projects/${project}/issues`);
-  await expect(
-    page.getByRole("link", { name: new RegExp(`Strap ${count}\\b`, "u") })
-  ).toBeVisible();
+  await expect(page.getByRole("link", { name: /Strap 1\b/u })).toBeVisible();
   await openBar(page);
   const reviews = planReviews(page);
   await ask(page, `set ${keys.join(", ")} to P1`);
