@@ -3,7 +3,7 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { DispatchQueryClient, readFailed } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -152,7 +152,7 @@ export function useAnsweredAsks(
   return {
     all,
     asks,
-    error: query.isError ? query : every.isError ? every : undefined,
+    error: readFailed(query) ? query : readFailed(every) ? every : undefined,
     listed,
     listedAnswered,
     listedReadAt,
