@@ -119,6 +119,7 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
+  grandparentCoverage: { key: ["issue", "CORE-00", "coverage"] },
   grandparentFull: { key: issueQuery("CORE-00", true).queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
@@ -166,6 +167,7 @@ const READS = {
   },
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
+  parentCoverage: { key: ["issue", "CORE-0", "coverage"] },
   parentPanel: {
     data: {
       edges: [{ direction: "in", kind: "child_of", node: { id: "CORE-1", kind: "issue" } }],
@@ -852,7 +854,13 @@ const rules: Record<string, Rule> = {
   },
   "a child removal with visible ancestry refreshes ancestor issue details": {
     event: event("child.removed", { ancestors: ["CORE-0", "CORE-00"], child_key: "CORE-2" }),
-    refreshes: ["parent", "grandparent", "grandparentFull"],
+    refreshes: [
+      "parent",
+      "parentCoverage",
+      "grandparent",
+      "grandparentFull",
+      "grandparentCoverage",
+    ],
     spares: ["unrelatedDetail", "unrelatedFullDetail"],
   },
   "a claim refreshes the issue, its collaborators, its steps, its project list and its ancestor rows":

@@ -72,7 +72,9 @@ function issueDetailKey(query: Query): string | undefined {
   const [, key, view] = query.queryKey;
   if (
     typeof key === "string" &&
-    (query.queryKey.length === 2 || (query.queryKey.length === 3 && view === "full"))
+    (query.queryKey.length === 2 ||
+      (query.queryKey.length === 3 && view === "full") ||
+      view === "coverage")
   ) {
     return key;
   }
@@ -220,7 +222,8 @@ async function refreshLegacyChildRemovalAncestors(
       targets.push(
         { queryKey: [...childBranchKey, ancestor] },
         { exact: true, queryKey: ["issue", ancestor] },
-        { exact: true, queryKey: ["issue", ancestor, "full"] }
+        { exact: true, queryKey: ["issue", ancestor, "full"] },
+        { queryKey: ["issue", ancestor, "coverage"] }
       );
     }
   }

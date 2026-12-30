@@ -1618,9 +1618,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "child.added" || event.type === "child.removed") {
     if (event.type === "child.removed") {
+      targets.push({ queryKey: ["issue", key, "coverage"] });
       for (const ancestor of payloadStrings(event, "ancestors") ?? []) {
         targets.push({ exact: true, queryKey: ["issue", ancestor] });
         targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
+        targets.push({ queryKey: ["issue", ancestor, "coverage"] });
       }
     }
     targets.push(referencePanel(issueReference));
