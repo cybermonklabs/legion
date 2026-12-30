@@ -50,9 +50,9 @@ func init() { Register(JobLogOwedHandler()) }
 //
 // It owes nothing for a job that passed, or was cancelled, with a receipt of no refusal or with no
 // receipt step and no step run, and for a job cancelled before any step ran, which has no log. A
-// second delivery of a completion owes nothing more, except that a delivery with a usable receipt
-// (one that ran and was expanded) turns a row owed no download into a download with that receipt,
-// its claim and result cleared, with a notice: the receipt then decides the job's hours. Each row
+// second delivery of a completion owes nothing more, except that a receipt that calls for a
+// download can upgrade a no-download row. It stores the receipt, clears the claim and result,
+// and notifies the reader, so the receipt then decides the job's hours. Each row
 // carries the receipt and the job's start and end, the hours a census reads as unknown while the
 // row has no result. It changes no fact of the record.
 func JobLogOwedHandler() Handler {
@@ -68,24 +68,13 @@ func applyJobLogOwed(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 		return Applied{}, nil
 	}
 	owed, download, receipt := owesLog(in.state.conclusion, in.steps)
-	usable := receipt != "" && receipt != ReceiptMissing
-	if !owed && !usable {
+	if !owed {
 		return Applied{}, nil
 	}
+	upgrade := download && receipt != "" && receipt != ReceiptMissing
 	var stored *string
 	if receipt != "" {
 		stored = &receipt
-	}
-	if !owed {
-		// A later delivery's usable receipt turns the job's row owed no download, if any, into a
-		// download.
-		if _, err := tx.Exec(ctx, `with upgraded as (
-				update ci_job_logs_owed set download = true, receipt = $2, claimed_at = null, result = null, done_at = null
-				where job_id = $1 and not download returning job_id)
-			select pg_notify($3, '') from upgraded`, in.id, receipt, JobLogOwedChannel); err != nil {
-			return Applied{}, fmt.Errorf("cievents: owe workflow job %d's log a read by its receipt: %w", in.id, err)
-		}
-		return Applied{}, nil
 	}
 	if _, err := tx.Exec(ctx, `with owed as (
 			insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, download, receipt, job_started_at, job_completed_at)
@@ -95,7 +84,7 @@ func applyJobLogOwed(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 			returning job_id)
 		select pg_notify($9, '') from owed`,
 		in.id, in.repo, in.state.runID, in.state.attempt, download, stored, in.state.startedAt, in.state.completedAt,
-		JobLogOwedChannel, usable); err != nil {
+		JobLogOwedChannel, upgrade); err != nil {
 		return Applied{}, fmt.Errorf("cievents: owe workflow job %d's log a read: %w", in.id, err)
 	}
 	return Applied{}, nil
