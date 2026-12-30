@@ -239,6 +239,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",

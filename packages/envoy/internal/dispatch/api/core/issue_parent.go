@@ -157,16 +157,17 @@ func foreignDependencyTargets(ctx context.Context, q store.Queryer, project, cal
 	if err != nil {
 		return nil, err
 	}
-	seen := dependencyTargetSeen(ctx, caller)
+	seen := ReferenceSeen(ctx)
+	credential := ListedCredential(ctx, caller)
 	namedTargets := named
 	if parent != "" {
 		namedTargets = named[1:]
-		if !seen(named[0]) {
+		if !named[0].seenBy(caller, credential, seen) {
 			return nil, parentNotFound(parent)
 		}
 	}
 	for _, target := range namedTargets {
-		if !seen(target) {
+		if !target.seenBy(caller, credential, seen) {
 			return nil, waits.notFound(target.key)
 		}
 	}
@@ -179,15 +180,6 @@ func foreignDependencyTargets(ctx context.Context, q store.Queryer, project, cal
 	return foreign, nil
 }
 
-func dependencyTargetSeen(ctx context.Context, caller string) func(dependencyKey) bool {
-	seen := ReferenceSeen(ctx)
-	credential := ListedCredential(ctx, caller)
-	return func(dependency dependencyKey) bool {
-		return (caller == "" || dependency.project != "" &&
-			access.CredentialCovers(credential, dependency.project, dependency.private)) && seen(dependency.project)
-	}
-}
-
 func visibleBlockers(ctx context.Context, q store.Queryer, caller string, keys []string) ([]string, error) {
 	if len(keys) == 0 || (caller == "" && !ViewerHidesRows(ctx)) {
 		return keys, nil
@@ -196,10 +188,10 @@ func visibleBlockers(ctx context.Context, q store.Queryer, caller string, keys [
 	if err != nil {
 		return nil, err
 	}
-	seen := dependencyTargetSeen(ctx, caller)
+	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
 	visible := make([]string, 0, len(keys))
 	for _, target := range targets {
-		if seen(target) {
+		if target.seenBy(caller, credential, seen) {
 			visible = append(visible, target.key)
 		}
 	}
@@ -209,6 +201,11 @@ func visibleBlockers(ctx context.Context, q store.Queryer, caller string, keys [
 type dependencyKey struct {
 	key, project string
 	private      bool
+}
+
+func (named dependencyKey) seenBy(caller string, credential access.Credential, seen func(project string) bool) bool {
+	return seen(named.project) &&
+		(caller == "" || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
 }
 
 func readDependencyKeys(ctx context.Context, q store.Queryer, keys []string) ([]dependencyKey, error) {
@@ -243,26 +240,13 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []strin
 	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
 	visible := make(map[string]bool, len(named))
 	for _, issue := range named {
-		visible[issue.key] = issue.project != "" && seen(issue.project) &&
-			(caller == "" || access.CredentialCovers(credential, issue.project, issue.private))
+		visible[issue.key] = issue.project != "" && issue.seenBy(caller, credential, seen)
 	}
 	return visible, nil
 }
 
 func parentNotFound(parent string) error {
 	return Errorf(apicode.ParentInput, "parent issue %s not found", parent)
-}
-
-func readPatchIssues(ctx context.Context, q Queryer, key, parent string) (bool, error) {
-	var issueFound, parentFound bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1), $2 = '' or exists (select 1 from issues where key = $2)`,
-		key, parent).Scan(&issueFound, &parentFound); err != nil {
-		return false, fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
-	}
-	if !issueFound {
-		return false, pgx.ErrNoRows
-	}
-	return !parentFound, nil
 }
 
 func LockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {

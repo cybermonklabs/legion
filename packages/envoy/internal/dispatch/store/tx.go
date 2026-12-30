@@ -252,8 +252,25 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			return &BeforeCommitError{Err: err}
 		}
 	}
+	if err := t.readyToCommit(ctx); err != nil {
+		_ = t.Rollback(ctx)
+		return &CommitNotSentError{Err: err}
+	}
 	err := t.inner.Commit(ctx)
 	t.state.end()
+	return err
+}
+
+// readyToCommit clears what the transaction's statements left on the connection (ClearArguments), which
+// pgx would do just before the COMMIT, and then refuses the COMMIT once ctx has ended canceled. pgx sends
+// none on an ended context and closes the connection for its open transaction, so a statement that ended
+// with its result as its client left would cost the connection that its cancel left usable. A cancellation
+// after that answers pgx's own error, which alone does not say whether COMMIT reached the server.
+func (t *classedTx) readyToCommit(ctx context.Context) error {
+	err := clearConnection(ctx, t.inner.Conn(), 'T')
+	if ctx.Err() == context.Canceled {
+		return ctx.Err()
+	}
 	return err
 }
 

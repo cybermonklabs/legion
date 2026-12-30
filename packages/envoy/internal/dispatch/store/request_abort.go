@@ -21,31 +21,46 @@ import (
 )
 
 // AbortedStatementBound is how long the server waits, once a request's client has ended the request
-// while one of its statements runs, for the database to end that statement on the server's cancel
-// before it closes the statement's connection; cmd/dispatch/README.md states it as the abort bound.
-// It is above the 2.8 s that a cancel took at its slowest through the deployment's database proxy,
-// so a cancel the database answers keeps its connection.
+// while one of its statements runs, for the database to take the server's cancel and to end that
+// statement before it closes the statement's connection; cmd/dispatch/README.md states it as the
+// abort bound. It is above the 2.8 s that a cancel took at its slowest through the deployment's
+// database proxy, so a cancel the database answers keeps its connection.
 //
 // The request's line reads closed by its client from the moment the cancel starts
 // (accesslog.MarkClientEnded), whether the statement then ends on the cancel, on its own bound or
-// with its result. The connection is kept only where CancelRequest answered nil, the cancel's own
-// connection was closed from the far end within the bound, which the server does once it has taken
-// the cancel, and the statement ended with a 57014 of a cancel request (cancelRequested). The
-// server's close is read as the cancel socket's EOF; on a TLS connection, where crypto/tls stops
-// its read at the server's close_notify and sends its own, the socket is read to its end within
-// the bound as pgx closes it, and a reset there counts too, as what follows when that close_notify
-// reaches a server socket that is closing. The close shows the server's own only through a proxy
-// that relays it, as the deployment's database proxy does, holding a cancel's connection open up
-// to the 2.8 s a cancel took at its slowest; a proxy that closes its side before it forwards the
-// cancel would read as delivered. CancelRequest answers nil also when the bound cuts its read with
-// the cancel still in a proxy, so its answer alone shows nothing; a 57014 alone can be another
-// session's cancel (pg_cancel_backend), behind which the server's own can still land; and pgx's
-// CancelRequestContextWatcherHandler hands a connection back 100 ms after its cancel whether the
-// cancel landed or not. A late cancel can end the connection's next statement
-// (https://github.com/authzed/spicedb/issues/2434). A connection not kept takes no later statement,
-// and an error on it, for a request its client closed, reads as that close
-// (accesslog.ClosedByClient). How it closes depends on whether its statement still runs as the
-// statement's watch ends (HandleUnwatchAfterCancel).
+// with its result. The connection is kept where, within the bound, the server has taken the cancel
+// and the statement has ended, on that cancel, on another one or with its own result. A cancel that
+// the server took while the statement's end was on its way can end no later statement: the process
+// that takes a cancel signals the backend before it closes the cancel's connection, and a backend
+// that waits for its next command drops the signal before it reads that command (PostgreSQL's
+// ProcessCancelRequestPacket and ProcessInterrupts).
+//
+// The server has taken the cancel where CancelRequest answered nil and the cancel's own connection
+// was closed from the far end within the bound. That close is read as the cancel socket's EOF; on a
+// TLS connection, where crypto/tls stops its read at the server's close_notify and sends its own,
+// the socket is read to its end within the bound as pgx closes it, and a reset there counts too, as
+// what follows when that close_notify reaches a server socket that is closing. An EOF counts there
+// also with no close_notify of the server before it, and since this side cannot always tell the far
+// end's close_notify from another TLS record, a reset after such a record can count as a close too.
+// Nothing is promised after either. Any other reset before the server's close shows nothing. The
+// close shows the server's own only through a proxy that relays it, as the deployment's database
+// proxy does, holding a cancel's connection open up to the 2.8 s a cancel took at its slowest. A
+// proxy that closes its side before it forwards the cancel would read as delivered, and that cancel
+// could end the connection's next statement (https://github.com/authzed/spicedb/issues/2434).
+//
+// The Cloud SQL Auth Proxy closes this side in the same way where its own link to the server fails
+// after it has passed the cancel on and before the server has signaled the backend. The connection is
+// kept, and that cancel can end one later statement or batch on it, of any request or background
+// pass of this process, with a 57014 that rolls back its transaction; StatementCancels counts it as
+// foreign. Behind any other proxy nothing is promised.
+//
+// CancelRequest answers nil also when the bound cuts its read with the cancel still in a proxy, so
+// its answer alone shows nothing, and pgx's CancelRequestContextWatcherHandler hands a connection
+// back 100 ms after its cancel whether the cancel landed or not.
+//
+// A connection not kept takes no later statement, and an error on it, for a request its client
+// closed, reads as that close (accesslog.ClosedByClient). How it closes depends on whether its
+// statement still runs as the statement's watch ends (HandleUnwatchAfterCancel).
 //
 // Where the statement still runs, a read or a write of it met its deadline, which is the bound or,
 // where the cancel is refused, the refusal, and the connection is left to pgx with that deadline in
@@ -64,15 +79,15 @@ import (
 // own after PoolConfig has no socket to mark, and there a connection whose statement still runs
 // frees its place at once.
 //
-// Where the statement has ended, with its result or on a cancel before the server's own was shown to
-// be delivered, its backend is idle, and the connection closes at once. The close takes first the
-// transport, which under TLS is the socket below it, so no close_notify write waits on crypto/tls's
-// own five-second deadline, then pgx's own state (pgconn.PgConn.Close with context.Background(),
-// which takes no watcher, and whose Terminate fails at once on the closed transport). pgx then reads
-// the connection as closed, so no later use of it writes, whatever its context and however its
-// transaction was opened: a statement on it fails at once with pgconn.ErrConnClosed, a release
-// destroys it rather than park it for a ping at a later acquire, and no failed write makes pgconn
-// send a second CancelRequest.
+// Where the statement has ended but the server has not taken the cancel, the backend is idle, and
+// the connection closes as soon as that is known: as the cancel's connection is refused or reset, or
+// at the bound. The close takes first the transport, which under TLS is the socket below it, so no
+// close_notify write waits on crypto/tls's own five-second deadline, then pgx's own state
+// (pgconn.PgConn.Close with context.Background(), which takes no watcher, and whose Terminate fails
+// at once on the closed transport). pgx then reads the connection as closed, so no later use of it
+// writes, whatever its context and however its transaction was opened: a statement on it fails at
+// once with pgconn.ErrConnClosed, a release destroys it rather than park it for a ping at a later
+// acquire, and no failed write makes pgconn send a second CancelRequest.
 //
 // On a pool that serves requests it also bounds the close of a prepared statement's name whose
 // Describe failed. PostgreSQL keeps the name that the Parse made, and pgx closes it only at the
@@ -89,8 +104,10 @@ const AbortedStatementBound = 3 * time.Second
 const requestAbortKey = "dispatch.request_abort"
 
 func cancelOnRequestAbort(config *pgxpool.Config) {
-	config.ConnConfig.BuildContextWatcherHandler = requestAbortHandler
-	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
+	config.ConnConfig.BuildContextWatcherHandler = func(pgConn *pgconn.PgConn) ctxwatch.Handler {
+		return newRequestAbort(pgConn, &cancelCounts{})
+	}
+	config.ConnConfig.OnPgError = countForeignCancels(config.ConnConfig.OnPgError)
 	config.ConnConfig.DialFunc = dialAbortable(config.ConnConfig.DialFunc)
 	config.ShouldPing = shouldPing
 }
@@ -107,7 +124,7 @@ func closeWhenContextEnds(config *pgxpool.Config) {
 	}
 }
 
-func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
+func newRequestAbort(pgConn *pgconn.PgConn, counts *cancelCounts) *requestAbort {
 	transport := pgConn.Conn()
 	if secured, ok := transport.(*tls.Conn); ok {
 		transport = secured.NetConn()
@@ -116,7 +133,7 @@ func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
 	if !ok {
 		socket = &pooledSocket{Conn: transport}
 	}
-	abort := &requestAbort{pgConn: pgConn, socket: socket}
+	abort := &requestAbort{pgConn: pgConn, socket: socket, counts: counts}
 	pgConn.CustomData()[requestAbortKey] = abort
 	return abort
 }
@@ -124,15 +141,19 @@ func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
 type requestAbort struct {
 	pgConn *pgconn.PgConn
 	socket *pooledSocket
+	counts *cancelCounts
 	mu     sync.Mutex
 	cancel *sentCancel
+
+	statements int
+	cached     int
 }
 
 type sentCancel struct {
-	answered     chan struct{}
-	sent         bool
-	delivered    bool
-	acknowledged bool
+	answered  chan struct{}
+	sent      bool
+	refused   bool
+	delivered bool
 }
 
 type cancelDeliveryKey struct{}
@@ -157,6 +178,7 @@ func (a *requestAbort) HandleCancel(ctx context.Context) {
 		defer stop()
 		if err := a.pgConn.CancelRequest(cancelCtx); err != nil {
 			if now := time.Now(); now.Before(deadline) {
+				cancel.refused = true
 				_ = conn.SetDeadline(now)
 			}
 			return
@@ -169,27 +191,40 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.mu.Lock()
 	cancel := a.cancel
 	a.mu.Unlock()
-	if cancel != nil {
-		<-cancel.answered
-	}
-	if a.pgConn.IsClosed() {
-		return
-	}
 	if cancel == nil {
-		a.keep()
+		if !a.pgConn.IsClosed() {
+			a.keep()
+		}
 		return
 	}
+	<-cancel.answered
 	a.mu.Lock()
-	acknowledged := cancel.acknowledged
 	a.cancel = nil
 	a.mu.Unlock()
+	outcome := a.outcomeOf(cancel)
+	a.counts.dropped[outcome].Add(1)
 	switch {
-	case cancel.sent && cancel.delivered && acknowledged:
+	case outcome == DroppedKept:
 		a.keep()
-	case a.socket.metDeadline.Load():
+	case a.pgConn.IsClosed(), a.socket.metDeadline.Load():
 	default:
 		_ = a.socket.Close()
 		_ = a.pgConn.Close(context.Background())
+	}
+}
+
+func (a *requestAbort) outcomeOf(cancel *sentCancel) DroppedStatementOutcome {
+	switch {
+	case cancel.refused:
+		return DroppedCancelRefused
+	case a.socket.metDeadline.Load():
+		return DroppedPastBound
+	case a.pgConn.IsClosed():
+		return DroppedConnectionLost
+	case !cancel.sent, !cancel.delivered:
+		return DroppedCancelUndelivered
+	default:
+		return DroppedKept
 	}
 }
 
@@ -283,13 +318,13 @@ func (a *requestAbort) noteError(err *pgconn.PgError) {
 		return
 	}
 	a.mu.Lock()
-	if a.cancel != nil {
-		a.cancel.acknowledged = true
+	if a.cancel == nil {
+		a.counts.foreign.Add(1)
 	}
 	a.mu.Unlock()
 }
 
-func noteCancelAcknowledged(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
+func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 	return func(pgConn *pgconn.PgConn, err *pgconn.PgError) bool {
 		if abort, ok := pgConn.CustomData()[requestAbortKey].(*requestAbort); ok {
 			abort.noteError(err)
