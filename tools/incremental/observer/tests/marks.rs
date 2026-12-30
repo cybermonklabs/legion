@@ -1744,3 +1744,33 @@ fn a_file_that_somebody_has_open_has_its_content_for_an_answer_also_just_after_a
     }
     worker.end();
 }
+
+/// What a unit used only as it started goes out too, but not where a unit beside it changed that: the client answers for the file
+/// as it was made, and nobody can say which one the start got.
+#[test]
+fn a_file_that_a_unit_beside_wrote_is_not_of_the_start() {
+    let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
+    let cases: [Beside; 4] = [
+        ("before", &["works one", "begin two", "make a.txt", "ask a.txt", "ask both", "end two"], &[], with_two),
+        ("after", &["works one", "ask a.txt", "ask ready", "begin two", "make a.txt", "end two"], &[], with_two),
+        ("another file", &["works one", "ask a.txt", "ask ready", "begin two", "make b.txt", "end two"], same, &[]),
+        ("nobody is beside it", &["works one", "ask a.txt", "ask ready"], same, &[]),
+    ];
+    let mut bad = Vec::new();
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("start-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        let mut worker = start(&settings, &scratch.at);
+        for order in [orders, &["ask end"]].concat() {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let at_start = worker.watched.at_start("one", &[scratch.at.join("a.txt")]);
+        let parts: Vec<_> = at_start.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        if at_start != wants || raced(&seen) != with {
+            bad.push(format!("{name}: of the start {at_start:?}, raced {:?}", raced(&seen)));
+        }
+        worker.end();
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
