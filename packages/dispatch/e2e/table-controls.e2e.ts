@@ -2121,6 +2121,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
+  const began = Date.now();
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
@@ -2150,6 +2151,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   await holdReadMarks(page);
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2152 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await openIssuesTab(page, "CORE", "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   await page.locator("body").focus();
@@ -2183,6 +2185,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
   await closeControlPanel(peek);
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2185 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   for (const [field, value, chip, matches] of [
     ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
     ["priority", /^P0,/, "Priority: P0", (row: ViewRow) => row.priority === "P0"],
@@ -2200,6 +2203,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     await expect(listed).toHaveCount(rows.length);
   }
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2202 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await pickInboxField(page, "priority", /^P0,/, peek);
   await openFilterPanel(page, peek);
   const typeTrigger = page.getByRole("button", { name: "Filter by type" });
@@ -2218,6 +2222,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     await expect(listed).toHaveCount(rows.length);
   });
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2220 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", peek);
@@ -2254,6 +2259,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2256 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   const order = sortedIds(rows, "newest", at);
@@ -2271,6 +2277,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("ArrowUp");
   await expect(rowOf(order[0] ?? ""), "the ArrowUp key").toBeFocused();
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2273 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   const ledger = seeded((row) => row.type === "question" && row.priority === "P0");
   const ask = rowOf(ledger.id);
   await ask.focus();
@@ -2289,11 +2296,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("l");
   await expect(ask, "the l key moved the focus with no reading pane to take it").toBeFocused();
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2291 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   const decision = rowOf(seeded((row) => row.type === "decision").id);
   await decision.focus();
   await page.keyboard.press("1");
   await expect(decision.locator("[data-ask-option]").first(), "the 1 key").toBeChecked();
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2296 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   const bar = control(peek, CONTROL.selectionBar);
   await ask.focus();
   await page.keyboard.press("x");
@@ -2311,6 +2320,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(bar, "the Escape key that clears the marks").toHaveCount(0);
   await expect(peek).toBeVisible();
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2313 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await walkRowRange(page, rowOf, order, bar);
   await page.keyboard.press("n");
   const compose = page.getByRole("dialog", { name: "New message" });
@@ -2319,6 +2329,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2321 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
   const markAll = page
     .getByRole("menu", { name: "More" })
@@ -2348,6 +2359,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
   await expect(bar, "Clear selection").toHaveCount(0);
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2350 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
   await expect(rowOf(clock.id), "Snooze selected asks").toHaveCount(0);
@@ -2382,6 +2394,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await pressDone(page, "inbox", peek);
   await expect(rowOf(comment.id)).toHaveCount(1);
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2384 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   const sections = controlRow(peek).getByRole("group", { name: "Inbox section" });
   const blocked = sections.getByRole("button", { name: /^Blocked on you: \d+ items?\b/ });
   await expect(blocked, "the count of what waits on the reader").toBeVisible();
@@ -2394,6 +2407,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(listed, "the count of what waits on the reader").toHaveCount(waiting);
   await expect(drawerTrigger, "Blocked on you drew a chip").toHaveAccessibleName("Filter");
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2396 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await pickInboxField(page, "type", /^Question,/, peek);
   await expect(blocked, "a field's narrowing took Blocked on you off").toHaveAttribute(
     "aria-pressed",
@@ -2440,6 +2454,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   }
   await shutDisplay(peek);
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2442 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   await pressDone(page, "inbox", peek);
   const view = await openDisplayMenu(page, "View", peek);
   await displayChoice(view, "Group by", "priority").click();
@@ -2460,11 +2475,14 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   ).toBeChecked();
   await shutDisplay(peek);
 
+  console.log(`PROBE-KEEP ${testInfo.project.name} line 2462 at ${Date.now() - began} ms, started ${new Date(began).toISOString()}`);
   const mirror = seeded((row) => row.type === "question" && row.priority === "P1");
   await rowOf(mirror.id).focus();
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${mirror.issueKey}`));
   await expect(peek).toHaveCount(0);
+  console.log(`PROBE-KEEP ${testInfo.project.name} END at ${Date.now() - began} ms`);
+  throw new Error("PROBE: the log is printed for a red shard only");
 });
 
 // SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
