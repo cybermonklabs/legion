@@ -397,7 +397,8 @@ def unsaid(what, head, more=None, is_said_before=False, **settings):
     comes, and what is right is what one gives once the file is there. The first build of `leanplug` in such a project can differ from
     the first one of Lake in what `List` says, because Lake never lists again. With `is_said_before`, `List` imports a module that
     writes another file there with `IO.FS.writeFile`, which its record holds: that one says that it wrote in the directory, and it can
-    not speak for what comes after the listing."""
+    not speak for what comes after the listing. It writes only where the file is missing, as `put` does: a module that writes a file
+    in each compile is never kept."""
     runs = lambda imports, act: f"import Lean.Elab.Command\n{imports}\nrun_cmd do\n  {act}\n"
     gives = lambda act: runs("import Garden.List\n" + head, act)
     lists = runs("import Garden.Say\n" if is_said_before else "", SAY('(← System.FilePath.readDir "shared").size').strip())
@@ -407,7 +408,7 @@ def unsaid(what, head, more=None, is_said_before=False, **settings):
     come = ("shared/two", "shared/said") if is_said_before else ("shared/two",)
     edits = [write("Garden/Give.lean", gives('put "shared/two"'))]
     if is_said_before:
-        edits.append(write("Garden/Say.lean", runs("", 'IO.FS.writeFile "shared/said" ""')))
+        edits.append(write("Garden/Say.lean", runs("", 'unless ← System.FilePath.pathExists "shared/said" do\n    IO.FS.writeFile "shared/said" ""')))
     are_there = lambda one: [write(path, "")(one) for path in come] if one.name == "nothing" else None
     as_at_first = lambda one: [step(one) for step in (*map(remove, come), forget)] if one.name != "nothing" else None
     return Case(
