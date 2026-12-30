@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -42,13 +43,15 @@ type snippetAuthorityArrival struct {
 	file  bool
 }
 type snippetAuthorityGitHub struct {
-	mu         sync.Mutex
-	visibility string
-	denied     map[string]bool
-	arrivals   []snippetAuthorityArrival
-	holdToken  string
-	arrived    chan struct{}
-	release    chan struct{}
+	mu                  sync.Mutex
+	visibility          string
+	denied              map[string]bool
+	arrivals            []snippetAuthorityArrival
+	holdToken           string
+	arrived             chan struct{}
+	release             chan struct{}
+	installationLookups atomic.Int64
+	installationMints   atomic.Int64
 }
 
 func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
@@ -56,8 +59,10 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/installation"):
+			g.installationLookups.Add(1)
 			fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read"}}`)
 		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			g.installationMints.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case r.URL.Path == "/login/oauth/access_token":
@@ -435,5 +440,76 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	}
 	if visibility == string(githubauthority.Public) {
 		t.Fatal("late read restored PUBLIC authority")
+	}
+}
+
+func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOutage(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
+	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
+	t.Logf("public snippet with a cold App installation made %d lookups, %d mints and %d GraphQL requests (%d with Alice's token)",
+		lookupCount, mintCount, graphQLCount, userCount)
+	if lookupCount != 1 || mintCount != 1 || graphQLCount != 1 || userCount != 0 {
+		t.Error("want one installation lookup, one token mint and one App-token GraphQL request")
+	}
+	restore()
+	acknowledged()
+}
+
+func TestColdPublicSnippetAddsNoReadsDuringAnOrdinaryRevocationWriteFailure(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	apitest.SeedExec(t, rig.database, "refuse and count application of the revocation", `
+		create sequence ordinary_revocation_attempts;
+		create function refuse_public_snippet_revocation() returns trigger language plpgsql as $$
+		begin
+			perform nextval('ordinary_revocation_attempts');
+			raise exception 'the fixture refuses the connection update';
+		end $$;
+		create trigger refuse_public_snippet_revocation before update on github_connections
+			for each statement execute function refuse_public_snippet_revocation()`)
+
+	envelope := snippetRevocationEnvelope(t)
+	publisher, stop := startSnippetRevocationIntake(t, rig)
+	item, err := publisher.PublishAckWithin(testwait.Context(t), envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the failed revocation to reach a second attempt on main", func() bool {
+		var retried bool
+		err := rig.database.Pool.QueryRow(t.Context(),
+			`select is_called and last_value >= 2 from ordinary_revocation_attempts`).Scan(&retried)
+		return err == nil && retried
+	})
+	stop()
+	if err := publisher.JS().DeleteMsg(bus.Stream, item.Sequence); err != nil {
+		t.Fatalf("remove the revocation from the stream: %v", err)
+	}
+	apitest.SeedExec(t, rig.database, "make the owed table unreadable",
+		`alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
+
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
+	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
+	t.Logf("cold public snippet made %d lookups, %d mints and %d GraphQL requests (%d with Alice's token)",
+		lookupCount, mintCount, graphQLCount, userCount)
+	if lookupCount+mintCount+int64(graphQLCount) != 1 {
+		t.Error("want one GitHub request total")
 	}
 }
