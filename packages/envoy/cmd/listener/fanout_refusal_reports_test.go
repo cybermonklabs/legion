@@ -100,18 +100,18 @@ func (c *passedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (con
 func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                    string
-		untaken, lost           int
-		late                    time.Duration
-		full                    bool
-		sends, stored, failures int
+		name                string
+		untaken, lost       int
+		late                time.Duration
+		full                bool
+		sends, stored, kept int
 	}{
 		{name: "the first answer is lost", lost: 1, sends: 2, stored: 1},
-		{name: "every answer is lost", lost: 3, sends: 3, stored: 1, failures: 1},
-		{name: "every answer is lost and the first try ends late", late: bus.PublishBound / 2, lost: 2, sends: 2, stored: 1, failures: 1},
+		{name: "every answer is lost", lost: 3, sends: 3, stored: 1, kept: 1},
+		{name: "every answer is lost and the first try ends late", late: bus.PublishBound / 2, lost: 2, sends: 2, stored: 1, kept: 1},
 		{name: "no stream takes the first try", untaken: 1, sends: 1, stored: 1},
-		{name: "no stream takes any try", untaken: 3, failures: 1},
-		{name: "the stream refuses it", full: true, sends: 1, failures: 1},
+		{name: "no stream takes any try", untaken: 3, kept: 1},
+		{name: "the stream refuses it", full: true, sends: 1, kept: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -126,7 +126,7 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			harness := newListenerDeliveryHarnessOn(t, client)
 			watch := setupPublishTestClientOn(t, url, bus.WithStreamMaxBytes(16<<10))
 			cfg, clk := harness.config, &passedDeadlines{Fake: clocktest.New(time.Now())}
-			cfg.clock = clk
+			cfg.reports = newTestReportKeeper(t, clk)
 			heard := subscribeExceptionFrames(t, watch, lane)
 			if row.full {
 				bustest.FillStream(t, client)
@@ -156,7 +156,7 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 				clk.Advance(min(bound, began.Add(bus.PublishBound).Sub(clk.Now())))
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
-			tries := clk.bounds[1:]
+			tries := slices.Clone(clk.bounds[1:])
 			if want := row.untaken + row.sends; len(tries) != want {
 				t.Errorf("the exception had %d tries, want %d", len(tries), want)
 			}
@@ -173,11 +173,29 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			if got := lanes.State.Subjects[lane]; got != uint64(row.stored) {
 				t.Errorf("the stream stored %d copies of the exception, want %d", got, row.stored)
 			}
-			if later := exceptionFramesThroughMarker(t, watch, heard, item.Topic); len(later) != 0 {
-				t.Errorf("the exception reached its subject %d times, want %d", row.sends+len(later), row.sends)
+			if logged := linesIn(harness.logs.String(), reportKeptLine, map[string]any{"event_id": item.EventID}); len(logged) != row.kept {
+				t.Errorf("the listener logged %d kept exceptions, want %d:\n%s", len(logged), row.kept, harness.logs.String())
 			}
-			if logged := linesIn(harness.logs.String(), exceptionPublishFailedLine, nil); len(logged) != row.failures {
-				t.Errorf("the listener logged %d failed exceptions, want %d:\n%s", len(logged), row.failures, harness.logs.String())
+			if row.kept == 1 && !row.full {
+				answer.Release()
+				again := clk.Now().Add(reportRetry)
+				clk.AwaitArmedAt(t, "the next try of the kept exception", again)
+				clk.Set(again)
+				testwait.Receive(t, "the kept exception's next try", heard)
+				awaitNothingUnsent(t, cfg.reports)
+				copies, err := watch.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane}, natsgo.Context(testwait.Context(t)))
+				if err != nil {
+					t.Fatalf("read the copies on %s after the kept exception's next try: %v", lane, err)
+				}
+				if got := copies.State.Subjects[lane]; got != 1 {
+					t.Errorf("the stream holds %d copies of the exception after its next try, want 1: each try carries one id", got)
+				}
+			}
+			if later := exceptionFramesThroughMarker(t, watch, heard, item.Topic); len(later) != 0 {
+				t.Errorf("the exception reached its subject %d times more than the listener sent it, want none", len(later))
+			}
+			if lost := linesIn(harness.logs.String(), exceptionPublishFailedLine, nil); len(lost) != 0 {
+				t.Errorf("the listener gave up %d exceptions, want none:\n%s", len(lost), harness.logs.String())
 			}
 		})
 	}
