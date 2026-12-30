@@ -444,8 +444,8 @@ func requirePausedTriggersCovered(t *testing.T, database *store.Store) {
 }
 
 // TestTheMultiplyPausesTheTriggersOfTheStepOrder holds the multiply to pausing the two triggers that
-// index a run as its node and its link are inserted. Each locks its issue's count, and several
-// connections write the shards of one table, so two of them would wait for each other's issues.
+// index a run as its node and its link are inserted. Each locks its run's node and writes a row that
+// the copy writes itself after the multiply (settleNewerTables).
 func TestTheMultiplyPausesTheTriggersOfTheStepOrder(t *testing.T) {
 	t.Parallel()
 	paused := copyPausedNames(t, t.Context(), storetest.Open(t).Pool)
