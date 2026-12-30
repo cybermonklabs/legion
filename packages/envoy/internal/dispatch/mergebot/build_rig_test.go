@@ -40,6 +40,7 @@ type fakeManager struct {
 	silent           bool
 	beforeDelete     func()
 	beforeWorkload   func()
+	beforeGet        func()
 	getError         error
 }
 
@@ -136,6 +137,9 @@ func (m *fakeManager) createLocked(raw json.RawMessage) (string, string, error) 
 }
 
 func (m *fakeManager) GetJob(_ context.Context, name string) (BuildJob, bool, error) {
+	if m.beforeGet != nil {
+		m.beforeGet()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads++
@@ -288,10 +292,17 @@ type memJournal struct {
 	afterAppend  func(BuildEvent)
 	afterIntents func()
 	afterEvents  func()
+	refuseAppend func(BuildEvent) error
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	j.mu.Lock()
+	if j.refuseAppend != nil {
+		if err := j.refuseAppend(e); err != nil {
+			j.mu.Unlock()
+			return err
+		}
+	}
 	j.events = append(j.events, e)
 	after := j.afterAppend
 	j.mu.Unlock()
@@ -364,6 +375,7 @@ type fakeWatchStream struct {
 	active        int
 	expiresBefore int
 	openErrors    []error
+	replayBlock   chan struct{}
 }
 
 type fakeWatch struct {
@@ -453,6 +465,7 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 	}
 	s.ack = max(s.ack, cursor)
 	s.active++
+	replay := s.replayBlock
 	w.notify()
 	w.mu.Unlock()
 	defer func() {
@@ -461,6 +474,13 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 		s.active--
 		w.notify()
 	}()
+	if replay != nil {
+		select {
+		case <-replay:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	for ctx.Err() == nil {
 		w.mu.Lock()
 		switch {

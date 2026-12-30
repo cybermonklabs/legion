@@ -893,6 +893,155 @@ func TestBuildWatchLosesARunWhoseRunningCopyIsDeletedAfterAFailedPod(t *testing.
 	}
 }
 
+func TestBuildWatchDeletesACopyByAListOnlyWhenItsCursorExpired(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		expired, completed bool
+	}{
+		{name: "resumed_manager_running"},
+		{name: "resumed_manager_complete", completed: true},
+		{name: "expired_manager_complete", expired: true, completed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.admit(plan)
+			r.read()
+			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobWorker)) != 1 || len(r.jr.kinds(BuildPodSeen)) != 1 {
+				t.Fatalf("control: the read after the worker copy and its running pod: state %v (%s), copies %+v, pods %+v; want pending with both journaled",
+					read.State, read.Reason, r.jr.kinds(BuildJobWorker), r.jr.kinds(BuildPodSeen))
+			}
+			token := r.token(plan)
+			done := BuildJob{Name: r.jobName(plan), UID: "uid-worker-" + plan, Labels: map[string]string{rigLabel: token}, Complete: true, CompletedAt: r.now}
+			if tc.completed {
+				r.finishJob(plan, jobRun{})
+			}
+			replay := make(chan struct{})
+			w := r.workers
+			before := w.streamState(BuildWatchJobs)
+			w.mu.Lock()
+			s := w.stream(BuildWatchJobs)
+			s.lose = true
+			for _, deleted := range []bool{false, true} {
+				o := BuildWatchObject{Token: token, Job: &done, Version: strconv.Itoa(len(s.events) + 1)}
+				s.events = append(s.events, fakeWatchEvent{object: o, deleted: deleted})
+			}
+			last := len(s.events)
+			if tc.expired {
+				s.expiresBefore = last
+			} else {
+				s.replayBlock = replay
+			}
+			w.notify()
+			w.mu.Unlock()
+			w.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == before.lists+1 && s.active == 1 })
+			want := []int{before.ack}
+			if tc.expired {
+				want = append(want, last)
+			}
+			if opened := w.streamState(BuildWatchJobs).starts[len(before.starts):]; !slices.Equal(opened, want) {
+				t.Fatalf("control: after the lost connection the Job watch opened at %v; want %v", opened, want)
+			}
+			if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobLost)) != 0 {
+				t.Fatalf("a read after a list that lacks the worker copy, which completed and was deleted while the watch was closed, before its pod end came: state %v (%s), losses %+v; want pending with no loss",
+					read.State, read.Reason, r.jr.kinds(BuildJobLost))
+			}
+			if !tc.expired {
+				close(replay)
+				w.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.ack >= last })
+			}
+			if !tc.completed {
+				r.finishJob(plan, jobRun{})
+			}
+			end := r.publishedEnd(plan, "Succeeded")
+			r.workers.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &end}, false)
+			if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) || len(r.jr.kinds(BuildJobLost)) != 0 {
+				t.Fatalf("the read after the copy's end and its pod end came: state %v (%s), %d parts, losses %+v; want the plan's result read and its parts started",
+					read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildJobLost))
+			}
+		})
+	}
+}
+
+func TestBuildWatchKeepsARemovedJobsCompletionUntilItsResultIsSaved(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	parts := r.toParts(jobRun{})
+	for _, part := range parts {
+		r.admit(part)
+	}
+	r.read()
+	for i, part := range parts {
+		r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})
+		r.mgr.remove(r.jobName(part))
+	}
+	read := r.read()
+	if read.State != BuildPassed {
+		t.Fatalf("control: part Jobs that the manager removed after the watch saw them complete: state %v (%s); want passed", read.State, read.Reason)
+	}
+	refused := false
+	r.jr.mu.Lock()
+	r.jr.refuseAppend = func(e BuildEvent) error {
+		if e.Kind != BuildResult || refused {
+			return nil
+		}
+		refused = true
+		return errors.New("the journal's database is unreachable")
+	}
+	r.jr.mu.Unlock()
+	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), r.now, false); err == nil || !refused {
+		t.Fatalf("control: the save of the verdict whose result append is refused: error %v, refused %t; want the refusal", err, refused)
+	}
+	retry := r.read()
+	if retry.State != BuildPassed || len(r.jr.kinds(BuildJobLost)) != 0 {
+		t.Fatalf("the read after the verdict's save failed: state %v (%s), losses %+v; want the same passed verdict from the completions the watch kept",
+			retry.State, retry.Reason, r.jr.kinds(BuildJobLost))
+	}
+	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, retry.forDecision(), r.now, false); err != nil {
+		t.Fatalf("the save of the verdict after the retry: %v", err)
+	}
+	if results := r.jr.kinds(BuildResult); len(results) != 1 || results[0].Result != "passed" {
+		t.Fatalf("results journaled %+v; want one passed result", results)
+	}
+	r.tester.mu.Lock()
+	tokens := len(r.tester.watched.tokens)
+	r.tester.mu.Unlock()
+	if tokens != 0 {
+		t.Fatalf("after the result was saved the watch still reads %d run tokens; want none", tokens)
+	}
+}
+
+func TestBuildWatchKeepsACompletionDeliveredWhileTheManagerJobIsRead(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	r.admit(plan)
+	r.read()
+	r.publish(plan, jobRun{objects: r.planObjects()})
+	name := r.jobName(plan)
+	delivered := false
+	r.mgr.mu.Lock()
+	r.mgr.beforeGet = func() {
+		if delivered {
+			return
+		}
+		delivered = true
+		r.finishJob(plan, jobRun{})
+		r.mgr.remove(name)
+	}
+	r.mgr.mu.Unlock()
+	read := r.read()
+	if read.State != BuildPending || !delivered || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) || len(r.jr.kinds(BuildJobLost)) != 0 {
+		t.Fatalf("a read whose fetch of the listed plan Job found it gone after the watch delivered its completion and delete: state %v (%s), delivered during the fetch %t, %d parts, losses %+v; want the plan's result read and its parts started",
+			read.State, read.Reason, delivered, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildJobLost))
+	}
+}
+
 func TestBotWakeNeverWaitsAndLeavesOneStep(t *testing.T) {
 	t.Parallel()
 	var b Bot
