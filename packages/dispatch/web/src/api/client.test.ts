@@ -212,73 +212,19 @@ test("an older server's refusal retries the named mute under one key", async () 
   ]);
 });
 
-test("Done retries an old server's missing route with the same cursor", async () => {
-  const path = "/api/v2/me/inbox/dismissed";
-  const cursor = "2026-10-12T00:00:00Z,00000000-0000-4000-8000-000000000001";
-  const page = { as_of: "2026-10-13T00:00:00Z", limit: 200, offset: 0, rows: [], total: 0 };
+test("a Done thread's mute is read from its mark: a Reply's thread, an Agent's message", async () => {
   const stub = scriptedFetch([
-    () =>
-      Response.json(
-        {
-          code: "NO_ROUTE",
-          error: `no route for GET ${path}`,
-          hint: "GET /api/v2 lists every route",
-        },
-        { status: 404 }
-      ),
-    () => Response.json(page),
-  ]);
-  const wait = recordedSleep();
-  const client = createApiClient(stub.fetch, undefined, wait.sleep);
-  expect(
-    await client.listMyReplies({ cursor, kind: ["reply", "agent"], state: "dismissed" })
-  ).toEqual(page);
-  expect(wait.waits).toHaveLength(1);
-  expect(stub.requests).toHaveLength(2);
-  for (const request of stub.requests) {
-    const url = new URL(request.path, "https://dispatch.example");
-    expect(url.pathname).toBe(path);
-    expect(Object.fromEntries(url.searchParams)).toEqual({ cursor, kind: "reply,agent" });
-  }
-});
-
-test("Done falls back to legacy only after all four attempts receive NO_ROUTE", async () => {
-  const path = "/api/v2/me/inbox/dismissed";
-  const missing = () =>
-    Response.json({ code: "NO_ROUTE", error: `no route for GET ${path}` }, { status: 404 });
-  const older = { as_of: "2026-10-13T00:00:00Z", limit: 200, offset: 0, rows: [], total: 0 };
-  const stub = scriptedFetch([
-    missing,
-    missing,
-    missing,
-    missing,
-    () => Response.json({ ...older, mute_held: false }),
-  ]);
-  const wait = recordedSleep();
-  const client = createApiClient(stub.fetch, undefined, wait.sleep);
-  expect(await client.listMyReplies({ kind: ["reply", "agent"], state: "dismissed" })).toEqual(
-    older
-  );
-  expect(wait.waits).toHaveLength(3);
-  expect(
-    stub.requests.map(({ path }) => new URL(path, "https://dispatch.example").pathname)
-  ).toEqual([path, path, path, path, "/api/v1/me/replies"]);
-});
-
-test("Done does not fall back when a server refuses the supported route", async () => {
-  const stub = scriptedFetch([
-    () =>
-      Response.json(
-        { code: "OAUTH_SCOPE_REQUIRED", error: "person scope required" },
-        { status: 403 }
-      ),
+    () => Response.json({ id: "reply-root", kind: "thread", muted: true }),
+    () => Response.json({ id: "agent-root", kind: "message" }),
   ]);
   const client = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
-  await expect(client.listMyReplies({ state: "dismissed" })).rejects.toMatchObject({
-    code: "OAUTH_SCOPE_REQUIRED",
-    status: 403,
-  });
-  expect(stub.requests).toHaveLength(1);
+  const { signal } = new AbortController();
+  expect(await client.isInboxThreadMuted("reply", "reply-root", signal)).toBe(true);
+  expect(await client.isInboxThreadMuted("agent", "agent-root", signal)).toBe(false);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/me/marks/thread/reply-root",
+    "/api/v2/me/marks/message/agent-root",
+  ]);
 });
 
 test("a rebuild of supplied markdown carries its count of deletes, and one from the latest version none", async () => {

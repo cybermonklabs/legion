@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  GET /api/v2/me/inbox/dismissed and GET /api/v2/me/inbox/dismissed/{kind}/{id} are removed. GET /api/v1/me/replies?state=dismissed answers the same rows, each with muted, and mute_held on the page; GET /api/v2/me/marks/thread/{id} and /api/v2/me/marks/message/{id} answer one thread's muted.
+time: 2026-12-30T18:41:26Z
+custom:
+  Issue: INFRA-9222
