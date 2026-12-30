@@ -2516,7 +2516,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // the Legion fence before it commits. The writing-check log uses a detached context without the
 // request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
+	ctx = context.WithValue(WithoutTurnRequest(ctx), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
 type trackedTx struct {

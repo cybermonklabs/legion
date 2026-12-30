@@ -241,13 +241,11 @@ func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
 				return rig.Serve(request)
 			}
 			first := send(2)
-			t.Logf("the rate-limited report answered %d %s", first.Code, first.Body.String())
 			requireFenceRefusal(t, "the rate-limited report", first, http.StatusServiceUnavailable,
 				apicode.RunReportPullIdentityUnavailable.Name(), "")
 			committed := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key)
 			reports := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, launched.issue)
 			limits := apitest.CountRows(t, rig.Database, `select count(*) from github_rate_limits`)
-			t.Logf("after the unavailable answer: committed keys %d, reports %d, limits %d", committed, reports, limits)
 			if committed != 0 || reports != 0 || limits != 1 {
 				t.Errorf("the unavailable report left %d committed keys, %d reports and %d limits; want 0, 0 and 1", committed, reports, limits)
 			}
@@ -257,7 +255,6 @@ func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
 			ratelimittest.PassLimits(t, rig.Database)
 			testserver.TaskWorkflowRig{RouteTour: &testserver.RouteTour{Github: github}}.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
 			repeat := send(3)
-			t.Logf("the same submission under the same key answered %d (replayed %v) %s", repeat.Code, apitest.Replayed(repeat), repeat.Body.String())
 			apitest.WantStatus(t, "the report once the limit passed", repeat, http.StatusOK)
 			receipt := apitest.DecodeBody[report.Receipt](t, repeat)
 			if apitest.Replayed(repeat) || receipt.Status != report.Accepted || !receipt.ForLaunch(launched.issue, launched.run, 1, launched.body.Session) ||
@@ -265,7 +262,6 @@ func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
 				t.Errorf("the retry answered %s (replayed %v), want the submitted report accepted", repeat.Body.String(), apitest.Replayed(repeat))
 			}
 			third := send(3)
-			t.Logf("the third call answered %d (replayed %v) %s", third.Code, apitest.Replayed(third), third.Body.String())
 			apitest.WantStatus(t, "the third call", third, http.StatusOK)
 			if !apitest.Replayed(third) || third.Body.String() != repeat.Body.String() {
 				t.Errorf("the third call answered %s (replayed %v), want the retry's answer %s replayed", third.Body.String(), apitest.Replayed(third), repeat.Body.String())

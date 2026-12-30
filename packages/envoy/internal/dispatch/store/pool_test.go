@@ -923,7 +923,7 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+// WithoutBeforeCommit removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string

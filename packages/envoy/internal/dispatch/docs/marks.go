@@ -229,7 +229,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 // stores what VerifyMark read there, so JoinMark reads the mark again from the write's copy. A mark that the copy lacks is
 // refused at once, since a wait would hold the document's writer.
 func (s *Service) JoinMark(ctx context.Context, artifactID string, kind MarkKind, id string, verified Anchored) (Anchored, error) {
-	if err := s.JoinWrite(ctx, artifactID); err != nil {
+	if err := s.joinWrite(ctx, artifactID); err != nil {
 		return Anchored{}, err
 	}
 	if verified.room == nil {
