@@ -546,8 +546,7 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 			if err := Update(txn, pair.fragment, seed); err != nil {
 				return err
 			}
-			doubleParityMarks(txn, pair.fragment)
-			return nil
+			return doubleParityMarks(txn, pair.fragment)
 		}); err != nil {
 			t.Fatal(err)
 		}

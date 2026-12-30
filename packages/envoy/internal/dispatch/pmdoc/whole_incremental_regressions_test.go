@@ -24,7 +24,7 @@ func parityRow(name string, tree *Node, ops ...func(*Node) parityOp) parityCase 
 
 const parityTwice = "Twice "
 
-func doubleParityMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+func doubleParityMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 	var texts []*crdt.YXmlText
 	var collect func(int, crdt.XMLNode) bool
 	collect = func(_ int, child crdt.XMLNode) bool {
@@ -39,7 +39,11 @@ func doubleParityMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
 	fragment.EachChild(collect)
 	for _, node := range texts {
 		at := 0
-		for _, run := range node.ToDelta() {
+		runs, err := yTextDeltaInTransaction(node)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
 			value, _ := run.Insert.(string)
 			length := text.Units16(value)
 			if strings.HasPrefix(value, parityTwice) {
@@ -52,6 +56,7 @@ func doubleParityMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
 			at += length
 		}
 	}
+	return nil
 }
 
 func parityItemID(tree *Node, text string) string {
