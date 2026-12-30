@@ -926,6 +926,8 @@ var RowSecurityClasses = RowSecurityList{
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 
+	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+
 	"agent_activity":                       {Class: RowSecurityServer, Holds: "how many questions of an agent are open and when it last wrote, over every project", Requests: true},
 	"agent_activity_fill":                  {Class: RowSecurityServer, Holds: "the agent that the fill of agent_activity reached"},
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
@@ -1087,6 +1089,7 @@ var RowSecurityClasses = RowSecurityList{
 	"github_pending_links":                     {Class: RowSecurityNone},
 	"github_rate_limits":                       {Class: RowSecurityNone},
 	"graph_backfill_horizon":                   {Class: RowSecurityNone},
+	"index_build_declarations":                 {Class: RowSecurityNone},
 	"issue_facts_cursor":                       {Class: RowSecurityNone},
 	"machine_login_revocations":                {Class: RowSecurityNone},
 	"merge_bot_runner_event_failures":          {Class: RowSecurityNone},
