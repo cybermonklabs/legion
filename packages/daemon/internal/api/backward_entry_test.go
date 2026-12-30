@@ -94,6 +94,61 @@ func TestAMoveBackNamesTheRunWhoseTurnStartsInTheStreamItWaitsFor(t *testing.T) 
 	}
 }
 
+func TestAMoveBackOfAWorkerWhoseClaimPassedOnDuringItsWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	next := supervise.RequestDeliver{ID: "outbox:tester-of-run-2", Task: "Test again.", Phase: phase.Testing, Generation: 2, Entry: 9, Role: claim.RoleTester}
+	for name, tc := range map[string]struct {
+		during func(*testing.T, *awaitRig, *liveClaim)
+		stands bool
+	}{
+		"another registration of the claim works the next run": {during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
+			tester.replaceRegistration(t)
+			tester.worksTask(t, next)
+		}},
+		"the claim has gone": {during: func(_ *testing.T, r *awaitRig, tester *liveClaim) {
+			r.h.supervisor.mu.Lock()
+			defer r.h.supervisor.mu.Unlock()
+			delete(r.h.supervisor.machines, tester.token)
+		}},
+		"the control: the same registration works the next run": {stands: true, during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
+			tester.worksTask(t, next)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newAwaitRig(t)
+			recordtest.Seed(t, r.h.store.Pool(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Generation: 2, Status: "in_progress"}, phase.Testing)
+			tester := newLiveClaim(t, r.h, key, claim.RoleTester)
+			r.runs(t, key, testingPlace, tester.token)
+			tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:tester-of-run-1", Task: "Test.", Phase: phase.Testing, Generation: 1, Entry: 3, Role: claim.RoleTester})
+			asked := tester.grant(t)
+			r.drains = func(context.Context, claim.Token) {
+				r.drains = nil
+				tc.during(t, r, &tester)
+			}
+
+			answer := r.h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: asked, To: phase.Implementing,
+				Reason: "the build is broken"}, nil)
+
+			if r.drains != nil {
+				t.Fatal("the move did not wait for its agent's stream")
+			}
+			if tc.stands {
+				if answer.Code != http.StatusOK || len(r.facts.recorded()) != 1 {
+					t.Fatalf("the move in the same registration = %d %s with %d facts, want 200 with one", answer.Code, answer.Body, len(r.facts.recorded()))
+				}
+				return
+			}
+			refused(t, answer, http.StatusForbidden, "GRANT_REVOKED")
+			if got := r.facts.recorded(); len(got) != 0 {
+				t.Fatalf("the move = %#v, want no fact: it is of a run that this worker no longer serves", got)
+			}
+		})
+	}
+}
+
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-212"
