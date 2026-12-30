@@ -86,10 +86,23 @@ var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnav
 
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
+	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
+	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
+	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
+	// wrapping ErrWindowStopped. Each fast batch the window started hands off nothing more and
+	// ends; once it has ended, each of its items without an answer before the call answers
+	// ErrWindowStopped where the batch handed it off, and ErrUnsent wrapping ErrWindowStopped where
+	// it never did, whatever the batch read after the call: its outcome keeps that, for counting.
+	// Then every other answer not given before the call is ErrWindowStopped, wrapped in ErrUnsent
+	// for a send refused before its write. Stop returns once each batch has given its answers and
+	// each send already past its stop check has made its write, however long those take. Probe still
+	// answers as the connection does. Stop may be called more than once: a call after the first has
+	// returned returns at once.
+	Stop()
 }
 
 // RequestOptions shapes one Request.

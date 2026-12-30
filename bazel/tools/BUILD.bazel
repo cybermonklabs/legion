@@ -316,6 +316,36 @@ linux_tool(
     target = "toolchain",
 )
 
+linux_tool(
+    name = "lean_machcsl_r24",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
+    row = False,
+    target = "toolchain",
+)
+
 alias(
     name = "pyyaml_row",
     actual = "@pyyaml//:ci_tools_row.txt",

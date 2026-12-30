@@ -181,19 +181,24 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 // CloseRequestQueued states whether the issue's close request of the given generation still waits
 // in the outbox: the daemon asked Dispatch's verified close and has not yet taken Dispatch's close.
 // A close queued before generations fenced it carries none and counts for every generation.
+// A CloseLook asks for no close and does not count.
 func (s *Postgres) CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4))`,
+		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4)
+		and (`+onlyLooksSQL+`) is not true)`,
 		issue, string(OutboxKindDispatchStatus), string(CloseStatusRow), int64(generation)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued close request of %s: %w", issue, err)
 	}
 	return queued, nil
 }
 
+// OutboxWaiting is the issue's next row of the kind that no lane runs. A CloseLook writes nothing
+// and does not count.
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		and (`+onlyLooksSQL+`) is not true
 		order by next_at, id limit 1 for update`, issue, string(kind)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
@@ -511,20 +516,28 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	return out, nil
 }
 
+// StatePublication is how far the state lane has published a project.
+// ClaimsVisibleAt is the instant as of which a publishing daemon's state reads show the project's
+// claims, in place of their own clock; it is zero until the first publication of claims.
 type StatePublication struct {
-	Seq     int64
-	StateID string
+	Seq             int64
+	StateID         string
+	ClaimsVisibleAt time.Time
 }
 
 func (s *Postgres) StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error) {
 	var published StatePublication
 	var id *string
-	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text) from state_publication where project = $1`,
-		project).Scan(&published.Seq, &id); err != nil {
+	var visibleAt *time.Time
+	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text), max(claims_visible_at) from state_publication where project = $1`,
+		project).Scan(&published.Seq, &id, &visibleAt); err != nil {
 		return StatePublication{}, fmt.Errorf("read the state publication of %s: %w", project, err)
 	}
 	if id != nil {
 		published.StateID = *id
+	}
+	if visibleAt != nil {
+		published.ClaimsVisibleAt = visibleAt.UTC()
 	}
 	return published, nil
 }

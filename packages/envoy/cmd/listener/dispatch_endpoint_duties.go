@@ -75,6 +75,8 @@ func (c endpointCall) settle(outcome string, body any, err error) endpointCall {
 	case errors.Is(err, kvwatch.ErrRefilling), errors.Is(err, store.ErrRoleViewNotReady), errors.Is(err, session.ErrKnownSessionsUnavailable),
 		errors.Is(err, errPrivateProjectsUnknown):
 		return c.unavailable(listenerwire.DispatchUnavailableRefilling, err)
+	case errors.Is(err, errListenerStopping):
+		return c.unavailable(listenerwire.DispatchUnavailableBusy, err)
 	}
 	return c.unavailable(listenerwire.DispatchUnavailableFailed, err)
 }
@@ -132,6 +134,11 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
 	}
+	ended, err := beginReports(d)
+	if err != nil {
+		return "", nil, err
+	}
+	defer ended()
 	target, err := readDispatchTarget(ctx, d, request.SessionID, sendRequestBound(sendSessionReadTimeout), request.Project)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
