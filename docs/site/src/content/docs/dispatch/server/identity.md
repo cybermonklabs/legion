@@ -65,7 +65,8 @@ The first enrollment makes the member restricted; an administrator may mark them
 An owner must transfer their projects or access groups before first enrollment.
 Creating an enrollment link remains held with `409 RESTRICTED_MEMBER_UNAVAILABLE`.
 Removing the last direct listing, including ownership, cancels unused links in the same transaction.
-Listing the address again requires a new link. An uninterrupted listing on another project keeps the link valid.
+Listing the address again requires a new link.
+An uninterrupted listing on another project keeps the link valid.
 Every process checks the session generation in the database on each passkey request, so the next request after deletion is refused.
 The passkey endpoints count requests per address: the client address a proxy in `DISPATCH_TRUSTED_PROXY_RANGES` appends, or else the connection's own address, so a direct caller cannot move its bound with `X-Forwarded-For`.
 When the per-address request table is full, new addresses receive `429 PASSKEY_RATE_LIMITED` until idle entries expire.
