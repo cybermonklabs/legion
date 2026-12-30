@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -114,8 +115,12 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 	if err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
+	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+	if refusal != "" {
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyUnread, seq, subject, refusal)
+	}
 	var held contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &held); err != nil {
+	if err := json.Unmarshal(frame.Data(), &held); err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {

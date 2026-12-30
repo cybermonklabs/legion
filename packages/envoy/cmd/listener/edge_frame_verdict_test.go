@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
@@ -45,13 +46,20 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 
 func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, sessionID string, msg bus.SessionMessage, live frameVerdict) {
 	t.Helper()
-	stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		if live.action != frameDrop || live.reason != refusal {
+			t.Errorf("%s judges a frame the door refuses as %s {action %d, reason %q}, want a drop under the refusal", rule, refusal, live.action, live.reason)
+		}
+		return
+	}
+	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
 	var facts session.ExpiryAccessFacts
-	if err := json.Unmarshal(mustJSON(t, relays.expiryAccessFacts(sessionID, stored)), &facts); err != nil {
+	if err := json.Unmarshal(mustJSON(t, relays.expiryCheckedAccessFacts(sessionID, origin, frame)), &facts); err != nil {
 		t.Fatalf("read the recorded facts: %v", err)
 	}
 	if sessionNamedBy(msg.Subject) == "" {
-		if shared := relays.expiryAccessFacts("", stored); !shared.Equal(facts) {
+		if shared := relays.expiryCheckedAccessFacts("", origin, frame); !shared.Equal(facts) {
 			t.Errorf("%s: the walk reads the facts %+v of a message on %s, and the search of %s reads %+v", rule, shared, msg.Subject, sessionID, facts)
 		}
 	}

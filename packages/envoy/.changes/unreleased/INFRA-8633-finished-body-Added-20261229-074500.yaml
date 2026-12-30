@@ -2,8 +2,9 @@ kind: Added
 body: |-
   With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1`, off by default, the listener's send and publish
   routes measure a message in the form a reader receives it and refuse one whose finished body is
-  over 1,000,000 bytes: the envelope as the stream stores it, its sender stamp included, encoded
-  again as one JSON string, where a quotation mark of the text counts four times. The refusal is
+  over 1,000,000 bytes: the envelope as the stream stores it, its sender stamp included and its
+  `github_body`, which no copy carries, left out, encoded again as one JSON string, where a
+  quotation mark of the text counts four times. The refusal is
   `413`, recorded `too_large` and counted in `envoy_listener_finished_body_refused_total`,
   separately from server payload refusals. The server's wire limit still applies. Live role
   forwards include their prefix and holder epoch; a kept forward is measured at admission
@@ -11,13 +12,15 @@ body: |-
   widest epoch and time it can be given. A hand-off to a stopped agent's daemon includes the
   real sender stamp. Off, the routes keep the server's payload-limit judgement.
   The NATS-free `internal/copyrules` also holds the private-project text cut, lane rule,
-  source check and the stored-subject role rule (`StoredRole`): on role, four-token agent and
-  team subjects the stored subject alone names the role, equivalent role claims and agent forms
-  pass, and any other topic or any role mark is refused as `forged_topic` on the role lane,
-  the durable path, the relay and the takeover and handover passes. A role subject whose claim
-  is invalid still reports `no_holder`. Slack frames wait while the private-project list cannot
-  be read, has passed its freshness bound, or is only the absent reading of a missing or
-  unsynced bucket.
+  source check and one stored-frame door (`ReadStoredFrame`). Every listener reader goes through
+  it before delivery, waking, expiry accounting or role taking; its checked frame refuses an
+  empty value. On role, four-token agent and team subjects the stored subject alone names the
+  role. Equivalent role claims and agent forms pass; any other topic, any role mark or an
+  unreadable topic or role field is refused as `forged_topic`. A role subject whose claim is
+  invalid still reports `no_holder`. Broker-token sessions' Slack frames wait while the
+  private-project list cannot be read, has passed its freshness bound, or is only the absent
+  reading of a missing or unsynced bucket. Service sessions pass by design. Expiry uses the same
+  rule, including for records from an earlier build whose origin family is unknown.
 time: 2026-12-29T07:45:00Z
 custom:
     Issue: INFRA-8633

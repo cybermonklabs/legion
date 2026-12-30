@@ -1,13 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -87,9 +87,7 @@
+@@ -87,7 +87,7 @@
  	var b built
  	if text == nil {
  		if msg.whole == nil {
--			item := msg.envelope
--			item.GithubBody = ""
--			whole := msg.build(withoutGithubBody(msg.Data), item)
+-			whole := msg.build(withoutGithubBody(msg.Data), msg.envelope)
 +			whole := msg.build(msg.Data, msg.envelope)
  			msg.whole = &whole
  		}

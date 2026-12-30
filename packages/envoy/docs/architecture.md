@@ -634,7 +634,7 @@ Only a client that knows no max payload yet (0, before its first connection) ref
 The check sends nothing, and a message it refuses is refused before the sender limit or any bus request.
 On the publish route it follows the role-lane project check and precedes the read of the deployed stream's subjects.
 
-With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` (off by default) both routes also judge a message by its finished body: the envelope as the stream stores it, encoded again as one JSON string, the form in which a copy's body and the read service's answer carry it to a reader, where a quotation mark of the text counts four times (`copyrules.FinishedBody`).
+With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` (off by default) both routes also judge a message by its finished body: the envelope as the stream stores it but without `github_body`, which no copy carries, encoded again as one JSON string, the form in which a copy's body and the read service's answer carry it to a reader, where a quotation mark of the text counts four times (`copyrules.FinishedBody`).
 A message over 1,000,000 bytes in that form is refused `413`, recorded `too_large` and counted once in `envoy_listener_finished_body_refused_total`, separately from a refusal of the server's payload limit.
 The initial check precedes sender admission and bus requests; later checks follow sender-stamp reads and may follow a stopped target's wake.
 A live role send measures the actual forward, including its dedupe prefix and holder epoch, immediately before publication.

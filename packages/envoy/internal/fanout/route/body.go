@@ -87,9 +87,7 @@ func (msg *mail) copyFor(id string, judge *ListEntry, text []byte) (Copy, bool) 
 	var b built
 	if text == nil {
 		if msg.whole == nil {
-			item := msg.envelope
-			item.GithubBody = ""
-			whole := msg.build(withoutGithubBody(msg.Data), item)
+			whole := msg.build(withoutGithubBody(msg.Data), msg.envelope)
 			msg.whole = &whole
 		}
 		b = *msg.whole

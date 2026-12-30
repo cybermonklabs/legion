@@ -174,7 +174,7 @@ const (
 const durableRetryDelay = 30 * time.Second
 
 type deliveryMessage struct {
-	data            []byte
+	frame           copyrules.StoredFrame
 	mode            deliveryMode
 	subject         string
 	msg             *nats.Msg
@@ -300,12 +300,19 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 	}
 	handler := listenerDeliveryHandler(cfg)
 	return func(ctx context.Context, msg *nats.Msg) {
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, ctx: ctx}
+		message := deliveryMessage{mode: durableDelivery, subject: msg.Subject, msg: msg, ctx: ctx}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
+		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		if refusal != "" {
+			refuseDelivery(cfg, durableDelivery, msg, refusal)
+			message.finalize(false)
+			return
+		}
+		message.frame = checked
 		if isLegionHandoffSubject(msg.Subject) {
 			message.finalize(false)
 			return
@@ -337,7 +344,12 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
+		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		if refusal != "" {
+			refuseDelivery(cfg, coreDelivery, msg, refusal)
+			return
+		}
+		handler(deliveryMessage{frame: frame, mode: coreDelivery, subject: frame.Subject()})
 	}
 }
 
@@ -457,8 +469,14 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
 	return func(message deliveryMessage) {
+		if refusal := message.frame.Refusal(); refusal != "" {
+			refuseStoredFrame(cfg, message.subject, nil, refusal)
+			message.finalize(false)
+			return
+		}
+		checked := message.frame
 		var item contracts.Envelope
-		if err := decodeStoredEnvelope(message.data, &item); err != nil {
+		if err := decodeStoredEnvelope(checked.Data(), &item); err != nil {
 			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
 			message.finalize(false)
 			return
@@ -469,7 +487,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
-		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
+		if endsRoleMessageUnlessConcrete(cfg, message.mode, message.subject, item) {
 			message.finalize(false)
 			return
 		}
@@ -477,11 +495,8 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			formDelivery(cfg, message, item, form.Session)
 			return
 		}
-		role, marked, refusal := copyrules.StoredRole(message.subject, item.Topic, item.Role)
+		role, marked := checked.Role(), checked.Marked()
 		switch {
-		case refusal != "" && role == "":
-			refuseForgedTopic(cfg, item, message.subject, refusal)
-			message.finalize(false)
 		case message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject:
 			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
 		case role != "" && !marked:
@@ -492,6 +507,33 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func refuseDelivery(cfg listenerDeliveryHandlerConfig, mode deliveryMode, msg *nats.Msg, refusal string) {
+	item := (roleframe.Frame{Data: msg.Data}).Envelope()
+	if !endsRoleMessageUnlessConcrete(cfg, mode, msg.Subject, item) {
+		refuseStoredFrame(cfg, msg.Subject, msg.Data, refusal)
+	}
+}
+
+func endsRoleMessageUnlessConcrete(cfg listenerDeliveryHandlerConfig, mode deliveryMode, subject string, item contracts.Envelope) bool {
+	return (mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, subject, item)
+}
+
+func refuseStoredFrame(cfg listenerDeliveryHandlerConfig, subject string, data []byte, refusal string) {
+	item := (roleframe.Frame{Data: data}).Envelope()
+	if lane, roleSubject := strings.CutPrefix(subject, contracts.RoleTopicPrefix); roleSubject {
+		if err := roleLaneProjectError(lane); err != nil {
+			item.Topic = subject
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", exceptionReason: "no_holder",
+				log: func(logger *logging.Logger) {
+					logger.Warn("listener role lane refused a role named under a project it does not work for; no holder is sent it",
+						slog.String("subject", subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+				}})
+			return
+		}
+	}
+	refuseForgedTopic(cfg, item, subject, refusal)
 }
 
 func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
@@ -588,22 +630,30 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 
 func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	if strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+			logger.Warn("listener refused a role message carrying its reserved forward key", slog.String("subject", message.subject),
+				slog.String("event_id", item.EventID), slog.String("reason", "reserved_forward_key"))
+		}})
 		message.finalize(false)
 		return
 	}
-	if lane, ok := strings.CutPrefix(message.subject, contracts.RoleTopicPrefix); ok {
+	if lane := message.frame.Lane(); message.frame.Subject() == contracts.RoleTopicPrefix+lane {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
+	if forward, ok := resolveRoleForward(cfg, item, message.frame); ok {
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)
 }
 
-func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
-	lane, _, refusal := copyrules.StoredRole(origin, item.Topic, item.Role)
-	switch err := roleLaneProjectError(lane); {
-	case err != nil && (lane != "" || refusal == ""):
+func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, frame copyrules.StoredFrame) (roleForward, bool) {
+	if refusal := frame.Refusal(); refusal != "" {
+		refuseForgedTopic(cfg, item, frame.Subject(), refusal)
+		return roleForward{}, false
+	}
+	lane, origin := frame.Lane(), frame.Subject()
+	claim, err := contracts.RoleClaimOf(lane)
+	if err != nil {
 		judged := item
 		judged.Topic = contracts.RoleTopicPrefix + lane
 		applyDeliveryOutcome(cfg, judged, deliveryOutcome{
@@ -615,11 +665,8 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 			exceptionReason: "no_holder",
 		})
 		return roleForward{}, false
-	case refusal != "":
-		refuseForgedTopic(cfg, item, origin, refusal)
-		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(contracts.RoleTopicPrefix + lane)
+	role := claim.Key
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {
@@ -633,7 +680,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
-	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin}, true
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin, frame: frame}, true
 }
 
 func roleLaneProjectError(lane string) error {
