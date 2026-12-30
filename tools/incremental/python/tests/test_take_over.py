@@ -11,12 +11,17 @@ says how the answer to `lock` changed (`replaced`). The record in `S` then has a
 """
 
 import importlib.util
+import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import sys
 import time
 from typing import Any
+
+import pytest
 
 HERE = pathlib.Path(__file__).resolve().parent
 _FOUND: list[Any] = []
@@ -24,6 +29,10 @@ _FOUND: list[Any] = []
 LOCK = {"own": ["lock", "u0"]}
 PARAM = {"own": ["param", "u0"]}
 VAR = {"own": ["var", "u0"]}
+# A variable of the environment that the run reads, whose value the engine hides with a key where it keeps it.
+SECRET_NAME = "TAKE_OVER_SECRET"
+SECRET = {"variable": SECRET_NAME}
+KEY = bytes(range(32))
 
 
 def _module() -> Any:
@@ -40,7 +49,7 @@ def _module() -> Any:
 class Host:
     """The plug-in of `u0`. `plant` names faults: `output` (what takes the result over changes `a`), `before` (it says
     another answer before than the one there was), `kill` (the process ends after the lock is written, before the line),
-    `varies` (a run writes something else into `a` each time)."""
+    `varies` (a run writes something else into `a` each time). `variable` is no fault: the run reads `SECRET` too."""
 
     def __init__(
         self,
@@ -104,6 +113,8 @@ class Host:
             "asked": [[VAR, self._read("var")], [PARAM, self._read("param")]],
             "outputs": {"a": {"path": "a"}},
         }
+        if "variable" in self.plant:
+            said["asked"].append([SECRET, os.environ[SECRET_NAME]])
         if self.commits:
             (self.root / "a.lock").write_text(f"lock of {text}")
             said["asked"].append([LOCK, self._read("a.lock")])
@@ -137,10 +148,13 @@ def settle(
     plant: tuple[str, ...] = (),
     found: list[Any] | None = None,
     questions: list[Any] | None = None,
+    key: bytes | None = None,
+    version: str = "1",
 ) -> tuple[list[tuple[str, Any]], list[Any]]:
     """One run on the project `where/root`, and what ran in it and what the engine told. `how` is `nocommit` (into `A`),
     `nocommit-from-S` (into `A`, with the results of `S`), `commit` (into `S`, with those of `A`, and takes them over with
-    `questions`, `lock` where not given) or `plain` (into `S` alone). `found` gets the `found` of each unit that ran."""
+    `questions`, `lock` where not given) or `plain` (into `S` alone). `found` gets the `found` of each unit that ran. `key`
+    is the host's key, where it gives one; else each store has a key of its own. `version` is the host's."""
     root = where / "root"
     host = Host(root, commits=how in ("commit", "plain"), plant=plant, found=found)
     store = where / ("A" if how.startswith("nocommit") else "S")
@@ -150,9 +164,11 @@ def settle(
         more = {"keep_from": [str(where / "A")], "take_over": {"u0": taking}}
     elif how == "nocommit-from-S":
         more = {"keep_from": [str(where / "S")]}
+    given = [SECRET_NAME] if "variable" in plant else []
     told = _module().settle(
-        does_run=True, store=str(store), root=str(root), wanted=[], jobs=1, watch=False, given=[], accepted=[],
-        command=[], name="host", version="1", host=host, loaded=[], loaded_since=(0, time.time_ns()), **more,
+        does_run=True, store=str(store), root=str(root), wanted=[], jobs=1, watch=False, given=given, accepted=[],
+        command=[], name="host", version=version, host=host, loaded=[], loaded_since=(0, time.time_ns()), key=key,
+        **more,
     )  # fmt: skip
     return host.ran, told
 
@@ -345,3 +361,141 @@ def test_a_unit_named_with_no_question_is_only_forced(tmp_path: pathlib.Path) ->
     found: list[Any] = []
     assert settle(tmp_path, "commit", found=found, questions=[])[0] == [("u0", None)]
     assert found[0]["keep_from"][0] is not None, found
+
+
+# Each way in which the result of `A` cannot be compared with today ends as "not taken over": the host's run gets `u0`
+# without `take_over`, no line tells it as taken over, and `u0` runs. Each test shows first that the same scene without the
+# cause takes the result over, so that it can fail.
+
+
+def _taken(ran: list[tuple[str, Any]], told: list[Any]) -> None:
+    assert [unit for unit, _ in ran] == ["u0"] and ran[0][1] is not None, (ran, told)
+    assert told[0][2]["taken_over"] == ran[0][1]["record"], told
+
+
+def _not_taken(ran: list[tuple[str, Any]], told: list[Any], found: list[Any]) -> Any:
+    """Checks that nothing was taken over and that `u0` ran, and gives why it would run if it were not forced."""
+    assert ran == [("u0", None)], (ran, told)
+    (how, unit, reason) = told[0]
+    assert (how, unit) == ("ran", "u0"), told
+    assert not (isinstance(reason, dict) and "taken_over" in reason), told
+    [one] = found
+    assert one["keep_from"] == [None] and one["end"][0] == "runs", one
+    return one["end"][1]
+
+
+def _commit(
+    where: pathlib.Path, **more: Any
+) -> tuple[list[tuple[str, Any]], list[Any], list[Any]]:
+    found: list[Any] = []
+    ran, told = settle(where, "commit", found=found, **more)
+    return ran, told, found
+
+
+def test_values_of_a_variable_hidden_with_two_keys_take_nothing_over(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run in `A` read a variable. With the host's key, both stores hide its value alike, and the commit takes the result
+    over. Without one, each store hides it with a key of its own: nobody can tell whether the value changed, so the unit
+    runs, and why names the variable with the two keys."""
+    monkeypatch.setenv(SECRET_NAME, "a-value-that-stays")
+    one, two = tmp_path / "one", tmp_path / "two"
+    for where in (one, two):
+        _project(where)
+    settle(one, "nocommit", plant=("variable",), key=KEY)
+    _taken(*_commit(one, plant=("variable",), key=KEY)[:2])
+
+    settle(two, "nocommit", plant=("variable",))
+    why = _not_taken(*_commit(two, plant=("variable",)))
+    assert why["changed"]["question"] == SECRET, why
+    keys = re.findall(r"hmac:([0-9a-f]+):", json.dumps(why))
+    assert len(keys) == 2 and keys[0] != keys[1], why
+    assert (two / "A" / "key").read_bytes() != (two / "S" / "key").read_bytes()
+
+
+def _records(store: pathlib.Path) -> list[pathlib.Path]:
+    found = sorted(path for path in (store / "records").iterdir() if path.is_file())
+    assert found, store
+    return found
+
+
+def _plants(where: pathlib.Path, plant: Any) -> list[Any]:
+    """Runs without commit into `A`, takes the result over in a copy of the project, and then plants the fault in `A`: gives
+    the run of the commit with it."""
+    _project(where)
+    settle(where, "nocommit")
+    control = where.parent / f"{where.name}-control"
+    shutil.copytree(where, control, symlinks=True)
+    _taken(*_commit(control)[:2])
+    plant(where / "A")
+    return list(_commit(where))
+
+
+def test_an_unreadable_record_takes_nothing_over(tmp_path: pathlib.Path) -> None:
+    """The file of records of `A` holds something else: it is refused, and `A` has no record that could be compared."""
+
+    def plant(store: pathlib.Path) -> None:
+        for path in _records(store):
+            path.write_bytes(b"not a file of records")
+
+    assert _not_taken(*_plants(tmp_path / "p", plant)) == "no_record"
+
+
+def test_a_record_of_an_older_form_takes_nothing_over(tmp_path: pathlib.Path) -> None:
+    """The file of records of `A` says that a form of the records that this engine does not read made it."""
+
+    def plant(store: pathlib.Path) -> None:
+        for path in _records(store):
+            first, rest = path.read_bytes().split(b"\n", 1)
+            older = re.sub(
+                rb"^incremental records [0-9]+ ", b"incremental records 6 ", first
+            )
+            assert older != first, first
+            path.write_bytes(older + b"\n" + rest)
+
+    assert _not_taken(*_plants(tmp_path / "p", plant)) == "no_record"
+
+
+def test_a_record_of_another_version_of_the_host_takes_nothing_over(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The run in `A` was one of another version of the host: its record serves no run of this one."""
+    where, control = tmp_path / "p", tmp_path / "p-control"
+    _project(where)
+    settle(where, "nocommit", version="0")
+    shutil.copytree(where, control, symlinks=True)
+    _taken(*_commit(control, version="0")[:2])
+    _not_taken(*_commit(where, version="1"))
+
+
+def test_a_store_that_is_gone_takes_nothing_over(tmp_path: pathlib.Path) -> None:
+    assert _not_taken(*_plants(tmp_path / "p", shutil.rmtree)) == "no_record"
+
+
+def test_a_store_whose_records_may_not_be_used_takes_nothing_over(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Reuse is switched off in `A` (a withdrawal `off`): no record of it may be used. A record of another store that its
+    withdrawals forbid is not taken in at all, so the unit has no record here."""
+
+    def plant(store: pathlib.Path) -> None:
+        withdrawals = store / "withdrawals"
+        numbers = [
+            int(path.name) for path in withdrawals.iterdir() if path.name.isdigit()
+        ]
+        off = {"off": {"why": "shut for the test"}}
+        (withdrawals / str(max(numbers, default=0) + 1)).write_text(json.dumps(off))
+
+    assert _not_taken(*_plants(tmp_path / "p", plant)) == "no_record"
+
+
+def test_a_store_without_a_record_of_the_unit_takes_nothing_over(
+    tmp_path: pathlib.Path,
+) -> None:
+    """`A` is there, and has no record of `u0` any more."""
+
+    def plant(store: pathlib.Path) -> None:
+        for path in _records(store):
+            path.unlink()
+
+    assert _not_taken(*_plants(tmp_path / "p", plant)) == "no_record"
