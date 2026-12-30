@@ -36,7 +36,7 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 		t.Run(between.name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, TestHooks: true, DocumentTestHooks: true, BrowserPeers: true})
-			deps.SafeDeleteHooks.Set(safedeletehooks.Settings{GenerationCheckOff: between.checkOff})
+			deps.TestHooks.SafeDelete.Set(safedeletehooks.Settings{GenerationCheckOff: between.checkOff})
 			documents := deps.Docs.(*docs.Service)
 			artifactID := apitest.CreateInteractionIssue(t, handler, "TEST", "Load before the lock", "before\n").PrimaryArtifactID
 			if err := documents.Evict(context.Background(), artifactID); err != nil {

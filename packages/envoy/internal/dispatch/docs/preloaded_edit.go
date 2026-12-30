@@ -35,7 +35,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 			release()
 		}
 	}()
-	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
+	defer s.hooks.parkBeforeLock(s.logger, artifactID)
 	if s.srv.GetDoc(artifactID) == nil {
 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 		if err != nil {
