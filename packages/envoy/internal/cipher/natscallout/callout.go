@@ -524,7 +524,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 		draw = nil
 	}
 	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
-	if !live {
+	if !live || (req.IssuedAt.IsZero() && !expires.After(now)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	user := jwt.NewUserClaims(req.UserNkey)

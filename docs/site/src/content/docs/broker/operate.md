@@ -584,7 +584,7 @@ In `BROKER_SERVICE_ACCOUNT_SECRETS` the name is the stored secret's name, upperc
 slug, and not a profile's: a profile of a bound secret mints under its source's binding, whatever
 its own name, and `BROKER_AZURE_LOGIN_SECRET` names the stored `azure-login` secret in the same way.
 A profile has an entry of its own here only where `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` (below) also names that profile, and
-that entry must name the same account as its source's.
+that entry must name the same account as the entry of the profile's `source`, the stored secret it mints from (not its minting source).
 The account is a user-managed service account, `<account id>@<project id>.iam.gserviceaccount.com`
 in lowercase. The broker refuses to start, naming the entry, on a name no agent secret can carry,
 an address that is not a user-managed account, a Google-managed service agent (Google's own
