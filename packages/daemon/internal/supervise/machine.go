@@ -431,6 +431,9 @@ type Deps struct {
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
+
+	ChildArchitectRetryHolds func(context.Context, Claim, uint64) error
+
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
 	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
@@ -986,6 +989,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
+	}
+	if r, ok := ev.(RequestRetry); ok && r.FailedLaunch != nil &&
+		(m.claim.State != StateFailed || m.claim.Generation != *r.FailedLaunch) {
+		return ErrStartLeft
+	}
+	if r, ok := ev.(RequestSpawn); ok && r.ChildRetryRow != 0 && m.claim.State != StateQueued {
+		return ErrStartLeft
 	}
 	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
 		sentBy := m.turnEndGeneration(end)
@@ -1612,6 +1622,10 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
+	return m.startedBy(ctx, row, task)
+}
+
+func (m *Machine) startedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)
 	}
@@ -2318,27 +2332,43 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
+	c := m.claim
+	childRetry := c.Start.childArchitectRetry && m.deps.ChildArchitectRetryHolds != nil
+	again := func(ctx context.Context) error {
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
+	}
+	if childRetry {
+		if err := m.startHolds(ctx, c.Start); err != nil {
+			if c.State == StateLaunching && c.Locator == nil {
+				if errors.Is(err, ErrStartLeft) {
+					return m.startLeft(ctx, err)
+				}
+				return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+			}
+			return err
+		}
+	}
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
 			return err
 		}
 		if exact {
-			c := m.claim
-			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
-				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
+			ended := !c.ProcessEndedAt().IsZero()
+			canRetryOwner := c.Role == claim.RoleArchitect && c.Start.Generation != 0 &&
+				(requested && ended || childRetry && (ended || c.Locator == nil))
+			if !canRetryOwner || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil
 			}
-			if err := m.startHolds(ctx, c.Start); err != nil {
-				return err
+			if !childRetry {
+				if err := m.startHolds(ctx, c.Start); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
 		m.relaunch = nil
-	}
-	again := func(ctx context.Context) error {
-		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
@@ -2424,7 +2454,7 @@ func (m *Machine) launchWorkStands(ctx context.Context, start StartWork, require
 	if !requireWork || start != (StartWork{}) {
 		err = m.startHolds(ctx, start)
 	}
-	if !errors.Is(err, ErrStartLeft) {
+	if start.childArchitectRetry || !errors.Is(err, ErrStartLeft) {
 		return err
 	}
 	holds, readErr := m.pendingWorkHolds(ctx)

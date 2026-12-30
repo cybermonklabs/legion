@@ -165,6 +165,11 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   For a reviewer whose issue has no recorded pull request yet, that start costs more: the earlier release refuses a reviewer launch with no recorded pull request, three times, and then the claim fails, so the issue's architect is told in a `worker-died` notice of the reviewer; that failure holds nothing, since reviewing is not the issue's phase, and the reviewer's later start relaunches it.
   Deleting such a row, instead of taking its key off, avoids that start; there is no statement for the delete, because a row whose start already ran stays queued until its message starts a turn (`awaitFirstMessageTurn` in `internal/daemon`), and deleting it does not take back the claim that start made.
 
+- `child_architect_retry_way_back.sql`, for a rollback below the release that automatically retries a failed child architect.
+  The earlier daemon rejects `retryFailedLaunch` on starts, `childArchitectFailure` on notices, and `claim` on `worker-died` notices.
+  Run the procedure with the database's daemons stopped before pinning the earlier image. It removes the project's automatic retries, child architect failure notices and saved publication keys for those notices. It keeps named architect worker failure notices and strips their `claim` field so the earlier daemon can read them.
+  The earlier daemon can still start the child architect on an operator retry. When you roll forward, the daemon checks the stored failed claims and queues retries for eligible child architects again.
+
 - `plan_needs_way_back.sql`, for a rollback below the release that records each task's needs.
   That release writes the tasks each task needs on every `plan_record` row: each task of the row's `tasks` carries `needs`, the ids of the tasks it needs, `[]` for none (`PlanRecordTask` in `record/outbox_dispatch.go`); the release before has no `needs` in its `PlanRecordTask`, so each such row still queued at the rollback fails at every attempt and that run's plan never reaches Dispatch.
   Run it with the project's daemon stopped and before the earlier image is pinned.

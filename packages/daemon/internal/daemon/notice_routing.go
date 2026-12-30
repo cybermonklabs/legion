@@ -49,6 +49,8 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
+var errChildArchitectFailureEnded = errors.New("the child's architect failure no longer needs action")
+
 type changesSuperseded struct{ approved int }
 
 func (s changesSuperseded) Error() string {
@@ -140,6 +142,12 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
+		if payload.ChildArchitectFailure != nil ||
+			payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && payload.Claim == "" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, payload.ChildArchitectFailure); err != nil {
+				return err
+			}
+		}
 		if payload.GoalCheck != nil {
 			if tree.root.Key != row.Issue {
 				return errGoalCheckEnded
@@ -178,6 +186,62 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
 	return issue, tree, recomposed, nil
+}
+
+func (r *outbox) childArchitectFailureHolds(ctx context.Context, tx pgx.Tx, child, root record.Issue, failure *record.ChildArchitectFailure) error {
+	if failure == nil || failure.Generation != child.Generation || !record.WantsChildArchitect(child) ||
+		record.Stopped(root) || root.StoppedBy != "" {
+		return errChildArchitectFailureEnded
+	}
+	token, err := record.OwnerClaim(child)
+	if err != nil {
+		return err
+	}
+	run, err := r.records.RoleRun(ctx, tx, token, child, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	held := run.Claim
+	if held == nil || held.Tree != child.Tree || held.Launch != failure.Launch ||
+		held.StopHolds() || workflow.ActingStop(run, root) != 0 {
+		return errChildArchitectFailureEnded
+	}
+	if held.State == supervise.StateFailed {
+		return nil
+	}
+	if held.State == supervise.StateLaunching {
+		view := r.supervisedClaim(token)
+		if view.Generation == failure.Launch && view.WakeWaiting != nil && view.WakeWaiting.Kind == supervise.WakeLaunchHeld {
+			return nil
+		}
+	}
+	return errChildArchitectFailureEnded
+}
+
+func (r *outbox) recheckChildArchitectParent(ctx context.Context, child, parent string, failure *record.ChildArchitectFailure) error {
+	return store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, child)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Generation != failure.Generation || issue.Tree == "" {
+			return errChildArchitectFailureEnded
+		}
+		root, err := r.records.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if root == nil {
+			return errChildArchitectFailureEnded
+		}
+		if err := r.childArchitectFailureHolds(ctx, tx, *issue, *root, failure); err != nil {
+			return err
+		}
+		if issue.Parent == nil || *issue.Parent != parent {
+			return wait.Routine(wait.New("the child architect's failure waits for its new parent"))
+		}
+		return nil
+	})
 }
 
 func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) string {
@@ -282,11 +346,18 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.ChildArchitectFailure != nil {
+		if issue.Parent == nil || *issue.Parent == issue.Key || tree[*issue.Parent].Key == "" {
+			return "", nil
+		}
+		return claim.NewToken(project, *issue.Parent, claim.RoleArchitect)
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
 		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
-	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+	fromParent := notice.Claim == "" && record.NoticeStartsAtParent(notice.Kind, notice.Role)
+	return record.OwningArchitect(project, tree, issue, fromParent, runs)
 }
 
 func activeNoticeArchitect(tree map[string]record.Issue, runs func(claim.Token) bool) func(claim.Token) bool {

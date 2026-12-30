@@ -183,6 +183,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
+		if value.RetryFailedLaunch != nil && (value.Op != "start" || value.Role != claim.RoleArchitect ||
+			value.Tree == "" || claim.IsTreeRoot(issue, value.Tree) || value.Claim != "" || value.Phase != "" ||
+			value.Task != "" || value.Readmission != nil || value.FreshSession || value.News || value.RuleResume) {
+			return fmt.Errorf("a failed launch can be retried only by a start of a child's own architect with no task or phase")
+		}
 		if value.MinPluginContract < 0 || (value.MinPluginContract > 0 && (value.Op != "start" || value.Task == "")) {
 			return fmt.Errorf("a minimum plugin contract must be nonnegative and can be set only on a supervise start with a task")
 		}
@@ -530,12 +535,21 @@ func validateNotice(issue string, value Notice) error {
 	if err := value.validateObligation(); err != nil {
 		return err
 	}
+	if value.ChildArchitectFailure != nil && (value.Kind != "worker-died" || value.Role != claim.RoleArchitect) {
+		return fmt.Errorf("only an architect's worker-died notice can identify a child architect failure")
+	}
+	if err := namedClaim(value.Claim, issue); err != nil {
+		return err
+	}
+	if value.Kind == "worker-died" && value.Claim != "" {
+		_, agent, _ := value.Claim.Cut()
+		if agent == claim.Agent(claim.RoleArchitect) {
+			return fmt.Errorf("a worker-died notice can name a separate architect worker, but names the issue's own architect")
+		}
+	}
 	if value.Kind == RefreshHeldNotice {
 		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
 			return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
 		}
 	} else if value.HeldSince != nil {
 		return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)

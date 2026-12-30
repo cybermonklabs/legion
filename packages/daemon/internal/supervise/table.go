@@ -222,12 +222,13 @@ type PodUpdateSignalled struct {
 }
 
 type RequestSpawn struct {
-	Claim       claim.Token
-	Exempt      bool
-	Start       StartWork
-	Readmission Readmission
-	Unfinished  bool
-	Place       *wakepace.Place
+	Claim         claim.Token
+	Exempt        bool
+	Start         StartWork
+	Readmission   Readmission
+	Unfinished    bool
+	Place         *wakepace.Place
+	ChildRetryRow int64
 }
 
 type RequestRegister struct {
@@ -320,6 +321,7 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	FailedLaunch   *uint64
 	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
 	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
 	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
@@ -1949,6 +1951,17 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	if spawn.ChildRetryRow != 0 {
+		c := m.claim
+		if !spawn.Unfinished || c.Role != claim.RoleArchitect || c.treeRoot() || c.Locator != nil ||
+			c.LastStartRow != spawn.ChildRetryRow || start.Generation == 0 || start.Generation != spawn.Start.Generation {
+			return ErrStartLeft
+		}
+		start.childArchitectRetry = true
+		if err := m.startHolds(ctx, start); err != nil {
+			return err
+		}
+	}
 	if !spawn.Exempt {
 		if err := m.stopHeldStart("spawn"); err != nil {
 			return err
@@ -2121,6 +2134,12 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
+		if r.FailedLaunch != nil {
+			if m.claim.Role != claim.RoleArchitect || m.claim.treeRoot() || r.Row == 0 {
+				return ErrStartLeft
+			}
+			start.childArchitectRetry, start.Agent = true, ""
+		}
 		if r.Row != 0 {
 			if err := m.stopHeldStart("retry"); err != nil {
 				return err
@@ -2129,6 +2148,11 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
+	}
+	if r, ok := ev.(RequestRetry); ok && r.FailedLaunch != nil {
+		if err := m.startedBy(ctx, r.Row, nil); err != nil {
+			return err
+		}
 	}
 	fresh, why := freshSession(ev)
 	var session reviveSession

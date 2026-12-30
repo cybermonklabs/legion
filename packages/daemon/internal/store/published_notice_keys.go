@@ -48,6 +48,15 @@ func KeepPublishedNotice(ctx context.Context, pool TxPool, key string, offered [
 // KeptPublishedNotice answers the notice kept with key by KeepPublishedNotice while the key is kept,
 // within PublishedControllerNoticeRetention; offered is nil for a key kept with no notice.
 func KeptPublishedNotice(ctx context.Context, pool TxPool, key string) (offered []byte, kept bool, err error) {
+	return keptPublishedNotice(ctx, pool, key, PublishedControllerNoticeRetention)
+}
+
+// KeptPublishedWorkerNotice uses the worker notice key's full retention window.
+func KeptPublishedWorkerNotice(ctx context.Context, pool TxPool, key string) (offered []byte, kept bool, err error) {
+	return keptPublishedNotice(ctx, pool, key, PublishedNoticeKeyRetention)
+}
+
+func keptPublishedNotice(ctx context.Context, pool TxPool, key string, retention time.Duration) (offered []byte, kept bool, err error) {
 	type found struct {
 		offered []byte
 		kept    bool
@@ -56,7 +65,7 @@ func KeptPublishedNotice(ctx context.Context, pool TxPool, key string) (offered 
 		var offered []byte
 		err := tx.QueryRow(ctx, `select payload from processed_events
 			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3)`,
-			publishedNoticeKeySource, key, PublishedControllerNoticeRetention.Seconds()).Scan(&offered)
+			publishedNoticeKeySource, key, retention.Seconds()).Scan(&offered)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return found{}, nil
