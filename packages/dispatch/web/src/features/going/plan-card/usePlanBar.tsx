@@ -40,6 +40,7 @@ import {
 } from "./run-api";
 import {
   forgetRun,
+  keepBarDraft,
   keepChoices,
   keepDraft,
   keepRun,
@@ -50,6 +51,7 @@ import {
   type KeptRun as StoredRun,
   stopOwed,
   subscribeKeptRuns,
+  takeBarDraft,
 } from "./run-store";
 import { errorWords, type Run, type RunLocal, STOPPED_BEFORE_CHANGES, useRun } from "./useRun";
 
@@ -122,7 +124,6 @@ interface Ticket {
   ending?: Promise<string | undefined>;
   held: boolean;
   moved: boolean;
-  pending: boolean;
   sent?: { readonly id: string | undefined };
   readonly at: number;
   readonly card: Card;
@@ -147,6 +148,15 @@ interface Shown {
   readonly retryKey: string | undefined;
   readonly stopped: boolean;
   readonly ticket: Ticket;
+}
+
+function wordsBack(shown: Shown): string {
+  const { ticket } = shown;
+  return ticket.waiting ?? (shown.id === undefined ? (ticket.back ?? ticket.typed) : ticket.typed);
+}
+
+function endedUnnamed(shown: Shown): boolean {
+  return shown.id === undefined && (shown.stopped || shown.error !== undefined);
 }
 
 interface Start {
@@ -549,15 +559,25 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setFacts(now);
   };
   const mayGo = (ticket: Ticket) => mounted.current && !ticket.cancelled && !ticket.held;
+  const loginNow = useRef(input.login);
+  loginNow.current = input.login;
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      const ticket = shownNow.current?.ticket;
-      if (ticket !== undefined && ticket.sent === undefined) ticket.cancelled = true;
+      const now = shownNow.current;
+      if (now === undefined) return;
+      if (now.ticket.sent === undefined) now.ticket.cancelled = true;
+      if (!endedUnnamed(now)) return;
+      const typed = draftNow.current;
+      keepBarDraft(loginNow.current, typed.trim() === "" ? wordsBack(now) : typed);
     };
   }, []);
+  useEffect(() => {
+    const words = takeBarDraft(input.login);
+    if (words !== undefined) input.onReturn(words);
+  }, [input.login, input.onReturn]);
   useEffect(() => {
     if (id === undefined) return;
     if (gone || (settled && !undoOpen && phase !== "question")) forgetRun(id);
@@ -694,7 +714,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       key,
       line,
       moved: false,
-      pending: true,
       said: said ?? [words],
       typed,
       waits: after === undefined ? undefined : from,
@@ -715,7 +734,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const send = (id: string | undefined) => {
       const go = () => {
         if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
-        ticket.pending = false;
         const continued = id === undefined || runIsGone(id) ? undefined : id;
         if (continued !== id) {
           ticket.sent = { id: continued };
@@ -794,7 +812,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           });
           return;
         }
-        ticket.pending = true;
         const failed = errorWords(error, "Dispatch could not start the change.");
         const retryKey = isRefusal(error) && !isKeyInFlight(error) ? undefined : key;
         setShown((current) =>
@@ -889,9 +906,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     }
     setShown(undefined);
     setDraft("");
-    input.onReturn(
-      ticket.waiting ?? (ticket.pending && ticket.back !== undefined ? ticket.back : ticket.typed)
-    );
+    input.onReturn(wordsBack(shown));
   };
 
   const stopWorking = () => {
@@ -929,7 +944,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         key: newSendKey(),
         line: "do",
         moved: false,
-        pending: false,
         said: [],
         typed: kept.typed,
         waits: undefined,
@@ -1000,7 +1014,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       event.key === "Escape" &&
       (phase === "working" || phase === "landing") &&
       draft === "" &&
-      !unread
+      !unread &&
+      !endedUnnamed(shown)
     ) {
       event.preventDefault();
       event.stopPropagation();
