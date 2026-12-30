@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   The daemon no longer reports a lag that is too high while NATS still counts the messages that wait
   for its consumer, for example after the consumer's leader changed. The lag is then unknown, and the
-  reason says that NATS is still counting. A read of an issue's last message also no longer takes
-  that number as exact.
+  reason says that NATS is still counting. With `scoped_nats_intake` off, that number also no longer
+  stops a recovery: the daemon takes the last Dispatch event that the stream itself names. Before,
+  the number could seem to contradict that event, and held issues waited until NATS had counted.
 time: 2026-12-30T09:30:00Z
 custom:
   Issue: INFRA-7052

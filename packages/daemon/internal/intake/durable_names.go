@@ -266,7 +266,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 			return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 		}
 	}
-	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+	if created {
 		d.toldOfGap(logical)
 	}
 	js, err := d.on(ctx, current)
