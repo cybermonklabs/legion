@@ -312,7 +312,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "", 0)}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	for _, c := range uncharged {
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged,
