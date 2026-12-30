@@ -2628,14 +2628,17 @@ function InboxBody({
       const target = event.target;
       if (!(target instanceof HTMLElement) || isEditableTarget(target)) return;
       // Leave native activation on a visible control alone. The pane shortcuts come from the
-      // list, its own focus stop, or the body, not from the earlier pane's controls.
-      if (event.key === "Enter") {
+      // list, its own focus stop, or the body, not from the earlier pane's controls. Only a plain
+      // Enter is read so: an Enter with a modifier is read as any other key, which a person can
+      // give a row's action.
+      if (
+        event.key === "Enter" &&
+        !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      ) {
         if (
-          event.altKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.shiftKey ||
-          (target !== document.body && target !== paneScroller() && !target.matches(ROW_SELECTOR))
+          target !== document.body &&
+          target !== paneScroller() &&
+          !target.matches(ROW_SELECTOR)
         ) {
           return;
         }
@@ -3152,17 +3155,6 @@ function InboxBody({
       when: () => mode !== "reading" && !viewOpen,
     },
     {
-      // Registered before the Inbox's own actions in the drawer's dialog scope: as the scope's
-      // fallback it takes only a press that no Inbox action takes, as on the page.
-      action: "global.help",
-      effect: "moves the reader",
-      fallback: true,
-      id: "help-inbox-drawer",
-      palette: false,
-      run: () => showShortcutHelp?.(),
-      when: () => keymapScope === DIALOG_SCOPE && showShortcutHelp !== undefined,
-    },
-    {
       action: "inbox.priority",
       effect: "moves the reader",
       run: (event) => {
@@ -3361,6 +3353,19 @@ function InboxBody({
       effect: "moves the reader",
       fallback: true,
       run: () => onCompose(),
+    },
+    {
+      // The drawer's own Help, a fallback of its dialog scope as New message is. Of two fallbacks
+      // on one key the one registered first runs, so this stands after New message: a key a person
+      // gives New message runs it here as on the page, and Help takes only a press no Inbox action
+      // takes.
+      action: "global.help",
+      effect: "moves the reader",
+      fallback: true,
+      id: "help-inbox-drawer",
+      palette: false,
+      run: () => showShortcutHelp?.(),
+      when: () => keymapScope === DIALOG_SCOPE && showShortcutHelp !== undefined,
     },
     {
       action: "inbox.back",

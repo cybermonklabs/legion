@@ -258,7 +258,10 @@ export function SplitButton({
                 list[(at + step + list.length) % list.length]?.focus();
                 return;
               }
-              if (event.key === "Home" || event.key === "End") {
+              // Home and End walk the menu only without a modifier: an item's own key can hold one
+              // (Ctrl+Home), and the registry runs it once this handler lets the press go.
+              const bare = !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
+              if (bare && (event.key === "Home" || event.key === "End")) {
                 event.preventDefault();
                 (event.key === "Home" ? list[0] : list.at(-1))?.focus();
                 return;
