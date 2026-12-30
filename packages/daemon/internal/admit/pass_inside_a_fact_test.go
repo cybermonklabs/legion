@@ -203,12 +203,14 @@ type gatesAfterAPass struct {
 }
 
 // A listing pass re-admits a child of an ended tree as a root and copies the old root's gate to it. Here the pass commits
-// after the end of an ancestor's approval listed the gates that rest on it, and before that end closes them.
+// after the end of an ancestor's approval listed the gates that rest on it, and before that end closes them. The record has
+// the child at todo without its label, and the listing shows the label alone as new: a listing that also moves the child is
+// settled under the project barrier (NeedsRetainedListing), where the two cannot meet.
 func TestTheEndOfAnApprovalClosesTheGateThatAPassCopies(t *testing.T) {
 	t.Parallel()
 	end := intake.DispatchArtifact{Key: carryAncestor, ArtifactID: carryBasisDoc, Kind: intake.DispatchArtifactDigest, Version: 4, Latest: 4,
 		Verdict: new(false), Mark: seqMark(50)}
-	listed := intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Listed: true, TodoMoveSeq: 2, Status: "todo",
+	listed := intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Listed: true, Status: "todo",
 		Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true}
 	expectOneOrder(t, func() besideAPass {
 		b := newBesideAPass(t, carryRoot, afterTheBasisGates, end, func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
@@ -216,6 +218,9 @@ func TestTheEndOfAnApprovalClosesTheGateThatAPassCopies(t *testing.T) {
 			return err
 		})
 		seedCarry(t, b.pool, nil, carriedOnBasis())
+		child := issue(t, b.pool, carryChild)
+		child.Status, child.DispatchStatus, child.TodoMoveSeq, child.HandedOver = "todo", "todo", 1, false
+		putIssue(t, b.pool, child)
 		return b
 	}, func(b besideAPass) gatesAfterAPass {
 		left := gatesAfterAPass{Readmitted: issue(t, b.pool, carryChild).Tree == carryChild,
