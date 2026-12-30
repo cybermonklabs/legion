@@ -4,7 +4,7 @@ import {
   type AgentStreamEventKind,
   readAgentStreamBackgroundJob,
 } from "@legion/contracts/agent-stream";
-import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
+import { type AgentStreamEvent, agentStreamKey } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 
@@ -828,6 +828,112 @@ export function placedByWholeBranch(entry: unknown): boolean {
   return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
 }
 
+const RETRY_REPLACED_TURN_ENTRY = "retry-replaced-turn";
+const ENTRY_PATCH = "entry_patch";
+
+function failedReply(reply: Record<string, unknown> | undefined): AgentStreamEvent | undefined {
+  const key =
+    reply?.role === "assistant" && reply.stopReason === "error" ? agentStreamKey(reply) : null;
+  if (key === null || typeof reply?.timestamp !== "number") return undefined;
+  const words = text(reply.errorDisplayMessage) ?? text(reply.errorMessage);
+  return {
+    eventKind: "notice",
+    id: `omp:failed:${key.slice(2)}`,
+    origin: "Oh My Pi reply failed",
+    role: "event",
+    timestamp: reply.timestamp,
+    follows: key,
+    ...(words !== undefined && {
+      content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
+    }),
+  };
+}
+
+export function failedReplyEvent(raw: unknown): AgentStreamEvent | undefined {
+  const reply = fields(raw);
+  return reply?.retryRecovery === undefined ? failedReply(reply) : undefined;
+}
+
+function retryReplacedTurn(
+  raw: unknown
+): { readonly dropped: boolean; readonly entryId: string } | undefined {
+  const entry = fields(raw);
+  if (entry?.type !== "custom" || entry.customType !== RETRY_REPLACED_TURN_ENTRY) return undefined;
+  const data = fields(entry.data);
+  const entryId = text(data?.entryId);
+  return entryId === undefined ? undefined : { dropped: data?.dropped === true, entryId };
+}
+
+function messageRole(raw: unknown): unknown {
+  const entry = fields(raw);
+  return entry?.type === "message" ? fields(entry.message)?.role : undefined;
+}
+
+function startsTurn(entry: unknown): boolean {
+  return journalUserTurn(entry) !== undefined;
+}
+
+function attemptFollows(entries: readonly unknown[], index: number): boolean {
+  for (let next = index + 1; next < entries.length; next += 1) {
+    if (messageRole(entries[next]) === "assistant") return true;
+    if (startsTurn(entries[next])) return false;
+  }
+  return false;
+}
+
+function replacedReplies(entries: readonly unknown[]): ReadonlySet<string> {
+  const replaced = new Set<string>();
+  const dropped = new Set<string>();
+  for (const entry of entries) {
+    const marker = retryReplacedTurn(entry);
+    if (marker !== undefined) (marker.dropped ? dropped : replaced).add(marker.entryId);
+  }
+  for (let index = 0; index < entries.length && dropped.size > 0; index += 1) {
+    const id = String(fields(entries[index])?.id);
+    if (dropped.has(id) && attemptFollows(entries, index)) replaced.add(id);
+  }
+  return replaced;
+}
+
+function droppedInLastTurn(branch: readonly unknown[]): boolean {
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    if (retryReplacedTurn(branch[index])?.dropped === true) return true;
+    if (startsTurn(branch[index])) return false;
+  }
+  return false;
+}
+
+function patchesEntries(raw: unknown): boolean {
+  const entry = fields(raw);
+  return entry?.type === "custom" && entry.customType === ENTRY_PATCH;
+}
+
+export interface HeldNotice {
+  readonly follows: string;
+  readonly key: string;
+  readonly timestamp: number;
+}
+
+export function retriedFailedReplies(
+  branch: readonly unknown[],
+  held: readonly HeldNotice[]
+): readonly HeldNotice[] {
+  const replaced = replacedReplies(branch);
+  const retried: HeldNotice[] = [];
+  for (const raw of branch) {
+    const entry = fields(raw);
+    const reply = entry?.type === "message" ? fields(entry.message) : undefined;
+    if (reply?.role !== "assistant" || reply.stopReason !== "error") continue;
+    const sameTime = held.filter(({ timestamp }) => timestamp === reply.timestamp);
+    if (sameTime.length === 0) continue;
+    const follows = agentStreamKey(reply);
+    const notice = sameTime.find((candidate) => candidate.follows === follows);
+    if (notice === undefined) continue;
+    if (reply.retryRecovery !== undefined || replaced.has(String(entry?.id))) retried.push(notice);
+  }
+  return retried;
+}
+
 export interface TranscriptProjection {
   readonly hasDispatchFirst: boolean;
   readonly placedByWholeBranch: boolean;
@@ -851,10 +957,15 @@ export function* transcriptMessageStream(
   }
   const ordered = runtimeTranscriptOrder(live, 0, true);
   let wholeBranch = false;
+  let replaced: ReadonlySet<string> | undefined;
   for (const entry of ordered?.entries ?? live) {
     if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
     const message = transcriptMessage(entry, legionOriginOf?.(entry));
-    if (message !== undefined) yield message;
+    if (message === undefined) continue;
+    yield message;
+    const failure = failedReplyEvent(message);
+    replaced ??= failure === undefined ? undefined : replacedReplies(live);
+    if (failure !== undefined && !replaced?.has(String(fields(entry)?.id))) yield failure;
   }
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
 }
@@ -890,7 +1001,13 @@ export function keptBranchProjection(
   noteDispatchFirst: (hasDispatchFirst: boolean) => void
 ): KeptBranchProjection {
   let kept:
-    | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
+    | {
+        dropped: boolean;
+        length: number;
+        tip: unknown;
+        readonly start: number;
+        readonly messages: unknown[];
+      }
     | undefined;
   function* projectAgain(
     branch: readonly unknown[],
@@ -904,7 +1021,13 @@ export function keptBranchProjection(
       if (step.done === true) {
         noteDispatchFirst(step.value.hasDispatchFirst);
         if (!step.value.placedByWholeBranch) {
-          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
+          kept = {
+            dropped: droppedInLastTurn(branch),
+            length: branch.length,
+            messages,
+            start,
+            tip: branch.at(-1),
+          };
         }
         return messages;
       }
@@ -925,10 +1048,16 @@ export function keptBranchProjection(
       branch[held.length - 1] === held.tip
     ) {
       const added = branch.slice(held.length);
-      if (!added.some(placedByWholeBranch)) {
+      const renew = (entry: unknown) =>
+        placedByWholeBranch(entry) ||
+        retryReplacedTurn(entry) !== undefined ||
+        patchesEntries(entry) ||
+        (held.dropped && messageRole(entry) === "assistant");
+      if (!added.some(renew)) {
         const grown = transcriptMessages(added, added, legionOriginOf);
         if (grown.hasDispatchFirst) noteDispatchFirst(true);
         for (const message of grown.messages) held.messages.push(message);
+        held.dropped &&= !added.some(startsTurn);
         held.length = branch.length;
         held.tip = branch.at(-1);
         return held.messages;

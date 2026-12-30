@@ -109,6 +109,7 @@ export interface AgentStreamEvent {
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
   readonly eventKind?: AgentStreamEventKind;
+  readonly follows?: string;
 }
 
 export interface AgentStreamPosition {
@@ -138,6 +139,7 @@ interface HostMessage {
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
   readonly eventKind?: unknown;
+  readonly follows?: unknown;
   readonly delivered?: unknown;
 }
 
@@ -368,6 +370,16 @@ export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
 }
 
+function followingPlace(
+  raw: unknown,
+  placeOf: (key: string) => number | undefined
+): { readonly at?: number } | undefined {
+  const follows = stringField(raw, "follows");
+  if (follows === undefined) return undefined;
+  const at = placeOf(follows);
+  return { ...(at !== undefined && { at: at + 1 / 4 }) };
+}
+
 function retainedText(text: string, max: number): string {
   return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
 }
@@ -403,6 +415,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
     ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
+    ...(host.follows !== undefined && { follows: host.follows }),
   };
   describeImages(detachedHost, content);
   return detachedHost;
@@ -1465,6 +1478,15 @@ export class AgentStreamPublisher {
     this.#show(subject, entry);
   }
 
+  following(): { readonly follows: string; readonly key: string; readonly timestamp: number }[] {
+    const held = [];
+    for (const { key, message } of this.#history.values()) {
+      const follows = message.role === "event" ? stringField(message.host, "follows") : undefined;
+      if (follows !== undefined) held.push({ follows, key, timestamp: message.timestamp });
+    }
+    return held;
+  }
+
   supersede(subject: string, key: string, superseded: string): void {
     const previous = this.#history.get(key);
     if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
@@ -1657,22 +1679,25 @@ export class AgentStreamPublisher {
         placed.set(draft.key, at);
       }
     };
-    const inTranscript = new Set<string>();
+    const inTranscript = new Map<string, number>();
     let pagesOnly: OrderedHistoryEntry | undefined;
     for (const raw of messages) {
       if (sliced) yield;
       const slot = readSlot(raw, order.next(undefined));
       if (slot === null) continue;
       const { key, message } = slot;
-      inTranscript.add(key);
       drafts.delete(key);
+      const following = followingPlace(raw, (follows) => inTranscript.get(follows));
       const held = this.#history.get(key);
       if (held !== undefined && held.seq <= this.#observedThrough) {
-        order.count({ at: placed.get(key) ?? held.at, key });
+        const at = placed.get(key) ?? held.at;
+        if (following?.at === undefined) order.count({ at, key });
+        inTranscript.set(key, at);
         continue;
       }
-      const entry = { at: order.next(message.timestamp, key), key };
-      take(entry);
+      const entry = { at: following?.at ?? order.next(message.timestamp, key), key };
+      if (following?.at === undefined) take(entry);
+      inTranscript.set(key, entry.at);
       if (held !== undefined) placed.set(key, entry.at);
       else if (pagesOnly === undefined || compareHistory(entry, pagesOnly) > 0) pagesOnly = entry;
     }
@@ -1740,9 +1765,17 @@ export class AgentStreamPublisher {
     if ((position?.at ?? message.timestamp) >= walk.priorTo) return undefined;
     if (key === walk.restartAt) order.reset();
     const first = walked.get(key);
+    const following = followingPlace(
+      raw,
+      (follows) => this.#history.get(follows)?.at ?? walked.get(follows)
+    );
     const at =
-      this.#history.get(key)?.at ?? first ?? position?.at ?? order.next(message.timestamp, key);
-    order.count({ at, key });
+      this.#history.get(key)?.at ??
+      first ??
+      position?.at ??
+      following?.at ??
+      order.next(message.timestamp, key);
+    if (following?.at === undefined) order.count({ at, key });
     if (first === undefined) walked.set(key, at);
     return { at, key, raw };
   }
@@ -1821,7 +1854,9 @@ export class AgentStreamPublisher {
   ): { readonly entry?: RingEntry; readonly moved: readonly RingEntry[] } {
     const committed = source === "journal";
     const kind = this.#kindOf(written, committed);
-    const given = restoredAt ?? position?.at;
+    const following = followingPlace(raw, (follows) => this.#history.get(follows)?.at);
+    const given = restoredAt ?? position?.at ?? following?.at;
+    if (following !== undefined && following.at === undefined) return { moved: [] };
     const slot = given === undefined ? this.#slot(raw, kind) : readSlot(raw, given);
     if (slot === null) return { moved: [] };
     const { key, message } = slot;
@@ -1852,7 +1887,7 @@ export class AgentStreamPublisher {
     const moved: RingEntry[] = [];
     if (given !== undefined) {
       at = given;
-      if (kind === "counted") this.#order.count({ at, key });
+      if (kind === "counted" && following?.at === undefined) this.#order.count({ at, key });
     } else if (previous !== undefined && !(firstCommit && this.#deps.journalOrder)) {
       at = previous.at;
     } else {
@@ -1892,7 +1927,7 @@ export class AgentStreamPublisher {
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
     this.#evict();
-    return { entry, moved };
+    return following === undefined || this.#history.has(key) ? { entry, moved } : { moved };
   }
 
   #evict(): void {
@@ -1905,6 +1940,10 @@ export class AgentStreamPublisher {
         }
       }
       this.#forget(oldest.key);
+      for (const { key, message } of this.#history.values()) {
+        if (message.role !== "event") continue;
+        if (stringField(message.host, "follows") === oldest.key) this.#forget(key);
+      }
       this.#historyEvicted = true;
     }
   }
