@@ -34,6 +34,7 @@ func storeCheckRun(t *testing.T, pool *store.Pool, id int, repo, head, name, sta
 // that holds the row's words has its answer. A read of the runs, the statuses and the receipts in several statements finds every
 // check ended. The transaction is read-only, so a review that settles fails on its write.
 func TestAReviewWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	const repo = "example-org/source"
 	exec := func(sql string, args ...any) {
