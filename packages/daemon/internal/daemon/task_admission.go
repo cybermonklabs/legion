@@ -264,7 +264,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if err := w.recordListedPriorities(ctx, tx, standing); err != nil {
 			return err
 		}
-		if _, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{}); err != nil {
+		if _, err := reconcile(ctx, tx, candidates, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
