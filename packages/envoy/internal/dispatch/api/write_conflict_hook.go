@@ -21,9 +21,10 @@ const writeAttemptTracesKept = 1024
 var hookedWriteMethods = []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete}
 
 type writeConflictHook struct {
-	mu     sync.Mutex
-	cases  []writeConflictCase
-	traces []*writeAttemptTrace
+	mu        sync.Mutex
+	cases     []writeConflictCase
+	traces    []*writeAttemptTrace
+	roomHolds map[string]chan struct{}
 }
 
 type writeConflictCase struct {
@@ -143,15 +144,42 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return
 	}
+	delay := time.Duration(input.DelayMS) * time.Millisecond
+	released := s.conflictHook.armRoomHold(artifactID.String(), delay > 0)
 	var hold func()
-	if delay := time.Duration(input.DelayMS) * time.Millisecond; delay > 0 {
-		hold = func() { time.Sleep(delay) }
+	if released != nil {
+		hold = func() {
+			timer := s.clock().NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-timer.C():
+			case <-released:
+			}
+		}
 	}
 	if err := hooks.HoldFailedEviction(artifactID.String(), hold); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *writeConflictHook) armRoomHold(artifactID string, arm bool) <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if earlier, held := h.roomHolds[artifactID]; held {
+		close(earlier)
+		delete(h.roomHolds, artifactID)
+	}
+	if !arm {
+		return nil
+	}
+	if h.roomHolds == nil {
+		h.roomHolds = make(map[string]chan struct{})
+	}
+	released := make(chan struct{})
+	h.roomHolds[artifactID] = released
+	return released
 }
 
 func namesHookedWrite(method, path string) bool {

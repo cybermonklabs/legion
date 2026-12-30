@@ -62,8 +62,10 @@ func TestAGitHubLinkWhoseEveryAttemptConflictsEndsItsFlow(t *testing.T) {
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
 	written := conflictFirst(t, rig.database, "github_pending_links", 3)
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
-	if writes := written(); completed.Code != http.StatusServiceUnavailable || !strings.Contains(completed.Body.String(), `"WRITE_CONFLICT"`) || writes != 3 {
-		t.Fatalf("the completion answered %d %s after %d takes of its flow, want 503 WRITE_CONFLICT after 3", completed.Code, completed.Body.String(), writes)
+	if writes, body := written(), completed.Body.String(); completed.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"WRITE_CONFLICT"`) ||
+		!strings.Contains(body, "stored nothing: start again in Settings") || writes != 3 {
+		t.Fatalf("the completion answered %d %s after %d takes of its flow, want 503 WRITE_CONFLICT after 3, which says to start again in Settings",
+			completed.Code, body, writes)
 	}
 	answer := completed.Result()
 	ended := 0

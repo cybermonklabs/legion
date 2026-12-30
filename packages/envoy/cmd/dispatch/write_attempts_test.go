@@ -281,7 +281,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				path := "/api/v1/artifacts/" + artifact + "/edits"
 				before := readAttemptDocument(t, database, artifact)
 				browser := process.openEditor(t, artifact, "Before the edit.\n")
-				holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
+				holdFailedRoomRecovery(t, process, artifact, heldUntilReleased)
 				defer holdFailedRoomRecovery(t, process, artifact, 0)
 				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
 				headers := asUser(dispatchTestLogin)
@@ -301,6 +301,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 					return attempts, true
 				})
 				answer := closeWriteAndReadBinaryAnswer(t, conn)
+				holdFailedRoomRecovery(t, process, artifact, 0)
 				requireBinaryWriteConflict(t, answer, edit.requestKey)
 				attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 				requireBinaryAttemptRequest(t, attempts, "", 1)
@@ -331,7 +332,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				headers := asUser(dispatchTestLogin)
 				if edit.requestKey != "" {
 					headers = asKeyed(dispatchTestLogin, edit.requestKey)
-					holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
+					holdFailedRoomRecovery(t, process, artifact, heldUntilReleased)
 					defer holdFailedRoomRecovery(t, process, artifact, 0)
 				}
 				userAgent := "write-attempts-half-close-" + edit.name

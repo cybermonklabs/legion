@@ -470,49 +470,71 @@ func newHookedCommandWitness(t *testing.T) commandWitness {
 
 func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 	t.Parallel()
-	w := newHookedCommandWitness(t)
-	last := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
-	first := w.newChild(t, "Unpublished log", last)
-	path, client := w.propose(t, "Publish both titles", e4Rename(t, last, "Published chart"), e4Rename(t, first, "Published log"))
-	plan := w.readPlan(t, path)
-	requireCommandStatus(t, "approve the setup rows",
-		w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
-	applyCommandRows(t, client, plan.Run, []int{0, 1})
+	const patchRoute, reversalRoute = "PATCH /api/v2/issues/{key}", "PUT /api/v2/going-runs/{id}/reversal"
+	for _, second := range []struct {
+		name, renamed string
+		runs          int
+		counted       []string
+		title         string
+		edits         int64
+	}{
+		{name: "a row that a route reverses", runs: 3, counted: []string{patchRoute, reversalRoute}, title: "Unpublished chart", edits: 2},
+		{name: "a row with nothing to change", renamed: "Chart of the northern dock", runs: 1, counted: []string{reversalRoute},
+			title: "Chart of the northern dock", edits: 1},
+	} {
+		t.Run(second.name, func(t *testing.T) {
+			t.Parallel()
+			w := newHookedCommandWitness(t)
+			last := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+			first := w.newChild(t, "Unpublished log", last)
+			path, client := w.propose(t, "Publish both titles", e4Rename(t, last, "Published chart"), e4Rename(t, first, "Published log"))
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the setup rows",
+				w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0, 1})
+			applied, conflicting := "Published chart", http.MethodPatch+" /api/v2/issues/"+last
+			if second.renamed != "" {
+				requireCommandStatus(t, "rename the issue after the command",
+					dispatchRequest(t, w.alice, http.MethodPatch, "/api/v1/issues/"+last, map[string]string{"title": second.renamed}, ""), http.StatusOK)
+				applied, conflicting = second.renamed, http.MethodPut+" "+path+"/reversal"
+			}
 
-	const key = "two-row-reversal"
-	reverse := func() *httptest.ResponseRecorder {
-		sending := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-		sending.Header.Set(contracts.IdempotencyKeyHeader, key)
-		response := httptest.NewRecorder()
-		w.alice.ServeHTTP(response, sending)
-		return response
-	}
-	registry := metrics.New()
-	w.server.writeConflicts = registry.NewCounter("write_conflicts", "Writes answered 503 WRITE_CONFLICT.")
-	attempts := refuseFirstCommits(t, &routeTour{database: w.db, served: w.server}, http.MethodPatch+" /api/v2/issues/"+last)
-	conflicted := reverse()
-	if ran := attempts(); len(ran) != 3 {
-		t.Errorf("the second row's write ran %d times, want 3: %+v", len(ran), ran)
-	}
-	requireWriteConflict(t, conflicted, key)
-	for _, route := range []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/going-runs/{id}/reversal"} {
-		if counted := string(registry.Text("write_conflicts")); !strings.Contains(counted, `{route="`+route+`"} 1`) {
-			t.Errorf("the conflicts are counted as %s, want one of %s", counted, route)
-		}
-	}
-	e4IssueTitle(t, w.alice, first, "", "Unpublished log")
-	e4IssueTitle(t, w.alice, last, "", "Published chart")
+			const key = "two-row-reversal"
+			reverse := func() *httptest.ResponseRecorder {
+				sending := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				sending.Header.Set(contracts.IdempotencyKeyHeader, key)
+				response := httptest.NewRecorder()
+				w.alice.ServeHTTP(response, sending)
+				return response
+			}
+			registry := metrics.New()
+			w.server.writeConflicts = registry.NewCounter("write_conflicts", "Writes answered 503 WRITE_CONFLICT.")
+			attempts := refuseFirstCommits(t, &routeTour{database: w.db, served: w.server}, conflicting)
+			conflicted := reverse()
+			if ran := attempts(); len(ran) != second.runs {
+				t.Errorf("%s ran %d times, want %d: %+v", conflicting, len(ran), second.runs, ran)
+			}
+			requireWriteConflict(t, conflicted, key)
+			for _, route := range second.counted {
+				if counted := string(registry.Text("write_conflicts")); !strings.Contains(counted, `{route="`+route+`"} 1`) {
+					t.Errorf("the conflicts are counted as %s, want one of %s", counted, route)
+				}
+			}
+			e4IssueTitle(t, w.alice, first, "", "Unpublished log")
+			e4IssueTitle(t, w.alice, last, "", applied)
 
-	done := reverse()
-	requireCommandStatus(t, "the reversal sent again", done, http.StatusOK)
-	if undo := decodeBody[goingplan.Undo](t, done); len(undo.Lines) != 2 {
-		t.Fatalf("the reversal sent again answers %d rows, want both: %s", len(undo.Lines), done.Body)
-	}
-	e4IssueTitle(t, w.alice, last, "", "Unpublished chart")
-	for _, issue := range []string{first, last} {
-		if edits := countRows(t, w.db, `select count(*) from events
-			where issue_key = $1 and type = 'issue.updated' and actor->'act'->>'run' = $2`, issue, plan.Run); edits != 2 {
-			t.Errorf("%s has %d edits of the command, want its change and one reversal", issue, edits)
-		}
+			done := reverse()
+			requireCommandStatus(t, "the reversal sent again", done, http.StatusOK)
+			if undo := decodeBody[goingplan.Undo](t, done); len(undo.Lines) != 2 {
+				t.Fatalf("the reversal sent again answers %d rows, want both: %s", len(undo.Lines), done.Body)
+			}
+			e4IssueTitle(t, w.alice, last, "", second.title)
+			for issue, want := range map[string]int64{first: 2, last: second.edits} {
+				if edits := countRows(t, w.db, `select count(*) from events
+					where issue_key = $1 and type = 'issue.updated' and actor->'act'->>'run' = $2`, issue, plan.Run); edits != want {
+					t.Errorf("%s has %d edits of the command, want %d", issue, edits, want)
+				}
+			}
+		})
 	}
 }

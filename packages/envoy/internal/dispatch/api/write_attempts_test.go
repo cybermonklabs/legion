@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -363,7 +364,7 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 		decoder := mustV2Decoder(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/decoded",
 			Body: requestBody{Kind: bodyJSON, Type: commentInput{}}, BodyLimit: jsonBodyLimit}})
 		runs := 0
-		handler := rig.server.readV2Query(decoder, rig.server.readV2Body(decoder, rig.server.writeAttempts(http.MethodPost, "/decoded", decoder,
+		handler := rig.server.readV2Query(decoder, rig.server.readV2Body(decoder, rig.server.writeAttempts(http.MethodPost, "/decoded", SendAgain, decoder,
 			func(w http.ResponseWriter, r *http.Request) {
 				runs++
 				input := v2Body[commentInput](r)
@@ -383,6 +384,29 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 			t.Errorf("the write ran %d times, want 2", runs)
 		}
 	})
+}
+
+func TestAWriteWhoseBodyWasNotKeptLogsWhyItDoesNotRunAgain(t *testing.T) {
+	logged := captureLog(t)
+	var rig *keyedRig
+	rig = newKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(_ int32, w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read the body that could not be kept: %v", err)
+		}
+		rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+	})
+	t.Setenv("TMPDIR", filepath.Join(testtmp.Dir(t, "attempt-spools"), "missing"))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/artifacts", bytes.NewReader(make([]byte, keyedBodyInMemory+1)))
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, request)
+	requireWriteConflict(t, response, "")
+	lines := errorLines(logged)
+	if runs := rig.runs.Load(); runs != 1 || !slices.ContainsFunc(lines, func(line string) bool {
+		return strings.Contains(line, "its body was not kept") && strings.Contains(line, "no such file or directory")
+	}) {
+		t.Errorf("the write ran %d times and logged %q, want one run and why its body was not kept", runs, lines)
+	}
 }
 
 func TestAnUploadThatConflictsIsStoredOnceWithTheBytesThatWereSent(t *testing.T) {

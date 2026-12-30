@@ -225,7 +225,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
-		attempt := store.AttemptFrom(ctx)
+		attempt := store.RoomAttemptFrom(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
 			defer attempt.StartRead()()

@@ -180,7 +180,10 @@ func failFirstSettlementCommit(t *testing.T, database *store.Store, artifactID, 
 	}
 }
 
-const roomRecoveryHold = 2 * time.Second
+const (
+	roomRecoveryHold  = 2 * time.Second
+	heldUntilReleased = 10 * time.Minute
+)
 
 func holdFailedRoomRecovery(t *testing.T, process *dispatchProcess, artifactID string, hold time.Duration) {
 	t.Helper()

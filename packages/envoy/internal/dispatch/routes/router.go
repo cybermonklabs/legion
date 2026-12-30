@@ -453,14 +453,14 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	write := func(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, handler), shares))
+	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
+		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
 	}
-	authLogoutPath.HandleFunc(mux, write(authLogoutPath.Pattern(), r.authLogout))
-	githubLinkStartRoute.HandleFunc(mux, write(githubLinkStartRoute.Pattern(), r.authGitHubStart))
+	authLogoutPath.HandleFunc(mux, write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout))
+	githubLinkStartRoute.HandleFunc(mux, write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
+	githubLinkCompleteRoute.HandleFunc(mux, r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))

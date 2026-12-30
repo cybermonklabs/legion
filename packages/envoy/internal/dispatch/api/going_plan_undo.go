@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
@@ -170,6 +172,8 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+var errReversalMetAnother = errors.New("another write met the reversal of a row in the database")
+
 func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
@@ -179,17 +183,22 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
+	attempt := store.AttemptFrom(r.Context())
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
-	case err != nil:
-		var refusal *apiError
-		if errors.As(err, &refusal) && refusal.code == apicode.WriteConflict {
-			w.Header().Set("Cache-Control", "no-store")
-			if route, ok := mountedRoute(r.Context()); ok {
-				s.writeConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
-			}
+	case errors.Is(err, errReversalMetAnother) || attempt.RefusedWith(err) && len(attempt.Durable()) != 0:
+		if attempt.RefusedWith(err) {
+			s.logHandlerError(r, slog.LevelError, "dispatch: a reversal's row ended in a conflict", err, "code", apicode.WriteConflict.Name())
 		}
+		if route, ok := mountedRoute(r.Context()); ok {
+			s.writeConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
+		}
+		conflict := errorf(apicode.WriteConflict, "another write met this reversal in the database: send the same request again to finish it")
+		conflict.retryAfter = 1
+		w.Header().Set("Cache-Control", "no-store")
+		s.writeHandlerError(w, r, conflict)
+	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:
 		WriteJSON(w, http.StatusOK, undone)
@@ -369,9 +378,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			code := goingAnswerCode(answer)
 			switch {
 			case code == apicode.WriteConflict.Name():
-				conflict := errorf(apicode.WriteConflict, "another write met the reversal of row %d in the database: send the same request again to finish it", l.Row)
-				conflict.retryAfter = 1
-				refused = conflict
+				refused = errReversalMetAnother
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight.Name():

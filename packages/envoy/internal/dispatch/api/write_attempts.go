@@ -77,17 +77,20 @@ func answeredConflictOf(r *http.Request) *answeredConflict {
 	return answered
 }
 
-func writeConflictRefusal() *apiError {
-	refusal := errorf(apicode.WriteConflict, "another write met this one in the database, and this one stored nothing: send it again")
+// SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
+const SendAgain = "send it again"
+
+func writeConflictRefusal(remedy string) *apiError {
+	refusal := errorf(apicode.WriteConflict, "another write met this one in the database, and this one stored nothing: %s", remedy)
 	refusal.retryAfter = 1
 	return refusal
 }
 
-func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	return s.writeAttempts(method, pattern, nil, handler)
+func (s *server) wrapWriteMount(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
+	return s.writeAttempts(method, pattern, remedy, nil, handler)
 }
 
-func (s *server) writeAttempts(method, pattern string, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	route := [2]string{"route", method + " " + pattern}
 	s.writeAttemptsRetried.Declare(route)
 	s.writeConflicts.Declare(route)
@@ -136,7 +139,11 @@ func (s *server) writeAttempts(method, pattern string, decoder *v2Decoder, handl
 			if s.writeConflicted != nil && !attempt.ConflictFired() {
 				s.writeConflicted(route[1], answered.err)
 			}
-			again := number < maxWriteAttempts && body.repeats() && s.awaitNextWriteAttempt(ctx, client, until, attempt)
+			lost := body.lost()
+			if lost != nil {
+				s.log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)
+			}
+			again := number < maxWriteAttempts && lost == nil && s.awaitNextWriteAttempt(ctx, client, until, attempt)
 			traces.recovered(attempt)
 			if again {
 				s.writeAttemptsRetried.Inc(route)
@@ -152,9 +159,9 @@ func (s *server) writeAttempts(method, pattern string, decoder *v2Decoder, handl
 			answer.reset()
 			answer.Header().Set("Cache-Control", "no-store")
 			if keyed != nil {
-				keyed.refuse(answer, r, writeConflictRefusal())
+				keyed.refuse(answer, r, writeConflictRefusal(remedy))
 			} else {
-				s.writeHandlerError(answer, r, writeConflictRefusal())
+				s.writeHandlerError(answer, r, writeConflictRefusal(remedy))
 			}
 			break
 		}
@@ -229,7 +236,12 @@ func (b *attemptBody) restore(r *http.Request) error {
 	return nil
 }
 
-func (b *attemptBody) repeats() bool { return b.arriving == nil || b.arriving.keepErr == nil }
+func (b *attemptBody) lost() error {
+	if b.arriving == nil {
+		return nil
+	}
+	return b.arriving.keepErr
+}
 
 func (b *attemptBody) close() {
 	if b.arriving != nil {

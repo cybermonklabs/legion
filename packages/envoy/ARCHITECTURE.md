@@ -331,11 +331,11 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
-- A write that Postgres ends with a serialization failure or a deadlock runs again from the request as it arrived, at most three times, and then answers `503 WRITE_CONFLICT`.
-  The server gives that answer earlier if the time for the request ends first, a document room that an attempt failed does not come back, or the client leaves.
+- A write that Postgres ends with a serialization failure or a deadlock runs again from the request as it arrived, for at most three runs in all, and is then answered `503 WRITE_CONFLICT`.
+  The server gives that answer earlier if the time for the request ends first, a document room that an attempt failed does not come back, the request's body could not be kept, or the client leaves.
   The whole handler runs again, not one transaction, because what a handler read before its transaction can be stale too.
   It runs again only before it made anything durable or sent a byte of its answer, so no repeat stores a write twice.
-  The attempts of one request share the claim of its `Idempotency-Key` and the facts of its admission, and nothing that a handler or a callback sets.
+  The attempts of one request share the claim of its `Idempotency-Key`, the facts of its admission and the bytes of a prepared upload that a handler has read, and nothing else that a handler or a callback sets.
 
 - A commit that fails or gets no answer fails each document room that it wrote or flushed, and gives back the room's writer slot.
   A rollback before the commit gives the slots back and fails no room.

@@ -843,8 +843,9 @@ type Background struct {
 	EventHorizon func() *events.Horizon
 	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
 	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
-	// it, and says with AnswersConflict which error it answers.
-	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
+	// it, and says with AnswersConflict which error it answers. The WRITE_CONFLICT that ends its attempts
+	// tells the person to do what remedy says: SendAgain where the same request can still work.
+	WrapWriteMount func(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc
 	RunRankOrders  func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
@@ -933,7 +934,7 @@ func (s *server) goDetached(ctx context.Context, work func()) {
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
 func (s *server) goReadWorker(ctx context.Context, work func()) {
-	ended := store.AttemptFrom(ctx).StartRead()
+	ended := store.RoomAttemptFrom(ctx).StartRead()
 	read := func() {
 		defer ended()
 		work()
@@ -1315,7 +1316,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Upload(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
-		handler = s.writeAttempts(route.Method, route.Pattern, decoder, handler)
+		handler = s.writeAttempts(route.Method, route.Pattern, SendAgain, decoder, handler)
 	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {

@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightDeployment,
 	Description: "Test hook: {artifact_id, delay_ms} has the document's room, the next time it fails on this process, come back only after delay_ms. " +
-		"delay_ms: 0 disarms it. Answers 204.",
+		"delay_ms: 0 disarms it and ends a hold that runs. Answers 204.",
 	Handler:    (*server).holdRoomRecovery,
 	TestHook:   true,
 	WriteClass: scopeDeployment,

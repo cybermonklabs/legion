@@ -5,10 +5,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func refuseOneCommit(t *testing.T, served *server, target string, between func()) func() []writeAttemptTrace {
@@ -84,6 +88,58 @@ func TestAReasonedCloseWhoseCommitIsRefusedAnswersOnlyWhatItStored(t *testing.T)
 				if count != refused.stored {
 					t.Errorf("the close left %d %s, want %d", count, what, refused.stored)
 				}
+			}
+		})
+	}
+}
+
+func TestACloseRunsAgainOnlyWhenItsGitHubLookupEnded(t *testing.T) {
+	t.Parallel()
+	for _, lookup := range []struct {
+		name            string
+		ended           bool
+		status, records int
+		ran             int
+	}{
+		{"a lookup that still runs", false, http.StatusInternalServerError, 0, 1},
+		{"a lookup that ended", true, http.StatusConflict, 1, 2},
+	} {
+		t.Run(lookup.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLU")
+			rig.approveVerification(t, ciCheckBlock("k1", ciCheckKept))
+			rig.protectedMerge(t, 70)
+			looked, release := make(chan struct{}, 8), make(chan struct{})
+			end := sync.OnceFunc(func() { close(release) })
+			defer end()
+			options := resultsGitHubOptions(t, map[string]bool{closeRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+				gitHubRoute{pattern: "GET /repos/" + closeRepo + "/installation", handler: func(w http.ResponseWriter, _ *http.Request) {
+					looked <- struct{}{}
+					<-release
+					fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+				}})
+			client, err := githubapp.New(options.app, options.githubAPIBase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.served.deps.GitHub, rig.served.deps.StagedCI = client, true
+			rig.served.conflictHook = &writeConflictHook{}
+			bounds := holdCIReadBounds(t, rig.served)
+			attempts := refuseCommits(rig.served, http.MethodPost+" /api/v2/issues/"+rig.issue+"/close", 1)
+			revision, answered := rig.revision(t), make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.close(t, tourPerson("alice"), uuid.NewString(), revision) }()
+			testwait.Receive(t, "the close's installation lookup", looked)
+			if lookup.ended {
+				end()
+			} else {
+				bounds.expire(t)
+			}
+
+			response := testwait.Receive(t, "the close to answer", answered)
+			if ran := attempts(); len(ran) != lookup.ran || response.Code != lookup.status || rig.closeRecords(t) != lookup.records {
+				t.Errorf("the close ran %d times, left %d records and answered %d %s, want %d runs, %d records and %d: %+v",
+					len(ran), rig.closeRecords(t), response.Code, response.Body, lookup.ran, lookup.records, lookup.status, ran)
 			}
 		})
 	}

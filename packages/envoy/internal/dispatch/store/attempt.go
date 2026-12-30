@@ -73,8 +73,9 @@ func AttemptFrom(ctx context.Context) *Attempt {
 	return nil
 }
 
-// RoomAttemptFrom is the attempt that waits for each document room that work under ctx fails, which
-// work beside the attempt (AsideFromRequest) keeps.
+// RoomAttemptFrom is the attempt whose next one waits for work under ctx: for each document room that it
+// fails (AwaitRoom) and each read that it starts (StartRead). Work beside the attempt (AsideFromRequest)
+// keeps it.
 func RoomAttemptFrom(ctx context.Context) *Attempt {
 	use, _ := ctx.Value(attemptKey{}).(attemptUse)
 	return use.attempt
@@ -91,7 +92,8 @@ func (a *Attempt) RecordDurable(reason string) {
 }
 
 // StartRead counts a read that runs beside the attempt's handler until ended is called. No new attempt
-// follows one that ends while such a read still runs.
+// follows one that ends while such a read still runs. Take the attempt with RoomAttemptFrom, so that a
+// read of work beside the attempt counts too.
 func (a *Attempt) StartRead() (ended func()) {
 	count := func(by int) {
 		for a := a; a != nil; a = a.outer {
