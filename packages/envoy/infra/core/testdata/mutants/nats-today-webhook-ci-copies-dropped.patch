@@ -1,7 +1,6 @@
 # nats-today-webhook-ci-copies-dropped: CLIENTS imports no stored publish of the CI copy and receipt streams, which the webhook listener publishes today.
 # package: ./infra/core/
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-webhook
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-webhook-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -275,8 +275,6 @@

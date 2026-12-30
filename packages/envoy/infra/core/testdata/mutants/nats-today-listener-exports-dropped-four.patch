@@ -1,0 +1,17 @@
+# nats-today-listener-exports-dropped-four: MAILBOXES, ROLELEASES, ROLESUCCESSION and STORE export no listener's prefix of their word to CLIENTS, so a push consumer the store side makes there delivers to no listener.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/listener-export-mailboxes
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/listener-export-roleleases
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/listener-export-rolesuccession
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/listener-export-store
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -267,7 +267,7 @@
+ 	for _, root := range roots {
+ 		b.stream(GlobalAccount, ClientsAccount, root+"."+AccountWord(GlobalAccount)+".>")
+ 	}
+-	for _, account := range storeAccounts {
++	for _, account := range []string{GlobalAccount} {
+ 		b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
+ 	}
+ 

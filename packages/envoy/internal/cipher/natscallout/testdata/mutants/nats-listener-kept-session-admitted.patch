@@ -1,6 +1,6 @@
 # nats-listener-kept-session-admitted: a listener's issued grant admits a role's kept session lane, which the role service alone writes.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/session
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
 @@ -67,7 +67,6 @@

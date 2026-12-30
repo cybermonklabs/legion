@@ -1,14 +1,14 @@
-# nats-default-step-natslayout: no layout, the default, declares the containment cut.
+# nats-default-step-natslayout: no layout, the default, declares the step session.
 # package: ./natslayout/
 # must fail: TestNoLayoutPlacesNothing
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -181,7 +181,7 @@
+@@ -172,7 +172,7 @@
  func Declared(step Step, in Inputs) (Layout, error) {
  	switch step {
  	case StepNone:
 -		return Layout{}, nil
-+		step = StepContainment
- 	case StepContainment:
++		step = StepSession
+ 	case StepSession:
  	default:
  		return Layout{}, fmt.Errorf("natslayout: %q is no layout step", step)
