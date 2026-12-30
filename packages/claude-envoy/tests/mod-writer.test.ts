@@ -12,6 +12,8 @@ import {
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModContentBlock,
   type ModEvent,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
   type ModUnreadMessage,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
@@ -28,7 +30,9 @@ interface Submitted {
   readonly answer: (result: PromptSubmitResult) => void
 }
 
-function rig(claudeVersion: string) {
+type Attribute = (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
+
+function rig(claudeVersion: string, attribute?: Attribute) {
   const appends: string[] = []
   const submits: Submitted[] = []
   const events: ModEvent[] = []
@@ -75,7 +79,7 @@ function rig(claudeVersion: string) {
     sessionId: () => "session",
     isSessionOver: async (sessionId) => sessionId === left,
     sleep: () => new Promise((resolve) => sleepers.push(resolve)),
-    attribute: NO_RECORDS,
+    attribute: attribute ?? NO_RECORDS,
   })
   const writer = {
     ...written,
@@ -110,6 +114,7 @@ function rig(claudeVersion: string) {
       writer.writeOnce(engine, eventId, {
         content: [{ type: "text", text }],
         eventId,
+        ...(attribute === undefined ? {} : { attributionToken: eventId }),
         message: { kind: "person", messageId, text },
       }),
     older: (on: boolean) => {
@@ -662,6 +667,46 @@ test("a message held since an Escape starts no turn when it comes again", async 
   await writer.promptEnters()
   expect(appends).toEqual([expect.stringContaining("Not that file.")])
 })
+
+test("a Stop during the save of a held message takes its words back too", async () => {
+  const saved = Promise.withResolvers<ModRowAttributionAnswer>()
+  let isHeld = false
+  const { appends, arm, frame, keepRows, writer } = rig(LAST_BEFORE_TURN_PROMPTS, async () =>
+    isHeld ? await saved.promise : { saved: true },
+  )
+  writer.turnStarted("first")
+  await frame("evt-1", "m1", "Not that file.")
+  keepRows()
+  await writer.turnEnded("first", "aborted")
+  isHeld = true
+  writer.turnStarted("second")
+  writer.stepRequested()
+  await settled()
+  expect(arm("second")).toBe(true)
+  const ended = writer.turnEnded("second", "aborted")
+  await settled()
+  saved.resolve({ saved: true })
+  expect(await ended).toEqual({ token: "second", withdrawn: ["m1"] })
+  await writer.promptEnters()
+  expect(appends).toEqual([
+    expect.stringContaining("Not that file."),
+    expect.stringContaining("The person withdrew 1 message"),
+  ])
+}, 5_000)
+
+test("a card behind another append is not written once the session has ended", async () => {
+  const { appends, card, holdAppends, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const release = holdAppends()
+  writer.turnStarted("turn")
+  const first = card("The build is green.")
+  const second = card("The deploy is out.")
+  await settled()
+  writer.sessionEnded()
+  release()
+  await first
+  expect(await second).toEqual({ as: "prompt", waits: true })
+  expect(appends).toEqual(["The build is green."])
+}, 5_000)
 
 test("a new message that holds the words of one for an ended session keeps its own", async () => {
   const { person, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)

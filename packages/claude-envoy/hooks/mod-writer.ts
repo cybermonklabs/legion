@@ -489,10 +489,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
     content: readonly ModContentBlock[],
     stored: (answer: SessionAppendResult) => Answer,
+    isOver?: () => boolean,
     person?: UnwrittenMessage,
   ): Promise<Answer | undefined> => {
     const run = appending.then(async () => {
-      if (person?.isWithdrawn === true) return undefined
+      if (isOver?.() === true) return undefined
       const answered = Promise.withResolvers<void>()
       if (person !== undefined) {
         unwritten.delete(person)
@@ -565,6 +566,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const session = sessionsEnded
     const row = rowOf(message, content, name, dropped?.arrival ?? arrived())
     const stamp = messageStamp(message)
+    const isWithdrawn = (): boolean => person?.isWithdrawn === true
     const write = async (named?: (uuid: string) => Promise<unknown>): Promise<MessageResult> => {
       const stored = await appendRow(
         engine,
@@ -586,9 +588,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           }
           return answer
         },
+        () => isWithdrawn() || session !== sessionsEnded,
         person,
       )
-      if (stored === undefined) return WITHDRAWN
+      if (stored === undefined) return isWithdrawn() ? WITHDRAWN : FOR_AN_ENDED_SESSION
       if (stored.deny !== undefined) return { deny: stored.deny, as: "row" }
       if (named !== undefined) {
         await named(stored.uuid)
@@ -596,7 +599,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       return { as: "row", uuid: stored.uuid, waits: true }
     }
-    return writeAttributed(name, () => person?.isWithdrawn === true, write)
+    return writeAttributed(name, isWithdrawn, write)
   }
 
   const holdRow = (
@@ -624,31 +627,35 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       .filter(([, { isHeld }]) => isHeld)
       .sort(([, one], [, other]) => one.arrival.order - other.arrival.order)
     for (const [key, row] of rows) {
+      const isOver = (): boolean => session !== sessionsEnded || !watched.has(key)
       const stamp = messageStamp(row.message)
       const write = async (named?: (uuid: string) => Promise<unknown>): Promise<void> => {
         const during = turn
-        const stored = await appendRow(engine, row.content, (answer) => {
-          if (answer.deny !== undefined || session !== sessionsEnded) return undefined
-          if (named === undefined) report(answer, stamp)
-          if (!watched.delete(key)) return undefined
-          watched.set(answer.uuid, {
-            ...row,
-            id: row.id ?? answer.uuid,
-            isHeld: during !== undefined && turn !== during,
-            isStored: during === undefined,
-            missesRequest: turn !== undefined && !requested,
-            ...(turn === undefined ? {} : { turnId: turn }),
-          })
-          return answer
-        })
+        const stored = await appendRow(
+          engine,
+          row.content,
+          (answer) => {
+            if (answer.deny !== undefined || session !== sessionsEnded) return undefined
+            if (named === undefined) report(answer, stamp)
+            if (!watched.delete(key)) return undefined
+            watched.set(answer.uuid, {
+              ...row,
+              id: row.id ?? answer.uuid,
+              isHeld: during !== undefined && turn !== during,
+              isStored: during === undefined,
+              missesRequest: turn !== undefined && !requested,
+              ...(turn === undefined ? {} : { turnId: turn }),
+            })
+            return answer
+          },
+          isOver,
+        )
         if (named === undefined || stored === undefined) return
         await named(stored.uuid)
         report(stored, stamp)
       }
       entering = key
-      const result = await writeAttributed(row.name, () => !watched.has(key), write).catch(
-        () => undefined,
-      )
+      const result = await writeAttributed(row.name, isOver, write).catch(() => undefined)
       entering = undefined
       if (session !== sessionsEnded) return
       if (result === ENDED) watched.delete(key)
