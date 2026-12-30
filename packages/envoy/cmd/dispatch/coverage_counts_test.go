@@ -239,7 +239,7 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_IDENTITY":                "cookie",
 	"DISPATCH_IDENTITY_HEADER_TRUSTED": "",
 	"DISPATCH_INSECURE_COOKIE":         "1",
-	"DISPATCH_SERVER_URL":              "http://127.0.0.1",
+	"DISPATCH_SERVER_URL":              "http://" + devSignInHost,
 }}
 
 func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
@@ -247,7 +247,7 @@ func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 	for _, run := range []struct {
 		name, host string
 		options    dispatchOptions
-	}{{"no embedder", "", dispatchOptions{}}, {"the dev embedder", "127.0.0.1", devEmbedderOptions}} {
+	}{{"no embedder", "", dispatchOptions{}}, {"the dev embedder", devSignInHost, devEmbedderOptions}} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
 			database := coverageDatabase(t)
@@ -262,7 +262,7 @@ func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
 				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)
 			}
-			process.awaitLinesQueuedSoFarAt(t, run.host)
+			process.awaitLinesQueuedSoFar(t)
 			if process.loggedLine(coverageRecountedLine) {
 				t.Fatal("the recount ended while it was held")
 			}

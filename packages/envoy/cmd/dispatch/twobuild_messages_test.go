@@ -794,6 +794,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	if renewalErr != nil {
 		t.Fatal(renewalErr)
 	}
+	builds.current().awaitLinesQueuedSoFar(t)
 	cursor := builds.current().Output.Len()
 	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", bindingChanged)
 	requireStandby()
