@@ -439,9 +439,11 @@ export function useRefPicker({
         ];
       });
     }
-    const beside = extraRows.filter(
-      (row) => matchesQuery(row, query) && matchesPickerDoor(row.kind, door)
-    );
+    const beside = rankPickerRows(
+      extraRows.filter((row) => matchesQuery(row, query) && matchesPickerDoor(row.kind, door)),
+      query,
+      componentProject
+    ).slice(0, REF_PICKER_SEARCH_LIMIT);
     return [
       ...beside,
       ...rankPickerRows(

@@ -31,6 +31,7 @@ import {
   REF_PICKER_KINDS,
   REF_PICKER_PARTS_WORDS,
   REF_PICKER_PARTY_WORDS,
+  REF_PICKER_SEARCH_LIMIT,
   REF_PICKER_WORDS,
   type RefPickerInsertion,
   type RefPickerKind,
@@ -1778,4 +1779,36 @@ test("the rows of the tree the writer is in stand before what search finds", asy
     "Requirements: A stuck reader says so",
     "Checks: A stuck reader is read as stuck",
   ]);
+});
+
+test("of the tree's own rows the list draws as many as of the search results, ranked as they are, and more letters reach any row", async () => {
+  const user = userOnFakeClock();
+  const many: RefPickerRow[] = Array.from({ length: 8_000 }, (_, index) => ({
+    detail: "Requirement",
+    id: `tree-row-many-${index}`,
+    kind: "requirement",
+    label: `Requirement ${index} of the tree`,
+    reference: `dispatch://requirement/many-${index}`,
+  }));
+  many.push({
+    detail: "Requirement",
+    id: "tree-row-named",
+    kind: "requirement",
+    label: "Requirement 12",
+    reference: "dispatch://requirement/named",
+  });
+  renderHost({ extraRows: many, searchAnswer: async () => searchResponse([]) });
+  const rules = () => drawnRows().filter((row) => row.startsWith("Requirements: "));
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}R`);
+  await waitFor(() => expect(rules().length).toBeGreaterThan(0));
+  expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
+  await user.keyboard("equirement 12");
+  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12"));
+  expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
+  await user.keyboard(" of");
+  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12 of the tree"));
+  await user.keyboard("{Backspace>17}7999");
+  await waitFor(() => expect(rules()).toEqual(["Requirements: Requirement 7999 of the tree"]));
 });
