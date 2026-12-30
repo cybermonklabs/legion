@@ -3,6 +3,7 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod common;
 mod forms;
 mod outside;
 mod small;
@@ -246,10 +247,6 @@ fn listen(at: &str) -> std::net::SocketAddr {
     address
 }
 
-fn free_port() -> String {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string()
-}
-
 /// Does this once the work says that it is ready for it, with a file.
 fn once_ready(step: impl Fn(&Path) + Send + Sync + 'static) -> impl Fn(&Path) + Send + Sync + 'static {
     move |d| {
@@ -265,7 +262,8 @@ fn cases() -> Vec<Case> {
     let me = std::process::id().to_string();
     let old = || file("a", "old");
     let new = || file("a", "new");
-    let (tcp, free, again) = (listen("127.0.0.1:0").to_string(), free_port(), free_port());
+    let (tcp, free, again) =
+        (listen("127.0.0.1:0").to_string(), common::free().to_string(), common::free().to_string());
     let udp = udp().local_addr().unwrap().to_string();
     let long = format!("{}/{}", "n".repeat(200), "m".repeat(200));
     let on_path = |mut case: Case| {
@@ -576,7 +574,7 @@ fn cases() -> Vec<Case> {
         all.push(odd("a datagram in a list", &[call, &udp], gap(&format!("network: {udp}"))));
     }
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
-    let four = free_port();
+    let four = common::free().to_string();
     let words = [four.replace("127.0.0.1:", "six="), format!("to={four}")];
     all.push(odd(
         "nobody on its own port, which it has for IPv6 alone",

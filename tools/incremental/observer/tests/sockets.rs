@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Scratch, run, settings};
+use common::{Scratch, free, run, settings};
 use observer::Way;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -99,7 +99,7 @@ fn a_table_that_can_lack_somebody_is_no_answer() {
 #[test]
 fn whoever_keeps_an_address_from_the_work_is_a_gap() {
     let scratch = Scratch::new("sockets-kept");
-    let one = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let one = free().port();
     let (tcp, other) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind(("127.0.0.2", one)).unwrap());
     // The kernel lists none of these three: one that has a port and does not listen, an open connection, and a server whose
     // connection ended a moment ago. The last one keeps the port from whoever does not say that it may be used again.
@@ -147,7 +147,7 @@ fn an_address_that_nobody_keeps_from_the_work_is_no_gap() {
     // `0.0.0.0` is each address of IPv4 and none of IPv6.
     let stranger = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = stranger.local_addr().unwrap().port();
-    let one = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let one = free().port();
     let _other = TcpListener::bind(("127.0.0.2", one)).unwrap();
     // The standard library says that the port may be used again.
     let ended = ended();
@@ -279,14 +279,9 @@ fn a_handler_for_a_signal_changes_nothing_of_that() {
     }
 }
 
-/// An address that nobody has.
-fn free() -> std::net::SocketAddr {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
-}
-
 /// The address of a server that ended its last connection itself. The kernel keeps it for a minute.
 fn ended() -> std::net::SocketAddr {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = TcpListener::bind(free()).unwrap();
     let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
     drop(server.accept().unwrap());
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
