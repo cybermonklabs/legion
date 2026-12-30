@@ -418,7 +418,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     const view = saved.kind === "found" ? saved.value : undefined
     const posts = new Map([...olderPosts, ...recordedPosts(view?.records ?? [])])
     const { holds, wasAnswered } = snapshot.value
-    const read = snapshot.value.rows.filter((row) => holds(row) || wasAnswered(row))
+    const read = snapshot.value.rows.filter((row) => holds(row) || wasAnswered(row) || true)
     const cards = read.flatMap((row): ClaudeLegacyRow[] => {
       const card = cardOf(row, posts)
       return card === undefined ? [] : [{ row: row.reference, identity: card.identity }]

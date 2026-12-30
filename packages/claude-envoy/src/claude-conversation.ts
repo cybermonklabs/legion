@@ -86,7 +86,7 @@ export function claudeConversation(sessionId: string): ClaudeConversation {
   let answered: ReadonlySet<unknown> | undefined
   const above = (row: unknown): unknown => links.get(row)?.parent
   const answerAbove = (row: string): unknown => {
-    let at: unknown = row
+    let at: unknown = above(row)
     for (let left = links.size; left > 0 && links.get(at)?.kind === "beside"; left -= 1) {
       at = above(at)
     }
