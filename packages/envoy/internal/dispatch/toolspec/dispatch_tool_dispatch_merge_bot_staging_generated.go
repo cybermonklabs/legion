@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_merge_bot_staging = dispatchToolEntry{
-	next: &tool_dispatch_results,
+	next: &tool_dispatch_verification,
 	tool: DispatchTool{
 		Name:        "dispatch_merge_bot_staging",
 		Description: "Read the merge bot's stagings that started on a UTC day, oldest first. Each staging lists its verdict, ordered members, intended and sent pushes, links to CI runs and cancellation counts. Each member departure lists its reason and any test and issue comment link. Tests and links are empty for projects you cannot see.",

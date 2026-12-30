@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The bundled `dispatch` command gets `dispatch verification --repo <owner/name> --pr <n>`, which
+  prints Dispatch's verification decision for a pull request: pass or fail, each record it counted
+  and each item it found missing. The Codex `dispatch` tool runs it as a session command.
+time: 2026-12-30T09:39:28Z
+custom:
+  Issue: INFRA-4843
