@@ -174,8 +174,10 @@ func startWokenTicks(t *testing.T, fake *clocktest.Fake, leases duty.Leases, wak
 	go func() {
 		defer close(done)
 		between := duty.BetweenTicks{Wake: wake, Retry: wokenRetry, Pass: func(ctx context.Context) bool {
+			// The test changes left as soon as it has the report.
+			leaves := left.Load()
 			report(ctx, passed)
-			return left.Load()
+			return leaves
 		}}
 		duty.RunLeasedAfterEachPassOn(ctx, fake, nil, leases, "block-index", wokenInterval, between, func(ctx context.Context, _ time.Duration) time.Duration {
 			report(ctx, ticked)
