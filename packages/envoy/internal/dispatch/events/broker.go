@@ -130,6 +130,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	if _, err := eventOwnerKey(e); err != nil {
 		return err
 	}
+	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
+		return err
+	}
 	if logins != nil {
 		if _, err := withThreadLogins(e.Payload, nil); err != nil {
 			return err
@@ -515,6 +518,8 @@ func targetedMessage(payload any) bool {
 	case map[string]any:
 		_, targeted := message["target"].(string)
 		return targeted
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(message, "target") != ""
 	default:
 		return false
 	}

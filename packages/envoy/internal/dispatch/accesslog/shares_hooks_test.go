@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,8 @@ import (
 // one service account take two keys), and a request whose credential names no caller or no token
 // id - the shared token alone, no credential, a broker token proving no session, or a token with
 // an empty id - by the address the line writes, which behind a trusted proxy is the client its
-// X-Forwarded-For names, never the proxy.
+// X-Forwarded-For names, never the proxy. A request the server makes for a caller it already
+// resolved (WithCaller) is charged to that caller.
 //
 //nolint:paralleltest // it swaps the default logger in each subtest (capture, logtest.SetDefault) and reads the access lines written there.
 func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
@@ -59,6 +61,46 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			lineCarries: []string{"caller_kind=session", "caller=session-0123456789abcdef", "credential=token:owner@d.example"},
 		},
 		{
+			name:    "a session a personal token's request names, by the session",
+			request: direct,
+			note: func(ctx context.Context) {
+				NoteToken(ctx, KindToken, "owner@d.example", "tok-1")
+				NoteActingSession(ctx, "session-acting-0123456789")
+			},
+			kind:        "session",
+			key:         "session-acting-0123456789",
+			lineCarries: []string{"caller_kind=session", "caller=session-acting-0123456789", "credential=token:owner@d.example"},
+			wantCaller:  [2]string{KindToken, "owner@d.example"},
+		},
+		{
+			name:    "a session a service-account token's request names, by the session",
+			request: direct,
+			note: func(ctx context.Context) {
+				NoteToken(ctx, KindService, serviceSubject, "44444444-5555-4666-8777-888888888888")
+				NoteActingSession(ctx, "session-acting-of-a-workload")
+			},
+			kind:        "session",
+			key:         "session-acting-of-a-workload",
+			lineCarries: []string{"caller_kind=session", "caller=session-acting-of-a-workload", "credential=service:" + serviceSubject},
+			wantCaller:  [2]string{KindService, serviceSubject},
+		},
+		{
+			name: "a session named on a request made for a person, by the person",
+			request: func(t *testing.T) *http.Request {
+				request, err := http.NewRequestWithContext(WithCaller(t.Context(), KindUser, "alice"), http.MethodGet, "https://dispatch.example/r", nil)
+				if err != nil {
+					t.Fatalf("build the request: %v", err)
+				}
+				return request
+			},
+			note:        func(ctx context.Context) { NoteActingSession(ctx, "session-of-no-token") },
+			kind:        "person",
+			key:         "alice",
+			lineCarries: []string{"caller_kind=user", "caller=alice"},
+			lineForbids: []string{"credential", "session-of-no-token"},
+			wantCaller:  [2]string{KindUser, "alice"},
+		},
+		{
 			name:    "a session noted after the shared token, by the session",
 			request: direct,
 			note: func(ctx context.Context) {
@@ -68,6 +110,17 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			kind:        "session",
 			key:         "session-fedcba9876543210",
 			lineCarries: []string{"caller_kind=session", "caller=session-fedcba9876543210", "credential=shared-token"},
+		},
+		{
+			name:    "a session the server accepts for the shared token, by the session",
+			request: direct,
+			note: func(ctx context.Context) {
+				Note(ctx, KindSharedToken, "")
+				NoteActingSession(ctx, "session-accepted-for-the-shared-token")
+			},
+			kind:        "session",
+			key:         "session-accepted-for-the-shared-token",
+			lineCarries: []string{"caller_kind=session", "caller=session-accepted-for-the-shared-token", "credential=shared-token"},
 		},
 		{
 			name:        "a personal token, by its id",
@@ -183,13 +236,26 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			key:         "198.51.100.8",
 			lineCarries: []string{"address=198.51.100.8", "peer=10.0.0.5"},
 		},
+		{
+			name: "a request made for a caller it resolved (WithCaller)",
+			request: func(t *testing.T) *http.Request {
+				request, err := http.NewRequestWithContext(WithCaller(t.Context(), KindUser, "alice"), http.MethodGet, "https://dispatch.example/r", nil)
+				if err != nil {
+					t.Fatalf("build the request: %v", err)
+				}
+				return request
+			},
+			kind:        "person",
+			key:         "alice",
+			lineCarries: []string{"caller_kind=user", "caller=alice"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
 			shares := NewShares(metrics.New(), clocktest.New(testMinute))
 			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
 			})
 			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				if row.note != nil {
@@ -206,13 +272,13 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			got := line(t, logged)
 			carries(t, got, row.lineCarries...)
 			for _, forbid := range row.lineForbids {
-				if _, present := members(t, got)[forbid]; present {
+				if strings.Contains(got, forbid) {
 					t.Errorf("access-log line %q carries forbidden %q", got, forbid)
 				}
 			}
-			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Milliseconds: accesslogtest.Timings(t, got)[0]}}
-			if !slices.Equal(charges, want) || want[0].Milliseconds != 7 {
-				t.Fatalf("the request's charges are %+v, want %+v, 7 ms, the line's db_ms; its line: %s", charges, want, got)
+			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Spent: 7 * time.Millisecond}}
+			if !slices.Equal(charges, want) || accesslogtest.Timings(t, got)[0] != 7 {
+				t.Fatalf("the request's charges are %+v, want %+v, the 7 ms its handler spent, which its line writes as db_ms; its line: %s", charges, want, got)
 			}
 		})
 	}
@@ -227,8 +293,8 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			_ = capture(t)
 			shares := NewShares(metrics.New(), clocktest.New(testMinute))
 			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
 			})
 			for _, id := range []string{pair.idA, pair.idB} {
 				Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -236,7 +302,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 					TimingOf(r.Context()).AddDatabase(7*time.Millisecond, 1)
 				}), shares).ServeHTTP(httptest.NewRecorder(), direct(t))
 			}
-			want := []accesslogtest.Charge{{Kind: "token", Key: pair.idA, Milliseconds: 7}, {Kind: "token", Key: pair.idB, Milliseconds: 7}}
+			want := []accesslogtest.Charge{{Kind: "token", Key: pair.idA, Spent: 7 * time.Millisecond}, {Kind: "token", Key: pair.idB, Spent: 7 * time.Millisecond}}
 			if !slices.Equal(charges, want) {
 				t.Fatalf("charges = %+v, want %+v", charges, want)
 			}
