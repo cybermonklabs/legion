@@ -48,8 +48,13 @@ func (r *hourRig) waitReported(role, name string, n int) {
 
 func (r *hourRig) keepAttempt(role string, item contracts.Envelope, attempt int) laneCopy {
 	r.t.Helper()
-	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, attempt)); err != nil {
-		r.t.Fatalf("write attempt %d of event %s to role %s's kept lane: %v", attempt, item.EventID, role, err)
+	return r.keepUnder(role, item, bus.KeptAttemptMsgID(item.DedupeKey, role, attempt), bus.Keep{})
+}
+
+func (r *hourRig) keepUnder(role string, item contracts.Envelope, msgID string, keep bus.Keep) laneCopy {
+	r.t.Helper()
+	if _, err := r.client().PublishStoredAckKeptFor(r.ctx, bus.KeptRoleSubject(role), item, msgID, keep); err != nil {
+		r.t.Fatalf("write event %s to role %s's kept lane under %s: %v", item.EventID, role, msgID, err)
 	}
 	return r.copyOf(role, item.EventID)
 }
@@ -80,7 +85,11 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-outbox-told"
 		first := rig.keep(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event routed to the role"))
-		again := rig.keepAttempt(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again"), 2)
+		spaced := outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again with no header")
+		spaced.DedupeKey = " " + spaced.DedupeKey
+		again := rig.keepAttempt(role, spaced, 2)
+		third := rig.keepUnder(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again under an id that names no attempt"),
+			"an-id-that-names-no-attempt", bus.Keep{Attempt: 3})
 		listened := rig.keep(role, listenerCopy(role, "ses_listener_told_sender", "a publish the listener kept"))
 		rig.driveClocks()
 		rig.sweepTogether()
@@ -94,21 +103,22 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		rig.sweepTogether()
 		rig.waitPassed(role, listened.sequence)
 		rig.waitDeadLetter(listened)
-		rig.waitReported(role, expiryNoticeLine, 2)
+		rig.waitReported(role, expiryNoticeLine, 3)
 		rig.sweepTogether()
 		droppedBy := rig.now()
 
 		notices := rig.expiryNotices(role)
-		if len(notices) != 2 {
-			t.Fatalf("the stream holds %d expiry notices for role %s, want one for each of the outbox's two copies and none for the listener's: %+v",
+		if len(notices) != 3 {
+			t.Fatalf("the stream holds %d expiry notices for role %s, want one for each of the outbox's three copies and none for the listener's: %+v",
 				len(notices), role, notices)
 		}
 		assertNoticeOf(t, notices[0], role, first, 1, droppedAfter, droppedBy)
 		assertNoticeOf(t, notices[1], role, again, 2, droppedAfter, droppedBy)
-		if stored := rig.count(expiryNoticesStored); stored != 2 {
-			t.Fatalf("envoy_role_kept_expiry_notices_total counts %d stored, want two", stored)
+		assertNoticeOf(t, notices[2], role, third, 3, droppedAfter, droppedBy)
+		if stored := rig.count(expiryNoticesStored); stored != 3 {
+			t.Fatalf("envoy_role_kept_expiry_notices_total counts %d stored, want three", stored)
 		}
-		for _, held := range []laneCopy{first, again} {
+		for _, held := range []laneCopy{first, again, third} {
 			lines := rig.lines(expiryNoticeLine, map[string]any{"role": role, "event_id": held.item.EventID})
 			if len(lines) != 1 || lines[0]["kept_by"] != expiryNoticeDispatchLabel {
 				t.Fatalf("the notice lines of event %s are %v, want one naming kept_by %s", held.item.EventID, lines, expiryNoticeDispatchLabel)
@@ -117,8 +127,8 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 				t.Fatalf("event %s's sender was sent dead letters %+v, want none", held.item.EventID, letters)
 			}
 		}
-		if drops := rig.count(hourExpiredOutbox); drops != 2 {
-			t.Fatalf("%s is %d, want the two outbox copies", hourExpiredOutbox, drops)
+		if drops := rig.count(hourExpiredOutbox); drops != 3 {
+			t.Fatalf("%s is %d, want the three outbox copies", hourExpiredOutbox, drops)
 		}
 	})
 
@@ -147,6 +157,18 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 			t.Fatalf("the stale outbox copy's drop is counted %d times, want once as stale", drops)
 		}
 	})
+}
+
+func TestACopyHandedToAHolderNamesNoAttempt(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const role, holder = "hour-attempt-handed", "ses_attempt_holder"
+	held := rig.keepUnder(role, outboxCopy(role, "ses_attempt_sender", "a Dispatch event kept again"), "an-id-that-names-no-attempt", bus.Keep{Attempt: 2})
+	rig.claim(rig.listeners[0], holder, role, liveRoleActEntry)
+	rig.waitPassed(role, held.sequence)
+	if handed := rawCopy(t, rig.client(), contracts.LegacyAgentSubject(holder), held.item.EventID); handed.Header.Get("Envoy-Keep-Attempt") != "" {
+		t.Fatalf("the holder's copy has the headers %v, want no attempt: a takeover keeps it as a message of its own", handed.Header)
+	}
 }
 
 type noticeStop int

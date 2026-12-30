@@ -112,16 +112,22 @@ func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, la
 		return refuse("the envelope's expects_reply cannot be read: %w", err)
 	}
 	request.ConnectedOnly = pass.DeliveryMode == native.RoleDeliveryConnectedOnly
+	attempt := passedAttempt(pass, envelope, lane)
+	if attempt == 0 {
+		claim, _ := contracts.RoleClaimOf(lane)
+		return refuse("publication_id %q, with attempt %d stated (0 for none), is neither the envelope's dedupe_key with no attempt stated nor the id of a later attempt at keeping its message for role %s, with that attempt or none stated",
+			pass.PublicationID, pass.Attempt, claim.Key)
+	}
 	if pass.Caller.Kind != native.RoleCallerDispatch {
-		if pass.PublicationID != envelope.DedupeKey {
-			return refuse("publication_id %q is not the envelope's dedupe_key", pass.PublicationID)
+		if attempt > 1 {
+			return refuse("publication_id %q names attempt %d, and only Dispatch makes a later attempt, not a %s", pass.PublicationID, attempt, pass.Caller.Kind)
 		}
 		if pass.Caller.Kind == native.RoleCallerDaemon {
 			request.Keep, request.Handoff = new(false), new(false)
 		}
 		return request, nil, nil
 	}
-	vouched := &vouchedSend{envelope: envelope, attempt: passedAttempt(pass, envelope, lane)}
+	vouched := &vouchedSend{envelope: envelope, attempt: attempt}
 	switch {
 	case isOutboxEvent(envelope):
 		request.Handoff = new(false)
@@ -130,23 +136,13 @@ func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, la
 		return refuse("the envelope is neither a post of Dispatch's nor an event of an issue: its source is %q, its dedupe_key %q and its source_event_id %q",
 			envelope.Source, envelope.DedupeKey, envelope.SourceEventID)
 	}
-	if vouched.attempt == 0 {
-		claim, _ := contracts.RoleClaimOf(lane)
-		return refuse("publication_id %q is neither the envelope's dedupe_key nor the id of a later attempt to keep it for role %s", pass.PublicationID, claim.Key)
-	}
 	return request, vouched, nil
 }
 
-// passedAttempt is the attempt that publication_id names, or 0 where it names none.
+// passedAttempt is the attempt that publication_id names, or 0 where it names none or another than the one stated.
 func passedAttempt(pass native.RolePassRequest, envelope contracts.Envelope, lane string) int {
-	if pass.PublicationID == envelope.DedupeKey {
-		return 1
-	}
 	claim, _ := contracts.RoleClaimOf(lane)
-	attempt := bus.KeptCopyAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key)
-	if attempt < 2 || pass.PublicationID != bus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, attempt) {
-		return 0
-	}
+	attempt, _ := bus.RolePublicationAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key, pass.Attempt)
 	return attempt
 }
 
@@ -207,6 +203,7 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
+	retention.Attempt = s.vouched.attempt
 	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
 }
 

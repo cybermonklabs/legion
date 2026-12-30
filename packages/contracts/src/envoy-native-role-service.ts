@@ -33,6 +33,7 @@ export const ROLE_SERVICE_ANSWER_MAX_BYTES = 16384;
 export const ROLE_SERVICE_TEXT_MAX_BYTES = 4096;
 export const ROLE_AUTHORITY_MAX_BYTES = 16384;
 export const ROLE_UNAVAILABLE_RETRY_MS = 1000;
+export const ROLE_ATTEMPT_MIN = 2;
 /** How long the role service waits for a listener's answer to a send: the listener's longest answer, 8
  *  seconds, and one for the two hops. A caller of the role service waits longer than this. */
 export const ROLE_PASS_WAIT_MS = 9000;
@@ -107,11 +108,13 @@ export interface RoleServiceCaller {
 /**
  * A role send.
  *
- * `publication_id` is the id that the stream drops a repeat by. It is the envelope's `dedupe_key`,
+ * `publication_id` is the id that Envoy drops a repeat by. It is the envelope's `dedupe_key`,
  * where one that begins with `publish.` is the listener's publish route's `idempotency_key` without
  * that prefix and any other is the route's `dedupe_key`; or, from a caller of kind `dispatch` alone,
- * the message id of a second or later kept attempt of that key. The role service holds this rule,
- * since a decoder does not know the caller.
+ * the publication id of a second or later attempt at keeping that message. `attempt` is that attempt,
+ * a whole number from 2 up, and a first attempt leaves it out. A later attempt's `publication_id`
+ * counts without it, and one that is stated must be the one that the id names. The role service holds
+ * these rules, since a decoder does not know the caller.
  *
  * `projects` is every project that the message names, sorted by their bytes, each once, at most
  * `MARK_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
@@ -122,6 +125,7 @@ export interface RoleServiceCaller {
  */
 export interface RoleSendRequest {
   readonly publication_id: string;
+  readonly attempt?: number;
   readonly role: string;
   readonly project: string;
   readonly projects: readonly string[];
@@ -440,20 +444,18 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
     body,
     ROLE_SERVICE_REQUEST_MAX_BYTES,
     sources
-  ).keys([
-    "publication_id",
-    "role",
-    "project",
-    "projects",
-    "envelope",
-    "delivery_mode",
-    "authority",
-  ]);
+  ).keys(
+    ["publication_id", "role", "project", "projects", "envelope", "delivery_mode", "authority"],
+    ["attempt"]
+  );
   const role = r.string("role");
   const project = r.string("project");
   roleMailboxSubject(project, role);
   return {
     publication_id: r.text("publication_id", ROLE_SERVICE_TEXT_MAX_BYTES, true),
+    ...(r.has("attempt")
+      ? { attempt: r.integer("attempt", JSON_SEQUENCE_MAX, ROLE_ATTEMPT_MIN) }
+      : {}),
     role,
     project,
     projects: readProjectKeys(r, MARK_PROJECTS_MAX),
