@@ -44,6 +44,10 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
 	}
+	before, err := w.a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return false, err
+	}
 	answer := w.a.serveRead(ctx, caller, asked)
 	switch {
 	case ctx.Err() != nil:
@@ -53,7 +57,7 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
-	if err := w.noteRead(ctx, caller.Actor, path, query, answer.Body); err != nil {
+	if err := w.noteRead(ctx, caller.Actor, before, path, query, answer.Body); err != nil {
 		return false, err
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
@@ -62,9 +66,9 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	return true, nil
 }
 
-func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, path string, query url.Values, answer []byte) error {
+func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) error {
 	answered := goingNamesIn(string(answer))
-	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, append(goingNamesIn(query.Encode()), answered...))
+	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, append(goingNamesIn(query.Encode()), answered...), before)
 	if err != nil {
 		return err
 	}
