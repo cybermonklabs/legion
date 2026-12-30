@@ -1903,7 +1903,7 @@ impl<'a> Engine<'a> {
         let looks = self.look(&candidates)?;
         for (both, waits) in candidates.chunks(2).zip(waits) {
             let [alone, next] = both else { continue };
-            let Some(why) = self.find_record(alone, &looks).err().or(waits) else {
+            let Some(why) = self.find_record(alone, &looks).err().map(|why| *why).or(waits) else {
                 self.later.remove(alone.unit);
                 continue;
             };
@@ -2422,7 +2422,7 @@ impl<'a> Engine<'a> {
     fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> (Verdict, Option<Rc<Record>>) {
         let record = match self.find_record(candidate, looks) {
             Ok(place) => &candidate.records[place].0,
-            Err(why) => return (Verdict::Run(why), None),
+            Err(why) => return (Verdict::Run(*why), None),
         };
         let is_own = candidate.is_own(record);
         if is_own && record.ended != Ended::Done {
@@ -2438,7 +2438,11 @@ impl<'a> Engine<'a> {
     }
 
     /// The place of the first record that holds, or what is wrong with the newest.
-    fn find_record(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> std::result::Result<usize, Why> {
+    fn find_record(
+        &self,
+        candidate: &Candidate,
+        looks: &Map<*const NoteNo, Look>,
+    ) -> std::result::Result<usize, Box<Why>> {
         let Candidate { asker, records, .. } = candidate;
         let changed = |record: &Record| {
             let same = candidate.sees_the_same(record);
@@ -2462,7 +2466,7 @@ impl<'a> Engine<'a> {
             Entry { excluded: excluded.clone().or(lacks), changed: move || changed }
         });
         // Where something changed, it says that.
-        Err(match decide(entries) {
+        Err(Box::new(match decide(entries) {
             Decision::Reuse(place) => return Ok(place),
             Decision::Run(None) => Why::NoRecord,
             Decision::Run(Some(Failure::Excluded(why))) => Why::Excluded(why),
@@ -2479,7 +2483,7 @@ impl<'a> Engine<'a> {
                     now_text: facts.text(note.question, now).cloned(),
                 }
             }
-        })
+        }))
     }
 
     fn in_place(&self, record: &Record) -> Verdict {

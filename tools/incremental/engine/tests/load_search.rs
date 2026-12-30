@@ -2079,9 +2079,16 @@ fn two_units_that_list_where_others_write_end_the_run_seed_545() {
 
 /// The circle of seed 175 from nothing, and then runs in which nobody changes anything. Each run ends, a unit that ran in a
 /// run starts once more in it at most, and a run comes in which nothing starts, and the run after it starts nothing either.
+/// The seed's u0 and u1 read `rand`, which is another text in each process: without that, nothing changes between runs.
 #[test]
 fn the_circle_of_seed_175_gets_quiet_in_the_runs_after_the_first() {
-    let (state, _) = "175-".parse::<Seed>().expect("a seed").state();
+    let (mut state, _) = "175-".parse::<Seed>().expect("a seed").state();
+    state.units.iter_mut().for_each(|unit| unit.words.retain(|word| !word.ends_with(":rand")));
+    assert_eq!(
+        state.pipeline(),
+        "u0=p2;q:lazy;q:varfile;free;makes\nu1=p2;needs:u0\nu2=p1;q:gen;needs:u1;free\n\
+         u3=p0;e:lazy;e:var;q:gen;needs:u1;needs:u2\nu4=p0;q:out:u2;e:hidfile;needs:u2;writes\n",
+    );
     let dir = std::env::temp_dir().join(format!("load-quiet-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let (root, store) = (dir.join("project"), dir.join("store"));
