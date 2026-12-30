@@ -437,51 +437,57 @@ const CHILD_TASKS = "claude/work-2.1.311-child-tasks.jsonl"
 const CHILD_TASKS_AGENT = "a4f1b70b257f4214a"
 const CHILD_TASKS_OWN = `claude/work-2.1.311-child-tasks/subagents/agent-${CHILD_TASKS_AGENT}`
 
-test("a Claude Code host that starts after a subagent of an earlier turn changed the to-do list sends the list with that change, and no list without it", async () => {
-  const [, , first] = fixture(CHILD_TASKS)
-  const nextTurn = {
-    ...JSON.parse(first ?? "{}"),
-    message: { content: "Go on.", role: "user" },
-    sessionId: SESSION,
-    timestamp: "2026-12-28T23:40:00.000Z",
-    uuid: "next-turn",
-  }
-  const sessionRows = claudeRows((line) => !line.includes("toolu_msg_010_0"), CHILD_TASKS)
-  const configDir = await claudeConfig(`${sessionRows}${JSON.stringify(nextTurn)}\n`)
-  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
-  await mkdir(children, { recursive: true })
-  await writeFile(
-    join(children, `agent-${CHILD_TASKS_AGENT}.jsonl`),
-    claudeRows(() => true, `${CHILD_TASKS_OWN}.jsonl`),
-  )
-  await writeFile(
-    join(children, `agent-${CHILD_TASKS_AGENT}.meta.json`),
-    readFileSync(join(FIXTURES, `${CHILD_TASKS_OWN}.meta.json`)),
-  )
-  const changed: AgentStreamPlanEntry[] = [
-    { content: "Read the notes", status: "completed" },
-    { content: "Count the lines", status: "pending" },
-    { content: "Write the summary", status: "pending" },
-  ]
-  const live = running(undefined, SESSION, {
-    now: () => Date.parse("2026-12-28T23:50:00.000Z"),
-    transcript: { configDir, sessionId: SESSION },
-  })
-  try {
-    await live.control(SESSION, watchRequest)
-    await until(
-      "the list with the subagent's changes",
-      () => JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(changed),
+test.each([1, 600])(
+  "a Claude Code host that starts %i turns after a subagent changed the to-do list sends the list with that change, and no list without it",
+  async (turns) => {
+    const [, , first] = fixture(CHILD_TASKS)
+    const laterTurns = Array.from({ length: turns }, (_, index) =>
+      JSON.stringify({
+        ...JSON.parse(first ?? "{}"),
+        message: { content: "Go on.", role: "user" },
+        sessionId: SESSION,
+        timestamp: `2026-12-28T23:40:00.${String(index).padStart(3, "0")}Z`,
+        uuid: `next-turn-${index}`,
+      }),
+    ).join("\n")
+    const sessionRows = claudeRows((line) => !line.includes("toolu_msg_010_0"), CHILD_TASKS)
+    const configDir = await claudeConfig(`${sessionRows}${laterTurns}\n`)
+    const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+    await mkdir(children, { recursive: true })
+    await writeFile(
+      join(children, `agent-${CHILD_TASKS_AGENT}.jsonl`),
+      claudeRows(() => true, `${CHILD_TASKS_OWN}.jsonl`),
     )
-    const lists = workFrames(live.nats, SESSION).flatMap((frame) =>
-      frame.kind === "plan" && frame.entries.length > 0 ? [frame.entries] : [],
+    await writeFile(
+      join(children, `agent-${CHILD_TASKS_AGENT}.meta.json`),
+      readFileSync(join(FIXTURES, `${CHILD_TASKS_OWN}.meta.json`)),
     )
-    expect(lists).toEqual([changed])
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
+    const changed: AgentStreamPlanEntry[] = [
+      { content: "Read the notes", status: "completed" },
+      { content: "Count the lines", status: "pending" },
+      { content: "Write the summary", status: "pending" },
+    ]
+    const live = running(undefined, SESSION, {
+      now: () => Date.parse("2026-12-28T23:50:00.000Z"),
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await live.control(SESSION, watchRequest)
+      await until(
+        "the list with the subagent's changes",
+        () =>
+          JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(changed),
+      )
+      const lists = workFrames(live.nats, SESSION).flatMap((frame) =>
+        frame.kind === "plan" && frame.entries.length > 0 ? [frame.entries] : [],
+      )
+      expect(lists).toEqual([changed])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
 
 test("a Claude Code host that moves to another session while a subagent's first read is pending sends only the empty list", async () => {
   const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")

@@ -36,10 +36,11 @@ interface Shown {
   readonly subagents: readonly AgentStreamSubagent[]
 }
 
-function watching(startedAt: number) {
+function watching(startedAt: number, reading: () => boolean = () => false) {
   const shown: Shown[] = []
   const work = new ClaudeWork({
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
+    reading,
     startedAt,
   })
   return {
@@ -1049,6 +1050,108 @@ test("a subagent's task call read again after many later changes does not apply 
     ...AFTER_CHILD.slice(1),
   ])
 })
+
+function taskCall(
+  id: string,
+  name: "TaskCreate" | "TaskUpdate",
+  input: Row,
+  content: string,
+  time: string,
+): Row[] {
+  const at = `2026-12-28T${time}Z`
+  const own = { agentId: CHILD, isSidechain: true, timestamp: at }
+  return [
+    {
+      ...own,
+      message: {
+        content: [{ id, input, name, type: "tool_use" }],
+        id: `m-${id}`,
+        role: "assistant",
+      },
+      type: "assistant",
+      uuid: `${id}-call`,
+    },
+    {
+      ...own,
+      message: { content: [{ content, tool_use_id: id, type: "tool_result" }], role: "user" },
+      type: "user",
+      uuid: `${id}-result`,
+    },
+  ]
+}
+
+const childUpdate = (id: string, taskId: string, status: string, time: string): Row[] =>
+  taskCall(id, "TaskUpdate", { status, taskId }, `Updated task #${taskId} status`, time)
+
+test("a task that a subagent created takes the updates that name its number, from the subagent and from the session, before any TaskList", () => {
+  const own = [...childOwn, ...childUpdate("own-3", "3", "in_progress", "23:35:51.300")]
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder(withoutList, own))
+  expect(view.last().plan).toEqual([
+    ...AFTER_CHILD.slice(0, 2),
+    { content: WRITE, status: "in_progress" },
+  ])
+  const done = reopened("23:36:00.000").map((row) =>
+    JSON.parse(
+      JSON.stringify(row)
+        .replaceAll('"taskId":"1"', '"taskId":"3"')
+        .replaceAll('"status":"in_progress"', '"status":"completed"'),
+    ),
+  )
+  view.feed(done)
+  expect(view.last().plan).toEqual([
+    ...AFTER_CHILD.slice(0, 2),
+    { content: WRITE, status: "completed" },
+  ])
+})
+
+test("a long session read before its subagents' rows, as after a restart, keeps the session's later change", () => {
+  const later = [...withoutList, ...reopened("23:36:00.000")]
+  const turns = Array.from({ length: 300 }, (_, index) =>
+    prompt(`next ${index}`, `23:37:00.${String(index).padStart(3, "0")}`),
+  )
+  const live = watching(BEFORE_ROWS)
+  feedRows(live.work, inTimeOrder([...later, ...turns], childOwn))
+  const reading = { now: true }
+  const restarted = watching(BEFORE_ROWS, () => reading.now)
+  restarted.feed([...later, ...turns])
+  for (const row of childOwn) restarted.work.childTasks(row)
+  reading.now = false
+  restarted.feed([prompt("one more", "23:38:00.000")])
+  for (const row of childOwn) restarted.work.childTasks(row)
+  expect(live.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    ...AFTER_CHILD.slice(1),
+  ])
+  expect(restarted.last().plan).toEqual(live.last().plan)
+})
+
+test("a subagent's task call read again after many later changes of subagents does not apply twice", () => {
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder([...withoutList, ...reopened("23:36:00.000")], childOwn))
+  for (let index = 0; index < 300; index += 1) {
+    const time = `23:37:00.${String(index).padStart(3, "0")}`
+    for (const row of childUpdate(`own-${index}`, "2", "pending", time)) view.work.childTasks(row)
+  }
+  const before = view.last().plan
+  expect(before[0]).toEqual({ content: READ, status: "in_progress" })
+  for (const row of childOwn) view.work.childTasks(row)
+  expect(view.last().plan).toEqual(before)
+})
+
+test.each(["Task not found", "Task #2 not found", "A blocked task cannot start"])(
+  "a subagent's TaskUpdate whose result says %p, with no error mark, changes nothing",
+  (content) => {
+    const view = watching(BEFORE_ROWS)
+    feedRows(view.work, inTimeOrder(withoutList, childOwn))
+    const before = view.last().plan
+    const input = { status: "completed", taskId: "2" }
+    for (const row of taskCall("own-failed", "TaskUpdate", input, content, "23:36:00.000")) {
+      view.work.childTasks(row)
+    }
+    expect(view.last().plan).toEqual(before)
+  },
+)
 
 test("a subagent's TodoWrite leaves the session's list as it was", () => {
   const write = todos.find((row) => says(row, '"TodoWrite"'))

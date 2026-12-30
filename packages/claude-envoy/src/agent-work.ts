@@ -31,6 +31,10 @@ export class WorkHold {
     else this.#send(plan, subagents, false)
   }
 
+  get held(): boolean {
+    return this.#holds.size > 0
+  }
+
   holdFirstRead(): () => void {
     this.#firstRead = true
     return this.hold()

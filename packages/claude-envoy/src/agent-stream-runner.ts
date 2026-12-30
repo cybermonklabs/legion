@@ -181,6 +181,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publish: hold.publish,
     startedAt: now(),
     transcriptCursor: (agentId) => childPages?.cursor(agentId),
+    reading: () => hold.held,
   })
   work.publish()
   const placement = new ClaudePlacement({
