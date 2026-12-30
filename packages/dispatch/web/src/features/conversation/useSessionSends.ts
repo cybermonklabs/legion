@@ -61,6 +61,6 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
         if (!(error instanceof EarlierTryKeptError)) throw error;
       }
     },
-    stop: (held) => void store.stop(held.mutationKey),
+    stop: (held) => void store.stop(held.mutationKey, held.request),
   };
 }

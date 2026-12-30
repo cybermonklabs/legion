@@ -146,7 +146,7 @@ export function useComposerSend(
       );
     },
     send: (build, visibleDraft, prepare) => {
-      if (store.sendingNow(key) || pending.sendingNow()) return;
+      if (store.sendingNow(key, composeAddress) || pending.sendingNow()) return;
       setKept(undefined);
       const request = build(store.get(key, composeAddress));
       if (prepare === undefined) {
@@ -169,8 +169,8 @@ export function useComposerSend(
       }
     },
     sending: (held !== undefined && held.status !== "refused") || pending.sending,
-    sendingNow: () => store.sendingNow(key) || pending.sendingNow(),
-    stop: () => store.stop(key),
+    sendingNow: () => store.sendingNow(key, composeAddress) || pending.sendingNow(),
+    stop: () => store.stop(key, composeAddress),
     unsettled,
   };
 }

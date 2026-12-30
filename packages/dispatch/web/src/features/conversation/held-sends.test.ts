@@ -1829,3 +1829,95 @@ for (const how of ["Retry", "Discard"] as const) {
     }
   });
 }
+
+for (const stopper of ["composer", "session turn"] as const) {
+  test(`a composer whose key holds its late message and a newer refused one at another address says it is sending, and the ${stopper}'s Stop stops the one it shows`, async () => {
+    await onFakeClock(async () => {
+      let calls = 0;
+      const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+        (sessionID, input, bounds) => {
+          calls += 1;
+          if (calls <= 2) return Promise.reject(verdict);
+          bounds.sent?.({
+            body: input,
+            method: "POST",
+            path: `/api/v1/agents/${sessionID}/messages`,
+          });
+          return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+        }
+      );
+      const client = signedIn();
+      const writes = writesOf(client);
+      const name = composeSendKey("draft", "planner-session");
+      const atB = replyElsewhere();
+      let address: Address = atB;
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children);
+      const composer = renderHook(
+        () =>
+          useComposerSend(name, { composeAddress: address, landed: () => {}, refused: () => {} }),
+        { wrapper }
+      );
+      const turns = renderHook(() => useSessionSends("planner-session"), { wrapper });
+      const sendAt = async (body: string, replyTo: SentRequest["replyTo"], later: number) => {
+        act(() =>
+          composer.result.current.send(() => ({
+            ...agentSend,
+            draft: { body, replacement: "" },
+            replyTo,
+            sendKey: keyMinted(Date.now() + later),
+          }))
+        );
+        await act(settle);
+        return composer.result.current.held?.id ?? 0;
+      };
+      try {
+        const rowB = await sendAt("B text", atB.replyTo, 0);
+        address = { ...atB, replyTo: null };
+        composer.rerender();
+        const rowA = await sendAt("A text", null, 1);
+        address = atB;
+        composer.rerender();
+        act(() => {
+          writes.retry(rowB);
+        });
+        await act(async () => {
+          for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
+            jest.advanceTimersByTime(500);
+            await settle();
+          }
+        });
+        expect(writes.rows().map((row) => [row.id, row.status])).toEqual([
+          [rowB, "late"],
+          [rowA, "refused"],
+        ]);
+        expect({
+          sendingNow: composer.result.current.sendingNow(),
+          shown: composer.result.current.held?.id,
+        }).toEqual({ sendingNow: true, shown: rowB });
+        const turn = turns.result.current.pending.find((each) => each.id === rowB);
+        expect(turn?.status).toBe("late");
+        act(() => {
+          if (stopper === "composer") composer.result.current.stop();
+          else if (turn !== undefined) turns.result.current.stop(turn);
+        });
+        await act(settle);
+        expect({
+          rows: writes.rows().map((row) => [row.id, row.status]),
+          sendingNow: composer.result.current.sendingNow(),
+        }).toEqual({
+          rows: [
+            [rowB, "refused"],
+            [rowA, "refused"],
+          ],
+          sendingNow: false,
+        });
+      } finally {
+        turns.unmount();
+        composer.unmount();
+        createAgentMessage.mockRestore();
+        writes.clear();
+      }
+    });
+  });
+}

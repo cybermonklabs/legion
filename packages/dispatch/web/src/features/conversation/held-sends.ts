@@ -725,8 +725,8 @@ export class HeldSends {
     return { prior: retry ?? definitive, replaces };
   }
 
-  sendingNow(mutationKey: MutationKey): boolean {
-    const held = this.get(mutationKey);
+  sendingNow(mutationKey: MutationKey, address?: Address): boolean {
+    const held = this.get(mutationKey, address);
     return held !== undefined && held.status !== "refused";
   }
 
@@ -818,8 +818,8 @@ export class HeldSends {
     return true;
   }
 
-  stop(mutationKey: MutationKey): boolean {
-    const held = this.get(mutationKey);
+  stop(mutationKey: MutationKey, address?: Address): boolean {
+    const held = this.get(mutationKey, address);
     return held !== undefined && this.#writes.stop(held.id);
   }
 
