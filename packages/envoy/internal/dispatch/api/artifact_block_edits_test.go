@@ -14,7 +14,7 @@ import (
 const (
 	blockEditsBefore = "Harbour access.\n\nNorth gate opens at eight.\n\nSee the old ferry map.\n\nKeep the tide notice here.\n"
 	blockEditsAfter  = "Harbour access.\n\nNorth gate opens at nine.\n\nKeep the tide notice here.\n"
-	blockEditsLater  = "Harbour access.\n\nNorth gate opens at ten.\n\nKeep the tide notice here.\n"
+	blockEditsLater  = "Harbour access.\n\nNorth gate opens at nine.\n\nKeep the tide notice at the end.\n"
 )
 
 type blockEditsDocument struct {
@@ -65,7 +65,7 @@ func (d blockEditsDocument) edit(t *testing.T, body any) *httptest.ResponseRecor
 func (d blockEditsDocument) writeLater(t *testing.T, version int) {
 	t.Helper()
 	blocks := readDocumentPreconditionBlocks(t, d.w.alice, d.artifact)
-	res := d.edit(t, map[string]any{"version": version, "edits": []map[string]string{{"block": blocks[1].ID, "markdown": "North gate opens at ten."}}})
+	res := d.edit(t, map[string]any{"version": version, "edits": []map[string]string{{"block": blocks[2].ID, "markdown": "Keep the tide notice at the end."}}})
 	requireCommandStatus(t, "a later block edit", res, http.StatusOK)
 }
 
