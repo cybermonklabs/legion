@@ -29,12 +29,13 @@ The ways back run newest first, whatever the version: in the reverse of the orde
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
 
 **Reaching the database.**
-Every `psql` and `pg_dump` on this page takes a database URL with no password in it, `<postgres_url>`, and reads the password from a file, never from an argument, since another process on the machine may read them.
-`<postgres_url>` is the daemon's `postgres_dsn` with its password and any `default_query_exec_mode` parameter taken out: `postgres://<user>@<host>:<port>/<database>?sslmode=...`.
-If the DSN carries any other parameter than `sslmode` and `default_query_exec_mode`, stop and ask the Legion owner before running a command of this page.
-`<pgpass file>` is a file of mode `0600` holding one line, `<host>:<port>:<database>:<user>:<password>`, which libpq reads when `PGPASSFILE` names it (https://www.postgresql.org/docs/current/libpq-pgpass.html).
+When you read or write the daemon's database by hand, give `psql` or `pg_dump` a database URL with no password in it, `<postgres_url>`, and supply the password in a file, never as an argument, because every process on the machine can read another's arguments.
+`<postgres_url>` is the daemon's `postgres_dsn` with its password taken out: `postgres://<user>@<host>:<port>/<database>?sslmode=...`.
+`<pgpass file>` is a file of mode `0600` that holds one line, `<host>:<port>:<database>:<user>:<password>`, which libpq reads when `PGPASSFILE` names it (https://www.postgresql.org/docs/current/libpq-pgpass.html).
 Write each field as it is, not as a URL writes it: a password that `postgres_dsn` percent-encodes (`%40` for `@`) goes into the file decoded, and a `:` or a `\` inside a field is written `\:` or `\\`, or libpq reads the line wrong and the command fails to authenticate.
-Delete the file when the rollback is done.
+So each command reads `PGPASSFILE=<pgpass file> psql '<postgres_url>' …`, and libpq takes the password from the file.
+Delete the file when the step is done.
+If the daemon's `postgres_dsn` carries any parameter other than `sslmode`, stop and ask the Legion owner before you run a command of this page.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`:

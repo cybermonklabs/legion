@@ -539,6 +539,8 @@ Dispatch read them, delete the files, then install every App from
 - **gVisor or a microVM.** Every pod runs with `runtimeClassName: gvisor`, except an issue pod or
   the controller's pod that `runtime.kubernetes.sandbox` puts in a microVM, which runs under the
   RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default.
+  Before you put pods in microVMs, or upgrade Legion while they run there, stop and ask the Legion
+  owner which node versions may run them.
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -1200,9 +1202,9 @@ What each part is for:
   (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
   (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
   reads the state. A file that cannot be read refuses the start. A daemon of an earlier release
-  refuses this key: where Dispatch and every other state reader do not yet present this bearer, or
-  you cannot mount the file first and add the key in the same change as the daemon release, stop
-  and ask the Legion owner.
+  refuses this key: where Dispatch does not yet present this bearer, another state reader presents
+  no credential the state API accepts, or you cannot mount the file first and add the key in the
+  same change as the daemon release, stop and ask the Legion owner.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
@@ -1232,6 +1234,7 @@ What each part is for:
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
   of the token.
+  Before you change the daemon's entry in `BROKER_NATS_SERVICES`, stop and ask the Legion owner in what order to roll it out.
   The broker's auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`,
   nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
   Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
@@ -2522,7 +2525,7 @@ answered ask.
 
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
-Where the result shows a left issue pod with no claim line, or a claim line that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before step 1.
+Where the result shows a left Sandbox that is not an issue pod, a left issue pod with no claim line, or a claim line that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before step 1.
 
 Move nothing while such a pod stands, and recover it in this order:
 

@@ -1668,7 +1668,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   provisions a fresh clone and workspace from its pushed branch on a disk of its own, except on a
   kept volume (below). Run no `jj`, `git` or `omp` in a running issue pod either: any role can
   plant configuration in its clone or workspace that starts a program with every role's
-  credentials in reach.
+  credentials in reach. Before you open a shell on a running issue's disk, stop and ask the Legion
+  owner.
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
   container can come from the volume itself. So the issue's next launch that can reset the

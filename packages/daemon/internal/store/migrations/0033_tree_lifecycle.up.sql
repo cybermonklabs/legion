@@ -121,7 +121,9 @@
 -- 3. Clear the controller's claim, if `controller: daemon` ran. Set `controller: operator` and boot
 --    the build that ran it once. It stops the controller its earlier boot launched; the stop
 --    deletes the claim's Sandbox, and with it the controller's volume and session, and retires the
---    claim. That removes the controller Sandbox of either earlier layout, the per-claim one and
+--    claim. Read the retired claim by token: GET
+--    /legion/v1/operator/claims?token=legion-<project>-controller, with the operator token as its
+--    bearer. That removes the controller Sandbox of either earlier layout, the per-claim one and
 --    the one owning a `tree` template, both of which the census refuses.
 --
 -- Before step 4, stop the earlier release's daemon, and keep it stopped through step 5. The new

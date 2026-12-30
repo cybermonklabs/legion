@@ -360,6 +360,8 @@ runtime:
                                        # to Cloud SQL over IAM, as itself or as a service account it impersonates,
                                        # and holds no URL; it takes session_database in place of
                                        # session_dsn_secret).
+                                       # Before you set up a session database or change its login,
+                                       # stop and ask the Legion owner.
                                        # pvc and an omitted key are refused: an issue pod's disk is deleted with
                                        # the pod, so a session kept as a file on it would die with it, and the
                                        # next launch would find no session to resume, so the claim would start
