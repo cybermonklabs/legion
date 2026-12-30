@@ -53,11 +53,13 @@ judge() {
         then "UNKNOWN the saved report of the first launch is missing" else empty end),
       (if any(($a + $l)[]; .receipt != null and (.status == null or .from == null))
         then "UNKNOWN the status or the launch of a receipt is missing" else empty end),
-      (if $case == "replaced" and ($held[0].pod != $pod or ($held[0].reason // "" | test("unsent report") | not))
+      (if $case == "replaced" and ($held[0].pod != $pod
+          or ($held[0].reason // "" | split("the pod \($pod) holds ")[1] // "" | test("^[1-9][0-9]* unsent report") | not))
         then "UNKNOWN no replacement of the pod was due and held for its report" else empty end),
       (if $case == "replaced" and $answered[0].pod != $pod
         then "UNKNOWN which came first, the answer to the report or the new pod" else empty end),
-      (if $case == "replaced" and ($end[0].pod // "") == "" then "UNKNOWN the pod after the answer is missing" else empty end),
+      (if $case == "replaced" and (($end[0].pod // "") == "" or ($end[0].reports | type) != "array")
+        then "UNKNOWN the pod after the answer, or its list of reports, is missing" else empty end),
       (if $case == "refused" and ($reason.code // "") == "" then "UNKNOWN nobody saw why Dispatch refused the report" else empty end),
       (if [$t.architect, $t.worker | type] != ["array", "array"] then "UNKNOWN what the agents were told is missing" else empty end)
     ] as $missing |
@@ -153,7 +155,11 @@ self_test() {
   expect replaced "UNKNOWN the ID of the pod" disk-during.json '{"reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}'
   expect replaced "UNKNOWN no replacement" held.json null
   expect replaced "UNKNOWN no replacement" held.json '{"pod":"p","reason":"a worker of the pod is busy"}'
+  expect replaced "UNKNOWN no replacement" held.json '{"pod":"p","reason":"it is not known if the pod p holds unsent reports: timeout"}'
+  expect replaced "" held.json '{"pod":"p","reason":"the pod p holds 2 unsent reports"}'
   expect replaced "UNKNOWN which came first" disk-after.json '{"pod":"q","reports":[]}'
+  expect replaced "UNKNOWN the pod after the answer" disk-end.json '{"pod":"q"}'
+  expect replaced "UNKNOWN the pod after the answer" disk-end.json '{"pod":"q","reports":null}'
   expect replaced "was not replaced after" disk-end.json '{"pod":"p","reports":[]}'
   expect replaced "no answer on the new pod" disk-end.json '{"pod":"q","reports":['"$waits"']}'
   expect replaced "" disk-end.json '{"pod":"q","reports":['"$other"'null}]}'
@@ -219,7 +225,7 @@ answered() {
     "$dir/disk-after.json" >"$dir/refused-now.json" && mv "$dir/refused-now.json" "$dir/refused.json"
   jq -e 'all(.reports[]; .answer != null)' "$dir/disk-after.json" >/dev/null
 }
-moved() { fault disk >"$dir/disk-end.json" && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod' "$dir/disk-end.json" >/dev/null; }
+moved() { fault disk >"$dir/disk-end.json" && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 
 runner create --case "agent-report-$program-$case" --spec-file "$spec"
 issue=$(jq -er .issue "$dir/manifest.json")
