@@ -3,13 +3,11 @@ package docs
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -36,7 +34,7 @@ type roomRendering struct {
 	seq       uint64
 	lastTaken takenRendering
 	scratch   noteScratch
-	notes     [][]byte
+	notes     commitNotes
 	resident  residentRendering
 	verdict   atomic.Int32
 
@@ -61,16 +59,6 @@ func verdictOf(err error) schemaVerdict {
 		return verdictOutsideSchema
 	}
 	return verdictUnknown
-}
-
-func (v schemaVerdict) String() string {
-	switch v {
-	case verdictInsideSchema:
-		return "inside"
-	case verdictOutsideSchema:
-		return "outside"
-	}
-	return "unknown"
 }
 
 func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc, *roomRendering, error) {
@@ -185,47 +173,6 @@ const (
 	blockTouchDeleted
 )
 
-func (k blockTouch) String() string {
-	switch k {
-	case blockTouchChanged:
-		return "changed"
-	case blockTouchInserted:
-		return "inserted"
-	case blockTouchDeleted:
-		return "deleted"
-	}
-	return ""
-}
-
-func (n *commitNote) MarshalJSON() ([]byte, error) {
-	type touchedJSON struct {
-		ID   string `json:"id"`
-		Kind string `json:"kind"`
-	}
-	asks := make([]string, 0, len(n.asks))
-	for id := range n.asks {
-		asks = append(asks, id)
-	}
-	slices.Sort(asks)
-	touched := make([]touchedJSON, len(n.touched))
-	for index, block := range n.touched {
-		touched[index] = touchedJSON{ID: block.id, Kind: block.kind.String()}
-	}
-	slices.SortFunc(touched, func(a, b touchedJSON) int {
-		if order := strings.Compare(a.Kind, b.Kind); order != 0 {
-			return order
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return json.Marshal(struct {
-		Seq            uint64        `json:"seq"`
-		ContentChanged bool          `json:"contentChanged"`
-		Asks           []string      `json:"asks"`
-		Verdict        string        `json:"verdict"`
-		Touched        []touchedJSON `json:"touched"`
-	}{n.seq, n.contentChanged, asks, n.verdict.String(), touched})
-}
-
 type roomBlock struct {
 	node crdt.SharedType
 	id   string
@@ -262,16 +209,6 @@ func (s *noteScratch) clear() {
 	clear(s.spare)
 	s.droppedAsks = false
 	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
-}
-
-type commitHooks struct {
-	afterCommitNote            atomic.Pointer[func(room string, note []byte)]
-	afterClassDelivered        atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
-	afterClassQueued           atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
-	afterForkPointPosition     atomic.Pointer[func(room string)]
-	beforeReadPointDrain       atomic.Pointer[func(room string)]
-	beforeResidentBuildPublish atomic.Pointer[func(room string)]
-	beforeStoredTextCounts     atomic.Pointer[func(room string)]
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
@@ -664,23 +601,6 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
 	r.resident.mu.Unlock()
 }
 
-func (r *roomRendering) noted(note *commitNote) {
-	if r.hooks == nil {
-		return
-	}
-	hook := r.hooks.afterCommitNote.Load()
-	if hook == nil {
-		return
-	}
-	raw, err := json.Marshal(note)
-	if err != nil {
-		logTo(r.logger).Error("dispatch: encode a commit note for a test", "room", r.room, "error", err)
-		return
-	}
-	r.notes = append(r.notes, raw)
-	(*hook)(r.room, raw)
-}
-
 type drainedOutcome struct {
 	settles bool
 	changed bool
@@ -744,11 +664,7 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 		if seq != 0 {
 			r.delivered = seq
 		}
-		if r.hooks != nil {
-			if hook := r.hooks.afterClassDelivered.Load(); hook != nil {
-				(*hook)(r.room, r.cursor, seq, entry, note)
-			}
-		}
+		r.hooks.classDelivered(r.room, r.cursor, seq, entry, note)
 		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
 			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 			target := &through

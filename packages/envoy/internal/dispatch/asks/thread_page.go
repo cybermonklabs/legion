@@ -11,7 +11,7 @@ import (
 // for each state that the page takes.
 var ThreadPageStatements = map[string]string{
 	StateAll:           threadPageStatement(``),
-	rows.StateOpen:     threadPageStatement(` and a.state = 'open'`),
+	rows.StateOpen:     threadPageStatement(` and a.node_open`),
 	rows.StateAnswered: threadPageStatement(` and a.state = 'answered'`),
 }
 
@@ -22,7 +22,7 @@ func threadPageStatement(inState string) string {
    regexp_replace(a.answered_at_text, '(\.\d{6})\d+', '\1')::timestamptz,
    regexp_replace(a.resolution->>'at', '(\.\d{6})\d+', '\1')::timestamptz
   ) as last_activity_at
-  from ` + rows.Judged(rows.ID, rows.IssueKey, rows.Author, rows.CreatedAt, rows.State,
+  from ` + rows.Judged(rows.ID, rows.IssueKey, rows.Author, rows.CreatedAt, rows.State, rows.NodeOpen,
 		rows.AnsweredBy, rows.AnsweredAtText, rows.Resolution) + ` a
   left join lateral (
    select max(c.created_at) as last_at, bool_or(` + threadpage.AuthorMatches("c.author") + `) as replied
