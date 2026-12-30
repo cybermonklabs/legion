@@ -278,7 +278,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
 			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
 			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
-			"The separate merge-group cancel App can still be configured.")
+			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
 	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
 	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
 	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")

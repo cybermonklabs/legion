@@ -1106,11 +1106,11 @@ audience without whitespace or control characters. The component validates the i
 rendering resources. The broker checks the account binding and profile policy when Dispatch
 requests credentials.
 
-For a merge window, list only that repository in `mergeWindowRepos` and set
-`mergeWindowContentsBrokerProfile` to a different broker profile limited to GitHub Contents
-read and implicit Metadata read. The component sets `DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE`
-for the conflict worker's fetches. The broker controls what that profile can read. Use a
-Dispatch image that also supports broker-backed fetches for the merge window.
+For a merge window, list only that repository in `mergeWindowRepos`.
+Set `mergeWindowContentsBrokerProfile` to a different profile that releases an installation
+token directly, restricted to GitHub Contents read and implicit Metadata read for that repository.
+The component sets `DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE` for the conflict worker's fetches.
+Use a Dispatch image that also supports broker-backed fetches for the merge window.
 Keep `mergeBotModes` off and leave `mergeWindowCIGateRepos` unset. Leave
 `mergeWindowContentsBrokerProfile` unset when the reader has no merge window.
 
