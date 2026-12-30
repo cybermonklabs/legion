@@ -32,7 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it, " +
 			"and an issue that does not exist 403 PROJECT_SCOPE: the writer's broker token names its project, and the write resolves to none.",
 		Handler:                (&server{Server: s}).putIssueAttestation,
-		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredAttestation,
 		GoingExempt:            goingWriteLegionRecord,
 		Resource:               "attestations", Kind: core.KindItemForAPI, Key: "{generation}/{task}/{attester}/{place}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: attestationInput{}},

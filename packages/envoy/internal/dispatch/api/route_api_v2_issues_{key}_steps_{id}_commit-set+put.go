@@ -32,7 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"STEP_OTHER_ISSUE, a write that names no identity to an id no record has 404 STEP_NOT_FOUND, and an " +
 			"issue that does not exist 404 ISSUE_NOT_FOUND.",
 		Handler:                (&server{Server: s}).putIssueStepCommits,
-		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredStepCommits,
 		GoingExempt:            goingWriteLegionRecord,
 		Resource:               "commit-set", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepCommitsInput{}},

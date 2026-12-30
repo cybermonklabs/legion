@@ -40,7 +40,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its role until the daemon's next publication lands, and its process can still run in that window. 403 "+
 			"PROJECT_SCOPE for an issue that does not exist: the writer's broker token names its project, and the write resolves to none.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:                (&server{Server: s}).putIssueRoleHolderSessionSet,
-		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredRoleHolderSessions,
 		Resource:               "role-holder-session-set", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueRoleHolderSetInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.IssueRoleHolderSet{}},
