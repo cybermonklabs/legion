@@ -87,7 +87,6 @@ jobs:
     steps:
       # GitHub's expression equality ignores case.
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      # The plan read main's history for the contract order, so this checks out the commit alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -384,8 +383,6 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
-          # A test image (workflow_dispatch) reads its versions and contract rank from history. A
-          # push takes them from the plan, so it checks out the commit alone.
           fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
           filter: ${{ github.event_name == 'workflow_dispatch' && 'blob:none' || '' }}
           persist-credentials: false

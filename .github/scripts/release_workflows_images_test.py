@@ -106,7 +106,6 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
                                  "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
-                # A test image has no plan: its jobs read the selected commit's history for the contract rank.
                 self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
                 stamped = ("worker_image_test",) if missing else ("worker_image_test", "dist_build")
                 self.assertEqual(sorted(row[1] for row in run.ledger("contract-stamp")), sorted(stamped))

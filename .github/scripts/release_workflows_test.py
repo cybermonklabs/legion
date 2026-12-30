@@ -1811,8 +1811,6 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
         ]))
-        # Main's history is read once, by the plan job's own fetch: every checkout of a push is one commit deep, and
-        # every build links the plan's stamp.
         self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
         self.assertEqual(run.ledger("contract-stamp"), [("contract-stamp", "plan_releases")])
         self.assertEqual({row[2] for row in run.ledger("checkout")}, {"1"}, run.ledger("checkout"))

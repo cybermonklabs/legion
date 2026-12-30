@@ -305,8 +305,6 @@ jobs:
           persist-credentials: false
       - name: Read main history for release planning
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
-      # The one read of main's history for the contract order: the release's build jobs check out
-      # this commit alone and take the stamp from the plan.
       - name: Read the contract entries' merge order
         id: contract_order
         run: |
