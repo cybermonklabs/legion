@@ -7372,6 +7372,7 @@ replay_prepare_run() {
   t0=$EPOCHREALTIME
   local log=$RUN_DIR/logs/replay-restore.log
   note "PGOPTIONS='-c max_parallel_maintenance_workers=0' pg_restore --no-owner --no-privileges -j 8 of the seed dump into database dispatch; log $log"
+  make_request_roles psql_write postgres
   if ! postgres_exec -t 7200 env PGOPTIONS='-c max_parallel_maintenance_workers=0' pg_restore --no-owner --no-privileges -j 8 -U dispatch -d dispatch "$REPLAY_POD_DUMP" >"$log" 2>&1; then
     postgres_exec rm -f "$REPLAY_POD_DUMP" >/dev/null ||
       note "removing $REPLAY_POD_DUMP from the Postgres pod failed too; it stays there"

@@ -459,6 +459,134 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 	}
 }
 
+// writeDumpOfAPolicy writes the dump of an issues table that holds a row and a policy for the role
+// dispatch_app, then drops the database and the role from the server.
+func writeDumpOfAPolicy(t *testing.T, admin *pgx.Conn, server url.URL) string {
+	t.Helper()
+	ctx := context.Background()
+	execute := func(conn *pgx.Conn, statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	execute(admin, `create role dispatch_app`, `create database policy_source`)
+	source := testdb.DatabaseURL(server, "policy_source")
+	conn, err := pgx.Connect(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`,
+		`alter table issues enable row level security`, `create policy issue_viewer on issues for all to dispatch_app using (true)`)
+	if err := conn.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	from, err := newRestoreTarget(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "dispatch.pgdump")
+	if err := from.run(ctx, newLogger("restore-test"), "pg_dump", "--format=custom", "--file="+file); err != nil {
+		t.Fatal(err)
+	}
+	execute(admin, `drop database policy_source`, `drop role dispatch_app`)
+	return file
+}
+
+// TestARestoreMakesTheRolesOfADumpsPolicy restores, as a login that is no superuser, a dump whose
+// issues table has a policy for dispatch_app into a server that has no such role, and then into a
+// second database of that server, where the roles stand. pg_dump writes the role's name into the
+// policy with --no-owner and --no-privileges too. Each time the policy names dispatch_app, the role
+// can neither log in nor pass row security, and the restoring login can take it and inherits
+// nothing from it. Roles belong to a server, so each case has a server of its own, and no other
+// test sees them.
+func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name    string
+		restore func(t *testing.T, file, target string) error
+	}{
+		{"a dump", func(t *testing.T, file, target string) error {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "dispatch.pgdump"), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var load []dumpLoadStep
+			for _, section := range restoreSections {
+				load = append(load, dumpLoadStep{Part: "dispatch.pgdump", Section: section})
+			}
+			writeRestoreTestPartsManifest(t, dir, restoreRecentSnapshot(), "20261225194950", load)
+			_, err = restoreDump(t.Context(), target, restoreOptions{Dir: dir, DumpPrefix: "dumps/test/", Start: time.Now().UTC(), Jobs: 2}, newLogger("restore"))
+			return err
+		}},
+		{"a seed", func(t *testing.T, file, target string) error {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed, dir := writeRestoreTestSeedParts(t, raw), t.TempDir()
+			carryRestoreTestSeed(t, seed, dir, seed.parts)
+			_, err = restoreSeed(t.Context(), target, restoreTestSeedOptions(seed, dir, time.Minute, time.Now().UTC()), newLogger("restore"))
+			return err
+		}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			_, dsn := continuationPostgres(t)
+			server, err := url.Parse(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
+			file := writeDumpOfAPolicy(t, admin, *server)
+			if _, err := admin.Exec(ctx, `create role restorer login createdb createrole`); err != nil {
+				t.Fatal(err)
+			}
+			server.User = url.User("restorer")
+			for _, database := range []string{"first", "second"} {
+				if _, err := admin.Exec(ctx, `create database `+database+` owner restorer`); err != nil {
+					t.Fatal(err)
+				}
+				target := testdb.DatabaseURL(*server, database)
+				if err := form.restore(t, file, target); err != nil {
+					t.Fatalf("the %s restore into the server: %v", database, err)
+				}
+				restored, err := pgx.Connect(ctx, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var policy string
+				var bound, limited, settable, inherited bool
+				err = restored.QueryRow(ctx, `select
+					(select tablename || ' ' || policyname || ' ' || roles::text from pg_policies),
+					(select not (rolcanlogin or rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls or rolinherit) from pg_roles where rolname = 'dispatch_app'),
+					(select not rolcanlogin from pg_roles where rolname = 'dispatch_row_limited'),
+					pg_has_role('restorer', 'dispatch_app', 'SET'), pg_has_role('restorer', 'dispatch_app', 'USAGE')`).
+					Scan(&policy, &bound, &limited, &settable, &inherited)
+				_ = restored.Close(ctx)
+				if err != nil {
+					t.Fatalf("read the policy and the roles after the %s restore: %v", database, err)
+				}
+				if want := "issues issue_viewer {dispatch_app}"; policy != want || !bound || !limited || !settable || inherited {
+					t.Errorf("after the %s restore the policy is %q (want %q), dispatch_app is without a login and every privilege %t, dispatch_row_limited without a login %t, the login can take dispatch_app %t and inherits it %t (want true, true, true, false)",
+						database, policy, want, bound, limited, settable, inherited)
+				}
+			}
+		})
+	}
+}
+
 // TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch restores, with --jobs 2, the dump of
 // a table of 100,000 rows with a bm25 index into a database whose max_parallel_workers is 0, where
 // no parallel worker can launch. The table's parallel_workers storage parameter makes the planner
