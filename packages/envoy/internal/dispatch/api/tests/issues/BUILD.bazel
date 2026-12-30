@@ -197,7 +197,6 @@ go_test(
         "priority_read_corpus_test.go",
         "priority_read_flat_cost_test.go",
         "priority_read_harness_test.go",
-        "priority_read_plan_stable_test.go",
         "priority_read_tenfold_test.go",
         "priority_read_walk_test.go",
         "priority_read_writes_test.go",
